@@ -17,6 +17,7 @@ import { exportProjectGlb } from '../export/exportGlb'
 import {
   InspectionError,
   validateInspectionQuery,
+  type ColorConsolidationProposalResult,
   type ExportBudgetInspectionResult,
 } from './editDsl'
 import { createLiveEditorApi, type LiveEditorApi } from './liveEditorApi'
@@ -497,5 +498,72 @@ describe('export-budget inspection query (E4)', () => {
       totals: { triangleCount: number; partCount: number }
     }
     expect(geometry.totals).toMatchObject({ partCount: 20, triangleCount: 240 })
+  })
+
+  it('color-consolidation-proposal reports before/after model-only primitive counts matching decoded GLB', async () => {
+    const NEAR: Rgba = [202, 30, 30, 255]
+    const base = createPrimitivePart({
+      id: 'part-cave',
+      name: 'Cave',
+      kind: 'box',
+      baseColor: COLOR_A,
+    })
+    const faces = base.mesh.faces.map((face, index) => {
+      if (index === 0 || index === 1) return { ...face, baseColor: [...NEAR] as Rgba }
+      if (index === 2) {
+        return {
+          ...face,
+          baseColor: [...NEAR] as Rgba,
+          emissive: [0.5, 0, 0] as [number, number, number],
+        }
+      }
+      return face
+    })
+    const document = createProject({
+      id: 'p-consolidation-budget',
+      name: 'Consolidation budget',
+      parts: [{ ...base, mesh: { ...base.mesh, faces } }],
+    })
+    const { api, session } = apiFor(document)
+
+    const beforeBudget = await expectBudgetEqualsDecoded(api, document)
+    expect(beforeBudget.primitives).toBe(3)
+    const protectedFaceBefore = faces[2]
+
+    const proposal = api.inspectDetails({
+      kind: 'color-consolidation-proposal',
+      maxChannelDelta: 2,
+    }) as ColorConsolidationProposalResult
+    expect(proposal.status).toBe('ready')
+    expect(proposal.changedFaceCount).toBe(2)
+    expect(proposal.exclusions.reasons.emissive).toBe(1)
+    expect(proposal.batch?.commands).toEqual([
+      {
+        type: 'recolor-faces',
+        selector: { faceIds: [faces[0].id, faces[1].id] },
+        color: COLOR_A,
+      },
+    ])
+    const budgetSubset = (value: ExportBudgetInspectionResult) => ({
+      meshes: value.meshes,
+      primitives: value.primitives,
+      triangles: value.triangles,
+      materials: value.materials,
+      textures: value.textures,
+      textureBytes: value.textureBytes,
+    })
+    expect(proposal.prospective?.modelCost.before).toEqual(budgetSubset(beforeBudget))
+    expect(proposal.prospective?.modelCost.before.primitives).toBe(3)
+    expect(proposal.prospective?.modelCost.after.primitives).toBe(2)
+
+    const applied = api.execute({ ...proposal.batch!, label: 'consolidate cave solids' })
+    expect(applied.ok).toBe(true)
+    const afterBudget = await expectBudgetEqualsDecoded(api, session.document)
+    expect(afterBudget.primitives).toBe(2)
+    expect(proposal.prospective?.modelCost.after).toEqual(budgetSubset(afterBudget))
+    // The protected emissive face is unchanged and keeps its own primitive.
+    expect(session.document.parts[0].mesh.faces[2]).toEqual(protectedFaceBefore)
+    expect(session.document.parts[0].mesh.faces[0].baseColor).toEqual(COLOR_A)
+    expect(session.document.parts[0].mesh.faces[1].baseColor).toEqual(COLOR_A)
   })
 })

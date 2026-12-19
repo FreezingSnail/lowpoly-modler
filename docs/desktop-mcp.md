@@ -442,10 +442,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 373,988 | baseline |
-| compact | 57,435 | −316,553 bytes (−84.64%) |
+| full | 375,832 | baseline |
+| compact | 57,435 | −318,397 bytes (−84.72%) |
 
-The compact catalog artifact itself is 104,617 bytes vs 556,276 bytes for the
+The compact catalog artifact itself is 104,617 bytes vs 558,472 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2345,6 +2345,29 @@ explicit. Omitting the flag (or false) keeps the legacy response unchanged.
 No pixel arrays, PNG payloads or base64 are returned. Reads are committed and
 read-only, leaving revision, selection, history and dirty state unchanged.
 See [live-editor-api.md](./live-editor-api.md#surface-analysis).
+
+A `color-consolidation-proposal` query proposes bounded solid-color merges
+without changing the scene:
+
+```json
+{ "query": { "kind": "color-consolidation-proposal", "maxChannelDelta": 2, "groupId": "grotto", "includeDescendants": true } }
+```
+
+It scopes like `surface-analysis` and ranks opaque, unmapped, unbound,
+non-emissive solid colors by face count descending then RGBA ascending.
+Representatives are chosen count-first with fixed distance/RGBA tie breaks
+and no transitive drift; each eligible color resolves against original
+representatives within the inclusive `maxChannelDelta` max RGB channel
+delta. Locked, mapped/shared-UV, transparent/alpha or explicit-alphaMode,
+material-bound and emissive faces are excluded and counted by reason, and
+their records and flat/smooth shading flags stay untouched. A ready result
+returns mappings, shifts, exclusions, prospective preflight/model-only budget
+counts and an atomic `recolor-faces` batch with `previewDigest`/
+`proposalDigest`; apply that exact batch through `apply_edits` so a stale
+revision or changed proposal rejects (`stale-revision`/`digest-mismatch`), and
+oversized selector/batch plans are blocked with no batch. One successful
+apply is one undo step. See
+[live-editor-api.md](./live-editor-api.md#color-consolidation-proposal).
 
 ```json
 { "query": { "kind": "keys", "clipId": "clip-37079ab1-9cf0-4b48-addf-753982a0b16e", "nodeId": "nereid" } }

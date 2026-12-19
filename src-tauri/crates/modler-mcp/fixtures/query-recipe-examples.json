@@ -1106,6 +1106,59 @@
         "nextCursor": null
       }
     },
+    "color-consolidation-proposal": {
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "partId": "part-sign",
+        "maxChannelDelta": 2
+      },
+      "result": {
+        "kind": "color-consolidation-proposal",
+        "revision": 3,
+        "scope": {
+          "groupId": null,
+          "partId": "part-sign",
+          "includeDescendants": false
+        },
+        "units": {
+          "color": "sRGB-bytes",
+          "distance": "max-sRGB-channel-delta"
+        },
+        "maxChannelDelta": 2,
+        "status": "noop",
+        "partCount": 1,
+        "faceCount": 1,
+        "candidateFaceCount": 0,
+        "candidateColorCount": 0,
+        "changedFaceCount": 0,
+        "changedColorCount": 0,
+        "changedPartCount": 0,
+        "changedPartIds": [],
+        "changedPartIdsTruncated": false,
+        "excludedFaceCount": 1,
+        "exclusions": {
+          "faceCount": 1,
+          "reasons": {
+            "locked": 0,
+            "mapped": 1,
+            "materialBound": 0,
+            "emissive": 0,
+            "transparent": 0,
+            "alphaMode": 0
+          }
+        },
+        "mappings": [],
+        "mappingCount": 0,
+        "returnedMappingCount": 0,
+        "omittedMappingCount": 0,
+        "omittedMappingFaceCount": 0,
+        "maxColorShift": 0,
+        "proposalDigest": null,
+        "batch": null,
+        "prospective": null,
+        "blockers": []
+      }
+    },
     "cameras": {
       "query": { "kind": "cameras" },
       "result": {

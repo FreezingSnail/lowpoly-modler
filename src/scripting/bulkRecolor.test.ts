@@ -22,6 +22,7 @@ import {
   MAX_FACE_SELECTOR_IDS,
   MAX_RECOLORED_FACES_PER_COMMAND,
   validateEditBatch,
+  type ColorConsolidationProposalResult,
   type FaceSelector,
 } from './editDsl'
 import { createLiveEditorApi, resolveFaceSelector } from './liveEditorApi'
@@ -841,5 +842,150 @@ describe('recolor-faces planner', () => {
     expect(painted.get('part-m-face-right')).toBe('part-m')
     expect(painted.get('part-m-face-front')).toBe('part-m')
     expect(delta.modifiedTextureIds).toContain(projectAtlasTextureId(0))
+  })
+})
+
+// --- Solid-color consolidation proposal (4m0.11) -----------------------------
+
+function nearMixedDocument(): ProjectDocument {
+  const start = mixedDocument()
+  return {
+    ...start,
+    parts: start.parts.map((part) =>
+      part.id !== 'part-n'
+        ? part
+        : {
+            ...part,
+            mesh: {
+              ...part.mesh,
+              faces: part.mesh.faces.map((face) =>
+                face.id === 'part-n-face-top'
+                  ? { ...face, baseColor: [12, 22, 32, 255] as Rgba }
+                  : face,
+              ),
+            },
+          },
+    ),
+  }
+}
+
+describe('color-consolidation-proposal (4m0.11)', () => {
+  it('produces repeatable recolor-faces batches, protects mapped faces and is undoable/redoable', () => {
+    const start = nearMixedDocument()
+    const { session, api } = setup(start)
+    const textureId = projectAtlasTextureId(0)
+    const bytesBefore = Array.from(findPart(start, 'part-m') ? start.textures[0].pixels : [])
+    const query = {
+      kind: 'color-consolidation-proposal' as const,
+      maxChannelDelta: 2,
+    }
+    const first = api.inspectDetails(query) as ColorConsolidationProposalResult
+    const second = api.inspectDetails(query) as ColorConsolidationProposalResult
+    expect(first).toEqual(second)
+    expect(first.status).toBe('ready')
+    expect(first.batch?.commands).toEqual([
+      {
+        type: 'recolor-faces',
+        selector: { faceIds: ['part-n-face-top'] },
+        color: ORIG,
+      },
+    ])
+    expect(first.exclusions.reasons.mapped).toBe(2)
+    expect(first.changedFaceCount).toBe(1)
+    expect(first.prospective?.modelCost.before.primitives).toBeGreaterThan(
+      first.prospective?.modelCost.after.primitives ?? Infinity,
+    )
+
+    const mappedBefore = findPart(session.document, 'part-m').mesh.faces
+    const beforePaint = paintState(session.document)
+    const result = api.execute({ ...first.batch!, label: 'consolidate solids' })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.revision).toBe(1)
+    expect(result.affected.faceIds).toEqual(['part-n-face-top'])
+    expect(faceColors(session.document, 'part-n').get('part-n-face-top')).toEqual(ORIG)
+    expect(faceColors(session.document, 'part-n').get('part-n-face-bottom')).toEqual(ORIG)
+    // Mapped faces keep their baseColor, mapping and pixels.
+    expect(findPart(session.document, 'part-m').mesh.faces).toEqual(mappedBefore)
+    expect(Array.from(session.document.textures[0].pixels)).toEqual(bytesBefore)
+    expectSlotSolid(session.document, textureId, 0, SLOT_A)
+    expectSlotSolid(session.document, textureId, 1, SLOT_B)
+
+    expect(session.undo()).toBe(true)
+    expect(paintState(session.document)).toEqual(beforePaint)
+    expect(session.redo()).toBe(true)
+    expect(faceColors(session.document, 'part-n').get('part-n-face-top')).toEqual(ORIG)
+
+    // Old proposal remains stale after history movement; rebasing it onto the
+    // current revision still mismatches the generation/revision-bound digest.
+    const stale = api.execute(first.batch!)
+    expect(stale.ok).toBe(false)
+    if (!stale.ok) expect(stale.code).toBe('stale-revision')
+    const revisionBeforeMismatch = session.revision
+    const rebased = api.execute({
+      ...first.batch!,
+      baseRevision: revisionBeforeMismatch,
+    })
+    expect(rebased.ok).toBe(false)
+    if (!rebased.ok) {
+      expect(rebased.issues).toContainEqual(
+        expect.objectContaining({ code: 'digest-mismatch', path: 'previewDigest' }),
+      )
+    }
+    expect(session.revision).toBe(revisionBeforeMismatch)
+  })
+
+  it('rejects selector-overflow plans atomically without mutation', () => {
+    const overflowCount = MAX_RECOLORED_FACES_PER_COMMAND + 1
+    const faces: Face[] = [
+      ...Array.from({ length: overflowCount + 1 }, (_, i) => ({
+        id: `rep-${i}`,
+        vertexIds: ['part-big-v0', 'part-big-v1', 'part-big-v2', 'part-big-v3'],
+        baseColor: [10, 10, 10, 255] as Rgba,
+        textureId: null,
+        slot: null,
+        uvs: null,
+      })),
+      ...Array.from({ length: overflowCount }, (_, i) => ({
+        id: `near-${i}`,
+        vertexIds: ['part-big-v0', 'part-big-v1', 'part-big-v2', 'part-big-v3'],
+        baseColor: [12, 10, 10, 255] as Rgba,
+        textureId: null,
+        slot: null,
+        uvs: null,
+      })),
+    ]
+    const start = createProject({
+      id: 'p-big-proposal',
+      name: 'Big proposal',
+      parts: [
+        createPart({
+          id: 'part-big',
+          name: 'Big',
+          mesh: {
+            vertices: CUBE_VERTS.slice(0, 4).map(([x, y, z], i) => ({
+              id: `part-big-v${i}`,
+              position: { x, y, z },
+            })),
+            faces,
+          },
+        }),
+      ],
+    })
+    const { session, api } = setup(start)
+    const result = api.inspectDetails({
+      kind: 'color-consolidation-proposal',
+      maxChannelDelta: 2,
+    }) as ColorConsolidationProposalResult
+    expect(result.status).toBe('blocked')
+    expect(result.batch).toBeNull()
+    expect(result.proposalDigest).toBeNull()
+    expect(result.prospective).toBeNull()
+    expect(result.blockers).toContainEqual(
+      expect.objectContaining({ code: 'face-selector-too-large', path: 'commands[0].selector' }),
+    )
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
   })
 })

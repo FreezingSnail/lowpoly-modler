@@ -189,7 +189,7 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 373_988;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 375_832;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
@@ -3318,6 +3318,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["surface", "analysis", "paint", "color", "material", "normal", "map", "coverage", "sheet", "unmapped", "degenerate", "appearance", "digest", "texel", "fingerprint", "stats"],
     },
     ReferenceQueryIntent {
+        kind: "color-consolidation-proposal",
+        phrases: &["color consolidation proposal", "consolidate solid colors", "protected color merge preview", "solid palette cleanup"],
+        keywords: &["color", "consolidation", "solid", "palette", "recolor", "merge", "cleanup", "threshold", "channel", "delta", "exclusion", "protected", "proposal"],
+    },
+    ReferenceQueryIntent {
         kind: "cameras",
         phrases: &["named cameras", "saved cameras", "camera list"],
         keywords: &["cameras", "saved", "named", "list", "view"],
@@ -5233,6 +5238,35 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "sheetEvidence",
             "nextCursor",
         ],
+        "color-consolidation-proposal" => vec![
+            "kind",
+            "revision",
+            "scope",
+            "units",
+            "maxChannelDelta",
+            "status",
+            "partCount",
+            "faceCount",
+            "candidateFaceCount",
+            "candidateColorCount",
+            "changedFaceCount",
+            "changedColorCount",
+            "changedPartCount",
+            "changedPartIds",
+            "changedPartIdsTruncated",
+            "excludedFaceCount",
+            "exclusions",
+            "mappings",
+            "mappingCount",
+            "returnedMappingCount",
+            "omittedMappingCount",
+            "omittedMappingFaceCount",
+            "maxColorShift",
+            "proposalDigest",
+            "batch",
+            "prospective",
+            "blockers",
+        ],
         "cameras" => vec!["kind", "revision", "items", "nextCursor"],
         "screen-layout" => vec![
             "kind",
@@ -5655,6 +5689,19 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
                 "Evidence never returns pixels, PNG bytes, base64 or binary values; digests and statistics cover the full stored sheet, not only mapped UV regions. Duplicate consumers and shared sheets count once; unmeasured rows never imply unchanged contents.",
             ],
             paginated: true,
+            projection: None,
+        },
+        "color-consolidation-proposal" => ReferenceQueryMeta {
+            title: "Propose bounded protected solid-color consolidation",
+            units: "Colors are sRGB RGBA bytes 0..255; maxChannelDelta, channelDelta and maxColorShift are inclusive max |R|,|G|,|B| byte deltas; counts and faces are integers; modelCost uses the model-only export-budget counts; prospective preflight uses edit-batch-preflight accounting.",
+            scope: "Scoped like surface-analysis/parts/faces: omit scope ids for the whole scene, partId for one part, or groupId for direct-child parts (includeDescendants:true folds descendant subgroups). Required maxChannelDelta is an integer 0..255. Eligible faces are opaque, unmapped, unbound, non-emissive solid faces; locked, mapped (including shared UVs), material-bound (including dangling bindings), emissive, transparent (stored alpha < 255) and explicit/resolved alphaMode faces are excluded with mutually exclusive reason counts (precedence locked, mapped, materialBound, emissive, transparent, alphaMode). Candidate colors rank by face count descending then RGBA ascending; each is a representative unless within maxChannelDelta of the nearest original representative (smallest channel distance, then representative face count descending, then RGBA ascending). Merged colors never become representatives, so there is no transitive drift. Mappings (max 64 rows, exact omitted counts), per-mapping and maximum shifts, changed parts (max 64 ids, exact count), exclusions, and prospective per-face application are reported; application uses an atomic recolor-faces batch generated one command per changed representative in representative order with document-order faceIds.",
+            continuation: "Not paginated; no cursor. Selector overflow beyond 4096 faceIds or more than 64 commands returns status blocked with blockers and no batch. A ready result includes batch {dslVersion, baseRevision, previewDigest, commands} and proposalDigest equal to previewDigest; apply that exact batch through apply_edits with previewDigest. A stale baseRevision, changed command or changed project generation rejects unchanged (stale-revision/digest-mismatch); re-query after any edit or history movement. Read-only queries never change revision, selection, history or dirty state.",
+            notes: &[
+                "Shading flags (flat vs smooth), baseColor alpha and every protected face record stay unchanged; only eligible candidate faces listed in the batch are recolored. Protected faces are never silently quantized.",
+                "Representative selection is deterministic and count-first with fixed RGBA/distance tie breaks; merged colors never chain-merge through a representative, so each original color resolves against original chosen representatives only.",
+                "status is noop when no eligible face changes (batch, proposalDigest and prospective are null), blocked when the generated plan overflows selector/batch/schema/planner limits (blockers list issues, no partial plan), and ready with prospective preflight and before/after modelCost (meshes, primitives, triangles, materials, textures, textureBytes).",
+            ],
+            paginated: false,
             projection: None,
         },
         "cameras" => ReferenceQueryMeta {
@@ -8933,6 +8980,7 @@ mod tests {
                 "#/$defs/spatialQuery",
                 "#/$defs/motionAnalysisQuery",
                 "#/$defs/surfaceAnalysisQuery",
+                "#/$defs/colorConsolidationProposalQuery",
                 "#/$defs/camerasQuery",
                 "#/$defs/screenLayoutQuery",
                 "#/$defs/instancesQuery",
@@ -13339,7 +13387,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 36, "every advertised query kind is covered");
+        assert_eq!(available.len(), 37, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -15063,7 +15111,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 36);
+        assert_eq!(query_rows.len(), 37);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),

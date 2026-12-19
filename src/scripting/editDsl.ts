@@ -745,6 +745,18 @@ export const MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES = 4000
 export const MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES = 4 * 1024 * 1024
 
 /**
+ * Maximum mapping rows returned by one solid-color consolidation proposal
+ * (4m0.11). Rows are ranked by original face count descending then RGBA
+ * ascending; exact totals and omitted face counts stay on the result. Apply
+ * plans are additionally bounded by the existing recolor-faces selector and
+ * batch-command caps, not by this presentation cap.
+ */
+export const MAX_COLOR_CONSOLIDATION_MAPPING_ROWS = 64
+
+/** Maximum changed part ids echoed by one solid-color consolidation proposal. */
+export const MAX_COLOR_CONSOLIDATION_PART_IDS = 64
+
+/**
  * UTF-8 byte budget for the `groups` array of one summary page. The page
  * also carries totals and a cursor, so this stays below 5,000 bytes of
  * structured JSON for any page whose rows are each within budget.
@@ -5625,6 +5637,40 @@ export interface SurfaceAnalysisInspectionQuery {
   cursor?: SceneInspectionCursor
 }
 
+/**
+ * Bounded, deterministic, read-only solid-color consolidation proposal
+ * (4m0.11). Scopes like `surface-analysis` (one part, a group's direct-child
+ * parts or descendant subtree, or the whole scene). Eligible faces are
+ * opaque, unmapped, unbound, non-emissive solid faces; locked, mapped
+ * (including shared UVs), transparent/alpha or explicit-alphaMode,
+ * material-bound (including dangling bindings) and emissive faces are
+ * excluded with reason counts and never recolored. `maxChannelDelta` is the
+ * required inclusive maximum sRGB channel distance
+ * `max(|R1-R2|,|G1-G2|,|B1-B2|)` (integer 0..255; alpha is always 255 on
+ * eligible faces). Candidate colors are ranked by face count descending then
+ * RGBA ascending; each becomes a representative unless assigned to the
+ * nearest original representative within the threshold (distance ascending,
+ * then representative face count descending, then RGBA ascending). Merged
+ * colors never become representatives, so there is no transitive drift.
+ * The result reports mappings, per-mapping and maximum shifts, exclusions,
+ * affected scope, a ready-to-apply atomic `recolor-faces` batch bound by its
+ * `previewDigest`/`proposalDigest`, and prospective preflight plus
+ * before/after model-only budget counts. Oversized plans are reported blocked
+ * with no batch. Read-only: never changes revision, selection, history or
+ * dirty state.
+ */
+export interface ColorConsolidationProposalQuery {
+  kind: 'color-consolidation-proposal'
+  /** Inclusive maximum RGB channel delta in sRGB bytes (integer 0..255). */
+  maxChannelDelta: number
+  /** Exact stored group id scope; direct children unless `includeDescendants` is true. */
+  groupId?: string
+  /** Exact stored part id scope; mutually exclusive with `groupId`. */
+  partId?: string
+  /** With `groupId` only: true includes parts in descendant subgroups. Defaults false. */
+  includeDescendants?: boolean
+}
+
 /** Page cursor for spatial rows, bound to the sampled frame/clip (N06). */
 export interface SpatialPageCursor {
   revision: number
@@ -7105,6 +7151,7 @@ export type SceneInspectionQuery =
   | SpatialInspectionQuery
   | MotionAnalysisInspectionQuery
   | SurfaceAnalysisInspectionQuery
+  | ColorConsolidationProposalQuery
   | ScreenLayoutInspectionQuery
   | MaterialsInspectionQuery
   | InstancesInspectionQuery
@@ -8017,6 +8064,135 @@ export interface SurfaceAnalysisInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+/**
+ * One candidate-color mapping row in a consolidation proposal. `color` is the
+ * original eligible sRGB RGBA; `target` is the chosen original representative.
+ * `channelDelta` is the inclusive max per-channel sRGB byte shift (0 when the
+ * row is its own representative). Rows are ranked by original face count
+ * descending then RGBA ascending; at most
+ * {@link MAX_COLOR_CONSOLIDATION_MAPPING_ROWS} are returned.
+ */
+export interface ColorConsolidationMappingRow {
+  color: Rgba
+  target: Rgba
+  /** Eligible faces originally carrying `color`. */
+  faceCount: number
+  /** Those faces whose visible solid color changes to `target`. */
+  changedFaceCount: number
+  /** Per-face maximum of |R|, |G|, |B| differences between `color` and `target`. */
+  channelDelta: number
+  /** True when `color` itself was selected as a representative. */
+  representative: boolean
+}
+
+/** Mutually exclusive protected-face exclusion counts (precedence documented on the result). */
+export interface ColorConsolidationExclusionReasons {
+  locked: number
+  mapped: number
+  materialBound: number
+  emissive: number
+  transparent: number
+  alphaMode: number
+}
+
+/** Protected faces excluded from consolidation, with exact reason counts. */
+export interface ColorConsolidationExclusions {
+  /** Unique excluded scoped faces (equals the sum of `reasons`). */
+  faceCount: number
+  reasons: ColorConsolidationExclusionReasons
+}
+
+/** One model-only export budget snapshot (the published export-budget fields). */
+export interface ColorConsolidationModelCostSnapshot {
+  meshes: number
+  primitives: number
+  triangles: number
+  materials: number
+  textures: number
+  textureBytes: number
+}
+
+/** Prospective cost of a ready proposal, measured from the real planner. */
+export interface ColorConsolidationProspective {
+  commandCount: number
+  /** Reused edit-batch preflight cost accounting for the generated batch. */
+  preflight: {
+    before: EditBatchPreflightCounts
+    planned: EditBatchPreflightCounts
+    expansion: EditBatchPreflightExpansion
+    modifierWork: number
+    affected: EditBatchPreflightAffectedCounts
+  }
+  /** Model-only export counts before and after the planned recolor batch. */
+  modelCost: {
+    before: ColorConsolidationModelCostSnapshot
+    after: ColorConsolidationModelCostSnapshot
+  }
+}
+
+/** Ready-to-apply atomic batch bound to its proposal digest. */
+export interface ColorConsolidationBatch {
+  dslVersion: EditDslVersion
+  baseRevision: ProjectRevision
+  /** SHA-256 over session generation, baseRevision and exact commands. */
+  previewDigest: string
+  /** Ordered `recolor-faces` commands (one per representative with changes). */
+  commands: RecolorFacesCommand[]
+}
+
+/** Result of a color-consolidation-proposal query (4m0.11). Read-only. */
+export interface ColorConsolidationProposalResult {
+  kind: 'color-consolidation-proposal'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  units: {
+    color: 'sRGB-bytes'
+    distance: 'max-sRGB-channel-delta'
+  }
+  maxChannelDelta: number
+  /** `ready` has a batch; `noop` changes nothing; `blocked` has blockers. */
+  status: 'ready' | 'noop' | 'blocked'
+  partCount: number
+  /** All scoped faces before eligibility filtering. */
+  faceCount: number
+  /** Eligible opaque, unmapped, unbound, non-emissive solid faces. */
+  candidateFaceCount: number
+  /** Distinct eligible solid RGBA values. */
+  candidateColorCount: number
+  /** Eligible faces whose color changes to a different representative. */
+  changedFaceCount: number
+  /** Distinct eligible colors assigned to a different representative. */
+  changedColorCount: number
+  changedPartCount: number
+  /** Changed part ids in document order, bounded by MAX_COLOR_CONSOLIDATION_PART_IDS. */
+  changedPartIds: string[]
+  changedPartIdsTruncated: boolean
+  /**
+   * Protected exclusions with mutually exclusive precedence: locked, mapped,
+   * materialBound, emissive, transparent (stored alpha < 255), alphaMode
+   * (explicit/resolved alpha mode). Counts sum to `faceCount`.
+   */
+  excludedFaceCount: number
+  exclusions: ColorConsolidationExclusions
+  /** Ranked mapping rows, at most MAX_COLOR_CONSOLIDATION_MAPPING_ROWS. */
+  mappings: ColorConsolidationMappingRow[]
+  mappingCount: number
+  returnedMappingCount: number
+  omittedMappingCount: number
+  /** Eligible faces across mappings omitted from `mappings`. */
+  omittedMappingFaceCount: number
+  /** Maximum channel shift across changed faces (0 when no change). */
+  maxColorShift: number
+  /** Ready batch digest, or null for noop/blocked. */
+  proposalDigest: string | null
+  /** Apply-ready batch, or null for noop/blocked. */
+  batch: ColorConsolidationBatch | null
+  /** Real planner/preflight and model-budget cost for a ready batch; else null. */
+  prospective: ColorConsolidationProspective | null
+  /** Blocking edit-DSL issues for blocked plans; empty otherwise. */
+  blockers: EditDslIssue[]
+}
+
 /** One vertex row: stable vertex id and part-local position, in mesh order. */
 export interface SceneInspectionVertex {
   vertexId: string
@@ -8293,6 +8469,7 @@ export type SceneInspectionQueryResult =
   | SpatialRowsInspectionResult
   | MotionAnalysisInspectionResult
   | SurfaceAnalysisInspectionResult
+  | ColorConsolidationProposalResult
   | MaterialsInspectionResult
   | InstancesInspectionResult
   | SimplifyPreviewResult
@@ -24900,6 +25077,87 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'color-consolidation-proposal': {
+      for (const field of Object.keys(value)) {
+        if (
+          ![
+            'kind',
+            'groupId',
+            'partId',
+            'includeDescendants',
+            'maxChannelDelta',
+          ].includes(field)
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('groupId' in value) {
+        validateInspectionReference(value.groupId, 'groupId', 'groupId', issues)
+      }
+      if ('partId' in value) {
+        validateInspectionReference(value.partId, 'partId', 'partId', issues)
+      }
+      if ('groupId' in value && 'partId' in value) {
+        issues.push(
+          inspectionQueryIssue(
+            'partId',
+            'partId',
+            'groupId and partId scopes are mutually exclusive',
+          ),
+        )
+      }
+      if ('includeDescendants' in value) {
+        if (typeof value.includeDescendants !== 'boolean') {
+          issues.push(
+            inspectionQueryIssue(
+              'includeDescendants',
+              'includeDescendants',
+              'expected a boolean',
+            ),
+          )
+        } else if (!('groupId' in value)) {
+          issues.push(
+            inspectionQueryIssue(
+              'includeDescendants',
+              'includeDescendants',
+              'includeDescendants requires a groupId scope',
+            ),
+          )
+        }
+      }
+      if (!('maxChannelDelta' in value)) {
+        issues.push(
+          inspectionQueryIssue(
+            'maxChannelDelta',
+            'maxChannelDelta',
+            'missing maxChannelDelta',
+          ),
+        )
+      } else {
+        const delta = value.maxChannelDelta
+        if (
+          typeof delta !== 'number'
+          || !Number.isSafeInteger(delta)
+          || delta < 0
+          || delta > 255
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'maxChannelDelta',
+              'maxChannelDelta',
+              'expected an integer maxChannelDelta in 0..255',
+            ),
+          )
+        }
+      }
+      return issues
+    }
     case 'motion-analysis': {
       for (const field of Object.keys(value)) {
         if (
@@ -26379,6 +26637,13 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'includeDescendants',
     'includeSheetEvidence',
     'cursor',
+  ],
+  'color-consolidation-proposal': [
+    'kind',
+    'groupId',
+    'partId',
+    'includeDescendants',
+    'maxChannelDelta',
   ],
   changes: ['kind', 'sinceRevision', 'generation', 'cursor'],
   geometry: [

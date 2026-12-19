@@ -991,6 +991,31 @@
       }
     },
     {
+      "name": "recipe-color-consolidation-proposal-example",
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "partId": "part-sign",
+        "maxChannelDelta": 2
+      }
+    },
+    {
+      "name": "color-consolidation-proposal-part",
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "partId": "part-sign",
+        "maxChannelDelta": 2
+      }
+    },
+    {
+      "name": "color-consolidation-proposal-group-descendants",
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "groupId": "group-building",
+        "includeDescendants": true,
+        "maxChannelDelta": 0
+      }
+    },
+    {
       "name": "motion-analysis-world-all-frames",
       "query": {
         "kind": "motion-analysis",
@@ -2036,6 +2061,61 @@
       "query": {
         "kind": "surface-analysis",
         "includeSheetEvidence": "yes"
+      }
+    },
+    {
+      "name": "color-consolidation-proposal-missing-threshold",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "partId": "part-sign"
+      }
+    },
+    {
+      "name": "color-consolidation-proposal-out-of-range",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "partId": "part-sign",
+        "maxChannelDelta": 256
+      }
+    },
+    {
+      "name": "color-consolidation-proposal-fractional",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "partId": "part-sign",
+        "maxChannelDelta": 1.5
+      }
+    },
+    {
+      "name": "color-consolidation-proposal-both-scopes",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "groupId": "group-building",
+        "partId": "part-sign",
+        "maxChannelDelta": 2
+      }
+    },
+    {
+      "name": "color-consolidation-proposal-descendants-without-group",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "includeDescendants": true,
+        "maxChannelDelta": 2
+      }
+    },
+    {
+      "name": "color-consolidation-proposal-cursor-rejected",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "color-consolidation-proposal",
+        "partId": "part-sign",
+        "maxChannelDelta": 2,
+        "cursor": { "revision": 3, "offset": 1 }
       }
     }
   ]

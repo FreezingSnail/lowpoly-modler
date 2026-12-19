@@ -71,6 +71,7 @@ objects are:
 { kind: 'keys', clipId: string, nodeId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'motion-analysis', clipId: string, targetIds: string[], relativeTo?: string, frameRange: { start: number, end: number, step: number } }
 { kind: 'surface-analysis', groupId?: string, partId?: string, includeDescendants?: boolean, includeSheetEvidence?: boolean, cursor?: { revision: number, offset: number } }
+{ kind: 'color-consolidation-proposal', maxChannelDelta: number, groupId?: string, partId?: string, includeDescendants?: boolean }
 { kind: 'face-paint', faceId: string }
 { kind: 'intersections', nodeIds?: string[], cursor?: { revision: number, offset: number } }
 { kind: 'shared-rig', cursor?: { revision: number, offset: number } }
@@ -1110,6 +1111,95 @@ omitted counts rather than full lists, and evidence statistics cover stored
 sheets rather than only visible UV-mapped regions. Digest inputs are
 documented canonical byte layouts (not loaded PNG file bytes), and height
 digests cover stored grayscale heights rather than derived tangent normals.
+
+### color-consolidation-proposal
+
+```json
+{ "query": { "kind": "color-consolidation-proposal", "maxChannelDelta": 2, "groupId": "grotto", "includeDescendants": true } }
+```
+
+Bounded, deterministic, read-only proposal for consolidating near-identical
+solid colors (4m0.11). Scope follows the `surface-analysis`/`parts`/`faces`
+conventions: omit scope ids for the whole scene, set `partId` for one part,
+or set `groupId` for direct-child parts (`"includeDescendants": true` folds
+descendant subgroups and requires `groupId`). `maxChannelDelta` is required
+and must be an integer 0..255: the inclusive maximum sRGB channel distance
+`max(|R1-R2|, |G1-G2|, |B1-B2|)`. There is no cursor. Invalid scope,
+`includeDescendants` without `groupId`, missing/fractional/out-of-range
+thresholds, unknown scopes and extra fields reject (`invalid-arguments`,
+`unknown-part`, `unknown-group`).
+
+Eligible faces are **opaque, unmapped, unbound, non-emissive solid faces**.
+Protected faces are excluded and counted under mutually exclusive reasons in
+`exclusions.reasons` with precedence: `locked` (part locked in host view
+state), `mapped` (any stored `textureId`, including shared UV sheets),
+`materialBound` (any `materialId`, including dangling bindings), `emissive`
+(non-black resolved triple), `transparent` (stored baseColor alpha < 255) and
+`alphaMode` (explicit or resolved alpha mode). `exclusions.faceCount` equals
+the sum of reasons; `candidateFaceCount` plus `exclusions.faceCount` equals
+`faceCount`.
+
+Candidate distinct RGBA colors rank by face count descending, then RGBA
+ascending. Representatives are selected in that order: a candidate becomes a
+new representative unless it lies within `maxChannelDelta` of an existing
+original representative, in which case it maps to the nearest such
+representative (distance ascending, then representative face count
+descending, then RGBA ascending). Merged colors never become representatives,
+so there is no transitive drift: every original color resolves against
+original chosen representatives only.
+
+The result is
+`{ kind: 'color-consolidation-proposal', revision, scope, units: { color:
+'sRGB-bytes', distance: 'max-sRGB-channel-delta' }, maxChannelDelta, status,
+partCount, faceCount, candidateFaceCount, candidateColorCount,
+changedFaceCount, changedColorCount, changedPartCount, changedPartIds,
+changedPartIdsTruncated, excludedFaceCount, exclusions, mappings,
+mappingCount, returnedMappingCount, omittedMappingCount,
+omittedMappingFaceCount, maxColorShift, proposalDigest, batch, prospective,
+blockers }`.
+
+- `status` is `ready`, `noop` (no eligible face changes) or `blocked`
+  (selector/batch/schema/planner overflow). `noop` and `blocked` return
+  `batch: null`, `proposalDigest: null` and `prospective: null`.
+- `mappings` returns at most `MAX_COLOR_CONSOLIDATION_MAPPING_ROWS = 64`
+  ranked rows `{ color, target, faceCount, changedFaceCount, channelDelta,
+  representative }`; `channelDelta` is the inclusive RGB max diff to
+  `target` (the per-face shift for every face in that row, since all faces of
+  one color shift identically), and `mappingCount`/`omittedMappingCount`/
+  `omittedMappingFaceCount` remain exact. `maxColorShift` is the maximum
+  `channelDelta` across changed faces. `changedPartIds` is bounded by
+  `MAX_COLOR_CONSOLIDATION_PART_IDS = 64` with exact `changedPartCount` and
+  `changedPartIdsTruncated`.
+- `batch` (when ready) is the apply-ready atomic edit envelope
+  `{ dslVersion: 1, baseRevision: revision, previewDigest, commands }` using
+  one `recolor-faces` command per changed representative in representative
+  order, with `faceIds` in document order and `color` set to the
+  representative. `proposalDigest` equals `batch.previewDigest`: SHA-256 over
+  session generation, base revision and exact commands. Apply that exact
+  batch through `apply_edits` (with `previewDigest`); a stale `baseRevision`,
+  an edited/generation-changed document, or changed commands reject unchanged
+  (`stale-revision` or `digest-mismatch`). Re-run the proposal after any edit,
+  undo/redo or history movement. One successful apply is one revision and one
+  undo step; redo reapplies it.
+- `prospective` (when ready) reuses the real planner and edit-batch preflight
+  accounting (`commandCount`, `preflight: { before, planned, expansion,
+  modifierWork, affected }`) plus model-only export cost `modelCost: { before,
+  after }` with `{ meshes, primitives, triangles, materials, textures,
+  textureBytes }`. `primitives` is the export cost proxy, not draw calls.
+- Selector overflow (a representative needing more than
+  `MAX_RECOLORED_FACES_PER_COMMAND`/`MAX_FACE_SELECTOR_IDS = 4096` face ids) or
+  more than `MAX_BATCH_COMMANDS = 64` commands rejects the plan atomically
+  with `status: 'blocked'`, a `blockers` issue (`face-selector-too-large` on
+  `commands[i].selector` or `batch-too-large` on `commands`) and no partial
+  batch.
+
+Protected faces—including flat versus smooth shading flags, mapped/shared-UV
+faces, material-bound/emissive/alpha surfaces and locked parts—are never
+selected or silently quantized; only eligible solid candidate faces are
+recolored. Scope beyond the bounded `mappings`/`changedPartIds` presentation
+lists still has an exact `batch` when it fits the edit caps. The query is
+read-only: it never mutates the committed document, revision, selection,
+history or dirty state.
 
 ### face-paint
 

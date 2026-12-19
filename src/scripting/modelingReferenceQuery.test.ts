@@ -266,7 +266,7 @@ const examples = (
 describe('published inspection query recipes', () => {
   it('covers every advertised kind with parser-valid examples and next pages', () => {
     const kinds = advertisedKinds()
-    expect(kinds.length).toBe(36)
+    expect(kinds.length).toBe(37)
     expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
     for (const kind of kinds) {
       const example = examples[kind]
@@ -339,6 +339,24 @@ describe('published inspection query recipes', () => {
         caps: { decodedBytes: 4194304, pageBytes: 4000, pageRows: 64 },
         work: { decodedBytes: 256, colorBytes: 256, normalBytes: 0 },
       },
+    })
+    expect(examples['color-consolidation-proposal'].query).toMatchObject({
+      kind: 'color-consolidation-proposal',
+      partId: 'part-sign',
+      maxChannelDelta: 2,
+    })
+    expect(examples['color-consolidation-proposal'].result).toMatchObject({
+      kind: 'color-consolidation-proposal',
+      scope: { groupId: null, partId: 'part-sign', includeDescendants: false },
+      maxChannelDelta: 2,
+      status: 'noop',
+      faceCount: 1,
+      candidateFaceCount: 0,
+      excludedFaceCount: 1,
+      exclusions: { faceCount: 1, reasons: { mapped: 1 } },
+      batch: null,
+      proposalDigest: null,
+      prospective: null,
     })
   })
 
@@ -516,6 +534,31 @@ describe('published inspection query recipes', () => {
       caps: { decodedBytes: 4194304, pageBytes: 4000, pageRows: 64 },
     })
     expect(surface.nextCursor).toBeNull()
+    const consolidation = api.inspectDetails(
+      examples['color-consolidation-proposal'].query,
+    ) as unknown as {
+      kind: string
+      status: string
+      faceCount: number
+      excludedFaceCount: number
+      exclusions: { faceCount: number; reasons: { mapped: number } }
+      batch: unknown
+      proposalDigest: unknown
+      prospective: unknown
+      blockers: unknown[]
+    }
+    expect(consolidation.kind).toBe('color-consolidation-proposal')
+    expect(consolidation.status).toBe('noop')
+    expect(consolidation.faceCount).toBe(1)
+    expect(consolidation.excludedFaceCount).toBe(1)
+    expect(consolidation.exclusions).toMatchObject({
+      faceCount: 1,
+      reasons: { mapped: 1 },
+    })
+    expect(consolidation.batch).toBeNull()
+    expect(consolidation.proposalDigest).toBeNull()
+    expect(consolidation.prospective).toBeNull()
+    expect(consolidation.blockers).toEqual([])
   })
 
   it('demonstrates edit-batch-preflight then apply with unchanged commands and revision and no write during preflight', () => {

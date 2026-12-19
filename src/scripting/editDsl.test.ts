@@ -3176,6 +3176,6 @@ describe('edit DSL targeted repair guidance', () => {
     expect(unknownKind?.allowedValues).toContain('summary')
     expect(unknownKind?.reference).toBe('get_modeling_reference {"topic":"query"}')
     expect(JSON.stringify(unknownKind)).not.toContain('secret-kind')
-    expect(unknownKind?.guidance.length).toBeLessThanOrEqual(528)
+    expect(unknownKind?.guidance.length).toBeLessThanOrEqual(600)
   })
 })

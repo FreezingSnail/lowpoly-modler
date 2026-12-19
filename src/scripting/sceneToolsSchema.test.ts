@@ -724,6 +724,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/spatialQuery',
       '#/$defs/motionAnalysisQuery',
       '#/$defs/surfaceAnalysisQuery',
+      '#/$defs/colorConsolidationProposalQuery',
       '#/$defs/camerasQuery',
       '#/$defs/screenLayoutQuery',
       '#/$defs/instancesQuery',
@@ -741,8 +742,8 @@ describe('MCP scene tool schema', () => {
     expect(inspect.description).toContain('Shared Rig')
     expect(inspect.description).toContain('part-topology')
     expect(inspect.inputSchema.description).toContain('part-topology')
-    expect(inspect.description.length).toBeLessThan(3000)
-    expect(String(inspect.inputSchema.description).length).toBeLessThan(2700)
+    expect(inspect.description.length).toBeLessThan(3200)
+    expect(String(inspect.inputSchema.description).length).toBeLessThan(2900)
     expect(inspect.description).toContain('topic=query')
 
     const definitions = object(inspect.inputSchema.$defs)
@@ -1224,6 +1225,41 @@ describe('MCP scene tool schema', () => {
     ])
     expect(inspect.description).toContain('surface-analysis')
     expect(inspect.inputSchema.description).toContain('surface-analysis')
+    const colorConsolidationQuery = object(
+      definitions.colorConsolidationProposalQuery,
+    )
+    expect(colorConsolidationQuery.required).toEqual(['kind', 'maxChannelDelta'])
+    expect(colorConsolidationQuery.additionalProperties).toBe(false)
+    expect(typeof colorConsolidationQuery.description).toBe('string')
+    expect(String(colorConsolidationQuery.description)).toContain('no transitive drift')
+    expect(String(colorConsolidationQuery.description)).toContain('previewDigest')
+    expect(String(colorConsolidationQuery.description)).toContain('Read-only')
+    expect(object(object(colorConsolidationQuery.properties).kind).const).toBe(
+      'color-consolidation-proposal',
+    )
+    const consolidationProperties = object(colorConsolidationQuery.properties)
+    expect(object(consolidationProperties.maxChannelDelta)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: 255,
+    })
+    expect(object(consolidationProperties.groupId).$ref).toBe('#/$defs/referenceId')
+    expect(object(consolidationProperties.partId).$ref).toBe('#/$defs/referenceId')
+    expect(object(consolidationProperties.includeDescendants)).toMatchObject({
+      type: 'boolean',
+    })
+    expect(consolidationProperties).not.toHaveProperty('cursor')
+    expect(Object.keys(consolidationProperties)).toEqual([
+      'kind',
+      'maxChannelDelta',
+      'groupId',
+      'partId',
+      'includeDescendants',
+    ])
+    expect(inspect.description).toContain('color-consolidation-proposal')
+    expect(inspect.inputSchema.description).toContain(
+      'color-consolidation-proposal',
+    )
     const spatialPageCursor = object(definitions.spatialPageCursor)
     expect(spatialPageCursor.required).toEqual(['revision', 'offset'])
     expect(spatialPageCursor.additionalProperties).toBe(false)

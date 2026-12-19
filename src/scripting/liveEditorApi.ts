@@ -39,6 +39,7 @@ import type {
   EditCommand,
   EditDslIssue,
   EditDslIssueCode,
+  RecolorFacesCommand,
   FacePaintInspectionResult,
   SheetLayoutInspectionResult,
   UvLayoutInspectionResult,
@@ -125,6 +126,12 @@ import type {
   SurfaceAnalysisSheetEvidence,
   SurfaceAnalysisSheetRow,
   SurfaceAnalysisTexelStats,
+  ColorConsolidationBatch,
+  ColorConsolidationMappingRow,
+  ColorConsolidationModelCostSnapshot,
+  ColorConsolidationProposalQuery,
+  ColorConsolidationProposalResult,
+  ColorConsolidationProspective,
 } from './editDsl'
 import {
   SheetEvidenceCache,
@@ -170,6 +177,10 @@ import {
   MAX_MOTION_ANALYSIS_RESULT_BYTES,
   MAX_MOTION_ANALYSIS_SURFACE_CHECKS,
   MAX_MOTION_ANALYSIS_VERTEX_SAMPLES,
+  MAX_COLOR_CONSOLIDATION_MAPPING_ROWS,
+  MAX_COLOR_CONSOLIDATION_PART_IDS,
+  MAX_FACE_SELECTOR_IDS,
+  MAX_BATCH_COMMANDS,
   MAX_SURFACE_ANALYSIS_TOP_ROWS,
   MAX_SURFACE_ANALYSIS_SHEETS_PAGE_BYTES,
   MAX_SURFACE_ANALYSIS_EVIDENCE_DECODED_BYTES,
@@ -3358,6 +3369,384 @@ function compareSurfaceColor(left: Rgba, right: Rgba): number {
     if (delta !== 0) return delta
   }
   return 0
+}
+
+/** Inclusive max RGB sRGB-byte channel distance for consolidation. */
+function colorChannelDelta(left: Rgba, right: Rgba): number {
+  return Math.max(
+    Math.abs(left[0] - right[0]),
+    Math.abs(left[1] - right[1]),
+    Math.abs(left[2] - right[2]),
+  )
+}
+
+/** Published model-only export-budget snapshot used by consolidation cost. */
+function colorConsolidationModelCost(
+  document: ProjectDocument,
+): ColorConsolidationModelCostSnapshot {
+  const counts = countModelExport(document)
+  return {
+    meshes: counts.meshes,
+    primitives: counts.primitives,
+    triangles: counts.triangles,
+    materials: counts.materials,
+    textures: counts.textures,
+    textureBytes: counts.textureBytes,
+  }
+}
+
+const EMPTY_COLOR_CONSOLIDATION_BLOCKERS = (): EditDslIssue[] => []
+
+/**
+ * Deterministic, read-only bounded solid-color consolidation proposal
+ * (4m0.11). Uses the surface-analysis scope and ranking conventions over
+ * eligible opaque, unmapped, unbound, non-emissive solid faces, protects
+ * authored surfaces with mutually exclusive exclusion reasons, selects
+ * count-first representatives with fixed RGBA/distance tie breaks and no
+ * transitive drift, and returns a ready-to-apply `recolor-faces` batch bound
+ * to its generation/revision/commands digest. Nothing is mutated.
+ */
+function inspectColorConsolidationProposal(
+  session: EditorSession,
+  document: ProjectDocument,
+  revision: number,
+  query: ColorConsolidationProposalQuery,
+  viewState: PartViewState,
+): ColorConsolidationProposalResult {
+  const scoped = resolveScopedParts(document, query)
+  const exclusionReasons = {
+    locked: 0,
+    mapped: 0,
+    materialBound: 0,
+    emissive: 0,
+    transparent: 0,
+    alphaMode: 0,
+  }
+  type ExclusionReason = keyof typeof exclusionReasons
+  let faceCount = 0
+  let excludedFaceCount = 0
+  const candidateColorMap = new Map<
+    string,
+    { color: Rgba; faceCount: number }
+  >()
+  const candidateFaces: Array<{
+    partId: string
+    faceId: string
+    colorKey: string
+  }> = []
+
+  for (const part of scoped) {
+    const locked = isPartLocked(part.id, viewState)
+    for (const face of part.mesh.faces) {
+      faceCount += 1
+      let reason: ExclusionReason | null = null
+      if (locked) {
+        reason = 'locked'
+      } else if (face.textureId !== null) {
+        reason = 'mapped'
+      } else if (face.materialId !== null && face.materialId !== undefined) {
+        reason = 'materialBound'
+      } else if (resolveEmissive(document, face) !== null) {
+        reason = 'emissive'
+      } else if (face.baseColor[3] !== 255) {
+        reason = 'transparent'
+      } else if (resolveAlphaMode(document, face) !== null) {
+        reason = 'alphaMode'
+      }
+      if (reason !== null) {
+        exclusionReasons[reason] += 1
+        excludedFaceCount += 1
+        continue
+      }
+      const color: Rgba = [
+        face.baseColor[0],
+        face.baseColor[1],
+        face.baseColor[2],
+        face.baseColor[3],
+      ]
+      const key = color.join(',')
+      let entry = candidateColorMap.get(key)
+      if (entry === undefined) {
+        entry = { color, faceCount: 0 }
+        candidateColorMap.set(key, entry)
+      }
+      entry.faceCount += 1
+      candidateFaces.push({ partId: part.id, faceId: face.id, colorKey: key })
+    }
+  }
+
+  const rankedCandidates = [...candidateColorMap.entries()]
+    .map(([key, entry]) => ({ key, color: entry.color, faceCount: entry.faceCount }))
+    .sort(
+      (left, right) =>
+        right.faceCount - left.faceCount
+        || compareSurfaceColor(left.color, right.color),
+    )
+
+  interface Representative {
+    key: string
+    color: Rgba
+    faceCount: number
+  }
+  const representatives: Representative[] = []
+  const resolvedByColor = new Map<
+    string,
+    {
+      target: Rgba
+      targetKey: string
+      channelDelta: number
+      representative: boolean
+    }
+  >()
+
+  for (const candidate of rankedCandidates) {
+    let best: Representative | null = null
+    let bestDelta = Number.POSITIVE_INFINITY
+    for (const representative of representatives) {
+      const delta = colorChannelDelta(candidate.color, representative.color)
+      if (delta > query.maxChannelDelta) continue
+      if (
+        best === null
+        || delta < bestDelta
+        || (
+          delta === bestDelta
+          && (
+            representative.faceCount > best.faceCount
+            || (
+              representative.faceCount === best.faceCount
+              && compareSurfaceColor(representative.color, best.color) < 0
+            )
+          )
+        )
+      ) {
+        best = representative
+        bestDelta = delta
+      }
+    }
+    if (best === null) {
+      const representative: Representative = {
+        key: candidate.key,
+        color: candidate.color,
+        faceCount: candidate.faceCount,
+      }
+      representatives.push(representative)
+      resolvedByColor.set(candidate.key, {
+        target: [...candidate.color] as Rgba,
+        targetKey: candidate.key,
+        channelDelta: 0,
+        representative: true,
+      })
+    } else {
+      resolvedByColor.set(candidate.key, {
+        target: [...best.color] as Rgba,
+        targetKey: best.key,
+        channelDelta: bestDelta,
+        representative: false,
+      })
+    }
+  }
+
+  const allMappings: ColorConsolidationMappingRow[] = rankedCandidates.map(
+    (candidate) => {
+      const resolved = resolvedByColor.get(candidate.key)!
+      const changed = resolved.channelDelta > 0
+      return {
+        color: [...candidate.color] as Rgba,
+        target: [...resolved.target] as Rgba,
+        faceCount: candidate.faceCount,
+        changedFaceCount: changed ? candidate.faceCount : 0,
+        channelDelta: resolved.channelDelta,
+        representative: resolved.representative,
+      }
+    },
+  )
+  const elapsedMappingRows = allMappings.slice(
+    0,
+    MAX_COLOR_CONSOLIDATION_MAPPING_ROWS,
+  )
+  const omittedMappingRows = allMappings.slice(
+    MAX_COLOR_CONSOLIDATION_MAPPING_ROWS,
+  )
+  const changedMappings = allMappings.filter((row) => row.changedFaceCount > 0)
+  const changedFaceCount = changedMappings.reduce(
+    (total, row) => total + row.changedFaceCount,
+    0,
+  )
+  const changedColorCount = changedMappings.length
+  const maxColorShift = changedMappings.reduce(
+    (max, row) => Math.max(max, row.channelDelta),
+    0,
+  )
+
+  const changedByTarget = new Map<string, string[]>()
+  const changedPartSet = new Set<string>()
+  for (const candidateFace of candidateFaces) {
+    const resolved = resolvedByColor.get(candidateFace.colorKey)!
+    if (resolved.channelDelta <= 0) continue
+    changedPartSet.add(candidateFace.partId)
+    const list = changedByTarget.get(resolved.targetKey)
+    if (list === undefined) {
+      changedByTarget.set(resolved.targetKey, [candidateFace.faceId])
+    } else {
+      list.push(candidateFace.faceId)
+    }
+  }
+  const changedPartIdList = document.parts
+    .filter((part) => changedPartSet.has(part.id))
+    .map((part) => part.id)
+  const changedPartIds = changedPartIdList.slice(
+    0,
+    MAX_COLOR_CONSOLIDATION_PART_IDS,
+  )
+  const changedPartIdsTruncated =
+    changedPartIdList.length > MAX_COLOR_CONSOLIDATION_PART_IDS
+
+  const commands: RecolorFacesCommand[] = []
+  const blockers: EditDslIssue[] = []
+  for (const representative of representatives) {
+    const faceIds = changedByTarget.get(representative.key)
+    if (faceIds === undefined || faceIds.length === 0) continue
+    const commandIndex = commands.length
+    if (
+      faceIds.length > MAX_RECOLORED_FACES_PER_COMMAND
+      || faceIds.length > MAX_FACE_SELECTOR_IDS
+    ) {
+      blockers.push({
+        code: 'face-selector-too-large',
+        path: `commands[${commandIndex}].selector`,
+        commandIndex,
+        field: 'selector',
+        message: `selector matched ${faceIds.length} faces, exceeding the cap of ${MAX_RECOLORED_FACES_PER_COMMAND}`,
+      })
+    }
+    commands.push({
+      type: 'recolor-faces',
+      selector: { faceIds },
+      color: [...representative.color] as Rgba,
+    })
+  }
+  if (commands.length > MAX_BATCH_COMMANDS) {
+    blockers.push({
+      code: 'batch-too-large',
+      path: 'commands',
+      commandIndex: null,
+      field: 'commands',
+      message: `expected at most ${MAX_BATCH_COMMANDS} commands, received ${commands.length}`,
+    })
+  }
+
+  const baseResult = {
+    kind: 'color-consolidation-proposal' as const,
+    revision,
+    scope: scopedEcho(query),
+    units: {
+      color: 'sRGB-bytes' as const,
+      distance: 'max-sRGB-channel-delta' as const,
+    },
+    maxChannelDelta: query.maxChannelDelta,
+    partCount: scoped.length,
+    faceCount,
+    candidateFaceCount: candidateFaces.length,
+    candidateColorCount: rankedCandidates.length,
+    changedFaceCount,
+    changedColorCount,
+    changedPartCount: changedPartIdList.length,
+    changedPartIds,
+    changedPartIdsTruncated,
+    excludedFaceCount,
+    exclusions: {
+      faceCount: excludedFaceCount,
+      reasons: exclusionReasons,
+    },
+    mappings: elapsedMappingRows,
+    mappingCount: allMappings.length,
+    returnedMappingCount: elapsedMappingRows.length,
+    omittedMappingCount: omittedMappingRows.length,
+    omittedMappingFaceCount: omittedMappingRows.reduce(
+      (total, row) => total + row.faceCount,
+      0,
+    ),
+    maxColorShift,
+  }
+
+  const blockedResult = (
+    issues: EditDslIssue[],
+  ): ColorConsolidationProposalResult => ({
+    ...baseResult,
+    status: 'blocked',
+    proposalDigest: null,
+    batch: null,
+    prospective: null,
+    blockers: issues,
+  })
+
+  if (changedFaceCount === 0) {
+    return {
+      ...baseResult,
+      status: 'noop',
+      proposalDigest: null,
+      batch: null,
+      prospective: null,
+      blockers: EMPTY_COLOR_CONSOLIDATION_BLOCKERS(),
+    }
+  }
+  if (blockers.length > 0) return blockedResult(blockers)
+
+  const schemaIssues = validateEditBatch({
+    dslVersion: EDIT_DSL_VERSION,
+    baseRevision: revision,
+    commands,
+  })
+  if (schemaIssues.length > 0) return blockedResult(schemaIssues)
+
+  const previewDigest = previewDigestFor(session.generation, revision, commands)
+  const batch: ColorConsolidationBatch = {
+    dslVersion: EDIT_DSL_VERSION,
+    baseRevision: revision,
+    previewDigest,
+    commands,
+  }
+
+  let planned: PlannedBatch
+  try {
+    planned = planBatch(document, commands, revision, viewState)
+  } catch (error) {
+    const planIssue: EditDslIssue =
+      error instanceof EditPlanError
+        ? error.issue
+        : {
+            code: 'edit-failed',
+            path: '$',
+            commandIndex: null,
+            field: '$',
+            message: 'failed to plan the color consolidation batch',
+          }
+    return blockedResult([planIssue])
+  }
+
+  const prospective: ColorConsolidationProspective = {
+    commandCount: commands.length,
+    preflight: buildEditBatchPreflightCosts(
+      document,
+      planned.document,
+      planned.affected,
+      planned.expansion,
+      planned.modifierWork,
+    ),
+    modelCost: {
+      before: colorConsolidationModelCost(document),
+      after: colorConsolidationModelCost(planned.document),
+    },
+  }
+
+  return {
+    ...baseResult,
+    status: 'ready',
+    proposalDigest: previewDigest,
+    batch,
+    prospective,
+    blockers: EMPTY_COLOR_CONSOLIDATION_BLOCKERS(),
+  }
 }
 
 /**
@@ -29847,6 +30236,14 @@ export function createLiveEditorApi(
             options.now ?? Date.now,
             options.getProjectGeneration,
             sheetEvidenceCache,
+          )
+        case 'color-consolidation-proposal':
+          return inspectColorConsolidationProposal(
+            session,
+            document,
+            revision,
+            query,
+            getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
           )
         case 'screen-layout':
           return inspectScreenLayout(document, revision, query)
