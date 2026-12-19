@@ -327,6 +327,30 @@ strategy so the same preset can be reapplied in another project.
   entry from storage and refreshes the list; missing names explain without
   changing anything.
 
+## Automated shot plans and comparison previews
+
+Agents can configure and compare intended output without saving media or moving
+the editor camera. `render_scene` (full) and `render_preview` (compact) accept
+explicit view/cameraId + frame cell pairs within the existing 1–9 cell / 1024
+px sheet limits; `animated:true` on a saved `cameraId` samples that camera's
+clip lane at the cell frame. When a `clipId` drives the output clock, the
+result adds the revision, per-cell source frames and matrices, effective cell
+gate/sheet layout, output-clock timing and centisecond delays, honest coverage
+(of only the rendered cells against the schedule) and normalized settings
+suitable for the export dialog. The read-only `inspect_scene` `shot-plan`
+query returns the same validated plan (including per-cell matrices and
+normalized settings) without allocating pixels; stale revision pins, invalid
+cell combinations, missing cameras/clips, out-of-range frames, invalid output
+settings and oversized sheets reject before work. No file, media, selection,
+playhead, revision or history state changes. The dialog can reuse the returned
+`settings` through `gifDialogSettingsInputFromShotPlan` /
+`gifDialogReuseFromShotPlan`, or pass them to the `GifExportDialog` `shotPlan`
+prop to normalize the form controls, replan locally and show equivalent
+composition and duration text (`1.00 s (12 frames at 24 fps)` for a 12 fps
+repeat plan). Coverage compares cell clip identity as well as frame number so a
+cell sampled from another clip never covers the top-level plan clip. Legacy
+static preview calls keep their existing shape.
+
 ## Current limits
 
 - Normalized framing shifts apply to saved cameras serving GIF output; the

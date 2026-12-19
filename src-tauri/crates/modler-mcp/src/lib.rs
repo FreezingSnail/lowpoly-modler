@@ -191,11 +191,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 388_315;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 393_504;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 60_383;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 62_205;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -3336,6 +3336,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["screen", "layout", "rectangles", "screen-space", "nodes"],
     },
     ReferenceQueryIntent {
+        kind: "shot-plan",
+        phrases: &["shot plan", "camera comparison sheet", "preview shot timing", "gif output clock plan", "camera frame pairs"],
+        keywords: &["shot", "plan", "shotplan", "camera", "comparison", "sheet", "preview", "timing", "clock", "coverage", "gate", "frames", "gif", "settings"],
+    },
+    ReferenceQueryIntent {
         kind: "instances",
         phrases: &["linked instances", "instance list", "linked copies"],
         keywords: &["instances", "linked", "copies", "status", "stale"],
@@ -5279,6 +5284,18 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "frame",
             "items",
         ],
+        "shot-plan" => vec![
+            "kind",
+            "revision",
+            "clipId",
+            "gate",
+            "sheet",
+            "sourceFrames",
+            "timing",
+            "coverage",
+            "settings",
+            "cells",
+        ],
         "instances" => vec!["kind", "revision", "items", "nextCursor"],
         "lighting" => vec!["kind", "revision", "authored", "effective"],
         "bulk-edit-preview" => vec![
@@ -5722,6 +5739,19 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
             scope: "Required nodeIds: 1..64 distinct existing part/group ids. Exactly one cameraId (saved camera) xor camera {position, target, up?, projection?, fovDegrees?, orthoHeight?}; perspective uses fovDegrees 0..180, orthographic uses orthoHeight>0 and rejects fovDegrees. Optional clipId+frame sampling: clipId requires frame; frame alone samples every clip; neither samples the rest pose. Behind-camera nodes return rect null; nodes crossing the frustum report clipped true.",
             continuation: "Not paginated; no cursor.",
             notes: &["Read-only; triangles clip in homogeneous space. Missing/unknown cameras reject unknown-camera."],
+            paginated: false,
+            projection: None,
+        },
+        "shot-plan" => ReferenceQueryMeta {
+            title: "Plan a bounded shot comparison sheet read-only",
+            units: "gate/sheet/cell dimensions are pixels (cell 16..1024, composite sides <=1024); source frames and timing ticks are integer authored frames at 24 fps; durationSeconds is output seconds after speed scaling and GIF centisecond quantization; matrices are column-major 16-number view/projection matrices; coverage counts are integers.",
+            scope: "Required clipId (committed clip driving the output clock and default cell sampling) and views: 1..9 ordered cells, each exactly one preset view or saved cameraId plus optional frame, per-cell clipId (requires frame) and animated:true (cameraId + frame + clip lane). Optional width/height (16..1024 default 512), columns, fit controls for view cells (projection/fovDegrees/cameraMode/padding/zoom/targetPartIds/targetGroupIds), and output-clock fields repeat/frameStep/fps/startFrame/endFrame/speed/direction/background/paletteBudget/dither/alphaPolicy. Optional baseRevision rejects stale-revision. Missing/unknown cameras, missing clips, out-of-range frames, conflicting fit/camera combinations and oversized sheets reject before any work.",
+            continuation: "Not paginated; no cursor. One-shot read-only plan; rerun after any edit or history movement. rendered previews use the same cell request shape through render_scene or compact render_preview.",
+            notes: &[
+                "Read-only: never allocates WebGL/PNG pixels, writes files or media, or changes revision, selection, viewport, playhead, dirty state or Undo history.",
+                "Reuses the shared output clock (gifPlan), contact-sheet parser/layout and shot camera resolver; matrices match rendered sheet cells for the same request. Coverage compares rendered cell source frames and clip identity with the top-level clip and its scheduled samples; mismatched-clip cells are unmatched and never cover scheduled samples, and coverage never infers visibility, appearance or motion for unsampled frames.",
+                "Returned settings are normalized dialog settings (dimensions, background, repeat, frameStep/fps/effectiveFps, range, speed, direction, paletteBudget/paletteColors, dither, alphaPolicy, frameCount, duration, filename); no file write or external process is implicit.",
+            ],
             paginated: false,
             projection: None,
         },
@@ -7564,6 +7594,45 @@ fn render_result(value: Value) -> CallToolResult {
             );
         }
     }
+    // Additive shot-plan metadata (FL8.16): echo plan clipId, effective gate,
+    // sheet rectangle, per-cell source frames and normalized timing/coverage/
+    // settings objects; malformed types are incompatible.
+    let plan_clip_id = value.get("clipId").cloned();
+    if let Some(entry) = &plan_clip_id {
+        if !entry.is_string() {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
+    for field in ["gate", "sheet", "timing", "coverage", "settings"] {
+        if let Some(entry) = value.get(field) {
+            if !entry.is_object() {
+                return tool_error(
+                    codes::INCOMPATIBLE,
+                    "The Modler app returned an unexpected render result.",
+                );
+            }
+        }
+    }
+    let plan_source_frames = value.get("sourceFrames").cloned();
+    if let Some(entry) = &plan_source_frames {
+        let valid = entry.as_array().is_some_and(|frames| {
+            frames.iter().all(|frame| {
+                frame.is_null()
+                    || frame
+                        .as_u64()
+                        .is_some_and(|value| value <= 9_007_199_254_740_991)
+            })
+        });
+        if !valid {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
     let mut structured = json!({
         "ok": true,
         "revision": revision,
@@ -7610,6 +7679,17 @@ fn render_result(value: Value) -> CallToolResult {
     }
     if let Some(cells) = cells {
         structured["cells"] = cells;
+    }
+    if let Some(entry) = plan_clip_id {
+        structured["clipId"] = entry;
+    }
+    for field in ["gate", "sheet", "timing", "coverage", "settings"] {
+        if let Some(entry) = value.get(field).cloned() {
+            structured[field] = entry;
+        }
+    }
+    if let Some(entry) = plan_source_frames {
+        structured["sourceFrames"] = entry;
     }
     if let Some(isolated) = isolated_node_ids {
         structured["isolatedNodeIds"] = isolated;
@@ -9032,6 +9112,7 @@ mod tests {
                 "#/$defs/colorConsolidationProposalQuery",
                 "#/$defs/camerasQuery",
                 "#/$defs/screenLayoutQuery",
+                "#/$defs/shotPlanQuery",
                 "#/$defs/instancesQuery",
                 "#/$defs/lightingQuery",
                 "#/$defs/bulkEditPreviewQuery",
@@ -11347,6 +11428,51 @@ mod tests {
     }
 
     #[test]
+    fn render_result_passes_shot_plan_metadata_through() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../fixtures/render-shot-plan-result.json"
+        ))
+        .unwrap();
+        let result = render_result(fixture.clone());
+        assert_eq!(result.is_error, Some(false));
+        let payload = structured(&result);
+        for field in [
+            "clipId",
+            "gate",
+            "sheet",
+            "sourceFrames",
+            "timing",
+            "coverage",
+            "settings",
+            "cells",
+        ] {
+            assert_eq!(payload[field], fixture[field], "{field} passes through");
+        }
+        assert_eq!(payload["sourceFrames"], json!([0, 12]));
+        assert_eq!(payload["gate"]["width"], 256);
+        assert_eq!(payload["coverage"]["mismatchedClipCellIndices"], json!([]));
+        assert_eq!(payload["cells"][1]["animated"], true);
+        assert_eq!(payload["timing"]["totalDelayCs"], 100);
+
+        for (field, bad) in [
+            ("clipId", json!(3)),
+            ("sourceFrames", json!([0, -1])),
+            ("sourceFrames", json!("0,12")),
+            ("gate", json!([256, 256])),
+            ("sheet", json!("512x256")),
+            ("timing", json!(12)),
+            ("coverage", json!(true)),
+            ("settings", json!([])),
+        ] {
+            let mut payload = fixture.clone();
+            payload[field] = bad;
+            let malformed = render_result(payload);
+            assert_eq!(malformed.is_error, Some(true), "{field} must reject");
+            assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+        }
+    }
+
+    #[test]
     fn failed_or_malformed_render_is_a_stable_tool_error() {
         let failed = render_result(json!({
             "ok": false,
@@ -12362,6 +12488,68 @@ mod tests {
             }
             other => panic!("expected compact metadata text, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn compact_render_preview_forwards_shot_plan_cells_and_returns_plan_metadata() {
+        let transport = Arc::new(RecordingTransport::default());
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../fixtures/render-shot-plan-result.json"
+        ))
+        .unwrap();
+        *transport.render_reply.lock().unwrap() = Some(fixture);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let result = server
+            .dispatch(
+                RENDER_PREVIEW,
+                json!({
+                    "baseRevision": 7,
+                    "width": 256,
+                    "height": 256,
+                    "columns": 2,
+                    "cells": [
+                        { "cameraId": "garden-view", "frame": 0 },
+                        { "cameraId": "escort-cam", "frame": 12, "animated": true }
+                    ],
+                    "clipId": "clip-escort",
+                    "fps": 12,
+                    "repeat": true,
+                    "paletteBudget": "low",
+                    "dither": true
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap();
+        let call = complete_result(result);
+        assert_eq!(call.is_error, Some(false));
+        assert_eq!(
+            transport.render.lock().unwrap().as_ref().unwrap()["views"],
+            json!([
+                { "cameraId": "garden-view", "frame": 0 },
+                { "cameraId": "escort-cam", "frame": 12, "animated": true }
+            ])
+        );
+        let forwarded = transport.render.lock().unwrap().clone().unwrap();
+        assert_eq!(forwarded["clipId"], "clip-escort");
+        assert_eq!(forwarded["fps"], 12);
+        assert_eq!(forwarded["repeat"], true);
+        assert_eq!(forwarded["paletteBudget"], "low");
+        assert_eq!(forwarded["dither"], true);
+        let metadata = structured(&call);
+        assert_eq!(metadata["clipId"], "clip-escort");
+        assert_eq!(metadata["gate"], json!({ "width": 256, "height": 256 }));
+        assert_eq!(metadata["sourceFrames"], json!([0, 12]));
+        assert_eq!(metadata["timing"]["totalDelayCs"], 100);
+        assert_eq!(metadata["coverage"]["matchedCellCount"], 2);
+        assert_eq!(metadata["settings"]["frameCount"], 12);
+        assert_eq!(metadata["cells"][1]["frame"], 12);
+        assert_eq!(metadata["cells"][1]["animated"], true);
+        assert_eq!(metadata["cells"][0]["viewMatrix"].as_array().unwrap().len(), 16);
+        assert_eq!(metadata["cells"][1]["projectionMatrix"].as_array().unwrap().len(), 16);
+        assert!(metadata.get("png").is_none());
     }
 
     #[tokio::test]
@@ -13490,7 +13678,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 37, "every advertised query kind is covered");
+        assert_eq!(available.len(), 38, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -15228,7 +15416,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 37);
+        assert_eq!(query_rows.len(), 38);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),
@@ -16103,6 +16291,26 @@ mod tests {
         assert_eq!(repeat_example["partId"], "post-1");
         assert_eq!(repeat_example["count"], 4);
         assert!(repeat_example["offset"].is_object());
+
+        let render_scene = compact_tools
+            .iter()
+            .find(|tool| tool["name"] == RENDER_SCENE)
+            .expect("compact catalog advertises render_scene");
+        let render_scene_properties = render_scene["inputSchema"]["properties"]
+            .as_object()
+            .expect("render_scene properties");
+        assert!(
+            !render_scene_properties.contains_key("cells"),
+            "compact render_scene must not advertise unsupported cells (views only)"
+        );
+        assert_eq!(
+            render_scene_properties
+                .keys()
+                .filter(|key| key.as_str() == "clipId")
+                .count(),
+            1,
+            "render_scene advertises clipId once"
+        );
 
         let preview = compact_tools
             .iter()

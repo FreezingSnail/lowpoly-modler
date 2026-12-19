@@ -4564,12 +4564,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 29_583);
-    assert_eq!(tools_bytes["blockout"], 46_074);
-    assert_eq!(tools_bytes["geometry"], 56_808);
-    assert_eq!(tools_bytes["surface"], 39_528);
-    assert_eq!(tools_bytes["animation"], 31_556);
-    assert_eq!(tools_bytes["reviewer"], 27_836);
+    assert_eq!(tools_bytes["director"], 31_405);
+    assert_eq!(tools_bytes["blockout"], 47_896);
+    assert_eq!(tools_bytes["geometry"], 58_630);
+    assert_eq!(tools_bytes["surface"], 41_350);
+    assert_eq!(tools_bytes["animation"], 33_378);
+    assert_eq!(tools_bytes["reviewer"], 29_658);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -4648,7 +4648,7 @@ fn specialist_reviewer_catalog_is_read_only_and_offline_discovery_works() {
         "style_parts",
         "build_assembly",
     ] {
-        assert!(!listed.to_string().contains(&format!("\"{forbidden}\"")));
+        assert!(!tools.iter().any(|tool| tool["name"] == forbidden));
     }
     let brief = client.call_tool("specialist_brief", json!({}));
     assert_eq!(brief["isError"], false);
@@ -7474,7 +7474,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 69_695);
+    assert_eq!(initial_list_bytes, 71_517);
     assert_eq!(initial_brief_line_bytes, 24_004);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 10_560);

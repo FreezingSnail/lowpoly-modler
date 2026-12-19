@@ -18,6 +18,7 @@ import {
   DEFAULT_SCENE_RENDER_FOV_DEGREES,
   SceneRenderError,
   computeCameraFraming,
+  computeShotPlan,
   computeOrthographicFraming,
   parseSceneRenderRequest,
   renderScenePng,
@@ -25,6 +26,12 @@ import {
   type SceneRenderSuccess,
 } from './sceneRender'
 import { createLiveEditorApi } from './liveEditorApi'
+import { planGifExport } from '../export/gifPlan'
+import {
+  gifDurationText,
+  gifDialogReuseFromShotPlan,
+  gifDialogSettingsInputFromShotPlan,
+} from '../ui/gifDialogModel'
 import { ViewportCamera } from '../viewport/cameraControls'
 import { EditorSession } from '../editor/session'
 import {
@@ -3908,5 +3915,488 @@ describe('animated named camera shot resolution (FL8.10)', () => {
         { document, width: 64, height: 64, clip, frame: 0 },
       ),
     ).toThrow(/no camera animation track/)
+  })
+})
+
+describe('bounded shot plans and camera comparison sheets (FL8.16)', () => {
+  function escortDocument(): ProjectDocument {
+    const garden = {
+      id: 'garden-view',
+      name: 'Garden View',
+      position: { x: 2.5, y: 3, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 42,
+    }
+    const escort = {
+      id: 'escort-cam',
+      name: 'Escort',
+      position: { x: -3, y: 1.8, z: 6 },
+      target: { x: -1, y: 0.6, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    }
+    const escortLater = {
+      ...escort,
+      position: { x: 3, y: 1.4, z: 6 },
+      target: { x: 1, y: 0.6, z: 0 },
+    }
+    const clip: AnimationClip = {
+      id: 'clip-escort',
+      name: 'Escort pass',
+      endFrame: 24,
+      loop: true,
+      tracks: [{
+        nodeId: 'part-vessel',
+        keys: [
+          {
+            frame: 0,
+            position: { x: -1, y: 0.5, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+          },
+          {
+            frame: 24,
+            position: { x: 1, y: 0.5, z: 0 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+          },
+        ],
+      }],
+      cameraTracks: [{
+        cameraId: 'escort-cam',
+        keys: [
+          cameraPoseKeyFromRecord(escort, 0),
+          cameraPoseKeyFromRecord(escortLater, 24),
+        ],
+      }],
+    }
+    return createProject({
+      id: 'project-shot-plan',
+      name: 'Shot plan',
+      parts: [
+        boxPart('part-vessel', { x: -1, y: 0.5, z: 0 }),
+        boxPart('part-mark', { x: 2, y: 0.5, z: -2 }),
+      ],
+      cameras: [garden, escort],
+      clips: [clip],
+    })
+  }
+
+  const comparisonRequest = {
+    baseRevision: 0,
+    clipId: 'clip-escort',
+    width: 96,
+    height: 96,
+    columns: 2,
+    views: [
+      { cameraId: 'garden-view', frame: 0 },
+      { cameraId: 'escort-cam', frame: 0, animated: true },
+      { cameraId: 'garden-view', frame: 12 },
+      { cameraId: 'escort-cam', frame: 12, animated: true },
+    ],
+    repeat: true,
+    fps: 12,
+    speed: 1,
+    direction: 'forward',
+    paletteBudget: 'low',
+    dither: true,
+  }
+
+  it('compares a static view and moving escort at matching frames in one bounded sheet and matching plan', async () => {
+    stubCanvas()
+    const document = escortDocument()
+    const result = await renderScenePng(
+      document,
+      0,
+      parseSceneRenderRequest(comparisonRequest),
+      renderOptions,
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect([result.width, result.height, result.columns]).toEqual([192, 192, 2])
+    expect(result.cells).toHaveLength(4)
+    expect(result.cells!.map((cell) => cell.cameraId)).toEqual([
+      'garden-view',
+      'escort-cam',
+      'garden-view',
+      'escort-cam',
+    ])
+    expect(result.cells!.map((cell) => cell.frame)).toEqual([0, 0, 12, 12])
+    expect(result.cells!.map((cell) => cell.animated)).toEqual([
+      undefined,
+      true,
+      undefined,
+      true,
+    ])
+    expect(result.sourceFrames).toEqual([0, 0, 12, 12])
+    expect(result.gate).toEqual({ width: 96, height: 96 })
+    expect(result.sheet).toEqual({
+      width: 192,
+      height: 192,
+      columns: 2,
+      rows: 2,
+    })
+    // Static view holds the same camera matrices; moving escort changes them.
+    expect(result.cells![0].viewMatrix).toEqual(result.cells![2].viewMatrix)
+    expect(result.cells![0].projectionMatrix).toEqual(result.cells![2].projectionMatrix)
+    expect(result.cells![0].fixedCamera).toEqual(result.cells![2].fixedCamera)
+    expect(result.cells![1].viewMatrix).not.toEqual(result.cells![3].viewMatrix)
+    expect(result.cells![1].projectionMatrix).not.toEqual(result.cells![3].projectionMatrix)
+    expect(result.cells![1].fixedCamera?.fovDegrees).toBe(50)
+    expect(result.cells![3].fixedCamera?.fovDegrees).toBe(50)
+
+    // Escort matrices match the shared animated-camera resolver at each frame.
+    const clip = document.clips[0]
+    for (const [cellIndex, frame] of [[1, 0], [3, 12]] as const) {
+      const resolved = resolveShotSourceCamera(
+        { kind: 'camera', cameraId: 'escort-cam', animated: true },
+        {
+          document,
+          width: 96,
+          height: 96,
+          clip,
+          frame,
+          clipBounds: visiblePosedBounds(document, new Set<string>(), undefined),
+        },
+      )!
+      for (let index = 0; index < 16; index += 1) {
+        expect(result.cells![cellIndex].viewMatrix[index]).toBeCloseTo(
+          resolved.viewMatrix[index],
+          9,
+        )
+        expect(result.cells![cellIndex].projectionMatrix[index]).toBeCloseTo(
+          resolved.projectionMatrix[index],
+          9,
+        )
+      }
+    }
+
+    // Normalized settings/timing/coverage reuse the shared output clock.
+    expect(result.clipId).toBe('clip-escort')
+    expect(result.timing?.sampleCount).toBe(12)
+    expect(result.timing?.sampleFrames).toEqual([
+      0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22,
+    ])
+    expect(result.timing?.durationSeconds).toBe(1)
+    expect(result.timing?.totalDelayCs).toBe(100)
+    expect(result.coverage).toMatchObject({
+      plannedSampleCount: 12,
+      sampledCellCount: 4,
+      matchedCellCount: 4,
+      unmatchedCellIndices: [],
+      restCellIndices: [],
+      coveredUniqueFrames: [0, 12],
+      coveredSampleCount: 2,
+      unsampledSampleCount: 10,
+      complete: false,
+    })
+    expect(result.coverage?.unsampledUniqueFrames).toEqual([
+      2, 4, 6, 8, 10, 14, 16, 18, 20, 22,
+    ])
+    expect(result.settings).toMatchObject({
+      clipId: 'clip-escort',
+      width: 96,
+      height: 96,
+      repeat: true,
+      fps: 12,
+      frameStep: 2,
+      paletteBudget: 'low',
+      paletteColors: 32,
+      dither: true,
+      alphaPolicy: 'binary',
+      frameCount: 12,
+      durationSeconds: 1,
+      totalDelayCs: 100,
+    })
+
+    // Reuse the returned plan in the dialog: replanning equivalent settings
+    // reproduces the composition, frame count and duration exactly.
+    const reuse = gifDialogReuseFromShotPlan(result.settings!)
+    expect(reuse.compositionText).toBe(
+      '96 × 96 px · 1.00 s (12 frames at 24 fps)',
+    )
+    const replanned = planGifExport(
+      document,
+      'clip-escort',
+      gifDialogSettingsInputFromShotPlan(result.settings!),
+    )
+    expect(replanned.width).toBe(result.settings!.width)
+    expect(replanned.height).toBe(result.settings!.height)
+    expect(replanned.frameCount).toBe(result.settings!.frameCount)
+    expect(replanned.totalDelayCs).toBe(result.settings!.totalDelayCs)
+    expect(gifDurationText(replanned)).toBe(reuse.durationText)
+
+    // The read-only shot-plan query returns the same cells/matrices/plan.
+    const api = createLiveEditorApi({ session: new EditorSession(document) })
+    const query = api.inspectDetails({
+      kind: 'shot-plan',
+      clipId: 'clip-escort',
+      views: comparisonRequest.views,
+      width: 96,
+      height: 96,
+      columns: 2,
+      repeat: true,
+      fps: 12,
+      speed: 1,
+      direction: 'forward',
+      paletteBudget: 'low',
+      dither: true,
+    }) as unknown as {
+      kind: string
+      revision: number
+      cells: Array<{
+        viewMatrix: number[]
+        projectionMatrix: number[]
+        frame: number | null
+        cameraId?: string
+        animated: boolean
+      }>
+      sourceFrames: Array<number | null>
+      gate: { width: number; height: number }
+      sheet: { width: number; height: number; columns: number; rows: number }
+      timing: unknown
+      coverage: unknown
+      settings: unknown
+    }
+    expect(query.kind).toBe('shot-plan')
+    expect(query.revision).toBe(0)
+    expect(query.sourceFrames).toEqual(result.sourceFrames)
+    expect(query.gate).toEqual(result.gate)
+    expect(query.sheet).toEqual(result.sheet)
+    expect(query.timing).toEqual(result.timing)
+    expect(query.coverage).toEqual(result.coverage)
+    expect(query.settings).toEqual(result.settings)
+    expect(query.cells.map((cell) => cell.viewMatrix)).toEqual(
+      result.cells!.map((cell) => cell.viewMatrix),
+    )
+    expect(query.cells.map((cell) => cell.projectionMatrix)).toEqual(
+      result.cells!.map((cell) => cell.projectionMatrix),
+    )
+    expect(query.cells.map((cell) => cell.frame)).toEqual([0, 0, 12, 12])
+    expect(query.cells.map((cell) => cell.animated)).toEqual([
+      false,
+      true,
+      false,
+      true,
+    ])
+
+    // Preview cell pixels match the equivalent clean single-frame render
+    // (pre-encode path) for the static view at the same source frame.
+    const single = await renderScenePng(
+      document,
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        clipId: 'clip-escort',
+        frame: 0,
+        width: 96,
+        height: 96,
+        cameraId: 'garden-view',
+      }),
+      renderOptions,
+    )
+    expect(single.ok).toBe(true)
+    if (!single.ok) return
+    const sheetPixels = decodePng(
+      Uint8Array.from(Buffer.from(result.png, 'base64')),
+    )
+    const singlePixels = decodePng(
+      Uint8Array.from(Buffer.from(single.png, 'base64')),
+    )
+    const cellBytes = (x: number, y: number) => {
+      const out = new Uint8Array(96 * 96 * 4)
+      for (let row = 0; row < 96; row += 1) {
+        const start = ((y + row) * sheetPixels.width + x) * 4
+        out.set(sheetPixels.data.subarray(start, start + 96 * 4), row * 96 * 4)
+      }
+      return out
+    }
+    expect(cellBytes(0, 0)).toEqual(Uint8Array.from(singlePixels.data))
+
+    // Pure plan helper yields identical cells without allocating pixels.
+    const pure = computeShotPlan(
+      document,
+      parseSceneRenderRequest(comparisonRequest),
+    )
+    expect(pure.cells.map((cell) => cell.viewMatrix)).toEqual(
+      result.cells!.map((cell) => cell.viewMatrix),
+    )
+    expect(pure.timing).toEqual(result.timing)
+    console.log(
+      `demo FL8.16: cells=${result.cells!.map((cell) => `${cell.cameraId}@${cell.frame}`).join(',')}`
+      + ` gate=${result.gate!.width}x${result.gate!.height}`
+      + ` sheet=${result.width}x${result.height}`
+      + ` composition=${reuse.compositionText}`
+      + ` duration=${result.timing!.durationSeconds}s delays=${result.timing!.delaysCs.join(',')}`,
+    )
+  })
+
+  it('pure shot-plan view-cell matrices match rendered preset cells', async () => {
+    stubCanvas()
+    const doc = escortDocument()
+    const request = parseSceneRenderRequest({
+      baseRevision: 0,
+      clipId: 'clip-escort',
+      width: 64,
+      height: 64,
+      views: [
+        { view: 'front', frame: 0 },
+        { view: 'three-quarter', frame: 12 },
+      ],
+      columns: 2,
+    })
+    const rendered = await renderScenePng(doc, 0, request, renderOptions)
+    expect(rendered.ok).toBe(true)
+    if (!rendered.ok) return
+    const planned = computeShotPlan(doc, request)
+    expect(planned.cells).toHaveLength(2)
+    for (let index = 0; index < 2; index += 1) {
+      expect(planned.cells[index].viewMatrix).toEqual(
+        rendered.cells![index].viewMatrix,
+      )
+      expect(planned.cells[index].projectionMatrix).toEqual(
+        rendered.cells![index].projectionMatrix,
+      )
+      expect(planned.cells[index].framing).toEqual(rendered.cells![index].framing)
+      expect(planned.cells[index].renderHeadingDegrees).toBe(
+        rendered.cells![index].renderHeadingDegrees,
+      )
+    }
+    expect(planned.cells.map((cell) => cell.source)).toEqual([
+      { kind: 'view', view: 'front' },
+      { kind: 'view', view: 'three-quarter' },
+    ])
+  })
+
+  it('rejects invalid cell combinations, oversized sheets and missing cameras before rendering', () => {
+    const doc = escortDocument()
+    const base = { baseRevision: 0, clipId: 'clip-escort', width: 96, height: 96 }
+    expect(() => parseSceneRenderRequest({
+      ...base,
+      views: [
+        { view: 'front', frame: 0, animated: true },
+        { cameraId: 'garden-view', animated: true, frame: 0 },
+      ],
+    })).toThrow(/animated requires cameraId/)
+    expect(() => parseSceneRenderRequest({
+      ...base,
+      views: [{ cameraId: 'escort-cam', animated: true }],
+    })).toThrow(/frame/)
+    expect(parseSceneRenderRequest({
+      ...base,
+      views: [{ cameraId: 'escort-cam', frame: 0, clipId: 'clip-escort' }],
+    }).views?.[0].clipId).toBe('clip-escort')
+    expect(() => parseSceneRenderRequest({
+      ...base,
+      views: [{ cameraId: 'escort-cam', clipId: 'clip-escort' }],
+    })).toThrow(/clipId requires.*frame/)
+    expect(() => parseSceneRenderRequest({
+      baseRevision: 0,
+      clipId: 'clip-escort',
+      views: [{ view: 'front' }],
+    })).toThrow(/frame is required/)
+    expect(() => parseSceneRenderRequest({
+      ...base,
+      views: Array.from({ length: 10 }, () => ({ view: 'front', frame: 0 })),
+    })).toThrow(/1 and 9/)
+    expect(() => parseSceneRenderRequest({
+      ...base,
+      width: 768,
+      height: 512,
+      columns: 2,
+      views: [
+        { view: 'front', frame: 0 },
+        { view: 'back', frame: 0 },
+        { view: 'left', frame: 0 },
+        { view: 'right', frame: 0 },
+      ],
+    })).toThrow(/1024px/)
+    expect(() => parseSceneRenderRequest({
+      baseRevision: 0,
+      fps: 12,
+    })).toThrow(/fps requires render_scene\.clipId/)
+    expect(() =>
+      computeShotPlan(doc, parseSceneRenderRequest({
+        ...base,
+        views: [{ cameraId: 'missing-camera', frame: 0 }],
+      })),
+    ).toThrowError(/unknown camera "missing-camera"/)
+    expect(() =>
+      computeShotPlan(doc, parseSceneRenderRequest({
+        ...base,
+        views: [{ cameraId: 'escort-cam', frame: 25, animated: true }],
+      })),
+    ).toThrowError(/frame must be an integer from 0 to 24/)
+    expect(() =>
+      computeShotPlan(doc, parseSceneRenderRequest({
+        ...base,
+        views: [{ cameraId: 'garden-view', frame: 0 }],
+        fps: 5,
+      })),
+    ).toThrowError(/divisors of 24/)
+  })
+
+  it('rejects stale revision, cancellation and leaves revision, history and selection untouched', async () => {
+    stubCanvas()
+    const doc = escortDocument()
+    const session = new EditorSession(doc)
+    const api = createLiveEditorApi({ session, renderOptions })
+
+    // Stale query pin fails stale-revision.
+    let staleError: unknown
+    try {
+      api.inspectDetails({
+        kind: 'shot-plan',
+        baseRevision: 9,
+        clipId: 'clip-escort',
+        views: [{ view: 'front', frame: 0 }],
+      })
+    } catch (error) {
+      staleError = error
+    }
+    expect(staleError).toMatchObject({ code: 'stale-revision' })
+
+    // Stale render_scene pin fails without allocation.
+    await expect(api.renderScene({
+      baseRevision: 7,
+      clipId: 'clip-escort',
+      views: [{ view: 'front', frame: 0 }],
+    })).resolves.toMatchObject({ ok: false, code: 'stale-revision' })
+
+    // Cancellation before or during render returns cancelled with no mutation.
+    const abort = new AbortController()
+    abort.abort()
+    await expect(api.renderScene({
+      baseRevision: 0,
+      clipId: 'clip-escort',
+      width: 32,
+      height: 32,
+      views: [{ view: 'front', frame: 0 }],
+    }, { signal: abort.signal })).resolves.toMatchObject({
+      ok: false,
+      code: 'cancelled',
+    })
+    const liveAbort = new AbortController()
+    const cancelled = api.renderScene({
+      baseRevision: 0,
+      clipId: 'clip-escort',
+      width: 32,
+      height: 32,
+      views: [
+        { view: 'front', frame: 0 },
+        { view: 'back', frame: 0 },
+      ],
+    }, { signal: liveAbort.signal })
+    liveAbort.abort()
+    await expect(cancelled).resolves.toMatchObject({
+      ok: false,
+      code: 'cancelled',
+    })
+
+    // No file, revision, history, selection or playhead side effects.
+    expect(session.revision).toBe(0)
+    expect(session.document).toBe(doc)
+    expect(session.canUndo).toBe(false)
+    expect(session.canRedo).toBe(false)
+    expect(session.document.clips).toBe(doc.clips)
   })
 })

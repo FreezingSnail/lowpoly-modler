@@ -5679,6 +5679,49 @@ export interface ScreenLayoutInspectionQuery {
 }
 
 /**
+ * Read-only bounded shot plan (FL8.16): resolves explicit view/camera+frame
+ * pairs in one comparison sheet against the shared output clock, gate and
+ * shot camera resolver. Returns per-cell matrices, source frames, timing,
+ * coverage and normalized dialog settings; never renders pixels or mutates.
+ */
+export interface ShotPlanInspectionQuery {
+  kind: 'shot-plan'
+  /** Optional revision pin; stale values reject stale-revision. */
+  baseRevision?: number
+  /** Committed clip driving the output clock and default cell sampling. */
+  clipId: string
+  /** 1-9 ordered cells; each exactly one of view or cameraId. */
+  views: Array<{
+    view?: 'front' | 'back' | 'left' | 'right' | 'three-quarter' | 'top'
+    cameraId?: string
+    clipId?: string
+    frame?: number
+    animated?: boolean
+  }>
+  width?: number
+  height?: number
+  columns?: number
+  projection?: 'perspective' | 'orthographic'
+  fovDegrees?: number
+  cameraMode?: 'physical'
+  padding?: number
+  zoom?: number
+  targetPartIds?: string[]
+  targetGroupIds?: string[]
+  repeat?: boolean
+  frameStep?: number
+  fps?: number
+  startFrame?: number
+  endFrame?: number
+  speed?: number
+  direction?: 'forward' | 'reverse' | 'bounce'
+  background?: 'transparent' | readonly [number, number, number]
+  paletteBudget?: 'low' | 'high'
+  dither?: boolean
+  alphaPolicy?: 'binary' | 'composite'
+}
+
+/**
  * Scoped surface summary (4m0.4, extended by 4m0.5): one part, one group's
  * direct-child parts (or descendant subtree) or the whole scene, using the
  * same scope rules as `parts`/`faces`. Measures rest-pose world-space face
@@ -7249,6 +7292,7 @@ export type SceneInspectionQuery =
   | ContactGraphInspectionQuery
   | SharedRigInspectionQuery
   | PartTopologyInspectionQuery
+  | ShotPlanInspectionQuery
 
 /** Result of a clips inspection query. */
 export interface ClipsInspectionResult {
@@ -8510,6 +8554,44 @@ export interface ScreenLayoutInspectionResult {
   items: ScreenLayoutRow[]
 }
 
+/** One comparison-sheet cell in a shot-plan result (FL8.16). */
+export interface ShotPlanCell {
+  index: number
+  column: number
+  row: number
+  x: number
+  y: number
+  width: number
+  height: number
+  view?: 'front' | 'back' | 'left' | 'right' | 'three-quarter' | 'top'
+  cameraId?: string
+  clipId?: string
+  frame: number | null
+  animated: boolean
+  source: unknown
+  framing: unknown
+  camera?: unknown
+  fixedCamera?: unknown
+  renderHeadingDegrees: number
+  rasterProjection: string
+  viewMatrix: number[]
+  projectionMatrix: number[]
+}
+
+/** Result of a shot-plan query (FL8.16). */
+export interface ShotPlanInspectionResult {
+  kind: 'shot-plan'
+  revision: ProjectRevision
+  clipId: string
+  gate: { width: number; height: number }
+  sheet: { width: number; height: number; columns: number; rows: number }
+  sourceFrames: Array<number | null>
+  timing: unknown
+  coverage: unknown
+  settings: unknown
+  cells: ShotPlanCell[]
+}
+
 /** Single-node spatial result: the node row plus its sampled clip/frame echo (N06). */
 export interface SpatialInspectionResult extends SpatialNodeRow {
   kind: 'spatial'
@@ -8576,6 +8658,7 @@ export type SceneInspectionQueryResult =
   | SharedRigInspectionResult
   | PartTopologyInspectionResult
   | ScreenLayoutInspectionResult
+  | ShotPlanInspectionResult
 
 /** Stable machine-readable inspection failure categories. */
 export type InspectionErrorCode =
@@ -27102,6 +27185,399 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'shot-plan': {
+      const allowed = [
+        'kind',
+        'baseRevision',
+        'clipId',
+        'views',
+        'width',
+        'height',
+        'columns',
+        'projection',
+        'fovDegrees',
+        'cameraMode',
+        'padding',
+        'zoom',
+        'targetPartIds',
+        'targetGroupIds',
+        'repeat',
+        'frameStep',
+        'fps',
+        'startFrame',
+        'endFrame',
+        'speed',
+        'direction',
+        'background',
+        'paletteBudget',
+        'dither',
+        'alphaPolicy',
+      ]
+      for (const field of Object.keys(value)) {
+        if (!allowed.includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('baseRevision' in value && !isRevision(value.baseRevision)) {
+        issues.push(
+          inspectionQueryIssue(
+            'baseRevision',
+            'baseRevision',
+            'expected a non-negative safe integer revision',
+          ),
+        )
+      }
+      if (!('clipId' in value)) {
+        issues.push(inspectionQueryIssue('clipId', 'clipId', 'missing clipId'))
+      } else {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      }
+      if (!('views' in value)) {
+        issues.push(inspectionQueryIssue('views', 'views', 'missing views'))
+      } else if (!Array.isArray(value.views)) {
+        issues.push(
+          inspectionQueryIssue('views', 'views', 'expected an array of 1 to 9 cell objects'),
+        )
+      } else if (value.views.length < 1 || value.views.length > 9) {
+        issues.push(
+          inspectionQueryIssue('views', 'views', 'expected 1 to 9 cell objects'),
+        )
+      } else {
+        value.views.forEach((entry, index) => {
+          const path = `views[${index}]`
+          if (!isRecord(entry)) {
+            issues.push(
+              inspectionQueryIssue(path, 'views', 'expected a cell object'),
+            )
+            return
+          }
+          for (const field of Object.keys(entry)) {
+            if (!['view', 'cameraId', 'clipId', 'frame', 'animated'].includes(field)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `${path}.${field}`,
+                  field,
+                  `unknown cell field "${field}"`,
+                ),
+              )
+            }
+          }
+          const hasView = 'view' in entry
+          const hasCameraId = 'cameraId' in entry
+          if (hasView === hasCameraId) {
+            issues.push(
+              inspectionQueryIssue(
+                path,
+                'views',
+                'expected exactly one of view or cameraId',
+              ),
+            )
+          }
+          if (hasView) {
+            if (
+              typeof entry.view !== 'string'
+              || !['front', 'back', 'left', 'right', 'three-quarter', 'top'].includes(entry.view)
+            ) {
+              issues.push(
+                inspectionQueryIssue(
+                  `${path}.view`,
+                  'views',
+                  'expected a preset view name',
+                ),
+              )
+            }
+          }
+          if (hasCameraId) {
+            validateInspectionReference(
+              entry.cameraId,
+              `${path}.cameraId`,
+              'views',
+              issues,
+            )
+          }
+          if ('clipId' in entry) {
+            validateInspectionReference(entry.clipId, `${path}.clipId`, 'views', issues)
+          }
+          if ('frame' in entry) {
+            if (
+              typeof entry.frame !== 'number'
+              || !Number.isSafeInteger(entry.frame)
+              || entry.frame < 0
+            ) {
+              issues.push(
+                inspectionQueryIssue(
+                  `${path}.frame`,
+                  'views',
+                  'expected a non-negative safe integer frame',
+                ),
+              )
+            }
+          }
+          if ('clipId' in entry && !('frame' in entry)) {
+            issues.push(
+              inspectionQueryIssue(
+                `${path}.frame`,
+                'views',
+                'missing frame for cell clipId',
+              ),
+            )
+          }
+          if ('animated' in entry) {
+            if (typeof entry.animated !== 'boolean') {
+              issues.push(
+                inspectionQueryIssue(
+                  `${path}.animated`,
+                  'views',
+                  'expected a boolean animated value',
+                ),
+              )
+            } else if (!hasCameraId) {
+              issues.push(
+                inspectionQueryIssue(
+                  `${path}.animated`,
+                  'views',
+                  'animated requires cameraId',
+                ),
+              )
+            } else if (entry.animated === true && !('frame' in entry)) {
+              issues.push(
+                inspectionQueryIssue(
+                  `${path}.frame`,
+                  'views',
+                  'missing frame for animated camera',
+                ),
+              )
+            }
+          }
+        })
+      }
+      for (const field of ['width', 'height'] as const) {
+        if (field in value) {
+          const dimension = value[field]
+          if (
+            typeof dimension !== 'number'
+            || !Number.isSafeInteger(dimension)
+            || dimension < 16
+            || dimension > 1024
+          ) {
+            issues.push(
+              inspectionQueryIssue(
+                field,
+                field,
+                `expected a safe integer ${field} from 16 to 1024`,
+              ),
+            )
+          }
+        }
+      }
+      if ('columns' in value) {
+        if (
+          typeof value.columns !== 'number'
+          || !Number.isSafeInteger(value.columns)
+          || value.columns < 1
+          || value.columns > 9
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'columns',
+              'columns',
+              'expected an integer columns from 1 to 9',
+            ),
+          )
+        }
+      }
+      if (
+        'projection' in value
+        && value.projection !== 'perspective'
+        && value.projection !== 'orthographic'
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'projection',
+            'projection',
+            "expected projection 'perspective' or 'orthographic'",
+          ),
+        )
+      }
+      if ('fovDegrees' in value) {
+        const fov = value.fovDegrees
+        if (typeof fov !== 'number' || !Number.isFinite(fov) || fov <= 0 || fov >= 180) {
+          issues.push(
+            inspectionQueryIssue(
+              'fovDegrees',
+              'fovDegrees',
+              'expected a finite fovDegrees > 0 and < 180',
+            ),
+          )
+        }
+      }
+      if ('cameraMode' in value && value.cameraMode !== 'physical') {
+        issues.push(
+          inspectionQueryIssue(
+            'cameraMode',
+            'cameraMode',
+            "expected cameraMode 'physical'",
+          ),
+        )
+      }
+      if (
+        'padding' in value
+        && (typeof value.padding !== 'number'
+          || !Number.isFinite(value.padding)
+          || value.padding < 0
+          || value.padding > 10)
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'padding',
+            'padding',
+            'expected a finite padding from 0 to 10',
+          ),
+        )
+      }
+      if (
+        'zoom' in value
+        && (typeof value.zoom !== 'number'
+          || !Number.isFinite(value.zoom)
+          || value.zoom <= 0
+          || value.zoom > 1000)
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'zoom',
+            'zoom',
+            'expected a finite zoom > 0 and <= 1000',
+          ),
+        )
+      }
+      for (const field of ['targetPartIds', 'targetGroupIds'] as const) {
+        if (field in value) {
+          if (!Array.isArray(value[field])) {
+            issues.push(
+              inspectionQueryIssue(field, field, `expected an array of id strings for ${field}`),
+            )
+          } else {
+            value[field].forEach((id, index) => {
+              validateInspectionReference(id, `${field}[${index}]`, field, issues)
+            })
+          }
+        }
+      }
+      if ('repeat' in value && typeof value.repeat !== 'boolean') {
+        issues.push(inspectionQueryIssue('repeat', 'repeat', 'expected a boolean repeat'))
+      }
+      if (
+        'frameStep' in value
+        && (typeof value.frameStep !== 'number'
+          || !Number.isSafeInteger(value.frameStep)
+          || value.frameStep < 1)
+      ) {
+        issues.push(
+          inspectionQueryIssue('frameStep', 'frameStep', 'expected a positive integer frameStep'),
+        )
+      }
+      if (
+        'fps' in value
+        && (typeof value.fps !== 'number' || !Number.isFinite(value.fps) || value.fps <= 0)
+      ) {
+        issues.push(inspectionQueryIssue('fps', 'fps', 'expected a finite positive fps'))
+      }
+      for (const field of ['startFrame', 'endFrame'] as const) {
+        if (field in value) {
+          const frame = value[field]
+          const valid = field === 'startFrame'
+            ? typeof frame === 'number' && Number.isSafeInteger(frame) && frame >= 0
+            : typeof frame === 'number' && Number.isSafeInteger(frame) && frame > 0
+          if (!valid) {
+            issues.push(
+              inspectionQueryIssue(
+                field,
+                field,
+                `expected ${field} to be a ${field === 'startFrame' ? 'non-negative' : 'positive'} safe integer`,
+              ),
+            )
+          }
+        }
+      }
+      if (
+        'speed' in value
+        && (typeof value.speed !== 'number' || !Number.isFinite(value.speed) || value.speed <= 0)
+      ) {
+        issues.push(inspectionQueryIssue('speed', 'speed', 'expected a finite positive speed'))
+      }
+      if (
+        'direction' in value
+        && value.direction !== 'forward'
+        && value.direction !== 'reverse'
+        && value.direction !== 'bounce'
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'direction',
+            'direction',
+            "expected direction 'forward', 'reverse' or 'bounce'",
+          ),
+        )
+      }
+      if ('background' in value) {
+        const background = value.background
+        const valid = background === 'transparent'
+          || (Array.isArray(background)
+            && background.length === 3
+            && background.every(
+              (channel) =>
+                typeof channel === 'number'
+                && Number.isSafeInteger(channel)
+                && channel >= 0
+                && channel <= 255,
+            ))
+        if (!valid) {
+          issues.push(
+            inspectionQueryIssue(
+              'background',
+              'background',
+              "expected 'transparent' or an [r,g,b] integer triple",
+            ),
+          )
+        }
+      }
+      if (
+        'paletteBudget' in value
+        && value.paletteBudget !== 'low'
+        && value.paletteBudget !== 'high'
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'paletteBudget',
+            'paletteBudget',
+            "expected paletteBudget 'low' or 'high'",
+          ),
+        )
+      }
+      if ('dither' in value && typeof value.dither !== 'boolean') {
+        issues.push(inspectionQueryIssue('dither', 'dither', 'expected a boolean dither'))
+      }
+      if (
+        'alphaPolicy' in value
+        && value.alphaPolicy !== 'binary'
+        && value.alphaPolicy !== 'composite'
+      ) {
+        issues.push(
+          inspectionQueryIssue(
+            'alphaPolicy',
+            'alphaPolicy',
+            "expected alphaPolicy 'binary' or 'composite'",
+          ),
+        )
+      }
+      return issues
+    }
     default:
       issues.push(
         inspectionQueryIssue(
@@ -27231,9 +27707,36 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'clearance',
   ],
   'asset-check': ['kind', 'rootGroupId', 'limits'],
-  materials: ['kind', 'cursor'],
+  'materials': ['kind', 'cursor'],
   instances: ['kind', 'cursor'],
   'relief-pages': ['kind', 'cursor'],
+  'shot-plan': [
+    'kind',
+    'baseRevision',
+    'clipId',
+    'views',
+    'width',
+    'height',
+    'columns',
+    'projection',
+    'fovDegrees',
+    'cameraMode',
+    'padding',
+    'zoom',
+    'targetPartIds',
+    'targetGroupIds',
+    'repeat',
+    'frameStep',
+    'fps',
+    'startFrame',
+    'endFrame',
+    'speed',
+    'direction',
+    'background',
+    'paletteBudget',
+    'dither',
+    'alphaPolicy',
+  ],
 }
 
 const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
@@ -27262,6 +27765,30 @@ const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
   'pairs',
   'tolerance',
   'clearance',
+  'views',
+  'view',
+  'cameraId',
+  'animated',
+  'columns',
+  'projection',
+  'fovDegrees',
+  'cameraMode',
+  'zoom',
+  'targetPartIds',
+  'targetGroupIds',
+  'width',
+  'height',
+  'padding',
+  'repeat',
+  'frameStep',
+  'fps',
+  'endFrame',
+  'speed',
+  'direction',
+  'background',
+  'paletteBudget',
+  'dither',
+  'alphaPolicy',
 ])
 
 /** Sanitized rejection explanation safe to surface to MCP callers. */

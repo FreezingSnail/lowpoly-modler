@@ -90,6 +90,8 @@ import {
   gifPresetSelectionValue,
   gifPreviewFrameLabel,
   gifPreviewSampleDelayMs,
+  gifDialogReuseFromShotPlan,
+  gifDialogSettingsInputFromShotPlan,
   gifSettingsKey,
   gifSourceOptions,
   gifEncodedPreviewIsCurrent,
@@ -97,9 +99,11 @@ import {
   nextGifPreviewSample,
   parseGifPresetSelection,
   resolveGifSourceSelection,
+  rgbTupleToHex,
   toggleGifGuide,
   hexToRgbTuple,
   idleGifDraftPreviewState,
+  type GifDialogShotPlanSettings,
   type GifDraftPixels,
   type GifDraftPreviewState,
   type GifGuideOptions,
@@ -128,6 +132,12 @@ export interface GifExportDialogSnapshot {
 
 export interface GifExportDialogProps {
   snapshot: GifExportDialogSnapshot
+  /**
+   * Optional normalized shot plan from render_scene/shot-plan. When supplied
+   * the dialog applies its settings, replans locally and shows equivalent
+   * composition and duration text.
+   */
+  shotPlan?: GifDialogShotPlanSettings
   onClose: () => void
   onStatus: (message: string) => void
   /** Save finished GIF bytes under `filename`; null means the user cancelled. */
@@ -275,6 +285,7 @@ export function GifGuideOverlay({
 
 export default function GifExportDialog({
   snapshot,
+  shotPlan,
   onClose,
   onStatus,
   saveGif,
@@ -318,30 +329,56 @@ export default function GifExportDialog({
     cameras.some((camera) => camera.id === explicitOutputCameraId)
       ? explicitOutputCameraId
       : null
-  const [clipId, setClipId] = useState(() => initialClipId(snapshot))
+  const planInput =
+    shotPlan === undefined
+      ? null
+      : gifDialogSettingsInputFromShotPlan(shotPlan)
+  const shotPlanReuse =
+    shotPlan === undefined ? null : gifDialogReuseFromShotPlan(shotPlan)
+  const planClipId =
+    shotPlan !== undefined &&
+    snapshot.document.clips.some((clip) => clip.id === shotPlan.clipId)
+      ? shotPlan.clipId
+      : initialClipId(snapshot)
+  const planWidth = planInput?.width ?? DEFAULT_GIF_EXPORT_SIZE
+  const planHeight = planInput?.height ?? DEFAULT_GIF_EXPORT_SIZE
+  const [clipId, setClipId] = useState(() => planClipId)
   const [sourceValue, setSourceValue] = useState(() =>
     initialGifSourceValue(viewport !== null, initialOutputCameraId),
   )
-  const [widthText, setWidthText] = useState(String(DEFAULT_GIF_EXPORT_SIZE))
-  const [heightText, setHeightText] = useState(String(DEFAULT_GIF_EXPORT_SIZE))
-  const [customMode, setCustomMode] = useState(false)
-  const [frameStep, setFrameStep] = useState<number>(DEFAULT_GIF_FRAME_STEP)
-  const [startFrameText, setStartFrameText] = useState('0')
+  const [widthText, setWidthText] = useState(() => String(planWidth))
+  const [heightText, setHeightText] = useState(() => String(planHeight))
+  const [customMode, setCustomMode] = useState(() =>
+    planInput !== null &&
+    gifPresetSelectionValue({ width: planWidth, height: planHeight }) === 'custom',
+  )
+  const [frameStep, setFrameStep] = useState<number>(() =>
+    planInput?.frameStep ?? DEFAULT_GIF_FRAME_STEP,
+  )
+  const [startFrameText, setStartFrameText] = useState(() =>
+    String(planInput?.startFrame ?? 0),
+  )
   const [endFrameText, setEndFrameText] = useState(() =>
-    String(initialEndFrame(snapshot, initialClipId(snapshot))),
+    String(planInput?.endFrame ?? initialEndFrame(snapshot, planClipId)),
   )
-  const [speed, setSpeed] = useState<number>(DEFAULT_GIF_SPEED)
-  const [direction, setDirection] = useState<GifDirection>(DEFAULT_GIF_DIRECTION)
+  const [speed, setSpeed] = useState<number>(() => planInput?.speed ?? DEFAULT_GIF_SPEED)
+  const [direction, setDirection] = useState<GifDirection>(() =>
+    planInput?.direction ?? DEFAULT_GIF_DIRECTION,
+  )
   const [backgroundKind, setBackgroundKind] = useState<'transparent' | 'solid'>(
-    'transparent',
+    () => (planInput?.background?.kind === 'solid' ? 'solid' : 'transparent'),
   )
-  const [backgroundColor, setBackgroundColor] = useState('#ffffff')
-  const [paletteBudget, setPaletteBudget] = useState<GifPaletteBudget>(
-    DEFAULT_GIF_PALETTE_BUDGET,
+  const [backgroundColor, setBackgroundColor] = useState(() =>
+    planInput?.background?.kind === 'solid'
+      ? rgbTupleToHex(planInput.background.color)
+      : '#ffffff',
   )
-  const [dither, setDither] = useState(false)
+  const [paletteBudget, setPaletteBudget] = useState<GifPaletteBudget>(() =>
+    planInput?.paletteBudget ?? DEFAULT_GIF_PALETTE_BUDGET,
+  )
+  const [dither, setDither] = useState(() => planInput?.dither ?? false)
   const [repeat, setRepeat] = useState(() =>
-    initialRepeat(snapshot, initialClipId(snapshot)),
+    planInput?.repeat ?? initialRepeat(snapshot, planClipId),
   )
   const [running, setRunning] = useState(false)
   const [progress, setProgress] = useState<GifExportProgress | null>(null)
@@ -1329,6 +1366,15 @@ export default function GifExportDialog({
               </label>
               <small>Overlay only — never captured or saved.</small>
             </fieldset>
+            {shotPlanReuse !== null && (
+              <p
+                className="turntable-message"
+                data-gif-shot-plan-reuse=""
+                role="status"
+              >
+                Reused shot plan: {shotPlanReuse.compositionText}
+              </p>
+            )}
             <div className="turntable-summary" data-gif-summary="" role="status" aria-live="polite">
               {plan.plan !== null
                 ? gifPlanSummary(plan.plan)

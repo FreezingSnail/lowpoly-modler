@@ -22,6 +22,7 @@ import {
   formatGifNumber,
   formatGifSpeed,
   gifDimensionsForAspect,
+  gifDialogReuseFromShotPlan,
   gifDisplayedSizeInfo,
   gifDurationText,
   gifEffectiveCadenceText,
@@ -50,6 +51,7 @@ import {
   rgbTupleToHex,
   swapGifDimensions,
   toggleGifGuide,
+  type GifDialogShotPlanSettings,
   type GifDraftPixels,
   type GifDraftPreviewState,
   type GifDraftSession,
@@ -149,6 +151,7 @@ function renderDialog(
   overrides: {
     activeClipId?: string | null
     presetStorage?: GifPresetStorage | null
+    shotPlan?: GifDialogShotPlanSettings
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -163,6 +166,9 @@ function renderDialog(
       ...(overrides.presetStorage === undefined
         ? {}
         : { presetStorage: overrides.presetStorage }),
+      ...(overrides.shotPlan === undefined
+        ? {}
+        : { shotPlan: overrides.shotPlan }),
     }),
   )
 }
@@ -810,6 +816,71 @@ describe('GifExportDialog markup', () => {
     expect(markup).toContain('data-gif-export=""')
     expect(markup).toContain('data-gif-save=""')
     expect(markup).not.toContain('data-gif-staged-warning')
+  })
+
+  it('applies a returned shot plan and shows equivalent composition and duration', () => {
+    const document = documentWith([loopingClip()])
+    const plan = planGifExport(document, 'clip-walk', {
+      width: 96,
+      height: 96,
+      background: { kind: 'solid', color: [12, 34, 56] },
+      repeat: false,
+      frameStep: 2,
+      fps: 12,
+      startFrame: 2,
+      endFrame: 22,
+      speed: 1.5,
+      direction: 'reverse',
+      paletteBudget: 'low',
+      dither: true,
+      alphaPolicy: 'composite',
+    })
+    const settings: GifDialogShotPlanSettings = {
+      clipId: plan.clipId,
+      width: plan.width,
+      height: plan.height,
+      background: plan.background,
+      repeat: plan.repeat,
+      frameStep: plan.frameStep,
+      fps: plan.fps,
+      effectiveFps: plan.effectiveFps,
+      startFrame: plan.startFrame,
+      endFrame: plan.endFrame,
+      speed: plan.speed,
+      direction: plan.direction,
+      paletteBudget: plan.paletteBudget,
+      paletteColors: plan.paletteColors,
+      dither: plan.dither,
+      alphaPolicy: plan.alphaPolicy,
+      frameCount: plan.frameCount,
+      durationSeconds: plan.durationSeconds,
+      totalDelayCs: plan.totalDelayCs,
+      filename: plan.filename,
+    }
+    const reuse = gifDialogReuseFromShotPlan(settings)
+    const markup = renderDialog(snapshotFor(document), { shotPlan: settings })
+
+    expect(markup).toContain('data-gif-shot-plan-reuse=""')
+    expect(markup).toContain(`Reused shot plan: ${reuse.compositionText}`)
+    expect(reuse.durationText).toContain(
+      `${plan.durationSeconds.toFixed(2)} s`,
+    )
+    // The dialog replans the consumed settings to the same normalized plan
+    // summary (composition, frames, duration, cadence and options).
+    expect(markup).toContain(gifPlanSummary(plan))
+    expect(markup).toMatch(/data-gif-width=""[^>]*value="96"/)
+    expect(markup).toMatch(/data-gif-height=""[^>]*value="96"/)
+    expect(markup).toMatch(/data-gif-start-frame=""[^>]*value="2"/)
+    expect(markup).toMatch(/data-gif-end-frame=""[^>]*value="22"/)
+    expect(markup).toMatch(/value="2"[^>]*selected[^>]*>Every 2th frame/)
+    expect(markup).toMatch(/value="1\.5"[^>]*selected[^>]*>1\.5×/)
+    expect(markup).toMatch(/value="reverse"[^>]*selected[^>]*>Reverse/)
+    expect(markup).toMatch(/data-gif-background-solid=""[^>]*checked/)
+    expect(markup).toMatch(/data-gif-background-color=""[^>]*value="#0c2238"/)
+    expect(markup).toMatch(/value="low"[^>]*selected[^>]*>Low · 32 colors/)
+    expect(markup).toMatch(/data-gif-dither=""[^>]*checked/)
+    expect(markup).not.toMatch(/data-gif-repeat=""[^>]*checked/)
+    expect(markup).toContain('value="clip-walk" selected')
   })
 
   it('offers range, FPS/frame-step, speed, direction and effective cadence controls', () => {

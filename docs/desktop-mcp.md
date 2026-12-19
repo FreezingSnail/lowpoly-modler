@@ -333,7 +333,19 @@ revision/affected ids/counts with a bounded assembly summary.
 selected presets/columns) into one labeled PNG contact sheet through the native
 render path with compact cell/framing metadata; optional targets, padding, zoom
 and physical isolation focus the sheet without changing authored camera,
-lighting, selection, document or Undo state. `inspect_object` projects one
+lighting, selection, document or Undo state. For comparing shots (FL8.16),
+pass `cells` instead of `views` with explicit `{view | cameraId, frame,
+optional clipId, optional animated}` entries (1–9 cells within the 1024 px
+sheet cap) and optional `clipId` plus output-clock fields (`repeat`,
+`frameStep`, `fps`, `startFrame`, `endFrame`, `speed`, `direction`,
+`background`, `paletteBudget`, `dither`, `alphaPolicy`). The result adds the
+same plan metadata as `render_scene`/`shot-plan`: `revision`, `clipId`,
+effective cell `gate`, `sheet`, per-cell `sourceFrames` and
+`viewMatrix`/`projectionMatrix`, `timing` from the shared GIF output clock,
+honest `coverage` of scheduled frames by the sheet, and normalized dialog
+`settings`. Static `views` calls and their compact metadata stay unchanged
+(no matrices or plan fields unless a plan is requested); cells without a
+`clipId` still sample their explicit frames read-only. `inspect_object` projects one
 revision-pinned native spatial plus contact-graph read for a part or group
 (world/local frames, mesh vs world bounds, centre/size/extents, +Y top/bottom,
 touching ids, gaps/isolation and truncation) without mesh rows; `selection:true`
@@ -482,10 +494,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 388,315 | baseline |
-| compact | 60,383 | −327,932 bytes (−84.45%) |
+| full | 393,504 | baseline |
+| compact | 62,205 | −331,299 bytes (−84.19%) |
 
-The compact catalog artifact itself is 109,328 bytes vs 580,999 bytes for the
+The compact catalog artifact itself is 112,726 bytes vs 588,774 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2643,6 +2655,24 @@ past a clip's end holds its final pose instead of failing. Bounds for framing
 are resolved at the sampled frame, so an animated target is framed where it
 actually is at that frame.
 
+For a bounded camera comparison sheet (FL8.16), supply `views` with explicit
+cells `{ view | cameraId, frame?, clipId?, animated? }` (1–9 cells, fixed
+`width`/`height` cell gate, composite sides ≤1024) plus optional top-level
+`clipId` and output-clock fields (`repeat`, `frameStep`, `fps`, `startFrame`,
+`endFrame`, `speed`, `direction`, `background`, `paletteBudget`, `dither`,
+`alphaPolicy`). A saved camera cell with `animated: true` follows its clip
+camera lane at the cell frame while a static/view cell stays fixed, so a
+static view and moving escort can be compared at matching source frames in one
+sheet. The response keeps `cells` plus additive `clipId`, `gate`, `sheet`,
+`sourceFrames`, `timing`, `coverage` and normalized `settings` (matching the
+`shot-plan` query and compact `render_preview` `cells` path). Coverage compares
+both frame numbers and clip identity, so a cell sampled from a different clip
+is reported in `mismatchedClipCellIndices` and `unmatchedCellIndices` instead
+of covering the top-level plan clip. Every cell's frame is validated before
+rendering; stale revisions, unknown cameras/clips, out-of-range frames, invalid
+settings and oversized sheets reject before allocation, and nothing writes
+files or changes history/selection/playhead.
+
 #### Previewing an uncommitted batch: `previewBatch`
 
 Supply `previewBatch` — a normal edit envelope pinned to `baseRevision` —
@@ -2916,6 +2946,50 @@ The result carries additive `fixedCamera` metadata (`mode`, `projection`,
 through the same shared shot optics so projected rectangles match
 `render_scene` and GIF output; `kind: "cameras"` rows report `isDefault`,
 `isOutput`, `locked`, `shift`, `near` and `far`.
+
+`render_scene` contact-sheet `views` entries (and the compact `render_preview`
+`cells`) also accept per-cell `frame`, per-cell `clipId`, and `animated: true`
+with a saved `cameraId` to resolve that camera's clip camera lane at the cell
+frame and model frame. With a top-level `clipId`, output-clock fields
+(`repeat`, `frameStep`, `fps`, `startFrame`, `endFrame`, `speed`, `direction`,
+`background`, `paletteBudget`, `dither`, `alphaPolicy`) are validated by the
+shared GIF planner, and the result adds `clipId`, `gate`, `sheet`,
+`sourceFrames`, `timing`, `coverage` and normalized `settings` alongside the
+existing per-cell matrices/framing. Legacy static calls are unchanged. The
+read-only `inspect_scene` query `{kind:"shot-plan", clipId, views, ...}`
+returns the same validated plan, per-cell matrices and normalized dialog
+settings without allocating WebGL or PNG pixels; `baseRevision` pins the
+revision and stale/invalid requests reject before any work. For example a
+static saved view and a moving escort can be compared at matching source
+frames in one bounded sheet:
+
+```json
+{
+  "query": {
+    "kind": "shot-plan",
+    "clipId": "clip-escort",
+    "views": [
+      { "cameraId": "garden-view", "frame": 0 },
+      { "cameraId": "escort-cam", "frame": 0, "animated": true },
+      { "cameraId": "garden-view", "frame": 12 },
+      { "cameraId": "escort-cam", "frame": 12, "animated": true }
+    ],
+    "width": 96,
+    "height": 96,
+    "columns": 2,
+    "fps": 12,
+    "repeat": true
+  }
+}
+```
+
+The returned `settings` can be passed to the dialog model helpers
+(`gifDialogSettingsInputFromShotPlan`, `gifDialogReuseFromShotPlan`) or as the
+`GifExportDialog` `shotPlan` prop, which applies the normalized settings,
+replans locally and shows the equivalent composition and duration text; no
+file, media, history, selection or playhead state changes. `coverage` compares
+frame and clip identity, marks mismatched-clip cells unmatched in
+`mismatchedClipCellIndices`, and never claims anything about unsampled frames.
 
 #### Reproducible projection recipes
 

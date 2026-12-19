@@ -52,6 +52,7 @@
               { "$ref": "#/$defs/colorConsolidationProposalQuery" },
               { "$ref": "#/$defs/camerasQuery" },
               { "$ref": "#/$defs/screenLayoutQuery" },
+              { "$ref": "#/$defs/shotPlanQuery" },
               { "$ref": "#/$defs/instancesQuery" },
               { "$ref": "#/$defs/lightingQuery" },
               { "$ref": "#/$defs/bulkEditPreviewQuery" },
@@ -703,6 +704,100 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               }
+            }
+          },
+          "shotPlanQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "clipId", "views"],
+            "description": "Read-only validated bounded shot plan (FL8.16): resolves 1-9 explicit view/cameraId + frame cell pairs through the same contact-sheet parser, output clock, gate, shot camera resolver and GIF planner as render_scene without allocating WebGL pixels. Returns revision, clipId, effective cell gate, sheet layout, per-cell source frames/matrices/framing, output-clock timing, honest coverage (never inferring unsampled frames) and normalized settings suitable for the export dialog. Optional baseRevision rejects stale-revision; stale camera ids, missing clips, out-of-range frames, invalid output settings and oversized composites reject before any work. Never writes files, media or mutates revision, selection, playhead or history.",
+            "properties": {
+              "kind": { "const": "shot-plan" },
+              "baseRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "clipId": { "$ref": "#/$defs/referenceId" },
+              "views": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 9,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "oneOf": [
+                    { "required": ["view"] },
+                    { "required": ["cameraId"] }
+                  ],
+                  "properties": {
+                    "view": {
+                      "type": "string",
+                      "enum": ["front", "back", "left", "right", "three-quarter", "top"]
+                    },
+                    "cameraId": { "$ref": "#/$defs/referenceId" },
+                    "clipId": { "$ref": "#/$defs/referenceId" },
+                    "frame": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "animated": {
+                      "type": "boolean",
+                      "description": "With cameraId + clipId + frame: resolve the clip camera lane through the shared shot resolver."
+                    }
+                  }
+                }
+              },
+              "width": { "type": "integer", "minimum": 16, "maximum": 1024, "default": 512 },
+              "height": { "type": "integer", "minimum": 16, "maximum": 1024, "default": 512 },
+              "columns": { "type": "integer", "minimum": 1, "maximum": 9 },
+              "projection": { "type": "string", "enum": ["perspective", "orthographic"] },
+              "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+              "cameraMode": { "type": "string", "enum": ["physical"] },
+              "padding": { "type": "number", "minimum": 0, "maximum": 10, "default": 0 },
+              "zoom": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "default": 1 },
+              "targetPartIds": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/referenceId" }
+              },
+              "targetGroupIds": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/referenceId" }
+              },
+              "repeat": { "type": "boolean" },
+              "frameStep": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "fps": { "type": "number", "exclusiveMinimum": 0 },
+              "startFrame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "endFrame": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "speed": { "type": "number", "exclusiveMinimum": 0 },
+              "direction": { "type": "string", "enum": ["forward", "reverse", "bounce"] },
+              "background": {
+                "anyOf": [
+                  { "type": "string", "const": "transparent" },
+                  {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+                  }
+                ]
+              },
+              "paletteBudget": { "type": "string", "enum": ["low", "high"] },
+              "dither": { "type": "boolean" },
+              "alphaPolicy": { "type": "string", "enum": ["binary", "composite"] }
             }
           },
           "instancesQuery": {
@@ -10352,10 +10447,13 @@
               ],
               "properties": {
                 "view": { "type": "string", "enum": ["front", "back", "left", "right", "three-quarter", "top"] },
-                "cameraId": { "type": "string", "minLength": 1, "pattern": "\\S" }
+                "cameraId": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                "clipId": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Per-cell clip override; requires frame." },
+                "frame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Per-cell source frame sampled for this cell only." },
+                "animated": { "type": "boolean", "description": "With cameraId, clipId and frame: resolve that camera's clip camera lane at the cell frame; legacy static calls remain static." }
               }
             },
-            "description": "Contact sheet (V03): 1-9 cells in row-major order, each exactly one preset view or saved cameraId, rendered at the fixed width x height cell size and composited into one PNG. Incompatible with top-level view/angles/camera/cameraId/visiblePixelTargets; saved-camera cells also reject cameraMode/targets/padding/zoom/projection/fovDegrees. Composites beyond 1024px per side reject before rendering. Omitted keeps the legacy single render."
+            "description": "Contact sheet (V03, extended FL8.16): 1-9 cells in row-major order, each exactly one preset view or saved cameraId, optionally with per-cell clipId/frame sampling and animated:true for a saved camera lane, rendered at the fixed width x height cell size and composited into one PNG. Incompatible with top-level view/angles/camera/cameraId/visiblePixelTargets; saved-camera cells also reject cameraMode/targets/padding/zoom/projection/fovDegrees. Composites beyond 1024px per side reject before rendering. With clipId the result also carries the validated shot-plan metadata (sourceFrames, gate, sheet, timing, coverage, settings). Omitted keeps the legacy single render."
           },
           "columns": {
             "type": "integer",
@@ -10368,6 +10466,57 @@
             "maxItems": 9,
             "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
             "description": "Frame comparison sheet (V04): 1-9 clip frame numbers, one cell per frame in row-major order at the fixed width x height cell size, all under ONE locked camera (explicit/saved camera when supplied, otherwise a single fit over the union of the sampled poses). Alternative to views (supplying both rejects); incompatible with top-level frame and visiblePixelTargets. Frames are sampled through clipId when supplied. Out-of-range frames for a named clip reject before rendering. Columns follow the shared contact-sheet rule; composites beyond 1024px per side reject."
+          },
+          "repeat": {
+            "type": "boolean",
+            "description": "Output clock repeat flag forwarded to the shared GIF planner (requires clipId); defaults to the clip loop flag."
+          },
+          "frameStep": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Output sampling step (requires clipId); maps to sampled fps."
+          },
+          "fps": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Output sampling FPS preset divisor of 24 (requires clipId); must agree with frameStep when both are supplied."
+          },
+          "startFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Trimmed output range start (requires clipId)."
+          },
+          "endFrame": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Trimmed output range end (requires clipId): exclusive loop endpoint / inclusive one-shot endpoint."
+          },
+          "speed": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Positive rational output speed 0.25x-2x (requires clipId); scales presentation time without changing sampled poses."
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["forward", "reverse", "bounce"],
+            "description": "Output traversal direction (requires clipId)."
+          },
+          "paletteBudget": {
+            "type": "string",
+            "enum": ["low", "high"],
+            "description": "Normalized GIF palette budget reported in settings (requires clipId)."
+          },
+          "dither": {
+            "type": "boolean",
+            "description": "Normalized ordered image-space dithering flag reported in settings (requires clipId; distinct from ditheredLighting)."
+          },
+          "alphaPolicy": {
+            "type": "string",
+            "enum": ["binary", "composite"],
+            "description": "Normalized alpha policy reported in settings (requires clipId); must agree with background."
           },
           "bakeCandidateId": {
             "type": "string",

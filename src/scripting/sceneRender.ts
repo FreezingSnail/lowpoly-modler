@@ -21,8 +21,24 @@ import type {
 import { collectGroupPartIds } from '../editor/groupNodes'
 import {
   resolveClipTracks,
+  sampleClipCamera,
   sampleClipPose,
 } from '../editor/animationPose'
+import {
+  planGifExport,
+  type GifAlphaPolicy,
+  type GifDirection,
+  type GifExportPlan,
+  type GifExportSettingsInput,
+  type GifPaletteBudget,
+} from '../export/gifPlan'
+import {
+  buildFixedShotCamera,
+  planFixedShotCamera,
+  resolveNamedCameraPose,
+  shotCameraPoseFromSample,
+  type ShotCameraPose,
+} from '../export/shotResolution'
 import { encodeSpriteSheetPng } from '../export/turntableSpriteSheet'
 import {
   deriveSceneClipRange,
@@ -399,6 +415,7 @@ export type SceneRenderFailureCode =
   | 'unknown-node'
   | 'render-failed'
   | 'scene-too-large'
+  | 'cancelled'
 
 /** Fully normalized render request pinned to one committed revision. */
 export interface SceneRenderRequest {
@@ -576,12 +593,46 @@ export interface SceneRenderRequest {
    * through `clipId` when supplied, else every committed clip.
    */
   frames?: number[]
+  /**
+   * Output clock / GIF-plan controls (FL8.16): validated through the shared
+   * `planGifExport` planner when `clipId` is supplied. They never change
+   * sampled poses; the returned normalized `settings`, `timing` and
+   * `coverage` mirror the dialog plan. Supplying any of these requires
+   * `clipId`.
+   */
+  repeat?: boolean
+  frameStep?: number
+  fps?: number
+  startFrame?: number
+  endFrame?: number
+  speed?: number
+  direction?: GifDirection
+  paletteBudget?: GifPaletteBudget
+  dither?: boolean
+  alphaPolicy?: GifAlphaPolicy
+  /**
+   * Internal cell-only flag (FL8.16): resolve `cameraId` through the shared
+   * shot resolver with the selected clip's camera lane at the cell frame.
+   * Produced only by contact-sheet cell preparation; not accepted as a
+   * top-level request field.
+   */
+  cameraAnimated?: boolean
 }
 
-/** One contact-sheet cell request (V03): exactly one of view/cameraId. */
+/**
+ * One contact-sheet cell request (V03, extended FL8.16): exactly one of
+ * view/cameraId plus optional per-cell clip/frame sampling and camera-lane
+ * animation (`animated` only with `cameraId` and requires clip + frame).
+ */
 export interface SceneRenderViewRequest {
   view?: SceneRenderViewName
   cameraId?: string
+  /** Per-cell committed clip override; requires `frame`. */
+  clipId?: string
+  /** Per-cell source frame (rest pose when omitted). */
+  frame?: number
+  /** Named camera animation lane flag (FL8.16); requires clip + frame. */
+  animated?: boolean
 }
 
 /** Contact-sheet limits (V03): cells per sheet and composite side cap. */
@@ -933,6 +984,117 @@ export interface SceneRenderSuccess {
    * metadata. Top-level camera fields mirror the first cell.
    */
   cells?: SceneRenderContactCell[]
+  /** Plan clip id when a validated shot plan was computed (FL8.16). */
+  clipId?: string
+  /** Effective cell/output gate rectangle in pixels (FL8.16). */
+  gate?: { width: number; height: number }
+  /** Composed sheet rectangle and grid (FL8.16). */
+  sheet?: { width: number; height: number; columns: number; rows: number }
+  /** Ordered source frame per cell, null for rest-pose cells (FL8.16). */
+  sourceFrames?: Array<number | null>
+  /** Output clock timing from the shared GIF planner (FL8.16). */
+  timing?: SceneShotTiming
+  /** Sheet-to-schedule coverage; never infers unsampled frames (FL8.16). */
+  coverage?: SceneShotCoverage
+  /** Normalized output settings suitable for the export dialog (FL8.16). */
+  settings?: SceneShotNormalizedSettings
+}
+
+/** Shared format-neutral timing summary for one validated shot plan (FL8.16). */
+export interface SceneShotTiming {
+  sourceTicksPerSecond: number
+  speedNumerator: number
+  speedDenominator: number
+  speed: number
+  ticksPerSecond: number
+  totalTicks: number
+  /** Exact output duration before GIF centisecond quantization. */
+  exactDurationSeconds: number
+  /** Effective GIF duration after centisecond quantization. */
+  durationSeconds: number
+  totalDelayCs: number
+  frameStep: number
+  fps: number
+  effectiveFps: number
+  startFrame: number
+  endFrame: number
+  direction: GifDirection
+  repeat: boolean
+  sampleCount: number
+  sampleFrames: number[]
+  holdsTicks: number[]
+  delaysCs: number[]
+}
+
+/** Normalized output/GIF settings suitable for the export dialog (FL8.16). */
+export interface SceneShotNormalizedSettings {
+  clipId: string
+  width: number
+  height: number
+  background:
+    | { kind: 'transparent' }
+    | { kind: 'solid'; color: [number, number, number] }
+  repeat: boolean
+  frameStep: number
+  fps: number
+  effectiveFps: number
+  startFrame: number
+  endFrame: number
+  speed: number
+  direction: GifDirection
+  paletteBudget: GifPaletteBudget
+  paletteColors: number
+  dither: boolean
+  alphaPolicy: GifAlphaPolicy
+  frameCount: number
+  durationSeconds: number
+  totalDelayCs: number
+  filename: string
+}
+
+/**
+ * Honest coverage of the output sample schedule by the sheet's source frames:
+ * never claims anything about unsampled frames.
+ */
+export interface SceneShotCoverage {
+  plannedSampleCount: number
+  uniquePlannedFrameCount: number
+  sampledCellCount: number
+  matchedCellCount: number
+  unmatchedCellIndices: number[]
+  /** Cell indices sampled from a clip other than the top-level plan clip. */
+  mismatchedClipCellIndices: number[]
+  restCellIndices: number[]
+  coveredUniqueFrames: number[]
+  coveredSampleCount: number
+  unsampledSampleCount: number
+  unsampledUniqueFrames: number[]
+  unsampledUniqueFramesTruncated: boolean
+  complete: boolean
+  caveat: string
+}
+
+/** One planned/sampled comparison-sheet cell with exact matrices (FL8.16). */
+export interface SceneShotPlanCell extends Omit<SceneRenderContactCell, 'frame'> {
+  clipId?: string
+  frame: number | null
+  animated: boolean
+  source:
+    | { kind: 'view'; view: SceneRenderViewName }
+    | { kind: 'camera'; cameraId: string; animated: boolean }
+    | { kind: 'fit' }
+  framing: CameraFraming | OrthographicCameraFraming
+}
+
+/** Plan metadata shared by render_scene sheets and the shot-plan query. */
+export interface SceneShotPlanMetadata {
+  clipId: string
+  gate: { width: number; height: number }
+  sheet: { width: number; height: number; columns: number; rows: number }
+  sourceFrames: Array<number | null>
+  timing: SceneShotTiming
+  coverage: SceneShotCoverage
+  settings: SceneShotNormalizedSettings
 }
 
 /** Per-cell metadata for one contact-sheet render (V03). */
@@ -946,8 +1108,13 @@ export interface SceneRenderContactCell {
   height: number
   view?: SceneRenderViewName
   cameraId?: string
-  /** Sampled clip frame (V04), present on frame-comparison cells. */
-  frame?: number
+  /** Sampled clip id for this cell (FL8.16, additive). */
+  clipId?: string
+  /** Sampled clip frame (V04/FL8.16), present on frame-comparison and
+   * frame-sampled view cells. */
+  frame?: number | null
+  /** True when a named camera resolved its clip camera lane (FL8.16). */
+  animated?: boolean
   framing: CameraFraming | OrthographicCameraFraming
   camera?: SceneRenderPhysicalCamera
   fixedCamera?: SceneRenderFixedCamera
@@ -996,6 +1163,10 @@ export interface SceneRenderOptions {
    * frame-comparison sheet shares one fit. Not a request field.
    */
   lockedFramingBounds?: THREE.Box3
+  /** Cancellation signal checked between cells/frames and before publish. */
+  signal?: AbortSignal
+  /** Internal: nested cell renders skip shot-plan metadata. */
+  omitShotPlan?: boolean
 }
 
 const REQUEST_FIELDS = new Set([
@@ -1032,6 +1203,16 @@ const REQUEST_FIELDS = new Set([
   'visiblePixelTargets',
   'visiblePixelMasks',
   'storedCamera',
+  'repeat',
+  'frameStep',
+  'fps',
+  'startFrame',
+  'endFrame',
+  'speed',
+  'direction',
+  'paletteBudget',
+  'dither',
+  'alphaPolicy',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
@@ -1352,8 +1533,10 @@ export function collectAppearanceLighting(
 }
 
 /**
- * Validate contact-sheet views (V03): 1-9 entries, each exactly one of a
- * named preset `view` or a saved `cameraId`, no other fields.
+ * Validate contact-sheet views (V03, extended FL8.16): 1-9 entries, each
+ * exactly one of a named preset `view` or a saved `cameraId`, optional
+ * per-cell `clipId`/`frame` sampling and `animated` camera-lane flag.
+ * Unknown fields reject by name.
  */
 export function requireContactViews(
   value: unknown,
@@ -1375,7 +1558,13 @@ export function requireContactViews(
       )
     }
     for (const key of Object.keys(entry)) {
-      if (key !== 'view' && key !== 'cameraId') {
+      if (
+        key !== 'view'
+        && key !== 'cameraId'
+        && key !== 'clipId'
+        && key !== 'frame'
+        && key !== 'animated'
+      ) {
         throw new SceneRenderError(
           'invalid-arguments',
           `render_scene.views[${index}] does not accept field "${key}".`,
@@ -1390,6 +1579,58 @@ export function requireContactViews(
         `render_scene.views[${index}] must supply exactly one of view or cameraId.`,
       )
     }
+    let clipId: string | undefined
+    if (entry.clipId !== undefined) {
+      if (typeof entry.clipId !== 'string' || entry.clipId.trim().length === 0) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].clipId must be a non-empty clip id.`,
+        )
+      }
+      clipId = entry.clipId
+    }
+    let frame: number | undefined
+    if (entry.frame !== undefined) {
+      if (
+        typeof entry.frame !== 'number'
+        || !Number.isSafeInteger(entry.frame)
+        || entry.frame < 0
+      ) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].frame must be a non-negative JavaScript-safe integer.`,
+        )
+      }
+      frame = entry.frame
+    }
+    if (clipId !== undefined && frame === undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.views[${index}].clipId requires render_scene.views[${index}].frame.`,
+      )
+    }
+    let animated: boolean | undefined
+    if (entry.animated !== undefined) {
+      if (typeof entry.animated !== 'boolean') {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].animated must be a boolean.`,
+        )
+      }
+      if (hasView) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].animated requires cameraId; preset views are static.`,
+        )
+      }
+      if (entry.animated && frame === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].animated requires render_scene.views[${index}].frame.`,
+        )
+      }
+      animated = entry.animated
+    }
     if (hasView) {
       if (typeof entry.view !== 'string' || !VIEW_NAMES.has(entry.view)) {
         throw new SceneRenderError(
@@ -1397,7 +1638,11 @@ export function requireContactViews(
           `render_scene.views[${index}].view must be one of ${[...VIEW_NAMES].join(', ')}.`,
         )
       }
-      return { view: entry.view as SceneRenderViewName }
+      return {
+        view: entry.view as SceneRenderViewName,
+        ...(clipId === undefined ? {} : { clipId }),
+        ...(frame === undefined ? {} : { frame }),
+      }
     }
     if (typeof entry.cameraId !== 'string' || entry.cameraId.trim().length === 0) {
       throw new SceneRenderError(
@@ -1405,7 +1650,12 @@ export function requireContactViews(
         `render_scene.views[${index}].cameraId must be a non-empty string.`,
       )
     }
-    return { cameraId: entry.cameraId }
+    return {
+      cameraId: entry.cameraId,
+      ...(clipId === undefined ? {} : { clipId }),
+      ...(frame === undefined ? {} : { frame }),
+      ...(animated === undefined ? {} : { animated }),
+    }
   })
 }
 
@@ -2038,9 +2288,14 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
 
   const clipId = value.clipId === undefined ? undefined : requireClipId(value.clipId)
   const frame = value.frame === undefined ? undefined : requireFrame(value.frame)
-  // A frames sheet (V04) supplies the frame per cell, so clipId may stand
-  // without a top-level frame only in that case.
-  if (clipId !== undefined && frame === undefined && value.frames === undefined) {
+  // A frames sheet (V04) or per-cell framed views sheet (FL8.16) supplies
+  // frames per cell, so clipId may stand without a top-level frame there.
+  if (
+    clipId !== undefined
+    && frame === undefined
+    && value.frames === undefined
+    && value.views === undefined
+  ) {
     throw new SceneRenderError(
       'invalid-arguments',
       'render_scene.clipId and render_scene.frame must be supplied together.',
@@ -2273,7 +2528,161 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
           )
         }
       }
+      // Animated camera cells inherit the top-level clip when the cell omits
+      // its own; require that clip explicitly rather than inventing one.
+      contactViews.forEach((entry, index) => {
+        if (entry.animated === true && entry.clipId === undefined && clipId === undefined) {
+          throw new SceneRenderError(
+            'invalid-arguments',
+            `render_scene.views[${index}].animated requires render_scene.clipId or render_scene.views[${index}].clipId.`,
+          )
+        }
+      })
     }
+    if (clipId !== undefined && frame === undefined) {
+      contactViews.forEach((entry, index) => {
+        if (entry.frame === undefined) {
+          throw new SceneRenderError(
+            'invalid-arguments',
+            `render_scene.views[${index}].frame is required when render_scene.clipId is supplied without render_scene.frame.`,
+          )
+        }
+      })
+    }
+  }
+
+  // Output clock / GIF plan fields (FL8.16): validate shapes here and pin
+  // them to a committed clip; the shared planner validates divisors, range
+  // ordering, speed and delay representability before any allocation.
+  const clockFields = [
+    'repeat',
+    'frameStep',
+    'fps',
+    'startFrame',
+    'endFrame',
+    'speed',
+    'direction',
+    'paletteBudget',
+    'dither',
+    'alphaPolicy',
+  ] as const
+  for (const field of clockFields) {
+    if (value[field] !== undefined && clipId === undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.${field} requires render_scene.clipId.`,
+      )
+    }
+  }
+  let repeat: boolean | undefined
+  if (value.repeat !== undefined) {
+    if (typeof value.repeat !== 'boolean') {
+      throw new SceneRenderError('invalid-arguments', 'render_scene.repeat must be a boolean.')
+    }
+    repeat = value.repeat
+  }
+  let frameStep: number | undefined
+  if (value.frameStep !== undefined) {
+    if (
+      typeof value.frameStep !== 'number'
+      || !Number.isSafeInteger(value.frameStep)
+      || value.frameStep < 1
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.frameStep must be a positive JavaScript-safe integer.',
+      )
+    }
+    frameStep = value.frameStep
+  }
+  let fps: number | undefined
+  if (value.fps !== undefined) {
+    if (typeof value.fps !== 'number' || !Number.isFinite(value.fps) || value.fps <= 0) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.fps must be a finite positive number.',
+      )
+    }
+    fps = value.fps
+  }
+  let startFrame: number | undefined
+  if (value.startFrame !== undefined) {
+    if (
+      typeof value.startFrame !== 'number'
+      || !Number.isSafeInteger(value.startFrame)
+      || value.startFrame < 0
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.startFrame must be a non-negative JavaScript-safe integer.',
+      )
+    }
+    startFrame = value.startFrame
+  }
+  let endFrame: number | undefined
+  if (value.endFrame !== undefined) {
+    if (
+      typeof value.endFrame !== 'number'
+      || !Number.isSafeInteger(value.endFrame)
+      || value.endFrame <= 0
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.endFrame must be a positive JavaScript-safe integer.',
+      )
+    }
+    endFrame = value.endFrame
+  }
+  let speed: number | undefined
+  if (value.speed !== undefined) {
+    if (typeof value.speed !== 'number' || !Number.isFinite(value.speed) || value.speed <= 0) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.speed must be a finite positive number.',
+      )
+    }
+    speed = value.speed
+  }
+  let direction: GifDirection | undefined
+  if (value.direction !== undefined) {
+    if (
+      value.direction !== 'forward'
+      && value.direction !== 'reverse'
+      && value.direction !== 'bounce'
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        "render_scene.direction must be 'forward', 'reverse' or 'bounce'.",
+      )
+    }
+    direction = value.direction
+  }
+  let paletteBudget: GifPaletteBudget | undefined
+  if (value.paletteBudget !== undefined) {
+    if (value.paletteBudget !== 'low' && value.paletteBudget !== 'high') {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        "render_scene.paletteBudget must be 'low' or 'high'.",
+      )
+    }
+    paletteBudget = value.paletteBudget
+  }
+  let dither: boolean | undefined
+  if (value.dither !== undefined) {
+    if (typeof value.dither !== 'boolean') {
+      throw new SceneRenderError('invalid-arguments', 'render_scene.dither must be a boolean.')
+    }
+    dither = value.dither
+  }
+  let alphaPolicy: GifAlphaPolicy | undefined
+  if (value.alphaPolicy !== undefined) {
+    if (value.alphaPolicy !== 'binary' && value.alphaPolicy !== 'composite') {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        "render_scene.alphaPolicy must be 'binary' or 'composite'.",
+      )
+    }
+    alphaPolicy = value.alphaPolicy
   }
 
   if (storedCamera !== undefined) {
@@ -2469,6 +2878,16 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...((contactColumns ?? framesColumns) === undefined
       ? {}
       : { columns: contactColumns ?? framesColumns }),
+    ...(repeat === undefined ? {} : { repeat }),
+    ...(frameStep === undefined ? {} : { frameStep }),
+    ...(fps === undefined ? {} : { fps }),
+    ...(startFrame === undefined ? {} : { startFrame }),
+    ...(endFrame === undefined ? {} : { endFrame }),
+    ...(speed === undefined ? {} : { speed }),
+    ...(direction === undefined ? {} : { direction }),
+    ...(paletteBudget === undefined ? {} : { paletteBudget }),
+    ...(dither === undefined ? {} : { dither }),
+    ...(alphaPolicy === undefined ? {} : { alphaPolicy }),
   }
 }
 
@@ -2502,6 +2921,419 @@ function base64ToBytes(base64: string): Uint8Array {
   return bytes
 }
 
+function throwIfRenderCancelled(options: SceneRenderOptions): void {
+  if (options.signal?.aborted === true) {
+    throw new SceneRenderError('cancelled', 'render_scene was cancelled.')
+  }
+}
+
+interface PreparedContactCell {
+  index: number
+  entry: SceneRenderViewRequest
+  cellRequest: SceneRenderRequest
+  clipId?: string
+  frame?: number
+  cameraId?: string
+  view?: SceneRenderViewName
+  animated: boolean
+}
+
+function fixedCameraRequestFromPose(
+  pose: ShotCameraPose,
+): SceneRenderFixedCameraRequest {
+  if (
+    (pose.near === undefined) !== (pose.far === undefined)
+  ) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'Animated camera clip range requires paired near and far planes.',
+    )
+  }
+  if (
+    pose.projection === 'orthographic'
+    && (pose.orthoHeight === undefined || !Number.isFinite(pose.orthoHeight))
+  ) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'Animated orthographic camera requires a positive orthoHeight.',
+    )
+  }
+  return {
+    position: { ...pose.position },
+    target: { ...pose.target },
+    ...(pose.up === undefined ? {} : { up: { ...pose.up } }),
+    projection: pose.projection,
+    ...(pose.fovDegrees === undefined ? {} : { fovDegrees: pose.fovDegrees }),
+    ...(pose.orthoHeight === undefined ? {} : { orthoHeight: pose.orthoHeight }),
+    ...(pose.shift === undefined
+      ? {}
+      : { shift: { x: pose.shift.x, y: pose.shift.y } }),
+    ...(pose.near === undefined ? {} : { near: pose.near }),
+    ...(pose.far === undefined ? {} : { far: pose.far }),
+  }
+}
+
+/**
+ * Validate and prepare every contact-sheet cell before any renderer
+ * allocation: per-cell clip/frame ranges, saved camera existence and
+ * animated camera-lane resolution all fail before the first cell renders.
+ */
+function prepareContactSheetCells(
+  document: ProjectDocument,
+  request: SceneRenderRequest,
+): PreparedContactCell[] {
+  const views = request.views ?? []
+  return views.map((entry, index) => {
+    const cellFrame = entry.frame ?? request.frame
+    const cellClipId = entry.clipId ?? request.clipId
+    if (entry.clipId !== undefined) {
+      const clip = document.clips.find((candidate) => candidate.id === entry.clipId)
+      if (clip === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].clipId does not name a committed clip.`,
+        )
+      }
+      if (cellFrame === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].clipId requires render_scene.views[${index}].frame.`,
+        )
+      }
+      if (cellFrame > clip.endFrame) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
+        )
+      }
+    }
+    const baseRequest: SceneRenderRequest = {
+      ...request,
+      views: undefined,
+      columns: undefined,
+      visiblePixelTargets: undefined,
+      visiblePixelMasks: undefined,
+      clipId: cellClipId,
+      frame: cellFrame,
+      view: undefined,
+      camera: undefined,
+      cameraId: undefined,
+      cameraMode: entry.view !== undefined ? request.cameraMode : undefined,
+      cameraAnimated: undefined,
+    }
+    if (entry.view !== undefined) {
+      const preset = SCENE_RENDER_VIEW_PRESETS[entry.view]
+      const cellRequest: SceneRenderRequest = {
+        ...baseRequest,
+        view: entry.view,
+        // Presets are editor yaw; stored yaw is the render heading.
+        yawDegrees: -preset.yawDegrees,
+        tiltDegrees: preset.tiltDegrees,
+      }
+      // Validate clip/frame before any renderer allocation.
+      clipPoseOverrides(document, cellRequest)
+      return {
+        index,
+        entry,
+        cellRequest,
+        ...(cellClipId === undefined ? {} : { clipId: cellClipId }),
+        ...(cellFrame === undefined ? {} : { frame: cellFrame }),
+        view: entry.view,
+        animated: false,
+      }
+    }
+    const record = namedCameras(document).find(
+      (candidate) => candidate.id === entry.cameraId,
+    )
+    if (record === undefined) {
+      throw new SceneRenderError(
+        'unknown-camera',
+        `unknown camera "${entry.cameraId}"`,
+      )
+    }
+    if (entry.animated === true) {
+      if (cellFrame === undefined || cellClipId === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].animated requires clip and frame.`,
+        )
+      }
+      const clip = document.clips.find((candidate) => candidate.id === cellClipId)
+      if (clip === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          entry.clipId !== undefined
+            ? `render_scene.views[${index}].clipId does not name a committed clip.`
+            : 'render_scene.clipId does not name a committed clip.',
+        )
+      }
+      if (cellFrame > clip.endFrame) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
+        )
+      }
+      const sample = sampleClipCamera(document, clip, record.id, cellFrame)
+      if (sample === null) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].cameraId "${record.id}" has no camera animation track in clip "${clip.id}" at frame ${cellFrame}.`,
+        )
+      }
+      const pose = shotCameraPoseFromSample(record, sample)
+      const poseRequest = fixedCameraRequestFromPose(pose)
+      const cellRequest: SceneRenderRequest = {
+        ...baseRequest,
+        camera: poseRequest,
+      }
+      clipPoseOverrides(document, cellRequest)
+      return {
+        index,
+        entry,
+        cellRequest,
+        clipId: cellClipId,
+        frame: cellFrame,
+        cameraId: record.id,
+        animated: true,
+      }
+    }
+    const cellRequest: SceneRenderRequest = {
+      ...baseRequest,
+      cameraId: record.id,
+    }
+    clipPoseOverrides(document, cellRequest)
+    return {
+      index,
+      entry,
+      cellRequest,
+      ...(cellClipId === undefined ? {} : { clipId: cellClipId }),
+      ...(cellFrame === undefined ? {} : { frame: cellFrame }),
+      cameraId: record.id,
+      animated: false,
+    }
+  })
+}
+
+/** Build the shared GIF planner settings from a render request (FL8.16). */
+function shotSettingsInputForRender(
+  document: ProjectDocument,
+  request: SceneRenderRequest,
+): GifExportSettingsInput {
+  let background: GifExportSettingsInput['background']
+  const requestedBackground = request.background
+  if (requestedBackground === 'transparent') {
+    background = { kind: 'transparent' }
+  } else if (requestedBackground !== undefined) {
+    background = {
+      kind: 'solid',
+      color: [requestedBackground[0], requestedBackground[1], requestedBackground[2]],
+    }
+  } else if (document.presentation?.background !== undefined) {
+    const color = document.presentation.background
+    background = color === 'transparent'
+      ? { kind: 'transparent' }
+      : { kind: 'solid', color: [color[0], color[1], color[2]] }
+  } else {
+    background = { kind: 'transparent' }
+  }
+  return {
+    width: request.width,
+    height: request.height,
+    background,
+    ...(request.repeat === undefined ? {} : { repeat: request.repeat }),
+    ...(request.frameStep === undefined ? {} : { frameStep: request.frameStep }),
+    ...(request.fps === undefined ? {} : { fps: request.fps }),
+    ...(request.startFrame === undefined ? {} : { startFrame: request.startFrame }),
+    ...(request.endFrame === undefined ? {} : { endFrame: request.endFrame }),
+    ...(request.speed === undefined ? {} : { speed: request.speed }),
+    ...(request.direction === undefined ? {} : { direction: request.direction }),
+    ...(request.paletteBudget === undefined
+      ? {}
+      : { paletteBudget: request.paletteBudget }),
+    ...(request.dither === undefined ? {} : { dither: request.dither }),
+    ...(request.alphaPolicy === undefined
+      ? {}
+      : { alphaPolicy: request.alphaPolicy }),
+  }
+}
+
+/** Validate the clip output clock through the shared planner (FL8.16). */
+function planShotExportForRequest(
+  document: ProjectDocument,
+  request: SceneRenderRequest,
+): GifExportPlan {
+  if (request.clipId === undefined) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'A shot plan requires a committed clipId.',
+    )
+  }
+  try {
+    return planGifExport(
+      document,
+      request.clipId,
+      shotSettingsInputForRender(document, request),
+      new Set<string>(),
+    )
+  } catch (error) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      error instanceof Error
+        ? error.message
+        : 'The shot plan settings are invalid.',
+    )
+  }
+}
+
+function shotTimingFromPlan(plan: GifExportPlan): SceneShotTiming {
+  return {
+    sourceTicksPerSecond: plan.schedule.clock.sourceTicksPerSecond,
+    speedNumerator: plan.schedule.clock.speedNumerator,
+    speedDenominator: plan.schedule.clock.speedDenominator,
+    speed: plan.schedule.clock.speed,
+    ticksPerSecond: plan.schedule.clock.ticksPerSecond,
+    totalTicks: plan.schedule.clock.totalTicks,
+    exactDurationSeconds: plan.schedule.clock.durationSeconds,
+    durationSeconds: plan.durationSeconds,
+    totalDelayCs: plan.totalDelayCs,
+    frameStep: plan.frameStep,
+    fps: plan.fps,
+    effectiveFps: plan.effectiveFps,
+    startFrame: plan.startFrame,
+    endFrame: plan.endFrame,
+    direction: plan.direction,
+    repeat: plan.repeat,
+    sampleCount: plan.frameCount,
+    sampleFrames: [...plan.sampleFrames],
+    holdsTicks: [...plan.holdsTicks],
+    delaysCs: [...plan.delaysCs],
+  }
+}
+
+function shotSettingsFromPlan(plan: GifExportPlan): SceneShotNormalizedSettings {
+  return {
+    clipId: plan.clipId,
+    width: plan.width,
+    height: plan.height,
+    background: plan.background.kind === 'transparent'
+      ? { kind: 'transparent' }
+      : {
+          kind: 'solid',
+          color: [
+            plan.background.color[0],
+            plan.background.color[1],
+            plan.background.color[2],
+          ],
+        },
+    repeat: plan.repeat,
+    frameStep: plan.frameStep,
+    fps: plan.fps,
+    effectiveFps: plan.effectiveFps,
+    startFrame: plan.startFrame,
+    endFrame: plan.endFrame,
+    speed: plan.speed,
+    direction: plan.direction,
+    paletteBudget: plan.paletteBudget,
+    paletteColors: plan.paletteColors,
+    dither: plan.dither,
+    alphaPolicy: plan.alphaPolicy,
+    frameCount: plan.frameCount,
+    durationSeconds: plan.durationSeconds,
+    totalDelayCs: plan.totalDelayCs,
+    filename: plan.filename,
+  }
+}
+
+function shotCoverageFromPlan(
+  plan: GifExportPlan,
+  cells: ReadonlyArray<{ frame?: number | null; clipId?: string }>,
+): SceneShotCoverage {
+  const plannedUnique: number[] = []
+  const plannedSet = new Set<number>()
+  for (const frame of plan.sampleFrames) {
+    if (!plannedSet.has(frame)) {
+      plannedSet.add(frame)
+      plannedUnique.push(frame)
+    }
+  }
+  const cellSet = new Set<number>()
+  const restCellIndices: number[] = []
+  const unmatchedCellIndices: number[] = []
+  const mismatchedClipCellIndices: number[] = []
+  let matchedCellCount = 0
+  cells.forEach((cell, index) => {
+    const frame = cell.frame ?? null
+    const cellClipId = cell.clipId ?? plan.clipId
+    const clipMatches = cellClipId === plan.clipId
+    if (!clipMatches) {
+      mismatchedClipCellIndices.push(index)
+    }
+    if (frame === null) {
+      restCellIndices.push(index)
+      return
+    }
+    if (!clipMatches) {
+      unmatchedCellIndices.push(index)
+      return
+    }
+    cellSet.add(frame)
+    if (plannedSet.has(frame)) {
+      matchedCellCount += 1
+    } else {
+      unmatchedCellIndices.push(index)
+    }
+  })
+  const coveredUniqueFrames = plannedUnique.filter((frame) => cellSet.has(frame))
+  const unsampledUniqueAll = plannedUnique.filter((frame) => !cellSet.has(frame))
+  const MAX_LISTED_FRAMES = 64
+  const unsampledUniqueFrames = unsampledUniqueAll.slice(0, MAX_LISTED_FRAMES)
+  const coveredSampleCount = plan.sampleFrames.reduce(
+    (sum, frame) => sum + (cellSet.has(frame) ? 1 : 0),
+    0,
+  )
+  const unsampledSampleCount = plan.frameCount - coveredSampleCount
+  const complete =
+    restCellIndices.length === 0
+    && unmatchedCellIndices.length === 0
+    && mismatchedClipCellIndices.length === 0
+    && unsampledUniqueAll.length === 0
+  return {
+    plannedSampleCount: plan.frameCount,
+    uniquePlannedFrameCount: plannedUnique.length,
+    sampledCellCount: cells.length,
+    matchedCellCount,
+    unmatchedCellIndices,
+    mismatchedClipCellIndices,
+    restCellIndices,
+    coveredUniqueFrames,
+    coveredSampleCount,
+    unsampledSampleCount,
+    unsampledUniqueFrames,
+    unsampledUniqueFramesTruncated: unsampledUniqueAll.length > unsampledUniqueFrames.length,
+    complete,
+    caveat:
+      'Coverage compares rendered cell source frames and clip identity with the top-level clip and its output sample schedule; mismatched-clip cells are unmatched and never cover scheduled samples. It makes no visibility, appearance or motion conclusion for unsampled frames.',
+  }
+}
+
+function buildShotPlanMetadata(
+  request: SceneRenderRequest,
+  plan: GifExportPlan,
+  cells: ReadonlyArray<{ frame?: number | null; clipId?: string }>,
+  sheet: { width: number; height: number; columns: number; rows: number },
+): SceneShotPlanMetadata {
+  const sourceFrames = cells.map((cell) => cell.frame ?? null)
+  return {
+    clipId: plan.clipId,
+    gate: { width: request.width, height: request.height },
+    sheet,
+    sourceFrames,
+    timing: shotTimingFromPlan(plan),
+    coverage: shotCoverageFromPlan(plan, cells),
+    settings: shotSettingsFromPlan(plan),
+  }
+}
+
 /**
  * Render a contact sheet (V03): every view is rendered through the single
  * -frame path at the fixed cell size under one shared pose, then composed
@@ -2515,36 +3347,20 @@ async function renderContactSheet(
   options: SceneRenderOptions,
   layout: { columns: number; rows: number; width: number; height: number },
 ): Promise<SceneRenderSuccess> {
-  const views = request.views!
+  const prepared = prepareContactSheetCells(document, request)
+  const gifPlan = request.clipId === undefined
+    ? undefined
+    : planShotExportForRequest(document, request)
   const rendered: SceneRenderSuccess[] = []
   try {
-    for (const entry of views) {
-      const cellRequest: SceneRenderRequest = entry.view !== undefined
-        ? {
-            ...request,
-            views: undefined,
-            columns: undefined,
-            visiblePixelTargets: undefined,
-            visiblePixelMasks: undefined,
-            camera: undefined,
-            cameraId: undefined,
-            view: entry.view,
-            // Presets are editor yaw; stored yaw is the render heading.
-            yawDegrees: -SCENE_RENDER_VIEW_PRESETS[entry.view].yawDegrees,
-            tiltDegrees: SCENE_RENDER_VIEW_PRESETS[entry.view].tiltDegrees,
-          }
-        : {
-            ...request,
-            views: undefined,
-            columns: undefined,
-            visiblePixelTargets: undefined,
-            visiblePixelMasks: undefined,
-            camera: undefined,
-            cameraMode: undefined,
-            view: undefined,
-            cameraId: entry.cameraId,
-          }
-      rendered.push(await renderScenePng(document, revision, cellRequest, options))
+    for (const cell of prepared) {
+      throwIfRenderCancelled(options)
+      rendered.push(await renderScenePng(
+        document,
+        revision,
+        cell.cellRequest,
+        { ...options, omitShotPlan: true },
+      ))
     }
   } catch (error) {
     if (error instanceof SceneRenderError) {
@@ -2557,6 +3373,7 @@ async function renderContactSheet(
         : 'The renderer could not produce a PNG.',
     )
   }
+  throwIfRenderCancelled(options)
   const first = rendered[0]
   let png: string
   if (rendered.length === 1) {
@@ -2577,7 +3394,8 @@ async function renderContactSheet(
       startAngleDegrees: 0,
     }))
   }
-  const cells: SceneRenderContactCell[] = views.map((entry, index) => {
+  const cells: SceneRenderContactCell[] = prepared.map((preparedCell, index) => {
+    const entry = preparedCell.entry
     const cell = rendered[index]
     const column = index % layout.columns
     const row = Math.floor(index / layout.columns)
@@ -2591,6 +3409,9 @@ async function renderContactSheet(
       height: request.height,
       ...(entry.view === undefined ? {} : { view: entry.view }),
       ...(entry.cameraId === undefined ? {} : { cameraId: entry.cameraId }),
+      ...(preparedCell.clipId === undefined ? {} : { clipId: preparedCell.clipId }),
+      ...(preparedCell.frame === undefined ? {} : { frame: preparedCell.frame }),
+      ...(preparedCell.animated ? { animated: true } : {}),
       framing: cell.framing,
       ...(cell.camera === undefined ? {} : { camera: cell.camera }),
       ...(cell.fixedCamera === undefined ? {} : { fixedCamera: cell.fixedCamera }),
@@ -2603,6 +3424,10 @@ async function renderContactSheet(
       projectionMatrix: cell.projectionMatrix,
     }
   })
+  const sheet = { width: layout.width, height: layout.height, columns: layout.columns, rows: layout.rows }
+  const planMetadata = gifPlan === undefined
+    ? {}
+    : buildShotPlanMetadata(request, gifPlan, cells, sheet)
   return {
     ...first,
     width: layout.width,
@@ -2610,6 +3435,7 @@ async function renderContactSheet(
     png,
     columns: layout.columns,
     cells,
+    ...planMetadata,
   }
 }
 
@@ -2630,6 +3456,9 @@ async function renderFramesSheet(
   layout: { columns: number; rows: number; width: number; height: number },
 ): Promise<SceneRenderSuccess> {
   const frames = request.frames!
+  const gifPlan = request.clipId === undefined
+    ? undefined
+    : planShotExportForRequest(document, request)
   // Validate every frame and accumulate the locked fit bounds first, so
   // an invalid clip frame fails before any cell renders.
   const hasTargets = (request.targetPartIds?.length ?? 0)
@@ -2667,6 +3496,7 @@ async function renderFramesSheet(
   const rendered: SceneRenderSuccess[] = []
   try {
     for (const frameNumber of frames) {
+      throwIfRenderCancelled(options)
       rendered.push(await renderScenePng(
         document,
         revision,
@@ -2680,7 +3510,7 @@ async function renderFramesSheet(
           clipId: request.clipId,
           frame: frameNumber,
         },
-        { ...options, lockedFramingBounds: union },
+        { ...options, lockedFramingBounds: union, omitShotPlan: true },
       ))
     }
   } catch (error) {
@@ -2694,6 +3524,7 @@ async function renderFramesSheet(
         : 'The renderer could not produce a PNG.',
     )
   }
+  throwIfRenderCancelled(options)
 
   const first = rendered[0]
   let png: string
@@ -2727,6 +3558,7 @@ async function renderFramesSheet(
       height: request.height,
       ...(request.view === undefined ? {} : { view: request.view }),
       ...(cell.cameraId === undefined ? {} : { cameraId: cell.cameraId }),
+      ...(request.clipId === undefined ? {} : { clipId: request.clipId }),
       frame: frameNumber,
       framing: cell.framing,
       ...(cell.camera === undefined ? {} : { camera: cell.camera }),
@@ -2740,6 +3572,10 @@ async function renderFramesSheet(
       projectionMatrix: cell.projectionMatrix,
     }
   })
+  const sheet = { width: layout.width, height: layout.height, columns: layout.columns, rows: layout.rows }
+  const planMetadata = gifPlan === undefined
+    ? {}
+    : buildShotPlanMetadata(request, gifPlan, cells, sheet)
   return {
     ...first,
     width: layout.width,
@@ -2747,6 +3583,7 @@ async function renderFramesSheet(
     png,
     columns: layout.columns,
     cells,
+    ...planMetadata,
   }
 }
 
@@ -2762,6 +3599,7 @@ export async function renderScenePng(
   request: SceneRenderRequest,
   options: SceneRenderOptions = {},
 ): Promise<SceneRenderSuccess> {
+  throwIfRenderCancelled(options)
   if (request.views !== undefined && request.views.length > 0) {
     if (request.views.length > MAX_CONTACT_SHEET_VIEWS) {
       throw new SceneRenderError(
@@ -2844,6 +3682,9 @@ export async function renderScenePng(
     }
   }
   const poseOverrides = clipPoseOverrides(document, request)
+  const singleGifPlan = request.clipId !== undefined && options.omitShotPlan !== true
+    ? planShotExportForRequest(document, request)
+    : undefined
   // Presentation resolution (R12): explicit per-render options win
   // over saved project presentation, which wins over legacy defaults.
   const effectiveBackground = request.background ?? document.presentation?.background
@@ -3295,6 +4136,21 @@ export async function renderScenePng(
         const { appearance: _appearance, ...rest } = visiblePixelsResult
         return rest
       })()
+  throwIfRenderCancelled(options)
+  const singleSheet = {
+    width: frame.width,
+    height: frame.height,
+    columns: 1,
+    rows: 1,
+  }
+  const singlePlanMetadata = singleGifPlan === undefined
+    ? {}
+    : buildShotPlanMetadata(
+        request,
+        singleGifPlan,
+        [{ frame: request.frame ?? null }],
+        singleSheet,
+      )
   return {
     ok: true,
     revision,
@@ -3336,6 +4192,341 @@ export async function renderScenePng(
           ),
         }
       : {}),
+    ...singlePlanMetadata,
+  }
+}
+
+/**
+ * Pure camera/framing resolution for one prepared contact cell: mirrors the
+ * renderer path without allocating WebGL or pixels so `shot-plan` and the
+ * rendered sheet return matching matrices (FL8.16).
+ */
+function computePreparedCellMetadata(
+  document: ProjectDocument,
+  prepared: PreparedContactCell,
+) {
+  const cellRequest = prepared.cellRequest
+  const poseOverrides = clipPoseOverrides(document, cellRequest)
+  const padding = cellRequest.padding ?? DEFAULT_SCENE_RENDER_PADDING
+  const zoom = cellRequest.zoom ?? DEFAULT_SCENE_RENDER_ZOOM
+  const hasTargets = (cellRequest.targetPartIds?.length ?? 0)
+    + (cellRequest.targetGroupIds?.length ?? 0) > 0
+  let framingBounds: Box3 | null
+  if (hasTargets) {
+    const partIds = resolveTargetPartIds(
+      document,
+      cellRequest.targetPartIds ?? [],
+      cellRequest.targetGroupIds ?? [],
+    )
+    framingBounds = posedBoundsForPartIds(document, new Set(partIds), poseOverrides)
+    if (framingBounds === null) {
+      throw new SceneRenderError(
+        'empty-scene',
+        'The render_scene targets contain no visible geometry to frame.',
+      )
+    }
+  } else {
+    framingBounds = visiblePosedBounds(document, new Set<string>(), poseOverrides)
+    if (framingBounds === null) {
+      throw new SceneRenderError(
+        'empty-scene',
+        'The committed project has no visible geometry to render.',
+      )
+    }
+  }
+  const boundsInput = {
+    min: { x: framingBounds.min.x, y: framingBounds.min.y, z: framingBounds.min.z },
+    max: { x: framingBounds.max.x, y: framingBounds.max.y, z: framingBounds.max.z },
+  }
+  let framing: CameraFraming | OrthographicCameraFraming =
+    cellRequest.projection === 'orthographic'
+      ? computeOrthographicFraming({
+          bounds: boundsInput,
+          aspect: cellRequest.width / cellRequest.height,
+          yawDegrees: -cellRequest.yawDegrees,
+          tiltDegrees: cellRequest.tiltDegrees,
+          padding,
+          zoom,
+          width: cellRequest.width,
+          height: cellRequest.height,
+        })
+      : computeCameraFraming({
+          bounds: boundsInput,
+          aspect: cellRequest.width / cellRequest.height,
+          yawDegrees: -cellRequest.yawDegrees,
+          tiltDegrees: cellRequest.tiltDegrees,
+          padding,
+          zoom,
+          fovDegrees: cellRequest.fovDegrees,
+        })
+
+  // Named cameras (static record or prepared animated explicit pose) use
+  // the explicit fixed-camera branch, matching renderScenePng.
+  let explicitRequest: SceneRenderFixedCameraRequest | undefined = cellRequest.camera
+  if (explicitRequest === undefined && cellRequest.cameraId !== undefined) {
+    const record = namedCameras(document).find(
+      (candidate) => candidate.id === cellRequest.cameraId,
+    )
+    if (record === undefined) {
+      throw new SceneRenderError(
+        'unknown-camera',
+        `unknown camera "${cellRequest.cameraId}"`,
+      )
+    }
+    const pose = resolveNamedCameraPose(record)
+    explicitRequest = {
+      position: { ...pose.position },
+      target: { ...pose.target },
+      ...(pose.up === undefined ? {} : { up: { ...pose.up } }),
+      ...(pose.projection === undefined ? {} : { projection: pose.projection }),
+      ...(pose.fovDegrees === undefined ? {} : { fovDegrees: pose.fovDegrees }),
+      ...(pose.orthoHeight === undefined ? {} : { orthoHeight: pose.orthoHeight }),
+      ...(pose.shift === undefined ? {} : { shift: { ...pose.shift } }),
+      ...(pose.near === undefined ? {} : { near: pose.near }),
+      ...(pose.far === undefined ? {} : { far: pose.far }),
+    }
+  }
+
+  const restBounds = visiblePosedBounds(document, new Set<string>(), undefined)
+    ?? framingBounds
+  let physicalCamera: SceneRenderPhysicalCamera | undefined
+  let fixedCamera: SceneRenderFixedCamera | undefined
+  let turntableCamera: TurntablePerspectiveCameraOptions | undefined
+  let fixedOrthographicCamera: TurntableFixedOrthographicCameraOptions | undefined
+  let headingDegrees = cellRequest.yawDegrees
+  const pitchDegrees = cellRequest.tiltDegrees
+
+  if (explicitRequest === undefined && cellRequest.cameraMode === 'physical'
+    && cellRequest.projection !== 'orthographic') {
+    const base = framing as CameraFraming
+    const aspect = cellRequest.width / cellRequest.height
+    const fovDegrees = cellRequest.fovDegrees ?? DEFAULT_SCENE_RENDER_FOV_DEGREES
+    const distance = fitPerspectiveDistance(base.radius, fovDegrees, aspect) / zoom
+    const editorYaw = (-cellRequest.yawDegrees * Math.PI) / 180
+    const tilt = (cellRequest.tiltDegrees * Math.PI) / 180
+    const center: Vec3 = { x: base.center[0], y: base.center[1], z: base.center[2] }
+    const position: Vec3 = orbitCameraPosition({
+      target: center,
+      yawRadians: editorYaw,
+      tiltRadians: tilt,
+      distance,
+    })
+    const up: Vec3 = {
+      x: Math.sin(tilt) * Math.sin(editorYaw),
+      y: Math.cos(tilt),
+      z: Math.sin(tilt) * Math.cos(editorYaw),
+    }
+    const closest = distance - base.radius
+    const near = closest > 0 ? closest / 2 : distance * 0.05
+    const far = (distance + base.radius) * 2
+    physicalCamera = {
+      mode: 'physical',
+      fovDegrees,
+      aspect,
+      position,
+      target: center,
+      up,
+      distance,
+      near,
+      far,
+    }
+    framing = { ...base, position: [position.x, position.y, position.z], distance, near, far }
+    turntableCamera = {
+      fovDegrees,
+      aspect,
+      position,
+      target: center,
+      up,
+      near,
+      far,
+    }
+    headingDegrees = 0
+  }
+
+  if (explicitRequest !== undefined) {
+    const requested = explicitRequest
+    const projection = requested.projection
+      ?? (requested.orthoHeight !== undefined ? 'orthographic' : 'perspective')
+    const aspect = cellRequest.width / cellRequest.height
+    const up: Vec3 = requested.up ?? { x: 0, y: 1, z: 0 }
+    const manualClip = requested.near !== undefined || requested.far !== undefined
+    if (
+      manualClip
+      && (requested.near === undefined
+        || requested.far === undefined
+        || !Number.isFinite(requested.near)
+        || !Number.isFinite(requested.far)
+        || !(requested.near > 0)
+        || !(requested.far > requested.near))
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'Camera clip range requires finite near > 0 and far > near.',
+      )
+    }
+    const shift = requested.shift === undefined
+      ? undefined
+      : { x: requested.shift.x, y: requested.shift.y }
+    const clip = manualClip
+      ? {
+          near: requested.near!,
+          far: requested.far!,
+          distance: Math.hypot(
+            requested.target.x - requested.position.x,
+            requested.target.y - requested.position.y,
+            requested.target.z - requested.position.z,
+          ),
+        }
+      : deriveSceneClipRange(requested.position, requested.target, restBounds)
+    fixedCamera = {
+      mode: 'explicit',
+      projection,
+      position: { ...requested.position },
+      target: { ...requested.target },
+      up: { ...up },
+      aspect,
+      distance: clip.distance,
+      near: clip.near,
+      far: clip.far,
+      fovDegrees: projection === 'perspective'
+        ? (requested.fovDegrees ?? DEFAULT_SCENE_RENDER_FOV_DEGREES)
+        : null,
+      orthoHeight: projection === 'orthographic'
+        ? (requested.orthoHeight ?? null)
+        : null,
+      shift: shift === undefined ? { x: 0, y: 0 } : { ...shift },
+      ...(manualClip ? { manualDepth: true as const } : {}),
+    }
+    if (projection === 'perspective') {
+      turntableCamera = {
+        fovDegrees: fixedCamera.fovDegrees!,
+        aspect,
+        position: fixedCamera.position,
+        target: fixedCamera.target,
+        up: fixedCamera.up,
+        near: clip.near,
+        far: clip.far,
+        ...(shift === undefined ? {} : { shift }),
+      }
+    } else {
+      fixedOrthographicCamera = {
+        height: fixedCamera.orthoHeight!,
+        aspect,
+        position: fixedCamera.position,
+        target: fixedCamera.target,
+        up: fixedCamera.up,
+        near: clip.near,
+        far: clip.far,
+        ...(shift === undefined ? {} : { shift }),
+      }
+    }
+    headingDegrees = cellRequest.yawDegrees
+  }
+
+  const turntableFraming = planTurntableFraming({
+    bounds: framingBounds,
+    tiltDegrees: pitchDegrees,
+    anglesDegrees: [headingDegrees],
+    cellWidth: cellRequest.width,
+    cellHeight: cellRequest.height,
+    pixelsPerUnitScale: zoom / (1 + padding),
+  })
+  const fixedPlan = planFixedShotCamera(
+    {
+      ...(turntableCamera === undefined ? {} : { camera: turntableCamera }),
+      ...(fixedOrthographicCamera === undefined
+        ? {}
+        : { fixedOrthographicCamera }),
+    },
+    cellRequest.width,
+    cellRequest.height,
+    framingBounds,
+  )
+  const camera = buildFixedShotCamera({
+    plan: fixedPlan,
+    framing: turntableFraming,
+    tiltDegrees: pitchDegrees,
+    cellWidth: cellRequest.width,
+    cellHeight: cellRequest.height,
+  })
+  const framingYaw = typeof (framing as { yawDegrees?: unknown }).yawDegrees === 'number'
+    ? (framing as { yawDegrees: number }).yawDegrees
+    : 0
+  const renderHeadingDegrees = explicitRequest === undefined
+    ? (framingYaw === 0 ? 0 : -framingYaw)
+    : (cellRequest.yawDegrees === 0 ? 0 : cellRequest.yawDegrees)
+  return {
+    framing,
+    ...(physicalCamera === undefined ? {} : { camera: physicalCamera }),
+    ...(fixedCamera === undefined ? {} : { fixedCamera }),
+    renderHeadingDegrees,
+    rasterProjection: fixedPlan.rasterProjection,
+    viewMatrix: [...camera.matrixWorldInverse.elements],
+    projectionMatrix: [...camera.projectionMatrix.elements],
+  }
+}
+
+/**
+ * Read-only validated shot plan (FL8.16): resolves each contact-sheet cell's
+ * camera/frame pair, exact matrices, gate, output clock timing, coverage and
+ * normalized dialog settings without allocating WebGL or PNG pixels.
+ */
+export function computeShotPlan(
+  document: ProjectDocument,
+  request: SceneRenderRequest,
+): SceneShotPlanMetadata & { cells: SceneShotPlanCell[] } {
+  if (request.views === undefined || request.views.length === 0) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'shot-plan requires between 1 and 9 contact-sheet views.',
+    )
+  }
+  const layout = contactSheetLayout(
+    request.views.length,
+    request.columns,
+    request.width,
+    request.height,
+  )
+  const prepared = prepareContactSheetCells(document, request)
+  const gifPlan = planShotExportForRequest(document, request)
+  const cells: SceneShotPlanCell[] = prepared.map((preparedCell, index) => {
+    const entry = preparedCell.entry
+    const metadata = computePreparedCellMetadata(document, preparedCell)
+    const column = index % layout.columns
+    const row = Math.floor(index / layout.columns)
+    const source: SceneShotPlanCell['source'] = entry.view !== undefined
+      ? { kind: 'view', view: entry.view }
+      : {
+          kind: 'camera',
+          cameraId: entry.cameraId!,
+          animated: preparedCell.animated,
+        }
+    return {
+      index,
+      column,
+      row,
+      x: column * request.width,
+      y: row * request.height,
+      width: request.width,
+      height: request.height,
+      ...(entry.view === undefined ? {} : { view: entry.view }),
+      ...(entry.cameraId === undefined ? {} : { cameraId: entry.cameraId }),
+      ...(preparedCell.clipId === undefined ? {} : { clipId: preparedCell.clipId }),
+      frame: preparedCell.frame ?? null,
+      animated: preparedCell.animated,
+      source,
+      ...metadata,
+    }
+  })
+  const sheet = {
+    width: layout.width,
+    height: layout.height,
+    columns: layout.columns,
+    rows: layout.rows,
+  }
+  return {
+    ...buildShotPlanMetadata(request, gifPlan, cells, sheet),
+    cells,
   }
 }
 

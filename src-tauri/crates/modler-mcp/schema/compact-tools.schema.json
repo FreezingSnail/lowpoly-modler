@@ -577,6 +577,57 @@
               "maximum": 9007199254740991
             }
           },
+          "repeat": {
+            "type": "boolean"
+          },
+          "frameStep": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "fps": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "startFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "endFrame": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "speed": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "forward",
+              "reverse",
+              "bounce"
+            ]
+          },
+          "paletteBudget": {
+            "type": "string",
+            "enum": [
+              "low",
+              "high"
+            ]
+          },
+          "dither": {
+            "type": "boolean"
+          },
+          "alphaPolicy": {
+            "type": "string",
+            "enum": [
+              "binary",
+              "composite"
+            ]
+          },
           "bakeCandidateId": {
             "type": "string",
             "minLength": 1,
@@ -2760,7 +2811,7 @@
     {
       "name": "render_preview",
       "title": "Render a multi-angle preview sheet",
-      "description": "Read-only multi-angle preview at a pinned baseRevision: front, side and three-quarter views in one labeled contact sheet with compact cells metadata. Optional focused targets, padding, zoom and isolation. Returns image/png content plus bounded metadata; errors pass through unchanged.",
+      "description": "Read-only multi-angle preview at a pinned baseRevision: preset views or explicit view/cameraId + frame cells in one bounded labeled contact sheet with compact cells metadata. Optional focused targets, padding, zoom, isolation, clipId and output-clock settings return normalized plan metadata, matrices and coverage. Returns image/png content plus bounded metadata; errors pass through unchanged.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -2817,6 +2868,16 @@
             },
             "description": "Ordered view presets; side maps to left (+X). Defaults to front, side and three-quarter."
           },
+          "cells": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 9,
+            "items": {
+              "type": "object",
+              "description": "Explicit comparison cell { view | cameraId, optional frame, optional clipId, optional animated }."
+            },
+            "description": "Explicit view/cameraId + frame cell pairs for one bounded comparison sheet; incompatible with views. With clipId returns sourceFrames, gate, sheet, timing, coverage, settings and per-cell matrices."
+          },
           "columns": {
             "type": "integer",
             "minimum": 1,
@@ -2857,6 +2918,65 @@
             },
             "minItems": 1,
             "description": "Physical isolate node ids (parts or groups); implies cameraMode physical."
+          },
+          "clipId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Committed clip id driving cell sampling defaults and the shared output clock."
+          },
+          "repeat": {
+            "type": "boolean"
+          },
+          "frameStep": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "fps": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "startFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "endFrame": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "speed": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "forward",
+              "reverse",
+              "bounce"
+            ]
+          },
+          "background": {
+            "description": "Solid background [r,g,b] integers or 'transparent'."
+          },
+          "paletteBudget": {
+            "type": "string",
+            "enum": [
+              "low",
+              "high"
+            ]
+          },
+          "dither": {
+            "type": "boolean"
+          },
+          "alphaPolicy": {
+            "type": "string",
+            "enum": [
+              "binary",
+              "composite"
+            ]
           },
           "candidates": {
             "type": "array",

@@ -55,6 +55,7 @@ import type {
   MaterialsInspectionResult,
   NodeMetadataInspectionResult,
   ScreenLayoutInspectionResult,
+  ShotPlanInspectionResult,
   SpatialInspectionResult,
   SpatialNodeRow,
   SpatialRowsInspectionResult,
@@ -666,6 +667,7 @@ import {
 import { texturePageLockedBlock } from '../editor/editPolicy'
 import {
   computeCameraFraming,
+  computeShotPlan,
   parseFrameNodesRequest,
   parseSceneRenderRequest,
   posedBoundsForPartIds,
@@ -6151,6 +6153,77 @@ function inspectScreenLayout(
     clipId: query.clipId ?? null,
     frame: query.frame ?? null,
     items,
+  }
+}
+
+/**
+ * Shot-plan query (FL8.16): read-only validated comparison-sheet plan with
+ * per-cell matrices, effective gate, source frames, output-clock timing,
+ * honest coverage and normalized dialog settings. Reuses the exact
+ * `render_scene` contact-sheet parser/resolver/planner without allocating
+ * WebGL, writing files or touching history, selection or the playhead.
+ */
+function inspectShotPlan(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'shot-plan' }>,
+): ShotPlanInspectionResult {
+  if (query.baseRevision !== undefined && query.baseRevision !== revision) {
+    failInspection(
+      'stale-revision',
+      `shot-plan baseRevision ${query.baseRevision} does not match current revision ${revision}.`,
+    )
+  }
+  let request
+  try {
+    request = parseSceneRenderRequest({
+      baseRevision: revision,
+      clipId: query.clipId,
+      views: query.views,
+      ...(query.width === undefined ? {} : { width: query.width }),
+      ...(query.height === undefined ? {} : { height: query.height }),
+      ...(query.columns === undefined ? {} : { columns: query.columns }),
+      ...(query.projection === undefined ? {} : { projection: query.projection }),
+      ...(query.fovDegrees === undefined ? {} : { fovDegrees: query.fovDegrees }),
+      ...(query.cameraMode === undefined ? {} : { cameraMode: query.cameraMode }),
+      ...(query.padding === undefined ? {} : { padding: query.padding }),
+      ...(query.zoom === undefined ? {} : { zoom: query.zoom }),
+      ...(query.targetPartIds === undefined ? {} : { targetPartIds: query.targetPartIds }),
+      ...(query.targetGroupIds === undefined ? {} : { targetGroupIds: query.targetGroupIds }),
+      ...(query.repeat === undefined ? {} : { repeat: query.repeat }),
+      ...(query.frameStep === undefined ? {} : { frameStep: query.frameStep }),
+      ...(query.fps === undefined ? {} : { fps: query.fps }),
+      ...(query.startFrame === undefined ? {} : { startFrame: query.startFrame }),
+      ...(query.endFrame === undefined ? {} : { endFrame: query.endFrame }),
+      ...(query.speed === undefined ? {} : { speed: query.speed }),
+      ...(query.direction === undefined ? {} : { direction: query.direction }),
+      ...(query.background === undefined ? {} : { background: query.background }),
+      ...(query.paletteBudget === undefined ? {} : { paletteBudget: query.paletteBudget }),
+      ...(query.dither === undefined ? {} : { dither: query.dither }),
+      ...(query.alphaPolicy === undefined ? {} : { alphaPolicy: query.alphaPolicy }),
+    })
+    const plan = computeShotPlan(document, request)
+    return {
+      kind: 'shot-plan',
+      revision,
+      ...plan,
+    }
+  } catch (error) {
+    if (error instanceof SceneRenderError) {
+      const code: InspectionErrorCode =
+        error.code === 'unknown-camera'
+        || error.code === 'unknown-node'
+        || error.code === 'unknown-part'
+        || error.code === 'unknown-group'
+        || error.code === 'stale-revision'
+          ? error.code
+          : 'invalid-arguments'
+      failInspection(code, error.message)
+    }
+    failInspection(
+      'invalid-arguments',
+      error instanceof Error ? error.message : 'shot-plan arguments are invalid.',
+    )
   }
 }
 
@@ -31002,6 +31075,8 @@ export function createLiveEditorApi(
           )
         case 'screen-layout':
           return inspectScreenLayout(document, revision, query)
+        case 'shot-plan':
+          return inspectShotPlan(document, revision, query)
         case 'materials':
           return inspectMaterials(document, revision, query)
         case 'relief-pages':
@@ -31334,6 +31409,13 @@ export function createLiveEditorApi(
           message: 'Inspect the scene and retry with the current revision.',
         }
       }
+      if (execution.signal?.aborted) {
+        return {
+          ok: false,
+          code: 'cancelled',
+          message: 'render_scene was cancelled.',
+        }
+      }
 
       // Preview batch (V06): evaluate on a discarded working copy and
       // render that; the session is never touched.
@@ -31488,8 +31570,18 @@ export function createLiveEditorApi(
           renderDocument,
           revision,
           renderRequest,
-          options.renderOptions,
+          {
+            ...(options.renderOptions ?? {}),
+            ...(execution.signal === undefined ? {} : { signal: execution.signal }),
+          },
         )
+        if (execution.signal?.aborted) {
+          return {
+            ok: false,
+            code: 'cancelled',
+            message: 'render_scene was cancelled.',
+          }
+        }
         if (
           request.previewBatch !== undefined
           && (

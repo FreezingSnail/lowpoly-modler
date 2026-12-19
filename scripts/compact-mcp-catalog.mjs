@@ -1057,6 +1057,16 @@ function renderSceneSchema() {
       },
       columns: { type: 'integer', minimum: 1 },
       frames: { type: 'array', items: int() },
+      repeat: { type: 'boolean' },
+      frameStep: int({ minimum: 1 }),
+      fps: number({ exclusiveMinimum: 0 }),
+      startFrame: int(),
+      endFrame: int({ minimum: 1 }),
+      speed: number({ exclusiveMinimum: 0 }),
+      direction: { type: 'string', enum: ['forward', 'reverse', 'bounce'] },
+      paletteBudget: { type: 'string', enum: ['low', 'high'] },
+      dither: { type: 'boolean' },
+      alphaPolicy: { type: 'string', enum: ['binary', 'composite'] },
       bakeCandidateId: string({ maxLength: 128 }),
       hidePartIds: stringList(),
       removePartIds: stringList(),
@@ -1151,6 +1161,18 @@ function renderPreviewSchema() {
         description:
           'Ordered view presets; side maps to left (+X). Defaults to front, side and three-quarter.',
       },
+      cells: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 9,
+        items: {
+          type: 'object',
+          description:
+            'Explicit comparison cell { view | cameraId, optional frame, optional clipId, optional animated }.',
+        },
+        description:
+          'Explicit view/cameraId + frame cell pairs for one bounded comparison sheet; incompatible with views. With clipId returns sourceFrames, gate, sheet, timing, coverage, settings and per-cell matrices.',
+      },
       columns: {
         type: 'integer',
         minimum: 1,
@@ -1167,6 +1189,23 @@ function renderPreviewSchema() {
         description:
           'Physical isolate node ids (parts or groups); implies cameraMode physical.',
       }),
+      clipId: string({
+        description:
+          'Committed clip id driving cell sampling defaults and the shared output clock.',
+      }),
+      repeat: { type: 'boolean' },
+      frameStep: int({ minimum: 1 }),
+      fps: number({ exclusiveMinimum: 0 }),
+      startFrame: int(),
+      endFrame: int({ minimum: 1 }),
+      speed: number({ exclusiveMinimum: 0 }),
+      direction: { type: 'string', enum: ['forward', 'reverse', 'bounce'] },
+      background: {
+        description: "Solid background [r,g,b] integers or 'transparent'.",
+      },
+      paletteBudget: { type: 'string', enum: ['low', 'high'] },
+      dither: { type: 'boolean' },
+      alphaPolicy: { type: 'string', enum: ['binary', 'composite'] },
       candidates: candidateListSchema(
         'Optional 2-3 additive neutral alternatives compared read-only through previewBatch at shared framing and lighting; returns unlabeled image blocks in candidates[] order plus comparison status.',
       ),
@@ -1181,7 +1220,7 @@ function compactOnlyTools() {
       name: 'render_preview',
       title: 'Render a multi-angle preview sheet',
       description:
-        'Read-only multi-angle preview at a pinned baseRevision: front, side and three-quarter views in one labeled contact sheet with compact cells metadata. Optional focused targets, padding, zoom and isolation. Returns image/png content plus bounded metadata; errors pass through unchanged.',
+        'Read-only multi-angle preview at a pinned baseRevision: preset views or explicit view/cameraId + frame cells in one bounded labeled contact sheet with compact cells metadata. Optional focused targets, padding, zoom, isolation, clipId and output-clock settings return normalized plan metadata, matrices and coverage. Returns image/png content plus bounded metadata; errors pass through unchanged.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,

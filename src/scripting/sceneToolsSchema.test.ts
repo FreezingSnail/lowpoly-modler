@@ -488,6 +488,16 @@ describe('MCP scene tool schema', () => {
       'views',
       'columns',
       'frames',
+      'repeat',
+      'frameStep',
+      'fps',
+      'startFrame',
+      'endFrame',
+      'speed',
+      'direction',
+      'paletteBudget',
+      'dither',
+      'alphaPolicy',
       'bakeCandidateId',
       'hidePartIds',
       'removePartIds',
@@ -752,6 +762,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/colorConsolidationProposalQuery',
       '#/$defs/camerasQuery',
       '#/$defs/screenLayoutQuery',
+      '#/$defs/shotPlanQuery',
       '#/$defs/instancesQuery',
       '#/$defs/lightingQuery',
       '#/$defs/bulkEditPreviewQuery',
@@ -1389,6 +1400,44 @@ describe('MCP scene tool schema', () => {
     expect(screenLayoutQuery.description).toContain('render_scene')
     expect(screenLayoutQuery.description).toContain('shift')
     expect(screenLayoutQuery.description).toContain('near/far')
+    const shotPlanQuery = object(definitions.shotPlanQuery)
+    expect(shotPlanQuery.required).toEqual(['kind', 'clipId', 'views'])
+    expect(shotPlanQuery.additionalProperties).toBe(false)
+    expect(object(object(shotPlanQuery.properties).kind).const).toBe('shot-plan')
+    expect(object(object(shotPlanQuery.properties).views)).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      maxItems: 9,
+    })
+    expect(shotPlanQuery.description).toContain('Read-only')
+    expect(Object.keys(object(shotPlanQuery.properties))).toEqual(
+      expect.arrayContaining([
+        'kind',
+        'clipId',
+        'views',
+        'width',
+        'height',
+        'columns',
+        'projection',
+        'fovDegrees',
+        'cameraMode',
+        'padding',
+        'zoom',
+        'targetPartIds',
+        'targetGroupIds',
+        'repeat',
+        'frameStep',
+        'fps',
+        'startFrame',
+        'endFrame',
+        'speed',
+        'direction',
+        'background',
+        'paletteBudget',
+        'dither',
+        'alphaPolicy',
+      ]),
+    )
     expect(inspect.description).toContain('materials query')
     expect(inspect.inputSchema.description).toContain('materials query')
     const instancesQuery = object(definitions.instancesQuery)

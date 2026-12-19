@@ -70,6 +70,7 @@ objects are:
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
 { kind: 'keys', clipId: string, nodeId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'motion-analysis', clipId: string, targetIds: string[], relativeTo?: string, frameRange: { start: number, end: number, step: number } }
+{ kind: 'shot-plan', baseRevision?: number, clipId: string, views: Array<{ view?: string, cameraId?: string, frame?: number, clipId?: string, animated?: boolean }>, width?: number, height?: number, columns?: number, projection?: string, fovDegrees?: number, cameraMode?: string, padding?: number, zoom?: number, targetPartIds?: string[], targetGroupIds?: string[], repeat?: boolean, frameStep?: number, fps?: number, startFrame?: number, endFrame?: number, speed?: number, direction?: string, background?: string | number[], paletteBudget?: string, dither?: boolean, alphaPolicy?: string }
 { kind: 'surface-analysis', groupId?: string, partId?: string, includeDescendants?: boolean, includeSheetEvidence?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'color-consolidation-proposal', maxChannelDelta: number, groupId?: string, partId?: string, includeDescendants?: boolean }
 { kind: 'face-paint', faceId: string }
@@ -895,6 +896,72 @@ preserves the legacy unfiltered response and row shape exactly (no
 `authoredScale` property on rows). Filtering and paging are revision-pinned;
 a missing filter node rejects `unknown-node`, an unknown clip rejects
 `unknown-clip`, and a cursor from another revision rejects `stale-revision`.
+
+### shot-plan
+
+```json
+{
+  "kind": "shot-plan",
+  "clipId": "clip-escort",
+  "views": [
+    { "cameraId": "garden-view", "frame": 0 },
+    { "cameraId": "escort-cam", "frame": 0, "animated": true },
+    { "cameraId": "garden-view", "frame": 12 },
+    { "cameraId": "escort-cam", "frame": 12, "animated": true }
+  ],
+  "width": 96,
+  "height": 96,
+  "columns": 2,
+  "fps": 12,
+  "repeat": true,
+  "paletteBudget": "low",
+  "dither": true
+}
+```
+
+Read-only bounded shot plan (FL8.16). Validates the same contact-sheet request
+shape as `render_scene` (extended `views` cells with optional per-cell
+`clipId`/`frame` and `animated:true` for a saved camera lane), resolves every
+cell's camera/frame pair through the shared shot resolver and output clock
+(`planGifExport`, fl8.7/fl8.8 controls), and returns the exact plan without
+allocating WebGL or PNG pixels:
+
+- `revision`, `clipId`, `gate` (`{width,height}` cell/output rectangle) and
+  `sheet` (`{width,height,columns,rows}` composite layout; sides ≤1024).
+- `sourceFrames` in cell order (null for rest-pose cells) plus `cells[]` with
+  index/column/row/rect, `view` or `cameraId`, `clipId`, `frame`, `animated`,
+  `source` descriptor, `framing`, optional `camera`/`fixedCamera`, render
+  heading/raster projection and column-major 16-number view/projection
+  matrices. Matrices match the rendered sheet cells for the same request.
+- `timing`: rational output clock (`sourceTicksPerSecond`, speed
+  numerator/denominator/value, `ticksPerSecond`, `totalTicks`, exact and
+  GIF-quantized `durationSeconds`), `totalDelayCs`, cadence
+  (`frameStep`/`fps`/`effectiveFps`), range, direction/repeat, sample count,
+  `sampleFrames`, `holdsTicks` and `delaysCs`.
+- `coverage`: scheduled sample counts versus rendered cell frames and clip
+  identity (`plannedSampleCount`, `uniquePlannedFrameCount`,
+  `sampledCellCount`, `matchedCellCount`, `unmatchedCellIndices`,
+  `mismatchedClipCellIndices`, `restCellIndices`, `coveredUniqueFrames`,
+  `coveredSampleCount`, `unsampledSampleCount`, `unsampledUniqueFrames` capped
+  at 64 with `unsampledUniqueFramesTruncated`, `complete` and a caveat). Cells
+  sampled from another clip at a matching frame are unmatched and never cover
+  the top-level plan clip; coverage never infers visibility, appearance or
+  motion for unsampled frames.
+- `settings`: normalized dialog settings (clipId, width/height, background,
+  repeat, frameStep/fps/effectiveFps, start/end, speed, direction,
+  paletteBudget/paletteColors, dither, alphaPolicy, frameCount,
+  durationSeconds, totalDelayCs, filename).
+
+Optional `baseRevision` rejects `stale-revision`. Missing/unknown cameras,
+missing clips, out-of-range frames, invalid cell combinations, invalid output
+settings (fps divisor, speed range, conflicting step/fps, range, background/
+alpha policy, unrepresentable delays) and oversized composites reject before
+any work. The query is read-only: it never writes files or media and leaves
+revision, selection, viewport, playhead, dirty state and Undo history
+unchanged. Rendered previews use the same cell shape through `render_scene`
+(full) or the compact `render_preview` tool (`cells` + clock fields); both
+return the same plan metadata and per-cell matrices, with compact legacy
+`views` calls unchanged.
 
 ### motion-analysis
 

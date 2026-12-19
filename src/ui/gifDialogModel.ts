@@ -18,6 +18,7 @@ import {
   type GifBackground,
   type GifDirection,
   type GifExportPlan,
+  type GifExportSettingsInput,
   type GifPaletteBudget,
 } from '../export/gifPlan'
 import type {
@@ -437,6 +438,133 @@ function ordinalSuffix(value: number): string {
       return 'rd'
     default:
       return 'th'
+  }
+}
+
+/**
+ * Normalized shot-plan settings shape returned by `render_scene` sheets and
+ * the `shot-plan` query (FL8.16). Structural so the dialog model stays
+ * independent of the scripting layer.
+ */
+export interface GifDialogShotPlanSettings {
+  readonly clipId: string
+  readonly width: number
+  readonly height: number
+  readonly background:
+    | { readonly kind: 'transparent' }
+    | { readonly kind: 'solid'; readonly color: readonly [number, number, number] }
+  readonly repeat: boolean
+  readonly frameStep: number
+  readonly fps: number
+  readonly effectiveFps: number
+  readonly startFrame: number
+  readonly endFrame: number
+  readonly speed: number
+  readonly direction: GifDirection
+  readonly paletteBudget: GifPaletteBudget
+  readonly paletteColors: number
+  readonly dither: boolean
+  readonly alphaPolicy: GifAlphaPolicy
+  readonly frameCount: number
+  readonly durationSeconds: number
+  readonly totalDelayCs: number
+  readonly filename: string
+}
+
+/** Form-ready reused settings plus equivalent composition/duration text. */
+export interface GifDialogPlanReuse {
+  readonly width: number
+  readonly height: number
+  readonly background: GifBackground
+  readonly repeat: boolean
+  readonly frameStep: number
+  readonly fps: number
+  readonly startFrame: number
+  readonly endFrame: number
+  readonly speed: number
+  readonly direction: GifDirection
+  readonly paletteBudget: GifPaletteBudget
+  readonly dither: boolean
+  readonly alphaPolicy: GifAlphaPolicy
+  readonly durationText: string
+  readonly compositionText: string
+}
+
+/**
+ * Convert normalized shot-plan settings into the same `GifExportSettingsInput`
+ * the dialog planner consumes, so replanning in the dialog reproduces the
+ * returned gate, clock and duration exactly.
+ */
+export function gifDialogSettingsInputFromShotPlan(
+  settings: GifDialogShotPlanSettings,
+): GifExportSettingsInput {
+  return {
+    width: settings.width,
+    height: settings.height,
+    background: settings.background.kind === 'transparent'
+      ? { kind: 'transparent' }
+      : {
+          kind: 'solid',
+          color: [
+            settings.background.color[0],
+            settings.background.color[1],
+            settings.background.color[2],
+          ],
+        },
+    repeat: settings.repeat,
+    frameStep: settings.frameStep,
+    fps: settings.fps,
+    startFrame: settings.startFrame,
+    endFrame: settings.endFrame,
+    speed: settings.speed,
+    direction: settings.direction,
+    paletteBudget: settings.paletteBudget,
+    dither: settings.dither,
+    alphaPolicy: settings.alphaPolicy,
+  }
+}
+
+/**
+ * Reuse a returned shot plan in the export dialog: normalized form controls
+ * plus equivalent composition and duration summary text.
+ */
+export function gifDialogReuseFromShotPlan(
+  settings: GifDialogShotPlanSettings,
+): GifDialogPlanReuse {
+  const frameLabel =
+    settings.frameCount === 1 ? '1 frame' : `${settings.frameCount} frames`
+  const cadence =
+    settings.speed !== 1
+      ? `, ${formatGifNumber(settings.effectiveFps)} fps effective`
+      : ''
+  const durationText =
+    `${settings.durationSeconds.toFixed(2)} s (${frameLabel} at 24 fps${cadence})`
+  const background: GifBackground = settings.background.kind === 'transparent'
+    ? { kind: 'transparent' }
+    : {
+        kind: 'solid',
+        color: [
+          settings.background.color[0],
+          settings.background.color[1],
+          settings.background.color[2],
+        ],
+      }
+  return {
+    width: settings.width,
+    height: settings.height,
+    background,
+    repeat: settings.repeat,
+    frameStep: settings.frameStep,
+    fps: settings.fps,
+    startFrame: settings.startFrame,
+    endFrame: settings.endFrame,
+    speed: settings.speed,
+    direction: settings.direction,
+    paletteBudget: settings.paletteBudget,
+    dither: settings.dither,
+    alphaPolicy: settings.alphaPolicy,
+    durationText,
+    compositionText: `${settings.width} × ${settings.height} px · ${durationText}`,
   }
 }
 

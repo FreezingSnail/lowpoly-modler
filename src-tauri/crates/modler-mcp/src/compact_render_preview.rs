@@ -66,17 +66,30 @@ const CANDIDATE_COMMAND_TYPES: [&str; 22] = [
 
 const CANDIDATE_GUIDANCE: &str = "Supply candidates as 2-3 distinct {id, previewBatch} objects whose previewBatch is pinned to baseRevision and contains only additive neutral geometry/group commands (no paint, material, key, animation or destructive commands).";
 
-const ALLOWED_FIELDS: [&str; 10] = [
+const ALLOWED_FIELDS: [&str; 23] = [
     "baseRevision",
     "width",
     "height",
     "views",
+    "cells",
     "columns",
     "targetPartIds",
     "targetGroupIds",
     "padding",
     "zoom",
     "isolateNodeIds",
+    "clipId",
+    "repeat",
+    "frameStep",
+    "fps",
+    "startFrame",
+    "endFrame",
+    "speed",
+    "direction",
+    "background",
+    "paletteBudget",
+    "dither",
+    "alphaPolicy",
 ];
 
 /// Request-derived sheet layout kept beside the translated native request.
@@ -86,6 +99,10 @@ pub(crate) struct PreviewPlan {
     pub(crate) labels: Vec<String>,
     /// Native preset names in row-major order (`side` maps to `left`).
     pub(crate) native_views: Vec<String>,
+    /// Native preset name per cell when that cell is a preset view.
+    pub(crate) cell_views: Vec<Option<String>>,
+    /// True when the request asks for shot-plan metadata (cells or clipId).
+    pub(crate) shot_plan: bool,
     pub(crate) columns: u64,
     pub(crate) rows: u64,
     pub(crate) cell_width: u64,
@@ -442,6 +459,237 @@ fn number_in_range(
     ))
 }
 
+fn parse_cell_entries(
+    arguments: &Map<String, Value>,
+) -> Result<(Vec<String>, Vec<String>, Vec<Option<String>>, Vec<Value>), ToolArgumentError> {
+    let Some(value) = arguments.get("cells") else {
+        return Err(argument_error(
+            "cells",
+            "render_preview.cells must be an array of 1 to 9 cell objects.",
+            "Supply cells as [{view, frame}] or [{cameraId, frame, optional clipId, optional animated}], or omit cells and use views.",
+        ));
+    };
+    let Some(entries) = value.as_array() else {
+        return Err(argument_error(
+            "cells",
+            "render_preview.cells must be an array of 1 to 9 cell objects (offending path: cells).",
+            "Supply cells as [{view, frame}] or [{cameraId, frame, optional clipId, optional animated}].",
+        ));
+    };
+    if entries.is_empty() || entries.len() > MAX_VIEWS {
+        return Err(argument_error(
+            "cells",
+            format!(
+                "render_preview.cells must contain 1 to {MAX_VIEWS} cell objects (offending path: cells)."
+            ),
+            "Supply between 1 and 9 cells; composites stay within 1024 px per side.",
+        ));
+    }
+    let mut labels = Vec::with_capacity(entries.len());
+    let mut native_views = Vec::with_capacity(entries.len());
+    let mut cell_views = Vec::with_capacity(entries.len());
+    let mut request_cells = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        let Some(object) = entry.as_object() else {
+            return Err(argument_error(
+                "cells",
+                format!(
+                    "render_preview.cells[{index}] must be an object with view or cameraId (offending path: cells[{index}])."
+                ),
+                "Each cell supplies exactly one of view or cameraId plus an optional frame.",
+            ));
+        };
+        if let Some(key) = object.keys().find(|key| {
+            !matches!(
+                key.as_str(),
+                "view" | "cameraId" | "clipId" | "frame" | "animated"
+            )
+        }) {
+            return Err(argument_error(
+                "cells",
+                format!(
+                    "render_preview.cells[{index}] does not accept field \"{key}\" (offending path: cells[{index}].{key})."
+                ),
+                "Allowed cell fields: view, cameraId, clipId, frame, animated.",
+            ));
+        }
+        let view = object.get("view");
+        let camera_id = object.get("cameraId");
+        if view.is_some() == camera_id.is_some() {
+            return Err(argument_error(
+                "cells",
+                format!(
+                    "render_preview.cells[{index}] must supply exactly one of view or cameraId (offending path: cells[{index}])."
+                ),
+                "Each cell names exactly one preset view or saved cameraId.",
+            ));
+        }
+        let mut native_cell = Map::new();
+        let label = if let Some(view) = view {
+            let Some(label) = view.as_str() else {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].view must be a preset name (offending path: cells[{index}].view)."
+                    ),
+                    "Allowed: front, side, left, right, three-quarter, back, top.",
+                ));
+            };
+            let Some(native) = native_view_for(label) else {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].view must be a preset name (offending path: cells[{index}].view)."
+                    ),
+                    "Allowed: front, side, left, right, three-quarter, back, top.",
+                ));
+            };
+            native_cell.insert("view".to_owned(), json!(native));
+            cell_views.push(Some(native.to_owned()));
+            native_views.push(native.to_owned());
+            label.to_owned()
+        } else {
+            let Some(camera_id) = camera_id.and_then(Value::as_str) else {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].cameraId must be a non-blank string (offending path: cells[{index}].cameraId)."
+                    ),
+                    "Supply a saved cameraId or a preset view.",
+                ));
+            };
+            if camera_id.trim().is_empty() {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].cameraId must be a non-blank string (offending path: cells[{index}].cameraId)."
+                    ),
+                    "Supply a saved cameraId or a preset view.",
+                ));
+            }
+            native_cell.insert("cameraId".to_owned(), json!(camera_id));
+            cell_views.push(None);
+            native_views.push(camera_id.to_owned());
+            camera_id.to_owned()
+        };
+        if let Some(clip_id) = object.get("clipId") {
+            let Some(clip_id) = clip_id.as_str().filter(|id| !id.trim().is_empty()) else {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].clipId must be a non-blank clip id string (offending path: cells[{index}].clipId)."
+                    ),
+                    "Supply a committed clip id together with a non-negative frame.",
+                ));
+            };
+            if !object.contains_key("frame") {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].clipId requires render_preview.cells[{index}].frame (offending path: cells[{index}].frame)."
+                    ),
+                    "Supply frame whenever a cell clipId is given.",
+                ));
+            }
+            native_cell.insert("clipId".to_owned(), json!(clip_id));
+        }
+        if let Some(frame) = object.get("frame") {
+            let Some(frame) = frame
+                .as_u64()
+                .filter(|frame| *frame <= SAFE_MAX)
+            else {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].frame must be a non-negative safe integer (offending path: cells[{index}].frame)."
+                    ),
+                    "Supply an authored source frame number.",
+                ));
+            };
+            native_cell.insert("frame".to_owned(), json!(frame));
+        }
+        if let Some(animated) = object.get("animated") {
+            let Some(animated) = animated.as_bool() else {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].animated must be a boolean (offending path: cells[{index}].animated)."
+                    ),
+                    "Use animated:true with cameraId, clipId and frame to sample the camera lane.",
+                ));
+            };
+            if animated && (!object.contains_key("cameraId") || !object.contains_key("frame")) {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].animated requires cameraId and frame (offending path: cells[{index}].animated)."
+                    ),
+                    "Use animated:true with a saved cameraId, clipId and frame.",
+                ));
+            }
+            native_cell.insert("animated".to_owned(), json!(animated));
+        }
+        labels.push(label);
+        request_cells.push(Value::Object(native_cell));
+    }
+    Ok((labels, native_views, cell_views, request_cells))
+}
+
+fn plan_field(
+    arguments: &Map<String, Value>,
+    field: &'static str,
+) -> Result<Option<Value>, ToolArgumentError> {
+    let Some(value) = arguments.get(field) else {
+        return Ok(None);
+    };
+    let invalid = |detail: &str| {
+        argument_error(
+            field,
+            format!(
+                "render_preview.{field} {detail} (offending path: {field})."
+            ),
+            "Supply documented shot-plan output clock fields with clipId; see render_scene for details.",
+        )
+    };
+    let valid = match field {
+        "clipId" => value.as_str().is_some_and(|id| !id.trim().is_empty()),
+        "repeat" | "dither" => value.is_boolean(),
+        "frameStep" => value
+            .as_u64()
+            .is_some_and(|step| (1..=SAFE_MAX).contains(&step)),
+        "startFrame" => value
+            .as_u64()
+            .is_some_and(|frame| frame <= SAFE_MAX),
+        "endFrame" => value
+            .as_u64()
+            .is_some_and(|frame| frame >= 1 && frame <= SAFE_MAX),
+        "fps" | "speed" => value
+            .as_f64()
+            .is_some_and(|number| number.is_finite() && number > 0.0),
+        "direction" => matches!(
+            value.as_str(),
+            Some("forward" | "reverse" | "bounce")
+        ),
+        "paletteBudget" => matches!(value.as_str(), Some("low" | "high")),
+        "alphaPolicy" => matches!(value.as_str(), Some("binary" | "composite")),
+        "background" => {
+            value.as_str() == Some("transparent")
+                || value.as_array().is_some_and(|channels| {
+                    channels.len() == 3
+                        && channels.iter().all(|channel| {
+                            channel.as_u64().is_some_and(|value| value <= 255)
+                        })
+                })
+        }
+        _ => false,
+    };
+    if valid {
+        Ok(Some(value.clone()))
+    } else {
+        Err(invalid("has an invalid value"))
+    }
+}
+
 /// Validate the compact request and translate it into one native
 /// `render_scene` contact-sheet request. No transport call happens here.
 pub(crate) fn translate_request(
@@ -451,8 +699,8 @@ pub(crate) fn translate_request(
         let _ = key;
         return Err(argument_error(
             "arguments",
-            "render_preview does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, width, height, views, columns, targetPartIds, targetGroupIds, padding, zoom, isolateNodeIds.",
-            "Supply only the documented compact preview fields; use render_scene for advanced camera controls.",
+            "render_preview does not accept unknown fields (offending path: arguments). Allowed fields: baseRevision, width, height, views, cells, columns, targetPartIds, targetGroupIds, padding, zoom, isolateNodeIds, clipId, repeat, frameStep, fps, startFrame, endFrame, speed, direction, background, paletteBudget, dither, alphaPolicy.",
+            "Supply only the documented compact preview/shot-plan fields; use render_scene for advanced camera controls.",
         ));
     }
 
@@ -467,39 +715,72 @@ pub(crate) fn translate_request(
     let width = dimension(arguments, "width")?;
     let height = dimension(arguments, "height")?;
 
-    let labels: Vec<String> = match arguments.get("views") {
-        None => DEFAULT_VIEW_LABELS
-            .iter()
-            .map(|label| (*label).to_owned())
-            .collect(),
-        Some(Value::Array(entries)) if (1..=MAX_VIEWS).contains(&entries.len()) => {
-            let mut labels = Vec::with_capacity(entries.len());
-            for entry in entries {
-                let Some(label) = entry.as_str() else {
-                    return Err(argument_error(
-                        "views",
-                        "render_preview.views entries must be preset names (offending path: views). Allowed: front, side, left, right, three-quarter, back, top.",
-                        "Pass an ordered array of preset labels; side maps to left (+X). Default: [\"front\",\"side\",\"three-quarter\"].",
-                    ));
-                };
-                if native_view_for(label).is_none() {
-                    return Err(argument_error(
-                        "views",
-                        "render_preview.views entries must be preset names (offending path: views). Allowed: front, side, left, right, three-quarter, back, top.",
-                        "Pass an ordered array of preset labels; side maps to left (+X). Default: [\"front\",\"side\",\"three-quarter\"].",
-                    ));
+    let uses_cells = arguments.contains_key("cells");
+    if uses_cells && arguments.contains_key("views") {
+        return Err(argument_error(
+            "cells",
+            "render_preview.cells is incompatible with render_preview.views; supply one cell list (offending path: cells).",
+            "Use views for preset labels or cells for explicit view/cameraId + frame pairs, not both.",
+        ));
+    }
+    let (labels, native_views, cell_views, parsed_views): (
+        Vec<String>,
+        Vec<String>,
+        Vec<Option<String>>,
+        Vec<Value>,
+    ) = if uses_cells {
+        let (labels, native_views, cell_views, cells) = parse_cell_entries(arguments)?;
+        (labels, native_views, cell_views, cells)
+    } else {
+        let labels: Vec<String> = match arguments.get("views") {
+            None => DEFAULT_VIEW_LABELS
+                .iter()
+                .map(|label| (*label).to_owned())
+                .collect(),
+            Some(Value::Array(entries)) if (1..=MAX_VIEWS).contains(&entries.len()) => {
+                let mut labels = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let Some(label) = entry.as_str() else {
+                        return Err(argument_error(
+                            "views",
+                            "render_preview.views entries must be preset names (offending path: views). Allowed: front, side, left, right, three-quarter, back, top.",
+                            "Pass an ordered array of preset labels; side maps to left (+X). Default: [\"front\",\"side\",\"three-quarter\"].",
+                        ));
+                    };
+                    if native_view_for(label).is_none() {
+                        return Err(argument_error(
+                            "views",
+                            "render_preview.views entries must be preset names (offending path: views). Allowed: front, side, left, right, three-quarter, back, top.",
+                            "Pass an ordered array of preset labels; side maps to left (+X). Default: [\"front\",\"side\",\"three-quarter\"].",
+                        ));
+                    }
+                    labels.push(label.to_owned());
                 }
-                labels.push(label.to_owned());
+                labels
             }
-            labels
-        }
-        Some(_) => {
-            return Err(argument_error(
-                "views",
-                format!("render_preview.views must contain 1 to {MAX_VIEWS} preset view names (offending path: views)."),
-                "Pass an ordered array of preset labels; side maps to left (+X). Default: [\"front\",\"side\",\"three-quarter\"].",
-            ));
-        }
+            Some(_) => {
+                return Err(argument_error(
+                    "views",
+                    format!("render_preview.views must contain 1 to {MAX_VIEWS} preset view names (offending path: views)."),
+                    "Pass an ordered array of preset labels; side maps to left (+X). Default: [\"front\",\"side\",\"three-quarter\"].",
+                ));
+            }
+        };
+        let native_views: Vec<String> = labels
+            .iter()
+            .map(|label| {
+                native_view_for(label)
+                    .expect("validated view label")
+                    .to_owned()
+            })
+            .collect();
+        let cell_views: Vec<Option<String>> =
+            native_views.iter().cloned().map(Some).collect();
+        let views: Vec<Value> = native_views
+            .iter()
+            .map(|view| json!({ "view": view }))
+            .collect();
+        (labels, native_views, cell_views, views)
     };
 
     let columns = match arguments.get("columns") {
@@ -595,25 +876,30 @@ pub(crate) fn translate_request(
         ));
     }
 
-    let native_views: Vec<String> = labels
-        .iter()
-        .map(|label| {
-            native_view_for(label)
-                .expect("validated view label")
-                .to_owned()
-        })
-        .collect();
-    let views: Vec<Value> = native_views
-        .iter()
-        .map(|view| json!({ "view": view }))
-        .collect();
-
     let mut request = Map::new();
     request.insert("baseRevision".to_owned(), json!(base_revision));
     request.insert("width".to_owned(), json!(width));
     request.insert("height".to_owned(), json!(height));
-    request.insert("views".to_owned(), Value::Array(views));
+    request.insert("views".to_owned(), Value::Array(parsed_views));
     request.insert("columns".to_owned(), json!(columns));
+    for field in [
+        "clipId",
+        "repeat",
+        "frameStep",
+        "fps",
+        "startFrame",
+        "endFrame",
+        "speed",
+        "direction",
+        "background",
+        "paletteBudget",
+        "dither",
+        "alphaPolicy",
+    ] {
+        if let Some(value) = plan_field(arguments, field)? {
+            request.insert(field.to_owned(), value);
+        }
+    }
     if let Some(ids) = &target_part_ids {
         request.insert("targetPartIds".to_owned(), json!(ids));
     }
@@ -637,6 +923,8 @@ pub(crate) fn translate_request(
         PreviewPlan {
             labels,
             native_views,
+            cell_views,
+            shot_plan: uses_cells || arguments.contains_key("clipId"),
             columns,
             rows,
             cell_width: width,
@@ -656,6 +944,21 @@ fn incompatible_result() -> CallToolResult {
     )
 }
 
+fn matrix_of(value: &Value) -> Option<Vec<Value>> {
+    let entries = value.as_array()?;
+    if entries.len() != 16 {
+        return None;
+    }
+    let all_finite = entries.iter().all(|entry| {
+        entry.as_f64().is_some_and(f64::is_finite)
+    });
+    if all_finite {
+        Some(entries.clone())
+    } else {
+        None
+    }
+}
+
 fn compact_cell(
     cell: &Map<String, Value>,
     index: usize,
@@ -665,13 +968,26 @@ fn compact_cell(
         .labels
         .get(index)
         .cloned()
+        .or_else(|| {
+            cell.get("cameraId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
         .or_else(|| cell.get("view").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| format!("view-{index}"));
-    let view = cell
-        .get("view")
-        .filter(|value| value.is_string())
-        .cloned()
-        .or_else(|| plan.native_views.get(index).map(|view| json!(view)));
+    let view = match plan.cell_views.get(index) {
+        Some(Some(native)) => cell
+            .get("view")
+            .filter(|value| value.is_string())
+            .cloned()
+            .or_else(|| Some(json!(native))),
+        Some(None) => None,
+        None => cell
+            .get("view")
+            .filter(|value| value.is_string())
+            .cloned()
+            .or_else(|| plan.native_views.get(index).map(|view| json!(view))),
+    };
     let heading = cell
         .get("renderHeadingDegrees")
         .cloned()
@@ -691,6 +1007,18 @@ fn compact_cell(
     if let Some(view) = view {
         compact.insert("view".to_owned(), view);
     }
+    if let Some(camera_id) = cell.get("cameraId").filter(|value| value.is_string()) {
+        compact.insert("cameraId".to_owned(), camera_id.clone());
+    }
+    if let Some(clip_id) = cell.get("clipId").filter(|value| value.is_string()) {
+        compact.insert("clipId".to_owned(), clip_id.clone());
+    }
+    if let Some(frame) = cell.get("frame").filter(|value| value.is_number()) {
+        compact.insert("frame".to_owned(), frame.clone());
+    }
+    if cell.get("animated").and_then(Value::as_bool) == Some(true) {
+        compact.insert("animated".to_owned(), json!(true));
+    }
     for field in ["column", "row", "x", "y", "width", "height"] {
         if let Some(value) = cell.get(field).filter(|value| value.is_number()) {
             compact.insert(field.to_owned(), value.clone());
@@ -705,6 +1033,16 @@ fn compact_cell(
         }
         compact.insert("framing".to_owned(), framing.clone());
     }
+    if plan.shot_plan {
+        for field in ["viewMatrix", "projectionMatrix"] {
+            if let Some(matrix) = cell.get(field) {
+                let Some(matrix) = matrix_of(matrix) else {
+                    return Err(());
+                };
+                compact.insert(field.to_owned(), Value::Array(matrix));
+            }
+        }
+    }
     Ok(Value::Object(compact))
 }
 
@@ -715,12 +1053,14 @@ fn synthesized_cell(index: usize, plan: &PreviewPlan, framing: Option<&Value>) -
         .labels
         .get(index)
         .cloned()
-        .unwrap_or_else(|| format!("view-{index}"));
+        .unwrap_or_else(|| format!("cell-{index}"));
     let mut cell = Map::new();
     cell.insert("index".to_owned(), json!(index));
     cell.insert("label".to_owned(), json!(label));
-    if let Some(view) = plan.native_views.get(index) {
+    if let Some(Some(view)) = plan.cell_views.get(index) {
         cell.insert("view".to_owned(), json!(view));
+    } else if let Some(camera_id) = plan.labels.get(index) {
+        cell.insert("cameraId".to_owned(), json!(camera_id));
     }
     cell.insert("column".to_owned(), json!(column));
     cell.insert("row".to_owned(), json!(row));
@@ -824,7 +1164,11 @@ pub(crate) fn preview_result(value: Value, plan: &PreviewPlan) -> CallToolResult
     metadata.insert("width".to_owned(), json!(width));
     metadata.insert("height".to_owned(), json!(height));
     metadata.insert("columns".to_owned(), json!(columns));
-    metadata.insert("views".to_owned(), json!(plan.labels));
+    if plan.cell_views.iter().all(Option::is_some) {
+        metadata.insert("views".to_owned(), json!(plan.labels));
+    } else {
+        metadata.insert("labels".to_owned(), json!(plan.labels));
+    }
     if let Some(framing) = shared_framing {
         metadata.insert("framing".to_owned(), framing);
     }
@@ -837,6 +1181,39 @@ pub(crate) fn preview_result(value: Value, plan: &PreviewPlan) -> CallToolResult
         .filter(|digest| !digest.trim().is_empty() && digest.len() <= 128)
     {
         metadata.insert("previewDigest".to_owned(), json!(digest));
+    }
+    // Shot-plan metadata (FL8.16) passes through with light shape guards so
+    // the compact and full tools return identical normalized settings,
+    // timing, coverage, source frames, gate and sheet contract.
+    for field in ["clipId"] {
+        if let Some(entry) = value.get(field) {
+            if !entry.is_string() {
+                return incompatible_result();
+            }
+            metadata.insert(field.to_owned(), entry.clone());
+        }
+    }
+    for field in ["gate", "sheet", "timing", "coverage", "settings"] {
+        if let Some(entry) = value.get(field) {
+            if !entry.is_object() {
+                return incompatible_result();
+            }
+            metadata.insert(field.to_owned(), entry.clone());
+        }
+    }
+    if let Some(entry) = value.get("sourceFrames") {
+        let valid = entry.as_array().is_some_and(|frames| {
+            frames.iter().all(|frame| {
+                frame.is_null()
+                    || frame
+                        .as_u64()
+                        .is_some_and(|value| value <= SAFE_MAX)
+            })
+        });
+        if !valid {
+            return incompatible_result();
+        }
+        metadata.insert("sourceFrames".to_owned(), entry.clone());
     }
     metadata.insert("cells".to_owned(), Value::Array(cells));
 
@@ -1976,6 +2353,105 @@ mod tests {
                 .expect_err(&format!("expected rejection for {case}"));
             assert!(!error.message.is_empty(), "{case}");
             assert!(!error.guidance.is_empty(), "{case}");
+        }
+    }
+
+    #[test]
+    fn shot_plan_cells_translate_and_shape_matrices_and_plan_metadata() {
+        let (request, plan) = translate_request(&args(json!({
+            "baseRevision": 7,
+            "width": 256,
+            "height": 256,
+            "columns": 2,
+            "cells": [
+                { "cameraId": "garden-view", "frame": 0 },
+                { "cameraId": "escort-cam", "frame": 12, "animated": true },
+            ],
+            "clipId": "clip-escort",
+            "fps": 12,
+            "repeat": true,
+            "paletteBudget": "low",
+            "dither": true
+        })))
+        .expect("documented cells request translates");
+        assert_eq!(plan.labels, ["garden-view", "escort-cam"]);
+        assert_eq!(plan.cell_views, [None, None]);
+        assert!(plan.shot_plan);
+        assert_eq!(
+            request["views"],
+            json!([
+                { "cameraId": "garden-view", "frame": 0 },
+                { "cameraId": "escort-cam", "frame": 12, "animated": true }
+            ])
+        );
+        assert_eq!(request["clipId"], "clip-escort");
+        assert_eq!(request["fps"], 12);
+        assert_eq!(request["repeat"], true);
+        assert_eq!(request["paletteBudget"], "low");
+        assert_eq!(request["dither"], true);
+        assert!(request.get("views").is_some());
+
+        let fixture: Value =
+            serde_json::from_str(include_str!("../fixtures/render-shot-plan-result.json")).unwrap();
+        let result = preview_result(fixture, &plan);
+        assert_eq!(result.is_error, Some(false));
+        let metadata = result.structured_content.as_ref().unwrap();
+        assert_eq!(metadata["clipId"], "clip-escort");
+        assert_eq!(metadata["gate"], json!({ "width": 256, "height": 256 }));
+        assert_eq!(
+            metadata["sheet"],
+            json!({ "width": 512, "height": 256, "columns": 2, "rows": 1 })
+        );
+        assert_eq!(metadata["sourceFrames"], json!([0, 12]));
+        assert_eq!(metadata["coverage"]["matchedCellCount"], 2);
+        assert_eq!(metadata["coverage"]["mismatchedClipCellIndices"], json!([]));
+        assert_eq!(metadata["coverage"]["complete"], false);
+        assert_eq!(metadata["coverage"]["unsampledSampleCount"], 10);
+        assert_eq!(metadata["settings"]["paletteBudget"], "high");
+        assert_eq!(metadata["settings"]["frameCount"], 12);
+        assert_eq!(metadata["settings"]["durationSeconds"], 1);
+        assert_eq!(metadata["timing"]["sampleCount"], 12);
+        assert_eq!(metadata["timing"]["totalDelayCs"], 100);
+        assert_eq!(metadata["labels"], json!(["garden-view", "escort-cam"]));
+        let cells = metadata["cells"].as_array().unwrap();
+        assert_eq!(cells[0]["label"], "garden-view");
+        assert_eq!(cells[0]["cameraId"], "garden-view");
+        assert_eq!(cells[0]["frame"], 0);
+        assert_eq!(cells[1]["cameraId"], "escort-cam");
+        assert_eq!(cells[1]["frame"], 12);
+        assert_eq!(cells[1]["animated"], true);
+        assert_eq!(cells[0]["viewMatrix"].as_array().unwrap().len(), 16);
+        assert_eq!(cells[1]["projectionMatrix"].as_array().unwrap().len(), 16);
+        assert!(metadata.get("png").is_none());
+    }
+
+    #[test]
+    fn shot_plan_cells_reject_invalid_combinations_and_oversized_sheets() {
+        for case in [
+            json!({ "baseRevision": 7, "views": ["front"], "cells": [{ "view": "front", "frame": 0 }] }),
+            json!({ "baseRevision": 7, "cells": [] }),
+            json!({ "baseRevision": 7, "cells": [{ "view": "front", "cameraId": "c" }] }),
+            json!({ "baseRevision": 7, "cells": [{ "view": "front", "animated": true, "frame": 0 }] }),
+            json!({ "baseRevision": 7, "cells": [{ "cameraId": "c", "animated": true }] }),
+            json!({ "baseRevision": 7, "cells": [{ "cameraId": "c", "clipId": "clip-a" }] }),
+            json!({ "baseRevision": 7, "cells": [{ "view": "front", "frame": -1 }] }),
+            json!({ "baseRevision": 7, "cells": [{ "view": "front", "frame": 0, "extra": 1 }] }),
+            json!({ "baseRevision": 7, "cells": [{ "cameraId": " " }] }),
+            json!({
+                "baseRevision": 7,
+                "width": 768,
+                "height": 768,
+                "columns": 2,
+                "cells": [{ "view": "front", "frame": 0 }, { "view": "back", "frame": 0 }]
+            }),
+            json!({ "baseRevision": 7, "cells": [{ "view": "front", "frame": 0 }], "fps": 0 }),
+            json!({ "baseRevision": 7, "cells": [{ "view": "front", "frame": 0 }], "direction": "sideways" }),
+            json!({ "baseRevision": 7, "cells": [{ "view": "front", "frame": 0 }], "paletteBudget": "ultra" }),
+            json!({ "baseRevision": 7, "cells": [{ "view": "front", "frame": 0 }], "alphaPolicy": "blend" }),
+        ] {
+            let error = translate_request(&args(case.clone()))
+                .expect_err(&format!("expected rejection for {case}"));
+            assert!(!error.message.is_empty(), "{case}");
         }
     }
 }

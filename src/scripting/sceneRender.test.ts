@@ -23,6 +23,7 @@ import {
   MIN_SCENE_RENDER_DIMENSION,
   SceneRenderError,
   bytesToBase64,
+  computeShotPlan,
   parseSceneRenderRequest,
   renderScenePng,
 } from './sceneRender'
@@ -306,6 +307,7 @@ describe('parseSceneRenderRequest', () => {
       { baseRevision: 1, clipId: 'clip-flame', frame: -1 },
       { baseRevision: 1, clipId: 'clip-flame', frame: 4.5 },
       { baseRevision: 1, clipId: 'clip-flame', frame: '4' },
+      { baseRevision: 1, cells: [{ view: 'front', frame: 4 }] },
     ]
     for (const value of cases) {
       expect(() => parseSceneRenderRequest(value), JSON.stringify(value)).toThrow(
@@ -1105,5 +1107,194 @@ describe('bytesToBase64', () => {
     }
     const expected = Buffer.from(bytes).toString('base64')
     expect(bytesToBase64(bytes)).toBe(expected)
+  })
+})
+
+describe('shot-plan render metadata and cancellation (FL8.16)', () => {
+  it('keeps legacy static view entries unchanged while accepting framed cells', () => {
+    const legacy = parseSceneRenderRequest({
+      baseRevision: 1,
+      views: [{ view: 'front' }, { cameraId: 'camera-main' }],
+    })
+    expect(legacy.views).toEqual([
+      { view: 'front' },
+      { cameraId: 'camera-main' },
+    ])
+    expect(legacy).not.toHaveProperty('repeat')
+    expect(legacy).not.toHaveProperty('fps')
+    const framed = parseSceneRenderRequest({
+      baseRevision: 1,
+      clipId: 'clip-a',
+      views: [
+        { view: 'front', frame: 0 },
+        { cameraId: 'camera-main', frame: 4, clipId: 'clip-b', animated: true },
+      ],
+      repeat: true,
+      fps: 12,
+      paletteBudget: 'low',
+      dither: true,
+    })
+    expect(framed.views).toEqual([
+      { view: 'front', frame: 0 },
+      {
+        cameraId: 'camera-main',
+        clipId: 'clip-b',
+        frame: 4,
+        animated: true,
+      },
+    ])
+    expect(framed).toMatchObject({
+      clipId: 'clip-a',
+      repeat: true,
+      fps: 12,
+      paletteBudget: 'low',
+      dither: true,
+    })
+  })
+
+  it('validates scheduled output settings before allocation and reports the shared clock', async () => {
+    stubCanvas()
+    const doc = animatedDocument()
+    const before = JSON.stringify(doc)
+    const result = await renderScenePng(
+      doc,
+      1,
+      parseSceneRenderRequest({
+        baseRevision: 1,
+        width: 32,
+        height: 32,
+        clipId: 'clip-flame',
+        views: [{ view: 'front', frame: 0 }, { view: 'left', frame: 5 }],
+        repeat: true,
+        fps: 12,
+        speed: 0.5,
+        paletteBudget: 'low',
+        dither: true,
+      }),
+      options,
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.sourceFrames).toEqual([0, 5])
+    expect(result.gate).toEqual({ width: 32, height: 32 })
+    expect(result.sheet).toEqual({ width: 64, height: 32, columns: 2, rows: 1 })
+    expect(result.settings).toMatchObject({
+      clipId: 'clip-flame',
+      width: 32,
+      height: 32,
+      speed: 0.5,
+      fps: 12,
+      frameStep: 2,
+      paletteBudget: 'low',
+      dither: true,
+      frameCount: 5,
+    })
+    expect(result.timing?.durationSeconds).toBe(0.83)
+    expect(result.timing?.sampleFrames).toEqual([0, 2, 4, 6, 8])
+    expect(result.coverage).toMatchObject({
+      plannedSampleCount: 5,
+      sampledCellCount: 2,
+      matchedCellCount: 1,
+      unmatchedCellIndices: [1],
+      coveredUniqueFrames: [0],
+      unsampledSampleCount: 4,
+      complete: false,
+    })
+    expect(JSON.stringify(doc)).toBe(before)
+  })
+
+  it('rejects invalid output clock settings before rendering', async () => {
+    stubCanvas()
+    const doc = animatedDocument()
+    const before = JSON.stringify(doc)
+    for (const bad of [
+      { fps: 5 },
+      { frameStep: 2, fps: 24 },
+      { speed: 9 },
+      { startFrame: 8, endFrame: 4 },
+      { background: [0, 0, 0] as [number, number, number], alphaPolicy: 'binary' },
+    ]) {
+      await expect(renderScenePng(
+        doc,
+        1,
+        parseSceneRenderRequest({
+          baseRevision: 1,
+          width: 16,
+          height: 16,
+          clipId: 'clip-flame',
+          frame: 0,
+          ...bad,
+        }),
+        options,
+      )).rejects.toMatchObject({ code: 'invalid-arguments' })
+    }
+    expect(JSON.stringify(doc)).toBe(before)
+  })
+
+  it('reports cancellation before/during rendering without mutating the document', async () => {
+    stubCanvas()
+    const doc = animatedDocument()
+    const before = JSON.stringify(doc)
+    const controller = new AbortController()
+    controller.abort()
+    await expect(renderScenePng(
+      doc,
+      1,
+      parseSceneRenderRequest({
+        baseRevision: 1,
+        width: 16,
+        height: 16,
+        views: [{ view: 'front' }, { view: 'back' }],
+      }),
+      { ...options, signal: controller.signal },
+    )).rejects.toMatchObject({ code: 'cancelled' })
+    expect(JSON.stringify(doc)).toBe(before)
+  })
+
+  it('does not count another clip as covering the top-level plan clip', async () => {
+    stubCanvas()
+    const doc = animatedDocument()
+    const clip = doc.clips[0]
+    const otherClip: AnimationClip = {
+      ...clip,
+      id: 'clip-other',
+      name: 'Other flicker',
+    }
+    const twoClipDoc: ProjectDocument = { ...doc, clips: [clip, otherClip] }
+    const before = JSON.stringify(twoClipDoc)
+    const request = parseSceneRenderRequest({
+      baseRevision: 1,
+      width: 32,
+      height: 32,
+      clipId: 'clip-flame',
+      views: [
+        { view: 'front', frame: 0, clipId: 'clip-other' },
+        { view: 'left', frame: 5 },
+      ],
+    })
+    const expectedCoverage = {
+      matchedCellCount: 1,
+      unmatchedCellIndices: [0],
+      mismatchedClipCellIndices: [0],
+      restCellIndices: [],
+      coveredUniqueFrames: [5],
+      coveredSampleCount: 1,
+      complete: false,
+    }
+    const planned = computeShotPlan(twoClipDoc, request)
+    expect(planned.cells.map((cell) => cell.clipId)).toEqual([
+      'clip-other',
+      'clip-flame',
+    ])
+    expect(planned.coverage).toMatchObject(expectedCoverage)
+    expect(planned.coverage.unsampledUniqueFrames).toContain(0)
+    expect(planned.coverage.caveat).toContain('mismatched-clip')
+
+    const rendered = await renderScenePng(twoClipDoc, 1, request, options)
+    expect(rendered.ok).toBe(true)
+    if (!rendered.ok) return
+    expect(rendered.coverage).toMatchObject(expectedCoverage)
+    expect(rendered.coverage?.caveat).toBe(planned.coverage.caveat)
+    expect(JSON.stringify(twoClipDoc)).toBe(before)
   })
 })

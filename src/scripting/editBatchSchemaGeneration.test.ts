@@ -320,6 +320,25 @@ describe('generated MCP apply_edits schema', () => {
       expect(examples).toHaveLength(1)
       expect(typeof examples[0]).toBe('object')
     })
+    const compactRenderScene = compact.tools.find(
+      (tool) => tool.name === 'render_scene',
+    )!
+    const compactRenderSceneProperties =
+      compactRenderScene.inputSchema.properties as Record<string, unknown>
+    expect(compactRenderSceneProperties).not.toHaveProperty('cells')
+    expect(
+      Object.keys(compactRenderSceneProperties).filter(
+        (key) => key === 'clipId',
+      ),
+    ).toEqual(['clipId'])
+    const compactRenderPreview = compact.tools.find(
+      (tool) => tool.name === 'render_preview',
+    )!
+    expect(
+      (
+        compactRenderPreview.inputSchema.properties as Record<string, unknown>
+      ).cells,
+    ).toBeDefined()
     const inspectObject = compact.tools.find(
       (tool) => tool.name === 'inspect_object',
     )!

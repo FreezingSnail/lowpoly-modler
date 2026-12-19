@@ -1123,6 +1123,35 @@
       }
     },
     {
+      "name": "recipe-shot-plan-example",
+      "query": {
+        "kind": "shot-plan",
+        "clipId": "clip-idle",
+        "views": [
+          { "view": "front", "frame": 0 },
+          { "view": "three-quarter", "frame": 12 }
+        ],
+        "width": 256,
+        "height": 256,
+        "columns": 2,
+        "fps": 12,
+        "speed": 1,
+        "direction": "forward",
+        "repeat": true
+      }
+    },
+    {
+      "name": "shot-plan-animated-camera-cell",
+      "query": {
+        "kind": "shot-plan",
+        "clipId": "clip-idle",
+        "views": [
+          { "cameraId": "camera-hero", "frame": 0, "animated": true },
+          { "view": "front", "frame": 12 }
+        ]
+      }
+    },
+    {
       "name": "recipe-instances-example",
       "query": {
         "kind": "instances"
@@ -2116,6 +2145,39 @@
         "partId": "part-sign",
         "maxChannelDelta": 2,
         "cursor": { "revision": 3, "offset": 1 }
+      }
+    },
+    {
+      "name": "shot-plan-missing-views",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-plan", "clipId": "clip-idle" }
+    },
+    {
+      "name": "shot-plan-animated-view",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "shot-plan",
+        "clipId": "clip-idle",
+        "views": [{ "view": "front", "frame": 0, "animated": true }]
+      }
+    },
+    {
+      "name": "shot-plan-cell-missing-frame",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "shot-plan",
+        "clipId": "clip-idle",
+        "views": [{ "cameraId": "camera-hero", "animated": true }]
+      }
+    },
+    {
+      "name": "shot-plan-oversized-sheet",
+      "expectedCodes": ["invalid-arguments"],
+      "query": {
+        "kind": "shot-plan",
+        "clipId": "clip-idle",
+        "views": [{ "view": "front", "frame": 0 }],
+        "width": 2048
       }
     }
   ]
