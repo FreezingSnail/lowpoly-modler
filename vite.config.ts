@@ -7,17 +7,18 @@ import { defineConfig } from 'vite'
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url))
 
-// a8h.11 opt-in comparison build: generate the pinned local Rust/Wasm normal
-// bake assets into an ignored staging tree before Vite starts, and expose that
-// tree as Vite's publicDir only for the opt-in build. Ordinary dev and
-// production builds leave the flag unset, set publicDir=false, and therefore
-// never emit normal-bake-wasm assets even if a previous opt-in run left the
-// staging tree behind. Default production stays the TypeScript path.
-const normalBakeWasmEnabled = process.env.LOWPOLY_NORMAL_BAKE_WASM === '1'
-// a8h.12 opt-in desktop comparison entry: the native command is Cargo-feature
-// gated (`normal-bake-native`); ordinary builds do not emit this harness.
-const normalBakeNativeEnabled =
-  process.env.LOWPOLY_NORMAL_BAKE_NATIVE === '1' ||
+// A13 promotion: the web host ships the portable Rust/Wasm normal bake
+// executor, so ordinary web dev/build runs generate the pinned local assets
+// into the ignored staging tree before Vite starts and expose that tree as
+// Vite's publicDir (including the nested GitHub Pages base). Desktop builds
+// set LOWPOLY_NORMAL_BAKE_TARGET=desktop (Tauri beforeDevCommand/
+// beforeBuildCommand and desktop-test-build) and skip these web assets,
+// because the desktop host ships the native Rust executor instead.
+const normalBakeDesktopTarget =
+  process.env.LOWPOLY_NORMAL_BAKE_TARGET === 'desktop'
+// Test-only comparison entry for the A12/A13 desktop measurement harness;
+// production desktop builds never set VITE_NORMAL_BAKE_NATIVE.
+const normalBakeNativeCompareEnabled =
   process.env.VITE_NORMAL_BAKE_NATIVE === '1'
 const normalBakeWasmPublicRoot = path.join(
   rootDir,
@@ -27,7 +28,13 @@ const normalBakeWasmPublicRoot = path.join(
 )
 
 function ensureNormalBakeWasmAssets(): void {
-  if (!normalBakeWasmEnabled || process.env.LOWPOLY_NORMAL_BAKE_WASM_PREBUILT === '1') return
+  if (
+    normalBakeDesktopTarget ||
+    process.env.LOWPOLY_NORMAL_BAKE_WASM_PREBUILT === '1' ||
+    process.env.VITEST === 'true'
+  ) {
+    return
+  }
   const script = path.join(rootDir, 'scripts', 'build-normal-bake-wasm.mjs')
   const result = spawnSync(process.execPath, [script], {
     cwd: rootDir,
@@ -48,7 +55,7 @@ ensureNormalBakeWasmAssets()
 
 export default defineConfig({
   plugins: [react()],
-  publicDir: normalBakeWasmEnabled ? normalBakeWasmPublicRoot : false,
+  publicDir: normalBakeDesktopTarget ? false : normalBakeWasmPublicRoot,
   // su8: prebundle the Weld worker's only bare dependency up front. The
   // worker is imported lazily at the first weld, so without this a cold
   // dev cache discovers `manifold-3d/manifold` only during that first
@@ -81,7 +88,15 @@ export default defineConfig({
         // for offline packaged verification, even before the Bake panel
         // action runs.
         normalBakeKernel: path.join(rootDir, 'src/paint/normalBakeKernel.ts'),
-        ...(normalBakeNativeEnabled
+        ...(process.env.VITE_WDIO === '1'
+          ? {
+              normalBakeProduction: path.join(
+                rootDir,
+                'test/desktop/dom/normal-bake-production.html',
+              ),
+            }
+          : {}),
+        ...(normalBakeNativeCompareEnabled
           ? {
               normalBakeNativeCompare: path.join(
                 rootDir,

@@ -1,5 +1,6 @@
 /**
- * Experimental native Rust normal-bake client (lowpoly-modler-a8h.12).
+ * Native Rust normal-bake client (lowpoly-modler-a8h.12, promoted on
+ * desktop by a8h.13).
  *
  * Sends one bounded versioned `LPBJ` job frame as the raw Tauri request body
  * (A9 convention) and decodes one `LPRJ` response frame. The Rust command
@@ -10,9 +11,9 @@
  * mismatched replies without publishing partial state. No job persists after
  * settlement.
  *
- * The Rust command is compiled only with the opt-in `normal-bake-native`
- * Cargo feature; ordinary desktop builds keep no native bake command and the
- * default TypeScript executor stays unchanged.
+ * The desktop host enables the `normal-bake-native` Cargo feature by default;
+ * `NormalBakeHostRunner` falls back to the optimized TypeScript worker if the
+ * command is unavailable (for example a build without the feature).
  */
 
 import { invoke } from '@tauri-apps/api/core'
@@ -65,6 +66,19 @@ interface PendingJob {
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000
+
+/**
+ * Invoke rejection text that means the optional desktop bake command (or
+ * Tauri IPC bridge) is unavailable, rather than a real bake failure. The
+ * host runner may select the tested TypeScript supervisor fallback only for
+ * these startup/transport rejections (lowpoly-modler-a8h.13).
+ */
+const NATIVE_UNAVAILABLE_PATTERN =
+  /(?:command\s+[`'"]?normal_bake_job\b|normal_bake_job[`'"]?\s+(?:is\s+)?(?:not found|not registered|unavailable)|unknown command|command .*not found|not registered|reading\s+[`'"]invoke|__TAURI_INTERNALS__|normal bake native backend (?:is )?unavailable)/iu
+
+export function isNativeNormalBakeUnavailableMessage(message: string): boolean {
+  return NATIVE_UNAVAILABLE_PATTERN.test(message)
+}
 
 function defaultInvoke(command: string, body: Uint8Array): Promise<unknown> {
   // Raw `Uint8Array` payload: Tauri sends it as application/octet-stream,
@@ -279,7 +293,9 @@ export class NativeNormalBakeClient {
     }
 
     const invokeStarted = now()
-    void Promise.resolve(invokeFn('normal_bake_job', packed)).then(
+    void Promise.resolve()
+      .then(() => invokeFn('normal_bake_job', packed))
+      .then(
       (rawResponse) => {
         const invokeMs = now() - invokeStarted
         // Late replies after timeout/cancel/teardown are discarded by token

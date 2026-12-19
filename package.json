@@ -36,6 +36,8 @@
     "test:normal-bake-packaged": "node test/desktop/dom/normal-bake-packaged-flow.mjs",
     "desktop:test:normal-bake-wasm:packaged": "LOWPOLY_NORMAL_BAKE_WASM_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/normal-bake-wasm.e2e.mjs",
     "desktop:test:normal-bake-native:packaged": "LOWPOLY_NORMAL_BAKE_NATIVE_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/normal-bake-native.e2e.mjs",
+    "desktop:test:normal-bake-production:packaged": "LOWPOLY_NORMAL_BAKE_PRODUCTION_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/normal-bake-production.e2e.mjs",
+    "test:normal-bake-production-packaged": "node test/desktop/dom/normal-bake-production-packaged-flow.mjs",
     "test:normal-bake-native-packaged": "node test/desktop/dom/normal-bake-native-packaged-flow.mjs",
     "test:manual-pages": "node test/desktop/dom/manual-pages-flow.mjs",
     "desktop:dev": "tauri dev",

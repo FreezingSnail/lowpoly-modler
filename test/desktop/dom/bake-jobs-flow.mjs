@@ -27,6 +27,7 @@ const EVIDENCE = path.resolve(
 )
 const EVIDENCE_REL = path.relative(ROOT, EVIDENCE)
 const HARNESS = '/test/desktop/dom/bake-jobs.html'
+const BLOCK_WASM_ASSETS = process.env.NORMAL_BAKE_BLOCK_WASM === '1'
 const CHROME =
   process.env.CHROME_PATH ??
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -229,12 +230,37 @@ async function main() {
   let chrome
   let cdp
   const exceptions = []
+  const serverRequests = []
+  const mainFrameNavigations = []
 
   try {
     server = await createServer({
       configFile: path.join(ROOT, 'vite.config.ts'),
       root: ROOT,
       logLevel: 'error',
+      plugins: [
+        {
+          name: 'a13-normal-bake-request-observer',
+          configureServer(devServer) {
+            devServer.middlewares.use((req, res, next) => {
+              const requestUrl = req.url ?? ''
+              serverRequests.push(requestUrl)
+              if (
+                BLOCK_WASM_ASSETS &&
+                requestUrl.includes('/normal-bake-wasm/')
+              ) {
+                // Demonstrate the promoted web fallback with the optional
+                // Wasm backend unavailable.
+                res.statusCode = 404
+                res.setHeader('Content-Type', 'text/plain')
+                res.end('optional normal bake backend unavailable')
+                return
+              }
+              next()
+            })
+          },
+        },
+      ],
       server: { host: '127.0.0.1', port: 0, strictPort: false },
     })
     await server.listen()
@@ -281,6 +307,11 @@ async function main() {
     })
     cdp.on('Log.entryAdded', (event) => {
       if (event.entry?.level === 'error') exceptions.push(event.entry.text)
+    })
+    cdp.on('Page.frameNavigated', (event) => {
+      if (event.frame?.parentId === undefined) {
+        mainFrameNavigations.push(event.frame?.url ?? '')
+      }
     })
     await cdp.send('Runtime.enable')
     await cdp.send('Log.enable')
@@ -391,9 +422,57 @@ async function main() {
       }
     }
 
+    const normalBakeRequests = [
+      ...new Set(
+        serverRequests
+          .filter((url) => url.includes('/normal-bake-wasm/'))
+          .map((url) => {
+            const suffix = url.slice(url.indexOf('/normal-bake-wasm/'))
+            return `<dev-server>${suffix}`
+          }),
+      ),
+    ]
+    if (
+      !BLOCK_WASM_ASSETS &&
+      (!normalBakeRequests.some((url) =>
+        url.endsWith('/normal-bake-wasm/modler_normal_bake_wasm.js'),
+      ) ||
+        !normalBakeRequests.some((url) =>
+          url.endsWith('/normal-bake-wasm/modler_normal_bake_wasm_bg.wasm'),
+        ))
+    ) {
+      throw new Error(
+        `Ordinary web Bake action did not load the promoted Wasm assets; normalBakeRequests=${JSON.stringify(normalBakeRequests)} requests=${JSON.stringify(serverRequests.slice(0, 40))}`,
+      )
+    }
+    if (
+      BLOCK_WASM_ASSETS &&
+      !normalBakeRequests.some((url) =>
+        url.endsWith('/normal-bake-wasm/modler_normal_bake_wasm.js'),
+      )
+    ) {
+      throw new Error(
+        `Blocked-Wasm fallback run did not observe the blocked local asset requests; normalBakeRequests=${JSON.stringify(normalBakeRequests)}`,
+      )
+    }
+
+    const harnessNavigations = mainFrameNavigations.filter((url) =>
+      url.includes('/test/desktop/dom/bake-jobs.html'),
+    )
+    if (harnessNavigations.length !== 1) {
+      throw new Error(
+        `Dev server reloaded the harness main frame during the ordinary Bake action: navigations=${JSON.stringify(mainFrameNavigations)}`,
+      )
+    }
     const measurements = {
       status: 'pass',
       schema: 'bake-jobs-flow/v1',
+      executorDemo: {
+        mode: BLOCK_WASM_ASSETS ? 'web-default-blocked-wasm-fallback' : 'web-default-wasm',
+        normalBakeRequests,
+        blockedWasmAssets: BLOCK_WASM_ASSETS ? normalBakeRequests : [],
+        mainFrameNavigations: harnessNavigations.length,
+      },
       environment: parsed.environment ?? {},
       pageExceptions: exceptions.map((line) => scrub(line)),
       gitHead: gitHead(),
@@ -415,6 +494,9 @@ async function main() {
     )
 
     console.log('Bake jobs harness passed.')
+    console.log(
+      `  executor demo=${measurements.executorDemo.mode} wasmRequests=${normalBakeRequests.length} blocked=${measurements.executorDemo.blockedWasmAssets.length}`,
+    )
     for (const summary of captureSummaries) {
       console.log(`  ${summary.file} sha256=${summary.sha256.slice(0, 16)} bytes=${summary.byteLength}`)
     }

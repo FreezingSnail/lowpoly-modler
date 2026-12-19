@@ -36,10 +36,13 @@ import {
   type NormalBakeSummary,
 } from './normalBakeAction'
 import {
-  runNormalBake,
+  type NormalBakeHandle,
+  type NormalBakeKernelRequest,
   type NormalBakeLimits,
+  type NormalBakeWorkerDiagnostics,
   type RunNormalBakeOptions,
 } from '../paint/normalBakeKernel'
+import { defaultNormalBakeHostRunner } from './normalBakeHostRunner'
 
 export const NORMAL_BAKE_JOB_ACTIONS = ['start', 'status', 'cancel', 'commit'] as const
 export type NormalBakeJobAction = (typeof NORMAL_BAKE_JOB_ACTIONS)[number]
@@ -173,6 +176,13 @@ export interface NormalBakeJobDeps {
   getProjectGeneration?: () => number
   getViewState?: () => PartViewState | undefined
   runBake?: NormalBakeCandidateInput['runBake']
+  /** Test seam for the host-selected default bake runner (a8h.13). */
+  runBakeHost?: (
+    request: NormalBakeKernelRequest,
+    options: RunNormalBakeOptions,
+  ) => NormalBakeHandle
+  /** Optional observer for host/fallback executor diagnostics (a8h.13). */
+  onBakeDiagnostics?: (diagnostics: NormalBakeWorkerDiagnostics) => void
   workerFactory?: RunNormalBakeOptions['workerFactory']
   timeoutMs?: number
   limits?: Partial<NormalBakeLimits>
@@ -552,7 +562,17 @@ export class NormalBakeJobRegistry {
       job.stage = 'baking'
       const delegate = this.#deps.runBake
       if (delegate !== undefined) return delegate(request, options)
-      return runNormalBake(request, { ...options, workerFactory: this.#deps.workerFactory })
+      const workerFactory = options.workerFactory ?? this.#deps.workerFactory
+      const hostOptions: RunNormalBakeOptions = {
+        ...options,
+        ...(workerFactory === undefined ? {} : { workerFactory }),
+        ...(this.#deps.onBakeDiagnostics === undefined
+          ? {}
+          : { onDiagnostics: this.#deps.onBakeDiagnostics }),
+      }
+      const host = this.#deps.runBakeHost
+      if (host !== undefined) return host(request, hostOptions)
+      return defaultNormalBakeHostRunner().run(request, hostOptions)
     }
 
     void prepareNormalBakeCandidate({

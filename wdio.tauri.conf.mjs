@@ -69,7 +69,9 @@ export const config = {
   framework: 'mocha',
   mochaOpts: {
     ui: 'bdd',
-    timeout: 180000,
+    // A13 desktop comparison covers three executors across four workloads
+    // (two substantial + ridge-512 + small ridge-256 control) plus lifecycle.
+    timeout: 360000,
   },
   reporters: ['spec'],
   beforeSession: () => {

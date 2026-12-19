@@ -1,14 +1,13 @@
 /**
- * Loader and packed execution helper for the optional Rust/Wasm normal bake
- * executor (lowpoly-modler-a8h.11).
+ * Loader and packed execution helper for the promoted web Rust/Wasm normal
+ * bake executor (lowpoly-modler-a8h.11, promoted by a8h.13).
  *
  * `scripts/build-normal-bake-wasm.mjs` emits local assets into the ignored
  * staging tree `src-tauri/target/normal-bake-wasm-assets/normal-bake-wasm/`.
- * Only an opt-in Vite build (`LOWPOLY_NORMAL_BAKE_WASM=1`) exposes that tree
- * as publicDir (served at the Vite base root, including the nested Pages base
- * and packaged Tauri frontendDist); ordinary builds emit no such assets and
- * the default TypeScript path never imports this module. Missing assets reject
- * here and the worker falls back to the TypeScript kernel.
+ * Ordinary web dev/build and Pages builds generate and expose that tree as
+ * publicDir (served at the Vite base root, including the nested Pages base);
+ * desktop-target builds skip it and use the native executor. Missing assets
+ * reject here and the worker falls back to the TypeScript kernel.
  */
 
 import {

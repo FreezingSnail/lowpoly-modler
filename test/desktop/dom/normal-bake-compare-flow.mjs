@@ -1,11 +1,10 @@
 /**
- * Offline Rust/Wasm normal-bake comparison runner (lowpoly-modler-a8h.11).
+ * Offline Rust/Wasm normal bake comparison runner (lowpoly-modler-a8h.13).
  *
- * Starts the repo Vite server with the opt-in `LOWPOLY_NORMAL_BAKE_WASM=1`
- * hook (so local assets are generated before Vite), launches headless Chrome
- * over CDP on the comparison harness, stages the checked-in Manta Frigate
- * fixture in-page (offline; no file mutation), and writes
- * evidence/lowpoly-modler-a8h.11/comparison.json plus a concise summary.
+ * Starts the repo Vite server (default web target generates local Wasm assets
+ * before Vite), launches headless Chrome over CDP on the comparison harness,
+ * stages the checked-in Manta Frigate fixture in-page (offline; no file
+ * mutation), and writes the chosen evidence directory plus a concise summary.
  * No remote requests are allowed; all requests must be same-origin.
  */
 import { execFile, spawn, spawnSync } from 'node:child_process'
@@ -17,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const EVIDENCE = path.resolve(ROOT, process.env.NORMAL_BAKE_COMPARE_EVIDENCE ?? 'evidence/lowpoly-modler-a8h.11')
+const EVIDENCE = path.resolve(ROOT, process.env.NORMAL_BAKE_COMPARE_EVIDENCE ?? 'evidence/lowpoly-modler-a8h.13/web-comparison')
 const EVIDENCE_REL = path.relative(ROOT, EVIDENCE)
 const HARNESS = '/test/desktop/dom/normal-bake-compare.html?auto=1'
 const FIXTURE = path.join(ROOT, 'imports/Manta Frigate - armor and tower refit.lowpoly')
@@ -33,7 +32,7 @@ const STAGING_DIR = path.join(
 )
 const MEMORY_SAMPLE_INTERVAL_MS = 50
 
-process.env.LOWPOLY_NORMAL_BAKE_WASM = process.env.LOWPOLY_NORMAL_BAKE_WASM ?? '1'
+process.env.LOWPOLY_NORMAL_BAKE_TARGET = 'web'
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -500,7 +499,7 @@ async function main() {
 
     const measurement = {
       schema: 'normal-bake-compare-flow/v1',
-      bead: 'lowpoly-modler-a8h.11',
+      bead: 'lowpoly-modler-a8h.13',
       generatedAt: new Date().toISOString(),
       host: {
         node: process.version,
@@ -522,7 +521,7 @@ async function main() {
       coldDevStartup: {
         measuredMs: Math.round(devStartupMs * 1000) / 1000,
         cacheDir: 'fresh temp Vite cache (removed)',
-        note: 'createServer through listen with LOWPOLY_NORMAL_BAKE_WASM=1 generating local assets before Vite',
+        note: 'createServer through listen with the default web target generating local Wasm assets before Vite',
       },
       offline: {
         sameOriginRemoteRequests: sameOriginRemote,
@@ -555,7 +554,7 @@ async function main() {
     writeFileSync(path.join(EVIDENCE, 'comparison.json'), `${scrub(JSON.stringify(measurement, null, 2))}\n`)
 
     const lines = [
-      'normal bake TS vs Rust/Wasm comparison (lowpoly-modler-a8h.11)',
+      'normal bake TS vs Rust/Wasm comparison (lowpoly-modler-a8h.13)',
       `node ${process.version} ${process.platform}/${process.arch} ${measurement.host.cpu}`,
       `assets: wasm=${measurement.assets.wasmBytes}B js=${measurement.assets.jsBytes}B wasm-bindgen=${manifest.toolchain?.wasmBindgen ?? manifest.pinned?.wasmBindgen}`,
       `dev cold startup=${measurement.coldDevStartup.measuredMs}ms; checks=${parsed.checks.length}; exceptions=${exceptions.length}`,

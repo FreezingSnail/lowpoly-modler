@@ -4,9 +4,9 @@
  *
  * Gated by LOWPOLY_NORMAL_BAKE_WASM_E2E=1 because it launches the packaged
  * Tauri app under its real custom asset protocol / CSP. Build the test-only
- * packaged app with opt-in comparison assets first:
+ * packaged app with web-target assets first:
  *
- *   LOWPOLY_NORMAL_BAKE_WASM=1 npm run desktop:test:build
+ *   LOWPOLY_NORMAL_BAKE_TARGET=web npm run desktop:test:build
  *   npm run desktop:test:normal-bake-wasm:packaged
  *
  * Inside the packaged WKWebView it fetches the embedded manifest/JS/Wasm
@@ -59,7 +59,7 @@ function distWasmAssets() {
   const jsPath = path.join(DIST_WASM_DIR, 'modler_normal_bake_wasm.js')
   if (!existsSync(manifestPath) || !existsSync(wasmPath) || !existsSync(jsPath)) {
     throw new Error(
-      'dist is missing opt-in normal-bake-wasm assets; rebuild with LOWPOLY_NORMAL_BAKE_WASM=1',
+      'dist is missing normal-bake-wasm assets; rebuild with LOWPOLY_NORMAL_BAKE_TARGET=web npm run desktop:test:build',
     )
   }
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))

@@ -1,6 +1,6 @@
 /**
- * Reproducible local build for the optional Rust/Wasm normal bake executor
- * (lowpoly-modler-a8h.11).
+ * Reproducible local build for the promoted web Rust/Wasm normal bake
+ * executor (lowpoly-modler-a8h.11, promoted by a8h.13).
  *
  * Pinned inputs (asserted exactly below — no substring matching):
  *   - rustc: 1.97.1 (8bab26f4f 2026-07-14)
@@ -11,9 +11,9 @@
  *   - dependency graph: src-tauri/Cargo.lock via `--locked`
  *
  * Emits browser-native local assets into the ignored staging tree
- * src-tauri/target/normal-bake-wasm-assets/normal-bake-wasm/. Vite copies
- * that public root ONLY when LOWPOLY_NORMAL_BAKE_WASM=1; ordinary builds set
- * publicDir=false and never emit these assets. No remote module loads.
+ * src-tauri/target/normal-bake-wasm-assets/normal-bake-wasm/. Ordinary web
+ * dev/build and Pages builds copy that public root (A13); desktop-target
+ * builds skip it. No remote module loads.
  *
  * Run: npm run normal:bake:wasm:build
  */
@@ -69,7 +69,7 @@ function assertExact(label, actual, expected) {
   if (actual !== expected) {
     throw new Error(
       `${label} mismatch: expected exactly "${expected}", got "${actual}".\n` +
-        `Install/select the pinned toolchain input before building the optional normal bake executor.`,
+        `Install/select the pinned toolchain input before building the web normal bake executor.`,
     )
   }
 }
@@ -101,7 +101,7 @@ export function buildNormalBakeWasm({ log = console } = {}) {
     cliVersion = run('wasm-bindgen', ['--version'], 'wasm-bindgen --version')
   } catch (error) {
     throw new Error(
-      `wasm-bindgen CLI is required to build the optional normal bake executor.\n` +
+      `wasm-bindgen CLI is required to build the web normal bake executor.\n` +
         `Install the pinned version: cargo install wasm-bindgen-cli --version ${PINNED.wasmBindgenVersion} --locked\n` +
         (error instanceof Error ? error.message : String(error)),
     )
@@ -163,7 +163,7 @@ export function buildNormalBakeWasm({ log = console } = {}) {
   const jsBytes = readFileSync(jsPath)
   const outRel = path.relative(ROOT, OUT_DIR)
   const manifest = {
-    bead: 'lowpoly-modler-a8h.11',
+    bead: 'lowpoly-modler-a8h.13',
     pinned: {
       rustc: PINNED.rustcVersion,
       cargo: PINNED.cargoVersion,

@@ -1,7 +1,8 @@
-//! Experimental native normal-bake executor (lowpoly-modler-a8h.12).
+//! Native normal-bake executor (lowpoly-modler-a8h.12, promoted on desktop
+//! by a8h.13).
 //!
-//! Compiled only with the opt-in `normal-bake-native` Cargo feature so normal
-//! packaged builds keep no experimental bake command pending A13. One bounded,
+//! Compiled by the default `normal-bake-native` Cargo feature so packaged
+//! desktop builds register the off-thread bake command. One bounded,
 //! versioned `LPBJ`/`LPRJ` job frame travels as a raw Tauri request body (A9
 //! convention). The pure `modler-normal-bake` crate validates the frame and
 //! runs the bake off the async event loop with cancellation polled between

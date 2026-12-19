@@ -21,12 +21,14 @@ import {
   type NormalBakeKernelRequest,
   type NormalBakeKernelResult,
   type NormalBakeQueryCounters,
+  type NormalBakeWorkerDiagnostics,
 } from '../paint/normalBakeKernel'
 import { packNormalBakeJobResponse } from '../paint/normalBakePacked'
 import {
   NativeNormalBakeClient,
   type NativeBakeInvoke,
 } from '../desktop/normalBakeNative'
+import { NormalBakeHostRunner } from './normalBakeHostRunner'
 
 /**
  * 8ya.2 registry tests: synthetic fixtures only (same ridge-over-panel
@@ -785,5 +787,107 @@ describe('NormalBakeJobRegistry', () => {
       expect(client.pendingCount()).toBe(0)
       registry.dispose()
     })
+  })
+})
+
+describe('host-selected executor through the shared job registry (a8h.13)', () => {
+  function recordingWorker() {
+    const calls: Array<{ executor?: string; fallback?: string }> = []
+    const requests: NormalBakeKernelRequest[] = []
+    const runWorker = (
+      request: NormalBakeKernelRequest,
+      options: Parameters<NormalBakeHostRunner['run']>[1],
+    ) => {
+      requests.push(request)
+      calls.push({ executor: options?.executor })
+      const result = bakeNormalsKernel(request)
+      options?.onDiagnostics?.({
+        executor: options.executor === 'wasm' ? 'wasm' : 'typescript',
+        totalMs: 0,
+      })
+      return { promise: Promise.resolve(result), cancel: () => {} }
+    }
+    return { calls, requests, runWorker }
+  }
+
+  it('defaults the web host to Wasm through the registry and commits exact pixels', async () => {
+    const session = new EditorSession(buildDocument())
+    const worker = recordingWorker()
+    const diagnostics: NormalBakeWorkerDiagnostics[] = []
+    const runner = new NormalBakeHostRunner({
+      host: () => 'web',
+      runWorker: worker.runWorker,
+    })
+    const registry = new NormalBakeJobRegistry({
+      session,
+      runBakeHost: (request, options) => runner.run(request, options),
+      onBakeDiagnostics: (value) => diagnostics.push(value),
+    })
+    const revision = session.revision
+    const started = registry.handle(startArgs(revision))
+    expect(started.ok).toBe(true)
+    const ready = await waitForJobStatus(registry, started.jobId as string, ['ready'])
+    expect(ready.status).toBe('ready')
+    expect(worker.calls[0]?.executor).toBe('wasm')
+    expect(diagnostics.at(-1)?.executor).toBe('wasm')
+    const committed = registry.handle({
+      action: 'commit',
+      candidateId: ready.candidateId,
+      baseRevision: revision,
+    })
+    expect(committed.ok).toBe(true)
+    const reference = bakeNormalsKernel(worker.requests[0]!)
+    expect(reference.ok).toBe(true)
+    if (!reference.ok) return
+    const pixels = decodeNormalMapPixels(normalBytes(session.document), PAGE, PAGE)
+    expect(pixels).not.toBeNull()
+    expect(Array.from(pixels!)).toEqual(Array.from(reference.pages[0]!.pixels))
+    registry.dispose()
+  })
+
+  it('falls back from an unavailable desktop native command to TypeScript and commits parity', async () => {
+    const session = new EditorSession(buildDocument())
+    const worker = recordingWorker()
+    const diagnostics: NormalBakeWorkerDiagnostics[] = []
+    const calls: string[] = []
+    const invoke: NativeBakeInvoke = async (command, body) => {
+      calls.push(command)
+      if (command === 'normal_bake_cancel') return new ArrayBuffer(0)
+      void body
+      throw new Error('Command normal_bake_job not found')
+    }
+    const runner = new NormalBakeHostRunner({
+      host: () => 'desktop',
+      runWorker: worker.runWorker,
+      nativeInvoke: invoke,
+    })
+    const registry = new NormalBakeJobRegistry({
+      session,
+      runBakeHost: (request, options) => runner.run(request, options),
+      onBakeDiagnostics: (value) => diagnostics.push(value),
+    })
+    const revision = session.revision
+    const started = registry.handle(startArgs(revision))
+    expect(started.ok).toBe(true)
+    const ready = await waitForJobStatus(registry, started.jobId as string, ['ready'])
+    expect(ready.status).toBe('ready')
+    expect(calls).toEqual(['normal_bake_job'])
+    expect(worker.calls[0]?.executor).toBe('typescript')
+    expect(runner.nativeUnavailableReason()).toBe('Command normal_bake_job not found')
+    expect(diagnostics.at(-1)?.executor).toBe('typescript')
+    expect(diagnostics.at(-1)?.fallback).toMatch(/Native backend unavailable/)
+    const committed = registry.handle({
+      action: 'commit',
+      candidateId: ready.candidateId,
+      baseRevision: revision,
+    })
+    expect(committed.ok).toBe(true)
+    const reference = bakeNormalsKernel(worker.requests[0]!)
+    expect(reference.ok).toBe(true)
+    if (!reference.ok) return
+    const pixels = decodeNormalMapPixels(normalBytes(session.document), PAGE, PAGE)
+    expect(pixels).not.toBeNull()
+    expect(Array.from(pixels!)).toEqual(Array.from(reference.pages[0]!.pixels))
+    registry.dispose()
   })
 })

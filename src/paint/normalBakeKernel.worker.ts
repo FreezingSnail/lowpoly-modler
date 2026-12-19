@@ -8,12 +8,13 @@
  * resolve as typed worker-error failures; the kernel result (including
  * budget/conflict/cancellation codes) travels back verbatim.
  *
- * Opt-in comparison (a8h.11): a request carrying `executor: 'wasm'` packs
- * the same A4 job into the versioned binary frame and runs the portable
- * Rust crate through locally generated wasm-bindgen assets. If those assets
- * are missing or fail to initialize, the worker reconstructs the TypeScript
- * path from its still-owned request buffers and records the fallback in
- * optional diagnostics. Default requests never import the Wasm loader.
+ * Web host default (a8h.13): `NormalBakeHostRunner` requests `executor:
+ * 'wasm'` so the worker packs the same A4 job into the versioned binary
+ * frame and runs the portable Rust crate through locally generated
+ * wasm-bindgen assets. If those assets are missing or fail to initialize,
+ * the worker reconstructs the TypeScript path from its still-owned request
+ * buffers and records the fallback in optional diagnostics. Requests with no
+ * executor keep the direct TypeScript path.
  */
 
 import {

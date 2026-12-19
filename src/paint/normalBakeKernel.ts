@@ -92,10 +92,12 @@ export interface NormalBakeKernelRequest {
   type: 'geometry-normal-bake'
   requestId: number
   /**
-   * Opt-in executor comparison switch (lowpoly-modler-a8h.11). Omitted or
-   * `typescript` keeps the production kernel; `wasm` asks the worker to run
-   * the portable Rust bake crate and fall back to TypeScript when the local
-   * Wasm assets are unavailable. Ignored by the pure kernel.
+   * Executor switch (lowpoly-modler-a8h.11/a8h.13). Omitted keeps the direct
+   * TypeScript kernel; `wasm` asks the worker to run the portable Rust bake
+   * crate and fall back to TypeScript when the local Wasm assets are
+   * unavailable. Ignored by the pure kernel. The web host runner selects
+   * `wasm` by default; the desktop host runner uses native IPC with a
+   * TypeScript worker fallback.
    */
   executor?: NormalBakeExecutor
   /** World-space projection search radius; finite and > 0. */
@@ -1136,8 +1138,9 @@ export interface RunNormalBakeOptions {
   timeoutMs?: number
   limits?: NormalBakeLimits
   /**
-   * Opt-in executor comparison (lowpoly-modler-a8h.11); defaults to the
-   * production TypeScript kernel.
+   * Explicit executor override. Omitted keeps this worker supervisor's
+   * TypeScript path; `NormalBakeHostRunner` (a8h.13) selects `wasm` for web
+   * and `typescript` for desktop fallback jobs.
    */
   executor?: NormalBakeExecutor
   /** Optional comparison-build observer for worker diagnostics. */

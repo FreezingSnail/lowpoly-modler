@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "dev.lowpolymodler.desktop",
   "build": {
-    "beforeDevCommand": "npm run desktop:stage-mcp -- --profile debug && npm run dev -- --host 127.0.0.1 --port 1420 --strictPort",
+    "beforeDevCommand": "npm run desktop:stage-mcp -- --profile debug && LOWPOLY_NORMAL_BAKE_TARGET=desktop npm run dev -- --host 127.0.0.1 --port 1420 --strictPort",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run desktop:stage-mcp -- --profile release && npm run build",
+    "beforeBuildCommand": "npm run desktop:stage-mcp -- --profile release && LOWPOLY_NORMAL_BAKE_TARGET=desktop npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -29,8 +29,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
-    "externalBin": ["binaries/modler-mcp"],
+    "targets": [
+      "app"
+    ],
+    "externalBin": [
+      "binaries/modler-mcp"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -40,6 +44,6 @@
     "category": "GraphicsAndDesign",
     "shortDescription": "Low-poly 3D modeler",
     "longDescription": "A client-side low-poly 3D modeler for building and painting assets.",
-    "copyright": "Copyright © 2026 Lowpoly Modler"
+    "copyright": "Copyright \u00a9 2026 Lowpoly Modler"
   }
 }

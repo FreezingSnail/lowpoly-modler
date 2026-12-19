@@ -2,8 +2,9 @@
  * Reproducible packaged Tauri Wasm offline load flow for
  * lowpoly-modler-a8h.11.
  *
- * Stage 1 builds the test-only packaged app with opt-in comparison assets:
- *   LOWPOLY_NORMAL_BAKE_WASM=1 npm run desktop:test:build
+ * Stage 1 builds the test-only packaged app with web Wasm assets (historical
+ * A11 packaged check; desktop production now defaults to native Rust):
+ *   LOWPOLY_NORMAL_BAKE_TARGET=web npm run desktop:test:build
  * Stage 2 runs the packaged WDIO spec that checks embedded Wasm asset loads
  * through the real Tauri asset protocol/CSP:
  *   npm run desktop:test:normal-bake-wasm:packaged
@@ -67,7 +68,7 @@ function main() {
   mkdirSync(EVIDENCE, { recursive: true })
   const env = {
     ...process.env,
-    LOWPOLY_NORMAL_BAKE_WASM: '1',
+    LOWPOLY_NORMAL_BAKE_TARGET: 'web',
   }
   const report = {
     schema: 'normal-bake-packaged-flow/v1',
@@ -100,11 +101,11 @@ function main() {
     report.status = 'blocked'
     report.blocker = {
       stage: 'packagedBuild',
-      command: `LOWPOLY_NORMAL_BAKE_WASM=1 ${buildStage.command}`,
+      command: `LOWPOLY_NORMAL_BAKE_TARGET=web ${buildStage.command}`,
       exitStatus: buildStage.exitStatus,
       startError: buildStage.startError ?? null,
       reason:
-        'Test-only packaged Tauri app could not be rebuilt with LOWPOLY_NORMAL_BAKE_WASM=1; see outputTail for exact failure. Existing packaged binary predates this change unless rebuilt.',
+        'Test-only packaged Tauri app could not be rebuilt with LOWPOLY_NORMAL_BAKE_TARGET=web; see outputTail for exact failure. Existing packaged binary predates this change unless rebuilt.',
     }
     writeFileSync(
       path.join(EVIDENCE, 'packaged-load.json'),

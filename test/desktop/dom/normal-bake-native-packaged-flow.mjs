@@ -1,17 +1,19 @@
 /**
  * Reproducible packaged Tauri native normal-bake comparison flow for
- * lowpoly-modler-a8h.12.
+ * lowpoly-modler-a8h.13.
  *
- * Stage 1 builds the test-only packaged app with the opt-in native Cargo
- * feature and comparison UI plus the A11 Wasm assets for same-job comparison:
- *   LOWPOLY_NORMAL_BAKE_WASM=1 LOWPOLY_NORMAL_BAKE_NATIVE=1 npm run desktop:test:build
+ * Stage 1 builds the test-only packaged app with the native Cargo feature
+ * (default) and comparison UI plus web-target Wasm assets for same-job
+ * comparison:
+ *   LOWPOLY_NORMAL_BAKE_TARGET=web VITE_NORMAL_BAKE_NATIVE=1 npm run desktop:test:build
  * Stage 2 runs the packaged WDIO spec:
  *   npm run desktop:test:normal-bake-native:packaged
  *
- * Every stage is recorded in evidence/lowpoly-modler-a8h.12/packaged-load.json
+ * Every stage is recorded in the chosen evidence directory's packaged-load.json
  * with the exact command, exit status, elapsed time and output tail. A stage
- * failure is a reproducible blocker record, never a pass claim. The toggled
- * env vars are opt-in only; ordinary desktop builds keep no native command.
+ * failure is a reproducible blocker record, never a pass claim. The comparison
+ * entry and evidence override are test-only; ordinary desktop builds ship the
+ * native command by default and omit the comparison entry.
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
@@ -19,7 +21,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-a8h.12')
+const EVIDENCE = path.resolve(
+  ROOT,
+  process.env.NORMAL_BAKE_NATIVE_EVIDENCE ?? 'evidence/lowpoly-modler-a8h.13/desktop-measure',
+)
 const EVIDENCE_REL = path.relative(ROOT, EVIDENCE)
 const PACKAGED_BINARY = path.join(
   ROOT,
@@ -77,12 +82,13 @@ function main() {
   mkdirSync(EVIDENCE, { recursive: true })
   const env = {
     ...process.env,
-    LOWPOLY_NORMAL_BAKE_WASM: '1',
+    LOWPOLY_NORMAL_BAKE_TARGET: 'web',
+    VITE_NORMAL_BAKE_NATIVE: '1',
     LOWPOLY_NORMAL_BAKE_NATIVE: '1',
   }
   const report = {
     schema: 'normal-bake-native-packaged-flow/v1',
-    bead: 'lowpoly-modler-a8h.12',
+    bead: 'lowpoly-modler-a8h.13',
     generatedAt: new Date().toISOString(),
     platform: {
       node: process.version,
@@ -105,11 +111,11 @@ function main() {
     report.status = 'blocked'
     report.blocker = {
       stage: 'packagedBuild',
-      command: 'LOWPOLY_NORMAL_BAKE_WASM=1 LOWPOLY_NORMAL_BAKE_NATIVE=1 npm run desktop:test:build',
+      command: 'LOWPOLY_NORMAL_BAKE_TARGET=web VITE_NORMAL_BAKE_NATIVE=1 npm run desktop:test:build',
       exitStatus: buildStage.exitStatus,
       startError: buildStage.startError ?? null,
       reason:
-        'Test-only packaged Tauri app could not be rebuilt with the opt-in native feature; see outputTail for exact failure. Any existing packaged binary predates this change unless rebuilt.',
+        'Test-only packaged Tauri app could not be rebuilt with the native normal-bake feature and comparison entry; see outputTail for exact failure. Any existing packaged binary predates this change unless rebuilt.',
     }
     writeFileSync(
       path.join(EVIDENCE, 'packaged-load.json'),

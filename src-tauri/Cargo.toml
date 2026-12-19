@@ -16,11 +16,10 @@ members = [
 ]
 
 [features]
-default = []
+# A13 promotion: the desktop host ships the measured native Rust normal-bake
+# executor by default (off-thread raw IPC with the TypeScript worker fallback).
+default = ["normal-bake-native"]
 custom-protocol = ["tauri/custom-protocol"]
-# a8h.12 experimental native normal-bake executor. Off by default so ordinary
-# packaged builds keep the A11 TypeScript/Wasm paths and register no native
-# bake command; opt in only for comparison/test builds pending A13.
 normal-bake-native = ["dep:modler-normal-bake"]
 # Test-only embedded WebDriver for lowpoly-modler-300.6 packaged smoke.
 wdio-webdriver = [

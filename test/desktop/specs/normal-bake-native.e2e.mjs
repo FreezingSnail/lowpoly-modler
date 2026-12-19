@@ -1,13 +1,13 @@
 /**
  * Packaged Tauri native Rust normal-bake comparison and lifecycle check for
- * lowpoly-modler-a8h.12.
+ * lowpoly-modler-a8h.13.
  *
  * Gated by LOWPOLY_NORMAL_BAKE_NATIVE_E2E=1 because it launches the packaged
- * test app with the opt-in `normal-bake-native` Cargo feature and comparison
- * entry. Build it first (with the A11 Wasm assets for the same-job web
- * comparison):
+ * Tauri app with the native normal-bake command (default Cargo feature) and
+ * test-only comparison entry. Build it first (with web-target Wasm assets for
+ * the same-job web comparison):
  *
- *   LOWPOLY_NORMAL_BAKE_WASM=1 LOWPOLY_NORMAL_BAKE_NATIVE=1 npm run desktop:test:build
+ *   LOWPOLY_NORMAL_BAKE_TARGET=web VITE_NORMAL_BAKE_NATIVE=1 npm run desktop:test:build
  *   npm run desktop:test:normal-bake-native:packaged
  *
  * Inside the packaged WKWebView the desktop comparison mode runs the same
@@ -33,7 +33,10 @@ const ROOT = path.resolve(
   '..',
   '..',
 )
-const EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-a8h.12')
+const EVIDENCE = path.resolve(
+  ROOT,
+  process.env.NORMAL_BAKE_NATIVE_EVIDENCE ?? 'evidence/lowpoly-modler-a8h.13/desktop-measure',
+)
 const FIXTURE = path.join(ROOT, 'imports/Manta Frigate - armor and tower refit.lowpoly')
 const PACKAGED_BINARY = path.join(
   ROOT,
@@ -232,7 +235,7 @@ describeOrSkip('packaged native Rust normal bake comparison', () => {
     mkdirSync(EVIDENCE, { recursive: true })
     if (!existsSync(COMPARE_PAGE)) {
       throw new Error(
-        'dist is missing the opt-in desktop comparison page; rebuild with LOWPOLY_NORMAL_BAKE_NATIVE=1 npm run desktop:test:build',
+        'dist is missing the desktop comparison page; rebuild with LOWPOLY_NORMAL_BAKE_TARGET=web VITE_NORMAL_BAKE_NATIVE=1 npm run desktop:test:build',
       )
     }
     if (!existsSync(FIXTURE)) {
@@ -298,7 +301,7 @@ describeOrSkip('packaged native Rust normal bake comparison', () => {
     const memory = memoryResult
     const record = {
       schema: 'normal-bake-native-packaged/v1',
-      bead: 'lowpoly-modler-a8h.12',
+      bead: 'lowpoly-modler-a8h.13',
       generatedAt: new Date().toISOString(),
       host: {
         node: process.version,

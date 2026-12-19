@@ -1,5 +1,5 @@
 /**
- * Offline Rust/Wasm normal-bake comparison harness (lowpoly-modler-a8h.11).
+ * Offline Rust/Wasm normal-bake comparison harness (lowpoly-modler-a8h.13).
  *
  * Demo UI: pick the TypeScript or Wasm executor in a comparison build, bake
  * the same pages offline, cancel another job, and inspect result digests,

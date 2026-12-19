@@ -1,21 +1,19 @@
 /**
- * Production delivery check for the opt-in Rust/Wasm normal bake executor
- * (lowpoly-modler-a8h.11).
+ * Production delivery check for the promoted host-selected normal bake
+ * executors (lowpoly-modler-a8h.13).
  *
- * 1. Builds the comparison app with `LOWPOLY_NORMAL_BAKE_WASM=1` and the
- *    nested GitHub Pages base `/lowpoly-modler/app/` (generating local assets
- *    before Vite).
- * 2. Builds the ordinary production app with the opt-in unset and asserts its
- *    dist contains no `normal-bake-wasm` entries even though the staging tree
- *    now exists (default TypeScript path only).
- * 3. Serves the nested-base build from a local loopback static server with the
- *    real Tauri CSP header and Chrome host resolution limited to loopback.
- *    This proves the production dist shape under CSP over loopback HTTP, NOT
- *    the packaged Tauri asset protocol/offline bundle load; run
- *    `npm run test:normal-bake-packaged` / the packaged WDIO spec for that.
- *    It runs the bundled worker through both executors, asserts full result
- *    parity and that the worker loaded `normal-bake-wasm/*` under the nested
- *    base without fallback.
+ * 1. Builds the web app with the nested GitHub Pages base
+ *    `/lowpoly-modler/app/` (default web target generating and copying local
+ *    Wasm assets before Vite).
+ * 2. Builds the desktop-target frontend bundle and asserts its dist contains
+ *    no `normal-bake-wasm` assets and no test comparison entry even though the
+ *    staging tree exists (desktop ships the native executor instead).
+ * 3. Serves the nested-base web build from a local loopback static server with
+ *    the real Tauri CSP header and Chrome host resolution limited to loopback
+ *    (explicitly NOT the packaged asset protocol; the packaged ordinary Bake
+ *    action is covered by the A13 production spec/flow). It runs the bundled
+ *    worker through both executors, asserts full result parity and that the
+ *    worker loaded `normal-bake-wasm/*` under the nested base without fallback.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -34,7 +32,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const EVIDENCE = path.resolve(ROOT, process.env.NORMAL_BAKE_DELIVERY_EVIDENCE ?? 'evidence/lowpoly-modler-a8h.11')
+const EVIDENCE = path.resolve(ROOT, process.env.NORMAL_BAKE_DELIVERY_EVIDENCE ?? 'evidence/lowpoly-modler-a8h.13')
 const EVIDENCE_REL = path.relative(ROOT, EVIDENCE)
 const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const BUILD_ROOT = path.join(tmpdir(), `lowpoly-bake-delivery-build-${process.pid}`)
@@ -230,17 +228,21 @@ function findWorkerAsset(appDir) {
   return worker
 }
 
-function findNormalBakeAssetEntries(rootDir) {
+function findBundleEntries(rootDir, needle) {
   const found = []
   const walk = (dir, prefix = '') => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const rel = prefix.length === 0 ? entry.name : `${prefix}/${entry.name}`
-      if (rel.includes('normal-bake-wasm')) found.push(rel)
+      if (rel.includes(needle)) found.push(rel)
       if (entry.isDirectory()) walk(path.join(dir, entry.name), rel)
     }
   }
   if (existsSync(rootDir)) walk(rootDir)
   return found
+}
+
+function findNormalBakeAssetEntries(rootDir) {
+  return findBundleEntries(rootDir, 'normal-bake-wasm')
 }
 
 async function main() {
@@ -262,14 +264,16 @@ async function main() {
   const failedRequests = []
 
   try {
-    // 1. Enabled comparison build under the nested Pages base. This generates
-    // the ignored staging tree and copies it through the opt-in publicDir.
+    // 1. Default web/Pages build under the nested Pages base. This generates
+    // the ignored staging tree and copies it through publicDir.
     const appDir = path.join(BUILD_ROOT, 'app')
+    const webBuildEnv = { ...process.env, LOWPOLY_NORMAL_BAKE_TARGET: 'web' }
+    delete webBuildEnv.LOWPOLY_NORMAL_BAKE_WASM_PREBUILT
     const wasmBuild = run(
       process.execPath,
       [viteBin, 'build', `--base=${BASE}`, '--outDir', appDir, '--emptyOutDir'],
-      { ...process.env, LOWPOLY_NORMAL_BAKE_WASM: '1' },
-      'pages-base comparison vite build',
+      webBuildEnv,
+      'pages-base web vite build',
     )
     const workerFile = findWorkerAsset(appDir)
     const emittedWasm = path.join(appDir, 'normal-bake-wasm/modler_normal_bake_wasm_bg.wasm')
@@ -284,8 +288,8 @@ async function main() {
       throw new Error('emitted Wasm asset does not match the pinned build manifest')
     }
 
-    // 2. Ordinary production build (opt-in unset): default TS path, and no
-    // normal-bake-wasm entries even though the staging tree exists on disk.
+    // 2. Desktop-target frontend build: no web Wasm assets and no test
+    // comparison entry even though the staging tree exists on disk.
     const stagingAssetPresent = existsSync(
       path.join(
         ROOT,
@@ -293,14 +297,21 @@ async function main() {
       ),
     )
     const defaultDir = path.join(BUILD_ROOT, 'default')
+    const desktopBuildEnv = { ...process.env, LOWPOLY_NORMAL_BAKE_TARGET: 'desktop' }
+    delete desktopBuildEnv.LOWPOLY_NORMAL_BAKE_NATIVE
+    delete desktopBuildEnv.VITE_NORMAL_BAKE_NATIVE
     const defaultBuild = run(
       process.execPath,
       [viteBin, 'build', '--outDir', defaultDir, '--emptyOutDir'],
-      { ...process.env, LOWPOLY_NORMAL_BAKE_WASM: '' },
-      'ordinary vite build',
+      desktopBuildEnv,
+      'desktop-target vite build',
     )
     const defaultWorker = findWorkerAsset(defaultDir)
     const ordinaryWasmEntries = findNormalBakeAssetEntries(defaultDir)
+    const ordinaryCompareEntries = findBundleEntries(
+      defaultDir,
+      'normal-bake-native-compare',
+    )
 
     const started = await startStaticServer(appDir, csp)
     staticServer = started.server
@@ -451,10 +462,11 @@ async function main() {
         ([key, value]) => emittedManifest.toolchain?.[key] === value,
       )
     const checks = {
-      ordinaryBuildOk: defaultBuild.elapsedMs >= 0 && typeof defaultWorker === 'string',
-      pagesBuildOk: wasmBuild.elapsedMs >= 0 && typeof workerFile === 'string',
-      ordinaryExcludesWasmAssets:
+      desktopTargetBuildOk: defaultBuild.elapsedMs >= 0 && typeof defaultWorker === 'string',
+      webPagesBuildOk: wasmBuild.elapsedMs >= 0 && typeof workerFile === 'string',
+      desktopExcludesWasmAssets:
         stagingAssetPresent && ordinaryWasmEntries.length === 0,
+      desktopExcludesComparisonEntry: ordinaryCompareEntries.length === 0,
       emittedAssetShaMatches: emittedWasmSha === emittedManifest.assets.wasm.sha256,
       manifestPinsExact,
       resultParity: parity,
@@ -493,15 +505,16 @@ async function main() {
       )
     }
     const report = {
-      schema: 'normal-bake-delivery-flow/v1',
-      bead: 'lowpoly-modler-a8h.11',
+      schema: 'normal-bake-delivery-flow/v2',
+      bead: 'lowpoly-modler-a8h.13',
       generatedAt: new Date().toISOString(),
       checks,
       builds: {
-        ordinary: {
+        desktopTarget: {
           elapsedMs: Math.round(defaultBuild.elapsedMs),
           workerAsset: defaultWorker,
           normalBakeWasmEntries: ordinaryWasmEntries,
+          comparisonEntries: ordinaryCompareEntries,
           stagedAssetsPresentDuringBuild: stagingAssetPresent,
         },
         pagesBase: {
@@ -525,12 +538,11 @@ async function main() {
         failedRequests,
       },
       packagedWasmLoad: {
-        status: 'not-run-by-delivery-flow',
-        spec: 'test/desktop/specs/normal-bake-wasm.e2e.mjs',
-        buildCommand: 'LOWPOLY_NORMAL_BAKE_WASM=1 npm run desktop:test:build',
-        runCommand: 'npm run desktop:test:normal-bake-wasm:packaged',
-        flowCommand: 'npm run test:normal-bake-packaged',
-        evidence: `${EVIDENCE_REL}/packaged-load.json`,
+        status: 'historical-a11-opt-in-only',
+        note: 'Desktop now ships the native executor by default; packaged ordinary action and fallback are recorded in packaged-production.json and packaged-fallback.json.',
+        spec: 'test/desktop/specs/normal-bake-production.e2e.mjs',
+        flow: 'node test/desktop/dom/normal-bake-production-packaged-flow.mjs',
+        evidence: `${EVIDENCE_REL}/packaged-production-flow.json`,
       },
       result: {
         parity,
@@ -549,7 +561,7 @@ async function main() {
     }
     writeFileSync(path.join(EVIDENCE, 'delivery.json'), `${scrub(JSON.stringify(report, null, 2))}\n`)
     console.log(
-      `delivery checks passed: parity=${parity} wasmExecutor=${wasmDiagnostics?.executor} ordinaryExcludesWasmAssets=${checks.ordinaryExcludesWasmAssets} nestedBaseRequests=${normalBakeRequests.length} ordinaryBuildMs=${Math.round(defaultBuild.elapsedMs)} pagesBuildMs=${Math.round(wasmBuild.elapsedMs)}`,
+      `delivery checks passed: parity=${parity} wasmExecutor=${wasmDiagnostics?.executor} desktopExcludesWasmAssets=${checks.desktopExcludesWasmAssets} nestedBaseRequests=${normalBakeRequests.length} desktopBuildMs=${Math.round(defaultBuild.elapsedMs)} pagesBuildMs=${Math.round(wasmBuild.elapsedMs)}`,
     )
   } finally {
     try {

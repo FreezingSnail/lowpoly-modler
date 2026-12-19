@@ -1,9 +1,10 @@
 /**
- * Native Rust normal-bake desktop comparison mode (lowpoly-modler-a8h.12).
+ * Native Rust normal-bake desktop comparison mode (lowpoly-modler-a8h.13).
  *
- * Runs inside the packaged Tauri webview (opt-in `LOWPOLY_NORMAL_BAKE_NATIVE`
- * + feature `normal-bake-native`; the packaged test build also enables the A11
- * `LOWPOLY_NORMAL_BAKE_WASM` assets). It packs the same A4 jobs for the web
+ * Runs inside the packaged Tauri webview (test-only comparison entry gated by
+ * `VITE_NORMAL_BAKE_NATIVE=1`; the packaged test build enables the native
+ * `normal-bake-native` feature and web-target Wasm comparison assets). It packs
+ * the same A4 jobs for the web
  * TypeScript worker, the A11 Wasm worker and the native raw-IPC executor,
  * compares exact result digests, records end-to-end and phase timings, and
  * demonstrates cancelling a packed multi-page job mid-flight. Cancellation,
@@ -626,6 +627,7 @@ function manualWorkload(): Promise<NormalBakeKernelRequest> {
     return captureRealRequest().then((request) => request ?? ridgeRequest(512))
   }
   if (id === 'ridge-1024') return Promise.resolve(ridgeRequest(1024))
+  if (id === 'ridge-256') return Promise.resolve(ridgeRequest(256))
   return Promise.resolve(ridgeRequest(512))
 }
 
@@ -727,6 +729,13 @@ async function runAuto(): Promise<void> {
         'ridge-1024',
         '4-triangle 45-degree ridge source, full-page 1024x1024 receiver',
         async () => ridgeRequest(1024),
+      ),
+    )
+    workloads.push(
+      await measureWorkload(
+        'ridge-256',
+        '4-triangle 45-degree ridge source, full-page 256x256 receiver (small control)',
+        async () => ridgeRequest(256),
       ),
     )
     for (const workload of workloads) {
