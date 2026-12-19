@@ -3491,6 +3491,55 @@
   line-height: 1.4;
 }
 
+.timeline-camera-motion {
+  display: grid;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+}
+
+.timeline-camera-motion-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.timeline-camera-motion-loop,
+.timeline-camera-motion-confirm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.timeline-camera-motion-preview {
+  display: grid;
+  gap: 2px;
+  padding: 4px 5px;
+  border: 1px solid var(--putty-3);
+  background: rgba(0, 0, 0, 0.16);
+  color: var(--ink-soft);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.timeline-camera-motion-line,
+.timeline-camera-motion-conflict {
+  margin: 0;
+}
+
+.timeline-camera-motion-conflict {
+  color: var(--amber);
+}
+
+.timeline-camera-motion > button {
+  justify-self: start;
+  padding-inline: 6px;
+  font-size: 10px;
+}
+
 .timeline-key--dragging {
   cursor: grabbing;
   z-index: 2;

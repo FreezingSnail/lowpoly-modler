@@ -645,6 +645,92 @@ export function setCameraKey(
   )
 }
 
+/**
+ * Replace every camera key inside an inclusive frame range with a generated
+ * batch (FL8.12). Keys outside the range keep their exact stored objects.
+ * The whole range replacement is one pure document transformation: every
+ * incoming key is validated before any snapshot is built, locked cameras and
+ * out-of-range/duplicate frames reject, and re-applying an equivalent batch
+ * returns the document unchanged so repeat applications add no undo step.
+ */
+export function replaceCameraKeysInRange(
+  document: ProjectDocument,
+  clipId: string,
+  cameraId: string,
+  startFrame: number,
+  endFrame: number,
+  keys: readonly CameraPoseKey[],
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  const camera = requireCamera(document, cameraId)
+  requireUnlockedCamera(camera)
+  requireFrame(startFrame, 'replacement start frame')
+  requireFrame(endFrame, 'replacement end frame')
+  if (endFrame < startFrame) {
+    throw new Error(
+      `Camera key replacement range ${startFrame}–${endFrame} must end at or after its start`,
+    )
+  }
+  if (endFrame > clip.endFrame) {
+    throw new Error(
+      `Cannot replace camera keys in frames ${startFrame}–${endFrame}: clip "${clipId}" ends at ${clip.endFrame}`,
+    )
+  }
+  if (keys.length === 0) {
+    throw new Error(
+      `Cannot replace camera keys in frames ${startFrame}–${endFrame} with an empty key set`,
+    )
+  }
+
+  const storedKeys = keys.map((key) => {
+    if (key.frame < startFrame || key.frame > endFrame) {
+      throw new Error(
+        `Generated camera key at frame ${key.frame} is outside replacement range ${startFrame}–${endFrame}`,
+      )
+    }
+    return normalizeCameraKey(key, clip, clipId, camera, cameraId)
+  })
+  storedKeys.sort((left, right) => left.frame - right.frame)
+  for (let index = 1; index < storedKeys.length; index += 1) {
+    if (storedKeys[index].frame === storedKeys[index - 1].frame) {
+      throw new Error(
+        `Generated camera keys repeat frame ${storedKeys[index].frame}`,
+      )
+    }
+  }
+
+  const cameraTracks = clip.cameraTracks ?? []
+  const existing = cameraTracks.find((track) => track.cameraId === cameraId)
+  const existingKeys = existing?.keys ?? []
+  const currentInRange = existingKeys
+    .filter((key) => key.frame >= startFrame && key.frame <= endFrame)
+    .sort((left, right) => left.frame - right.frame)
+  const unchangedInRange =
+    currentInRange.length === storedKeys.length &&
+    currentInRange.every((key, index) =>
+      sameEffectiveCameraKey(key, storedKeys[index]),
+    )
+  if (unchangedInRange && existing !== undefined) {
+    return document
+  }
+
+  const preserved = existingKeys.filter(
+    (key) => key.frame < startFrame || key.frame > endFrame,
+  )
+  const nextKeys = [...preserved, ...storedKeys].sort(
+    (left, right) => left.frame - right.frame,
+  )
+  const nextTracks = existing === undefined
+    ? [...cameraTracks, { cameraId, keys: nextKeys }]
+    : cameraTracks.map((track) =>
+        track.cameraId === cameraId ? { ...track, keys: nextKeys } : track,
+      )
+
+  return replaceClip(document, clipId, (currentClip) =>
+    withCameraTracks(currentClip, nextTracks),
+  )
+}
+
 /** Move one camera key to a new frame; occupied destinations reject. */
 export function moveCameraKey(
   document: ProjectDocument,
@@ -824,6 +910,25 @@ export function setCameraKeyEdit(
   key: CameraPoseKey,
 ): DocumentEdit {
   return (document) => setCameraKey(document, clipId, cameraId, key)
+}
+
+/** Session-compatible edit for {@link replaceCameraKeysInRange}. */
+export function replaceCameraKeysInRangeEdit(
+  clipId: string,
+  cameraId: string,
+  startFrame: number,
+  endFrame: number,
+  keys: readonly CameraPoseKey[],
+): DocumentEdit {
+  return (document) =>
+    replaceCameraKeysInRange(
+      document,
+      clipId,
+      cameraId,
+      startFrame,
+      endFrame,
+      keys,
+    )
 }
 
 /** Session-compatible edit for {@link moveCameraKey}. */

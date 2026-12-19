@@ -12,13 +12,26 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { AnimationClip, PoseKey } from '../editor/animationTypes'
+import type {
+  AnimationClip,
+  CameraKeyEasing,
+  PoseKey,
+} from '../editor/animationTypes'
 import type { Vec3 } from '../editor/document'
 import {
   evaluateLoopClosure,
   type LoopClosureMismatch,
 } from '../editor/animationPose'
 import type { ProjectDocument } from '../editor/document'
+import {
+  CAMERA_MOTION_PRESET_KINDS,
+  cameraMotionPresetLabel,
+  defaultCameraMotionAxis,
+  planCameraMotionPreset,
+  type CameraMotionAxis,
+  type CameraMotionPresetKind,
+  type CameraMotionPresetRequest,
+} from '../editor/cameraMotionPresets'
 import {
   buildTimelineRows,
   frameAtPointer,
@@ -71,6 +84,16 @@ export interface AnimationTimelineProps {
     toFrame: number,
   ) => void
   onDeleteCameraKey?: (cameraId: string, frame: number) => void
+  /**
+   * Commit one previewed camera motion preset as one session edit (FL8.12).
+   * `confirmReplace` is true only after the previewed key conflicts were
+   * explicitly acknowledged.
+   */
+  onApplyCameraPreset?: (
+    cameraId: string,
+    request: CameraMotionPresetRequest,
+    options?: { confirmReplace?: boolean },
+  ) => void
 }
 
 function clampFrame(frame: number, endFrame: number): number {
@@ -159,6 +182,39 @@ function rowTargetKey(targetKind: 'node' | 'camera', id: string): string {
   return `${targetKind}:${id}`
 }
 
+function cameraAxisLabel(axis: CameraMotionAxis): string {
+  switch (axis) {
+    case 'x':
+      return 'X axis'
+    case 'y':
+      return 'Y axis'
+    case 'z':
+      return 'Z axis'
+    case 'forward':
+      return 'View forward'
+    case 'right':
+      return 'Camera right'
+  }
+}
+
+function parseNumberDraft(
+  raw: string,
+  label: string,
+  required: boolean,
+): { readonly value?: number; readonly error?: string } {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    return required
+      ? { error: `${label} is required` }
+      : { value: undefined }
+  }
+  const value = Number(trimmed)
+  if (!Number.isFinite(value)) {
+    return { error: `${label} must be a finite number` }
+  }
+  return { value }
+}
+
 export default function AnimationTimeline({
   document,
   activeClip,
@@ -193,6 +249,7 @@ export default function AnimationTimeline({
   onSetCameraKey,
   onMoveCameraKey,
   onDeleteCameraKey,
+  onApplyCameraPreset,
 }: AnimationTimelineProps) {
   const endFrame = activeClip?.endFrame ?? 0
   const keys = trackKeys(activeClip, selectedNodeId)
@@ -245,9 +302,144 @@ export default function AnimationTimeline({
   } | null>(null)
   const suppressClickRef = useRef(false)
 
+  // FL8.12 camera motion preset preview controls.
+  const [presetKind, setPresetKind] =
+    useState<CameraMotionPresetKind>('orbit')
+  const [presetStart, setPresetStart] = useState('0')
+  const [presetEnd, setPresetEnd] = useState(String(endFrame))
+  const [presetAmplitude, setPresetAmplitude] = useState('1')
+  const [presetAxis, setPresetAxis] =
+    useState<CameraMotionAxis>(defaultCameraMotionAxis('orbit'))
+  const [presetPivotX, setPresetPivotX] = useState('')
+  const [presetPivotY, setPresetPivotY] = useState('')
+  const [presetPivotZ, setPresetPivotZ] = useState('')
+  const [presetSweep, setPresetSweep] = useState('360')
+  const [presetEasing, setPresetEasing] = useState<CameraKeyEasing>('linear')
+  const [presetLoop, setPresetLoop] = useState(true)
+  const [presetConfirmKey, setPresetConfirmKey] = useState<string | null>(null)
+
+  const presetCamera =
+    selectedCameraId === null
+      ? undefined
+      : (document.cameras ?? []).find(
+          (camera) => camera.id === selectedCameraId,
+        )
+  const presetPeriodic = presetKind === 'orbit' || presetKind === 'drift'
+
   useEffect(() => {
     setLengthDraft(String(endFrame))
+    setPresetEnd(String(endFrame))
   }, [activeClip?.id, endFrame])
+
+  const presetPreview = useMemo<{
+    readonly request: CameraMotionPresetRequest | null
+    readonly plan: ReturnType<typeof planCameraMotionPreset> | null
+    readonly error: string | null
+  }>(() => {
+    if (
+      activeClip === null
+      || selectedCameraId === null
+      || presetCamera === undefined
+    ) {
+      return { request: null, plan: null, error: null }
+    }
+    const start = parseNumberDraft(presetStart, 'Start frame', true)
+    if (start.error !== undefined) {
+      return { request: null, plan: null, error: start.error }
+    }
+    const end = parseNumberDraft(presetEnd, 'End frame', true)
+    if (end.error !== undefined) {
+      return { request: null, plan: null, error: end.error }
+    }
+    const amplitude = parseNumberDraft(presetAmplitude, 'Amplitude', true)
+    if (amplitude.error !== undefined) {
+      return { request: null, plan: null, error: amplitude.error }
+    }
+    let pivot: Vec3 | undefined
+    const rawPivot = [presetPivotX, presetPivotY, presetPivotZ]
+    if (rawPivot.some((entry) => entry.trim().length > 0)) {
+      const fallback = presetCamera.target
+      const parsedPivot: number[] = []
+      for (const [index, raw] of rawPivot.entries()) {
+        const component = parseNumberDraft(
+          raw,
+          `Pivot ${index === 0 ? 'X' : index === 1 ? 'Y' : 'Z'}`,
+          false,
+        )
+        if (component.error !== undefined) {
+          return { request: null, plan: null, error: component.error }
+        }
+        parsedPivot.push(
+          component.value
+          ?? (index === 0
+            ? fallback.x
+            : index === 1
+              ? fallback.y
+              : fallback.z),
+        )
+      }
+      pivot = { x: parsedPivot[0], y: parsedPivot[1], z: parsedPivot[2] }
+    }
+    let sweepDegrees: number | undefined
+    if (presetPeriodic) {
+      const sweep = parseNumberDraft(presetSweep, 'Sweep', true)
+      if (sweep.error !== undefined) {
+        return { request: null, plan: null, error: sweep.error }
+      }
+      sweepDegrees = sweep.value
+    }
+    const request: CameraMotionPresetRequest = {
+      kind: presetKind,
+      startFrame: start.value as number,
+      endFrame: end.value as number,
+      amplitude: amplitude.value as number,
+      axis: presetAxis,
+      ...(pivot === undefined ? {} : { pivot }),
+      ...(sweepDegrees === undefined ? {} : { sweepDegrees }),
+      ...(presetEasing === 'linear' ? {} : { easing: presetEasing }),
+      ...(presetPeriodic ? { loop: presetLoop } : {}),
+    }
+    try {
+      const plan = planCameraMotionPreset(
+        document,
+        activeClip.id,
+        selectedCameraId,
+        request,
+      )
+      return { request, plan, error: null }
+    } catch (error) {
+      return {
+        request,
+        plan: null,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }, [
+    activeClip,
+    document,
+    presetAmplitude,
+    presetAxis,
+    presetEasing,
+    presetEnd,
+    presetKind,
+    presetLoop,
+    presetPeriodic,
+    presetPivotX,
+    presetPivotY,
+    presetPivotZ,
+    presetStart,
+    presetSweep,
+    presetCamera,
+    selectedCameraId,
+  ])
+
+  const presetPlan = presetPreview.plan
+  const presetConflictKey =
+    presetPlan === null
+      ? ''
+      : `${presetPlan.cameraId}:${presetPlan.replacement.conflicts.join(',')}:${presetPlan.range.startFrame}-${presetPlan.range.endFrame}:${presetPlan.keyFrames.join(',')}`
+  const presetConfirmed =
+    presetConflictKey.length > 0 && presetConfirmKey === presetConflictKey
 
   useEffect(() => {
     setClipNameDraft(activeClip?.name ?? '')
@@ -1000,6 +1192,309 @@ export default function AnimationTimeline({
           Camera: {selectedCameraName ?? selectedCameraId}
           {selectedCameraLocked ? ' · locked' : ''}
         </p>
+      )}
+
+      {activeClip !== null && selectedCameraId !== null && (
+        <section
+          className="timeline-camera-motion"
+          data-camera-preset-panel=""
+          aria-label="Camera motion preset"
+        >
+          <div className="panel-section-heading">
+            <h3>Camera Move</h3>
+            <span className="tool-readout" data-camera-preset-summary="">
+              {cameraMotionPresetLabel(presetKind)}
+            </span>
+          </div>
+          <div className="timeline-camera-motion-grid">
+            <label className="timeline-field">
+              <span>Preset</span>
+              <select
+                data-camera-preset-kind=""
+                value={presetKind}
+                onChange={(event) => {
+                  const next = event.target.value as CameraMotionPresetKind
+                  setPresetKind(next)
+                  setPresetAxis(defaultCameraMotionAxis(next))
+                  setPresetConfirmKey(null)
+                }}
+              >
+                {CAMERA_MOTION_PRESET_KINDS.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {cameraMotionPresetLabel(kind)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="timeline-field">
+              <span>Start</span>
+              <input
+                type="number"
+                min={0}
+                max={endFrame}
+                step={1}
+                data-camera-preset-start=""
+                value={presetStart}
+                onChange={(event) => setPresetStart(event.target.value)}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>End</span>
+              <input
+                type="number"
+                min={0}
+                max={endFrame}
+                step={1}
+                data-camera-preset-end=""
+                value={presetEnd}
+                onChange={(event) => setPresetEnd(event.target.value)}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>{presetKind === 'orbit' || presetKind === 'drift' ? 'Radius' : 'Distance'}</span>
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                data-camera-preset-amplitude=""
+                value={presetAmplitude}
+                onChange={(event) => setPresetAmplitude(event.target.value)}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>Axis</span>
+              <select
+                data-camera-preset-axis=""
+                value={presetAxis}
+                onChange={(event) =>
+                  setPresetAxis(event.target.value as CameraMotionAxis)
+                }
+              >
+                {(presetPeriodic
+                  ? (['x', 'y', 'z'] as const)
+                  : (['forward', 'right', 'x', 'y', 'z'] as const)
+                ).map((axis) => (
+                  <option key={axis} value={axis}>
+                    {cameraAxisLabel(axis)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {presetPeriodic && (
+              <label className="timeline-field">
+                <span>Sweep°</span>
+                <input
+                  type="number"
+                  step={15}
+                  data-camera-preset-sweep=""
+                  value={presetSweep}
+                  onChange={(event) => setPresetSweep(event.target.value)}
+                />
+              </label>
+            )}
+            <label className="timeline-field">
+              <span>Easing</span>
+              <select
+                data-camera-preset-easing=""
+                value={presetEasing}
+                onChange={(event) =>
+                  setPresetEasing(event.target.value as CameraKeyEasing)
+                }
+              >
+                <option value="linear">Linear</option>
+                <option value="eased">Eased</option>
+              </select>
+            </label>
+            <label className="timeline-field">
+              <span>Pivot X</span>
+              <input
+                type="number"
+                step={0.1}
+                placeholder={
+                  presetCamera === undefined
+                    ? ''
+                    : String(presetCamera.target.x)
+                }
+                data-camera-preset-pivot-x=""
+                value={presetPivotX}
+                onChange={(event) => setPresetPivotX(event.target.value)}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>Pivot Y</span>
+              <input
+                type="number"
+                step={0.1}
+                placeholder={
+                  presetCamera === undefined
+                    ? ''
+                    : String(presetCamera.target.y)
+                }
+                data-camera-preset-pivot-y=""
+                value={presetPivotY}
+                onChange={(event) => setPresetPivotY(event.target.value)}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>Pivot Z</span>
+              <input
+                type="number"
+                step={0.1}
+                placeholder={
+                  presetCamera === undefined
+                    ? ''
+                    : String(presetCamera.target.z)
+                }
+                data-camera-preset-pivot-z=""
+                value={presetPivotZ}
+                onChange={(event) => setPresetPivotZ(event.target.value)}
+              />
+            </label>
+            <label className="timeline-field timeline-camera-motion-loop">
+              <input
+                type="checkbox"
+                data-camera-preset-loop=""
+                checked={presetPeriodic && presetLoop}
+                disabled={!presetPeriodic}
+                onChange={(event) => setPresetLoop(event.target.checked)}
+              />
+              <span>Loop intent</span>
+            </label>
+          </div>
+
+          {presetPreview.error !== null && (
+            <p
+              className="timeline-key-error"
+              role="alert"
+              data-camera-preset-error=""
+            >
+              {presetPreview.error}
+            </p>
+          )}
+
+          {presetPlan !== null && (
+            <div
+              className="timeline-camera-motion-preview"
+              data-camera-preset-preview=""
+              data-camera-preset-key-count={presetPlan.keys.length}
+              data-camera-preset-key-frames={presetPlan.keyFrames.join(',')}
+              data-camera-preset-range={`${presetPlan.range.startFrame}-${presetPlan.range.endFrame}`}
+              data-camera-preset-conflicts={presetPlan.replacement.conflicts.join(',')}
+              data-camera-preset-preserved={presetPlan.replacement.preservedFrames.join(',')}
+              data-camera-preset-closure={
+                presetPlan.closure.closed ? 'closed' : 'open'
+              }
+              data-camera-preset-duration={presetPlan.durationSeconds.toFixed(2)}
+              data-camera-preset-max-rotation-step={
+                presetPlan.closure.maxRotationStepDegrees.toFixed(2)
+              }
+            >
+              <p className="timeline-camera-motion-line">
+                Preview: {presetPlan.keys.length} editable key
+                {presetPlan.keys.length === 1 ? '' : 's'} at frames{' '}
+                {presetPlan.keyFrames.join(', ')}
+              </p>
+              <p className="timeline-camera-motion-line">
+                {presetPlan.durationFrames} frames ·{' '}
+                {presetPlan.durationSeconds.toFixed(2)} s ·{' '}
+                {cameraMotionPresetLabel(presetPlan.kind)} ·{' '}
+                {cameraAxisLabel(presetPlan.axis)} ·{' '}
+                {presetPlan.amplitude.toFixed(2)} m
+              </p>
+              <p className="timeline-camera-motion-line">
+                Pivot ({presetPlan.pivot.x.toFixed(3)},{' '}
+                {presetPlan.pivot.y.toFixed(3)},{' '}
+                {presetPlan.pivot.z.toFixed(3)}) · sweep{' '}
+                {presetPlan.sweepDegrees.toFixed(1)}° · easing{' '}
+                {presetPlan.easing} ·{' '}
+                {presetPlan.closure.closed ? 'closed loop' : 'open path'}
+              </p>
+              <p className="timeline-camera-motion-line">
+                Replace range {presetPlan.range.startFrame}–
+                {presetPlan.range.endFrame} · max arc{' '}
+                {presetPlan.closure.maxRotationStepDegrees.toFixed(1)}° · max gap{' '}
+                {presetPlan.closure.maxFrameStep} frame
+                {presetPlan.closure.maxFrameStep === 1 ? '' : 's'}
+              </p>
+              {presetPlan.replacement.conflicts.length > 0 ? (
+                <p
+                  className="timeline-camera-motion-conflict"
+                  data-camera-preset-conflict-text=""
+                >
+                  Key conflict: replaces existing camera key
+                  {presetPlan.replacement.conflicts.length === 1 ? '' : 's'} at
+                  frames {presetPlan.replacement.conflicts.join(', ')} · keeps
+                  outside frames{' '}
+                  {presetPlan.replacement.preservedFrames.length === 0
+                    ? 'none'
+                    : presetPlan.replacement.preservedFrames.join(', ')}
+                </p>
+              ) : (
+                <p className="timeline-camera-motion-line" data-camera-preset-conflict-text="">
+                  No key conflicts · keeps outside frames{' '}
+                  {presetPlan.replacement.preservedFrames.length === 0
+                    ? 'none'
+                    : presetPlan.replacement.preservedFrames.join(', ')}
+                </p>
+              )}
+              {presetPlan.replacement.requiresConfirmation && (
+                <label className="timeline-field timeline-camera-motion-confirm">
+                  <input
+                    type="checkbox"
+                    data-camera-preset-confirm-replacement=""
+                    checked={presetConfirmed}
+                    onChange={(event) =>
+                      setPresetConfirmKey(
+                        event.target.checked ? presetConflictKey : null,
+                      )
+                    }
+                  />
+                  <span>
+                    Confirm replacing {presetPlan.replacement.conflicts.length}{' '}
+                    key
+                    {presetPlan.replacement.conflicts.length === 1 ? '' : 's'}{' '}
+                    in range
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-camera-preset-apply=""
+            disabled={
+              presetPlan === null
+              || presetPreview.error !== null
+              || presetPreview.request === null
+              || playing
+              || onApplyCameraPreset === undefined
+              || (presetPlan.replacement.requiresConfirmation
+                && !presetConfirmed)
+            }
+            title={
+              presetPlan?.replacement.requiresConfirmation === true
+                ? 'Confirm the replacement range before applying'
+                : 'Apply the previewed camera move as one undoable edit'
+            }
+            onClick={() => {
+              if (
+                presetPlan === null
+                || presetPreview.request === null
+                || selectedCameraId === null
+              ) {
+                return
+              }
+              onApplyCameraPreset?.(
+                selectedCameraId,
+                presetPreview.request,
+                { confirmReplace: presetPlan.replacement.requiresConfirmation },
+              )
+            }}
+          >
+            Apply Camera Move
+          </button>
+        </section>
       )}
 
       <p className="timeline-hint" data-animation-hint="">

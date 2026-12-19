@@ -70,6 +70,11 @@ function renderTimeline(
     selectedCameraName?: string | null
     selectedCameraLocked?: boolean
     onSetCameraKey?: () => void
+    onApplyCameraPreset?: (
+      cameraId: string,
+      request: unknown,
+      options?: { confirmReplace?: boolean },
+    ) => void
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -115,6 +120,11 @@ function renderTimeline(
       ...(options.onSetCameraKey === undefined
         ? {}
         : { onSetCameraKey: options.onSetCameraKey }),
+      ...(options.onApplyCameraPreset === undefined
+        ? {}
+        : {
+            onApplyCameraPreset: options.onApplyCameraPreset as never,
+          }),
     }),
   )
 }
@@ -378,5 +388,128 @@ describe('AnimationTimeline camera lane (FL8.10)', () => {
       /data-animation-set-camera-key=""[^>]*disabled=""/,
     )
     expect(locked).toContain('Camera: Same id camera · locked')
+  })
+})
+
+describe('AnimationTimeline camera motion preset preview (FL8.12)', () => {
+  const cameraKey = (frame: number) => ({
+    frame,
+    eye: { x: 0, y: 2, z: 10 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    focus: 10,
+    fovDegrees: 50,
+  })
+
+  function presetFixture(
+    locked = false,
+    keyFrames: readonly number[] | null = [0, 12, 24],
+  ): {
+    document: ProjectDocument
+    clip: AnimationClip
+  } {
+    const base = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const clip: AnimationClip = {
+      ...base.clip,
+      ...(keyFrames === null
+        ? {}
+        : {
+            cameraTracks: [
+              {
+                cameraId: 'part-door',
+                keys: keyFrames.map((frame) => cameraKey(frame)),
+              },
+            ],
+          }),
+    }
+    const document: ProjectDocument = {
+      ...base.document,
+      cameras: [
+        {
+          id: 'part-door',
+          name: 'Orbit camera',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+          ...(locked ? { locked: true } : {}),
+        },
+      ],
+      clips: [clip],
+    }
+    return { document, clip }
+  }
+
+  it('previews generated keys, range, closure and allows a conflict-free apply', () => {
+    const { document, clip } = presetFixture(false, null)
+    const clean = clip
+    const markup = renderTimeline(document, clean, {
+      selectedCameraId: 'part-door',
+      selectedCameraName: 'Orbit camera',
+      onApplyCameraPreset: vi.fn(),
+    })
+    expect(markup).toContain('data-camera-preset-panel=""')
+    expect(markup).toContain('data-camera-preset-preview=""')
+    expect(markup).toContain('data-camera-preset-kind=""')
+    expect(markup).toContain('data-camera-preset-start=""')
+    expect(markup).toContain('data-camera-preset-end=""')
+    expect(markup).toContain('data-camera-preset-amplitude=""')
+    expect(markup).toContain('data-camera-preset-axis=""')
+    expect(markup).toContain('data-camera-preset-pivot-x=""')
+    expect(markup).toContain('data-camera-preset-pivot-y=""')
+    expect(markup).toContain('data-camera-preset-pivot-z=""')
+    expect(markup).toContain('data-camera-preset-sweep=""')
+    expect(markup).toContain('data-camera-preset-easing=""')
+    expect(markup).toContain('data-camera-preset-loop=""')
+    expect(markup).toContain('data-camera-preset-key-count="9"')
+    expect(markup).toContain('data-camera-preset-key-frames="0,3,6,9,12,15,18,21,24"')
+    expect(markup).toContain('data-camera-preset-range="0-24"')
+    expect(markup).toContain('data-camera-preset-closure="closed"')
+    expect(markup).toContain('data-camera-preset-max-rotation-step="45.00"')
+    expect(markup).toContain('data-camera-preset-duration="1.00"')
+    expect(markup).toContain('Replace range 0–24')
+    expect(markup).toContain('closed loop')
+
+    const noConflicts = renderTimeline(document, clean, {
+      selectedCameraId: 'part-door',
+      selectedCameraName: 'Orbit camera',
+      onApplyCameraPreset: vi.fn(),
+    })
+    expect(noConflicts).toContain('data-camera-preset-conflicts=""')
+    expect(noConflicts).toContain('No key conflicts')
+    expect(noConflicts).not.toMatch(
+      /data-camera-preset-apply=""[^>]*disabled=""/,
+    )
+  })
+
+  it('reports key conflicts, requires confirmation and shows the replacement range', () => {
+    const { document, clip } = presetFixture()
+    const markup = renderTimeline(document, clip, {
+      selectedCameraId: 'part-door',
+      selectedCameraName: 'Orbit camera',
+      onApplyCameraPreset: vi.fn(),
+    })
+    expect(markup).toContain('data-camera-preset-conflicts="0,12,24"')
+    expect(markup).toContain('data-camera-preset-conflict-text=""')
+    expect(markup).toContain('Key conflict: replaces existing camera keys at frames 0, 12, 24')
+    expect(markup).toContain('data-camera-preset-confirm-replacement=""')
+    expect(markup).toMatch(
+      /data-camera-preset-apply=""[^>]*disabled=""/,
+    )
+  })
+
+  it('shows a locked-camera error and disables apply', () => {
+    const { document, clip } = presetFixture(true)
+    const markup = renderTimeline(document, clip, {
+      selectedCameraId: 'part-door',
+      selectedCameraName: 'Orbit camera',
+      selectedCameraLocked: true,
+      onApplyCameraPreset: vi.fn(),
+    })
+    expect(markup).toContain('data-camera-preset-error=""')
+    expect(markup).toContain('locked camera')
+    expect(markup).not.toContain('data-camera-preset-preview=""')
+    expect(markup).toMatch(
+      /data-camera-preset-apply=""[^>]*disabled=""/,
+    )
   })
 })

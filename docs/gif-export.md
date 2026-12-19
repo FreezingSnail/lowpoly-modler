@@ -28,7 +28,11 @@ camera frames the clip:
   through the same shared shot resolver. The palette pass, draft scrub/play
   preview and encoded frames all use the per-frame camera and its matching
   camera-relative lighting; a camera without a lane for the selected clip
-  stays frozen at its record pose. Saved camera records are inspectable scene
+  stays frozen at its record pose. Timeline **Camera Move** presets (dolly,
+  truck, orbit, crane and looping drift) write ordinary camera keys through
+  the same lane, so their previewed motion, including sampled short rotation
+  arcs and closed loop endpoints, plays in GIF scrub, playback and encoding
+  without a separate export path. Saved camera records are inspectable scene
   objects in the editor's saved-camera manage panel
   (capture/replace/remove, startup, explicit output and lock); when
   `presentation.outputCameraId` names an existing camera, the View selector

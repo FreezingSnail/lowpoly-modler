@@ -184,6 +184,12 @@ import {
   setClipLoopEdit,
   setKeyEdit,
 } from './editor/animationEdits'
+import {
+  applyCameraMotionPresetEdit,
+  cameraMotionPresetLabel,
+  planCameraMotionPreset,
+  type CameraMotionPresetRequest,
+} from './editor/cameraMotionPresets'
 import { evaluateLoopClosure } from './editor/animationPose'
 import { encode as encodePng } from 'fast-png'
 import { cameraPoseKeyFromRecord } from './export/shotResolution'
@@ -8060,6 +8066,51 @@ export default function App() {
     })
   }
 
+  const handleAnimationApplyCameraPreset = (
+    cameraId: string,
+    request: CameraMotionPresetRequest,
+    options: { confirmReplace?: boolean } = {},
+  ): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Select a clip before applying a camera move')
+        return
+      }
+      if (animation.playing) {
+        setStatus('Pause playback before applying a camera move')
+        return
+      }
+      const plan = planCameraMotionPreset(
+        session.document,
+        activeClip.id,
+        cameraId,
+        request,
+      )
+      if (
+        plan.replacement.requiresConfirmation
+        && options.confirmReplace !== true
+      ) {
+        setStatus(
+          `Confirm replacing camera keys at frames ${plan.replacement.conflicts.join(', ')} before applying ${cameraMotionPresetLabel(request.kind)}`,
+        )
+        return
+      }
+      const applied = session.apply(
+        applyCameraMotionPresetEdit(
+          activeClip.id,
+          cameraId,
+          request,
+          { confirmReplace: options.confirmReplace === true },
+        ),
+      )
+      setStatus(
+        applied
+          ? `Applied ${cameraMotionPresetLabel(request.kind)} camera move: ${plan.keys.length} keys at frames ${plan.keyFrames.join(', ')} · Cmd/Ctrl+Z to undo`
+          : 'Camera move unchanged',
+      )
+    })
+  }
+
   const handleAnimationSetLength = (endFrame: number): void => {
     applyAction(() => {
       if (activeClip === null) {
@@ -12109,6 +12160,7 @@ export default function App() {
                 onSetCameraKey={handleAnimationSetCameraKey}
                 onMoveCameraKey={handleAnimationMoveCameraKey}
                 onDeleteCameraKey={handleAnimationDeleteCameraKey}
+                onApplyCameraPreset={handleAnimationApplyCameraPreset}
               />
             </>
           )}
