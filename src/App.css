@@ -1039,6 +1039,261 @@
   height: 2px;
 }
 
+/* FL8.6 camera helper layer: editable target handles are DOM-only above the
+   canvas, clickable only in camera mode; outside it they stay visual. */
+.camera-helper-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.camera-helper-target {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  padding: 0;
+  margin: -7px 0 0 -7px;
+  border: 2px solid #7fe7ff;
+  border-radius: 0;
+  background: rgba(21, 28, 40, 0.72);
+  box-shadow:
+    0 0 0 1px #000,
+    inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+  pointer-events: none;
+  cursor: crosshair;
+}
+
+.camera-helper-target[data-camera-helper-selected='true'] {
+  border-color: var(--amber);
+  background: rgba(255, 181, 71, 0.28);
+}
+
+.camera-helper-target[data-camera-helper-output='true'] {
+  box-shadow:
+    0 0 0 1px #000,
+    0 0 0 3px rgba(127, 231, 255, 0.35);
+}
+
+.camera-helper-target[data-camera-helper-locked='true'] {
+  border-style: dashed;
+  border-color: #8a94a6;
+  opacity: 0.75;
+  cursor: not-allowed;
+}
+
+.viewport-host[data-camera-helpers-mode='true'] .camera-helper-target:not(:disabled) {
+  pointer-events: auto;
+}
+
+.camera-helper-target:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px var(--amber);
+}
+
+/* FL8.6 collapsible clean output monitor docked over the viewport corner.
+   Its image is a clean private-capture preview; guides are UI-only. */
+.output-monitor-dock {
+  position: absolute;
+  top: 48px;
+  right: 10px;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: min(320px, calc(100% - 20px));
+  pointer-events: none;
+}
+
+.output-monitor-dock > * {
+  pointer-events: auto;
+}
+
+.output-monitor-toggle {
+  min-height: 24px;
+  padding: 3px 7px;
+  border: 1px solid var(--putty-dark);
+  background: var(--putty-1);
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  box-shadow:
+    inset 1px 1px 0 var(--putty-0),
+    inset -1px -1px 0 var(--putty-3),
+    0 0 0 1px #000;
+}
+
+.output-monitor-toggle[aria-expanded='true'] {
+  border-color: var(--amber);
+  background: var(--navy);
+  color: var(--cream);
+}
+
+.output-monitor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(300px, calc(100vw - 24px));
+  max-width: 100%;
+  padding: 8px;
+  border: 2px solid var(--amber);
+  background: rgba(21, 28, 40, 0.95);
+  color: var(--cream);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.12),
+    2px 2px 0 rgba(0, 0, 0, 0.45);
+}
+
+.output-monitor-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.output-monitor-title {
+  color: var(--amber-strong);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.output-monitor-source {
+  min-width: 0;
+  overflow: hidden;
+  color: #cfd8e6;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.output-monitor-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.output-monitor-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #cfd8e6;
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.output-monitor-field select,
+.output-monitor-controls button {
+  min-height: 22px;
+  padding: 2px 5px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 9px;
+}
+
+.output-monitor-controls button[aria-pressed='true'] {
+  border-color: var(--amber);
+  background: var(--amber);
+  color: var(--amber-ink);
+}
+
+.output-monitor-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-height: 46vh;
+  margin: 0 auto;
+  overflow: hidden;
+  border: 1px solid #3a4257;
+  background: #080c14;
+}
+
+.output-monitor-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.output-monitor-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(
+      to right,
+      transparent calc(33.333% - 0.5px),
+      rgba(255, 255, 255, 0.35) 33.333%,
+      transparent calc(33.333% + 0.5px),
+      transparent calc(66.666% - 0.5px),
+      rgba(255, 255, 255, 0.35) 66.666%,
+      transparent calc(66.666% + 0.5px)
+    ),
+    linear-gradient(
+      to bottom,
+      transparent calc(33.333% - 0.5px),
+      rgba(255, 255, 255, 0.35) 33.333%,
+      transparent calc(33.333% + 0.5px),
+      transparent calc(66.666% - 0.5px),
+      rgba(255, 255, 255, 0.35) 66.666%,
+      transparent calc(66.666% + 0.5px)
+    );
+}
+
+.output-monitor-safe {
+  position: absolute;
+  inset: 5%;
+  border: 1px dashed rgba(255, 181, 71, 0.7);
+}
+
+.output-monitor-empty {
+  margin: 0;
+  padding: 10px;
+  color: #b9c4d2;
+  font-size: 9px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.output-monitor-status {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: #cfd8e6;
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+@media (max-width: 720px) {
+  .output-monitor-dock {
+    top: 44px;
+    right: 6px;
+    max-width: calc(100% - 12px);
+  }
+
+  .output-monitor-body {
+    width: min(260px, calc(100vw - 20px));
+  }
+}
+
 /* FL8.5 pilot draft banner: live Apply/Cancel while the viewport previews
    the draft pose. Sits above the canvas without entering scene bounds. */
 .viewport-camera-pilot-banner {

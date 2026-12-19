@@ -5,6 +5,7 @@ import {
   createIdentityTransform,
   createPart,
   createProject,
+  type NamedCameraRecord,
   type PartRecord,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
@@ -17,6 +18,11 @@ import {
   resolveLightingRig,
 } from './ditheredLighting'
 import { DocumentScene } from './sceneObjects'
+import {
+  buildCameraHelperFrustum,
+  cameraTargetEditBlock,
+  outputMonitorGate,
+} from './editorRenderer'
 
 /**
  * Regression for lowpoly-modler-035: a large, thin, ground-hugging part is
@@ -746,5 +752,182 @@ describe('Viewport camera pilot and picked-pivot navigation (FL8.5)', () => {
     }
     expect(appSource).toContain('Unlock the camera before piloting it')
     expect(appSource).toContain('Unlock the camera before replacing it')
+  })
+})
+
+/**
+ * FL8.6: saved-camera helper frusta, editable target handles and the
+ * collapsible clean output monitor. The React viewport/DOM monitor cannot
+ * mount in Node (WebGL), so pure geometry/policy and structural wiring are
+ * pinned here alongside the live geometry invariance checks.
+ */
+describe('Viewport camera helper layer and output monitor (FL8.6)', () => {
+  const viewportSource = readFileSync(
+    new URL('./Viewport.tsx', import.meta.url),
+    'utf8',
+  )
+  const appSource = readFileSync(
+    new URL('../App.tsx', import.meta.url),
+    'utf8',
+  )
+  const cssSource = readFileSync(
+    new URL('../App.css', import.meta.url),
+    'utf8',
+  )
+
+  it('keeps editor orbit independent from a saved camera frustum and aim line', () => {
+    const { documentScene, scene, grid, cameraRig } = setup()
+    const ids = ['part-ground', 'part-box']
+    const record: NamedCameraRecord = {
+      id: 'camera-dock',
+      name: 'Dock',
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      projection: 'perspective',
+      fovDegrees: 45,
+    }
+    try {
+      const beforeGeometry = snapshot(documentScene, ids, grid)
+      const beforeHelper = buildCameraHelperFrustum(record, 16 / 9)!
+      const beforeViewport = cameraRig.getCameraState()
+      cameraRig.orbit(120, 35)
+      cameraRig.zoom(-180)
+      scene.updateMatrixWorld(true)
+      expect(snapshot(documentScene, ids, grid)).toEqual(beforeGeometry)
+      expect(cameraRig.getCameraState()).not.toEqual(beforeViewport)
+      // Saved camera frustum/aim/target are world records independent of the
+      // editor rig, so orbiting the editor leaves the monitor camera fixed.
+      expect(buildCameraHelperFrustum(record, 16 / 9)).toEqual(beforeHelper)
+      expect(beforeHelper.aimLine.slice(3)).toEqual([0, 0.5, 0])
+    } finally {
+      documentScene.dispose()
+    }
+  })
+
+  it('scales helper frustum width on viewport resize and caps monitor gates', () => {
+    const record: NamedCameraRecord = {
+      id: 'camera-resize',
+      name: 'Resize',
+      position: { x: 0, y: 2, z: 8 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective',
+      fovDegrees: 50,
+    }
+    const wide = buildCameraHelperFrustum(record, 16 / 9)!
+    const narrow = buildCameraHelperFrustum(record, 1)! 
+    expect(wide.segments).not.toEqual(narrow.segments)
+    expect(wide.aimLine).toEqual(narrow.aimLine)
+    expect(outputMonitorGate({ width: 960, height: 540 })).toEqual({
+      width: 384,
+      height: 216,
+    })
+    expect(outputMonitorGate({ width: 540, height: 960 })).toEqual({
+      width: 216,
+      height: 384,
+    })
+  })
+
+  it('blocks locked camera handles and stale revisions before planning an edit', () => {
+    const locked: NamedCameraRecord = {
+      id: 'camera-locked',
+      name: 'Locked',
+      position: { x: 4, y: 3, z: 6 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective',
+      locked: true,
+    }
+    const open: NamedCameraRecord = { ...locked, id: 'camera-open', locked: false }
+    const base = {
+      cameraMode: true,
+      helpersVisible: true,
+      sessionIsEditing: false,
+      baselineRevision: 5,
+      currentRevision: 5,
+      baselineGeneration: 2,
+      currentGeneration: 2,
+    }
+    expect(cameraTargetEditBlock({ ...base, record: locked })).toBe('camera-locked')
+    expect(
+      cameraTargetEditBlock({
+        ...base,
+        record: open,
+        currentRevision: 6,
+      }),
+    ).toBe('stale-revision')
+    expect(
+      cameraTargetEditBlock({
+        ...base,
+        record: open,
+        currentGeneration: 3,
+      }),
+    ).toBe('stale-revision')
+    expect(cameraTargetEditBlock({ ...base, record: undefined })).toBe(
+      'camera-missing',
+    )
+    expect(
+      cameraTargetEditBlock({ ...base, record: open, cameraMode: false }),
+    ).toBe('camera-mode-off')
+    expect(cameraTargetEditBlock({ ...base, record: open })).toBeNull()
+  })
+
+  it('keeps helper layer outside DocumentScene, off normal picks and out of capture', () => {
+    expect(viewportSource).toContain("cameraHelperGroup.name = 'CameraHelperLayer'")
+    expect(viewportSource).toContain('scene.add(cameraHelperGroup)')
+    expect(viewportSource).not.toContain('documentScene.root.add(cameraHelperGroup)')
+    expect(viewportSource).toContain('pickCameraHelperAt(')
+    expect(viewportSource).toContain(
+      "cameraHelpersRef.current?.cameraMode === true",
+    )
+    // Picks only intercept in camera mode, after the pivot pick and before
+    // part/socket selection; normal part clicks never see helper geometry.
+    const pickAt = viewportSource.indexOf('pickCameraHelperAt(event.clientX')
+    const partPickAt = viewportSource.indexOf(
+      'const partId = pickPartAt(event.clientX, event.clientY)',
+      pickAt,
+    )
+    expect(pickAt).toBeGreaterThan(0)
+    expect(partPickAt).toBeGreaterThan(pickAt)
+    expect(viewportSource).toContain('record.locked === true')
+    expect(viewportSource).toContain('translateCameraTargetDrag(')
+    expect(viewportSource).toContain('baselineRevision: documentRevisionRef.current')
+    expect(viewportSource).toContain('baselineGeneration: projectGenerationRef.current')
+    expect(viewportSource).toContain('onTargetDragEnd?.({')
+    expect(viewportSource).not.toContain('scene.add(documentScene.root);\n    scene.add(documentScene.guidesRoot)\n    scene.add(cameraHelperGroup)')
+  })
+
+  it('wires the collapsible output monitor keyed by output, gate, revision and playhead', () => {
+    for (const required of [
+      'OutputMonitorPanel',
+      'buildOutputMonitorCapture',
+      'OutputMonitorController',
+      'openGifCaptureSession',
+      'data-output-monitor-toggle',
+      'data-output-monitor-preview',
+      'data-output-monitor-key',
+      'data-output-monitor-revision',
+      'data-output-monitor-playhead-frame',
+      'data-output-monitor-gate',
+      'data-output-monitor-camera-helpers',
+      'data-output-monitor-use-view',
+      'data-output-monitor-guides',
+      'data-output-monitor-active',
+      'data-output-monitor-frames',
+      'controller.dispose()',
+      'URL.revokeObjectURL',
+      'key={projectLifecycle.generation}',
+      'cameraHelpers={viewportCameraHelpers}',
+      'cameraTargetEditBlock({',
+      'commands: [planned.command]',
+      'handleCameraTargetDragEnd',
+      'data-camera-helpers-toggle',
+    ]) {
+      expect(appSource, `App missing ${required}`).toContain(required)
+    }
+    expect(viewportSource).toContain('syncCameraHelpers')
+    expect(viewportSource).toContain('disposeCameraHelpers()')
+    expect(viewportSource).toContain('cameraHelperDragPreview')
+    expect(cssSource).toContain('.camera-helper-target')
+    expect(cssSource).toContain('.output-monitor-dock')
+    expect(cssSource).toContain('@media (max-width: 720px)')
   })
 })

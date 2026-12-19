@@ -208,6 +208,20 @@ Toggling guides never changes the settings identity, triggers no capture or
 encode, and is never baked into draft pixels, the encoded GIF, its displayed
 preview or saved bytes.
 
+The editor viewport also offers a collapsible **Output monitor** that reuses
+this same private clean capture path and resolved output-camera source. It is
+keyed by output camera (or a frozen current view), output gate, committed
+revision, project generation and playhead; orbit/pan/zoom of the editor leaves
+a saved-camera monitor fixed. Interactive monitor frames render through a
+proportional lower-resolution gate capped at 384 pixels on the long side and
+at 12 Hz, keeping one active request plus one latest pending request, skipping
+work while hidden/closed and releasing the private session, preview URL and
+helper resources on close or project replacement. Framing guides remain
+UI-only; saved-camera frusta, aim lines and editable target handles live on a
+separate viewport helper layer that never enters monitor pixels, scene bounds
+or ordinary picks. Target drags are one undoable `save-camera` edit and are
+rejected when the camera is locked or the revision/generation is stale.
+
 The encoded GIF preview remains authoritative for color and timing checks.
 **Save GIF** is enabled only when fresh encoded bytes match the current
 settings key; changing any capture setting, cancelling or superseding an
@@ -315,8 +329,9 @@ strategy so the same preset can be reapplied in another project.
   depth planes and independent startup/output selection; keyed camera motion
   and camera light binding follow in later increments.
 - The scrub preview shows one planned source frame per request; smooth
-  playback caps and larger interactive monitors are not part of this
-  increment.
+  playback caps remain outside this increment, while the viewport Output
+  monitor starts with a 384-pixel long-side cap at 12 Hz and may be tuned
+  later after performance validation.
 - The size estimate is approximate by construction: it extrapolates the
   average compressed bytes of at most 8 evenly spaced frames from the same
   palette and adds exact container overhead, so frame-dependent LZW changes

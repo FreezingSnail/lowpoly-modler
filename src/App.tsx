@@ -185,6 +185,7 @@ import {
   setKeyEdit,
 } from './editor/animationEdits'
 import { evaluateLoopClosure } from './editor/animationPose'
+import { encode as encodePng } from 'fast-png'
 import { cameraPoseKeyFromRecord } from './export/shotResolution'
 import {
   AnimationWorkspaceController,
@@ -324,11 +325,21 @@ import {
 import type { PackTextureSheetFailure } from './paint/packTextureSheet'
 import type * as THREE from 'three'
 import { createSheetPreviewTexture } from './viewport/sceneObjects'
+import {
+  OutputMonitorController,
+  buildOutputMonitorCapture,
+  cameraTargetEditBlock,
+  type OutputMonitorCapture,
+  type OutputMonitorPreview,
+  type OutputMonitorStats,
+} from './viewport/editorRenderer'
 import Viewport, {
   type EditorMode,
   type PaintTool,
   type ShapeAxis,
   type TransformTool,
+  type ViewportCameraHelpers,
+  type ViewportCameraHelperTargetDrag,
   type ViewportHandle,
 } from './viewport/Viewport'
 import { animateToolLabel, type AnimateTool } from './viewport/animateTool'
@@ -359,6 +370,10 @@ import GifExportDialog, {
   type GifExportDialogSnapshot,
 } from './ui/GifExportDialog'
 import { downloadGif } from './ui/gifFile'
+import { GIF_EXPORT_PRESETS } from './export/gifPlan'
+import { openGifCaptureSession } from './export/gifRenderer'
+import type { ShotCameraPose } from './export/shotResolution'
+import type { AnimationClip } from './editor/animationTypes'
 import {
   agentAttentionLabel,
   resolveSidebarTabKey,
@@ -696,6 +711,382 @@ function isShortcutTarget(target: EventTarget | null): boolean {
   )
 }
 
+interface OutputMonitorPanelProps {
+  readonly open: boolean
+  readonly onToggle: () => void
+  readonly document: ProjectDocument
+  readonly activeClip: AnimationClip | null
+  readonly hiddenPartIds: ReadonlySet<string>
+  readonly outputCameraId: string | null
+  readonly viewportPose: ShotCameraPose | null
+  readonly onCaptureCurrentView: () => void
+  readonly revision: number
+  readonly generation: number
+  readonly playheadClipId: string | null
+  readonly playheadFrame: number
+  readonly ditheredLighting: boolean
+  readonly cameraHelpersMode: boolean
+  readonly onToggleCameraHelpers: () => void
+}
+
+interface OutputMonitorDisplay {
+  readonly url: string
+  readonly key: string
+  readonly frame: number
+  readonly revision: number
+  readonly width: number
+  readonly height: number
+  readonly outputWidth: number
+  readonly outputHeight: number
+  readonly sourceLabel: string
+}
+
+function OutputMonitorPanel(props: OutputMonitorPanelProps) {
+  const {
+    open,
+    onToggle,
+    document: projectDocument,
+    activeClip,
+    hiddenPartIds,
+    outputCameraId,
+    viewportPose,
+    onCaptureCurrentView,
+    revision,
+    generation,
+    playheadClipId,
+    playheadFrame,
+    ditheredLighting,
+    cameraHelpersMode,
+    onToggleCameraHelpers,
+  } = props
+  const [gateId, setGateId] = useState('square-512')
+  const gate = useMemo(() => {
+    const preset =
+      GIF_EXPORT_PRESETS.find((candidate) => candidate.id === gateId) ??
+      GIF_EXPORT_PRESETS.find((candidate) => candidate.id === 'square-512') ??
+      GIF_EXPORT_PRESETS[0]
+    return { width: preset.width, height: preset.height }
+  }, [gateId])
+  const [preview, setPreview] = useState<OutputMonitorDisplay | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [stats, setStats] = useState<OutputMonitorStats | null>(null)
+  const controllerRef = useRef<
+    OutputMonitorController<{ capture: OutputMonitorCapture }> | null
+  >(null)
+  const previewUrlRef = useRef<string | null>(null)
+
+  const captureResult = useMemo(
+    () =>
+      buildOutputMonitorCapture({
+        document: projectDocument,
+        activeClip,
+        hiddenPartIds,
+        outputCameraId,
+        viewportPose,
+        gate,
+        revision,
+        generation,
+        playhead: { clipId: playheadClipId, frame: playheadFrame },
+        ditheredLighting,
+      }),
+    [
+      projectDocument,
+      activeClip,
+      hiddenPartIds,
+      outputCameraId,
+      viewportPose,
+      gate,
+      revision,
+      generation,
+      playheadClipId,
+      playheadFrame,
+      ditheredLighting,
+    ],
+  )
+
+  const outputCameraName =
+    outputCameraId === null
+      ? null
+      : namedCameras(projectDocument).find(
+          (camera) => camera.id === outputCameraId,
+        )?.name ?? outputCameraId
+
+  // Open/close + project replacement lifecycle: one controller owns the
+  // private capture session and every preview URL, releasing both on close
+  // or unmount (project replacement remounts by generation key).
+  useEffect(() => {
+    if (!open) {
+      setPreview(null)
+      setError(null)
+      return
+    }
+    const revokePreview = (): void => {
+      if (previewUrlRef.current !== null) {
+        URL.revokeObjectURL(previewUrlRef.current)
+        previewUrlRef.current = null
+      }
+    }
+    const controller = new OutputMonitorController<{
+      capture: OutputMonitorCapture
+    }>({
+      openSession: async (request, signal) => {
+        const session = await openGifCaptureSession(
+          request.context.capture.snapshot,
+          { signal },
+        )
+        return {
+          captureFrame: (frame: number) => session.captureFrame(frame),
+          dispose: () => session.dispose(),
+        }
+      },
+      onPreview: (event: OutputMonitorPreview<{
+        capture: OutputMonitorCapture
+      }>) => {
+        const { request, rgba } = event
+        let url: string | null = null
+        try {
+          const png = encodePng({
+            width: request.width,
+            height: request.height,
+            data: rgba,
+            channels: 4,
+            depth: 8,
+          })
+          if (typeof URL.createObjectURL === 'function') {
+            url = URL.createObjectURL(
+              new Blob([png.slice().buffer], { type: 'image/png' }),
+            )
+          }
+        } catch {
+          url = null
+        }
+        if (url === null) {
+          setError('Could not publish the clean output monitor preview.')
+          setStats(controllerRef.current?.stats ?? null)
+          return
+        }
+        const previous = previewUrlRef.current
+        previewUrlRef.current = url
+        if (previous !== null && previous !== url) {
+          URL.revokeObjectURL(previous)
+        }
+        const capture = request.context.capture
+        const sourceLabel =
+          capture.source.kind === 'camera'
+            ? `Camera ${capture.source.cameraId}`
+            : 'Current view (frozen)'
+        setPreview({
+          url,
+          key: request.key,
+          frame: request.frame,
+          revision: request.revision,
+          width: request.width,
+          height: request.height,
+          outputWidth: capture.outputGate.width,
+          outputHeight: capture.outputGate.height,
+          sourceLabel,
+        })
+        setError(null)
+        setStats(controllerRef.current?.stats ?? null)
+      },
+      onError: (cause) => {
+        if (previewUrlRef.current !== null) {
+          URL.revokeObjectURL(previewUrlRef.current)
+          previewUrlRef.current = null
+        }
+        setPreview(null)
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : 'Could not render the output monitor preview.',
+        )
+        setStats(controllerRef.current?.stats ?? null)
+      },
+      onStateChange: () => {
+        setStats(controllerRef.current?.stats ?? null)
+      },
+    })
+    controllerRef.current = controller
+    const onVisibilityChange = (): void => {
+      controller.setVisible(window.document.visibilityState !== 'hidden')
+    }
+    window.document.addEventListener('visibilitychange', onVisibilityChange)
+    onVisibilityChange()
+    return () => {
+      window.document.removeEventListener(
+        'visibilitychange',
+        onVisibilityChange,
+      )
+      controller.dispose()
+      controllerRef.current = null
+      revokePreview()
+      setPreview(null)
+      setError(null)
+      setStats(controller.stats)
+    }
+  }, [open])
+
+  // Request the clean monitor frame keyed by output camera, gate, revision
+  // and playhead. The controller coalesces and bounds the work.
+  useEffect(() => {
+    const controller = controllerRef.current
+    if (!open || controller === null) return
+    if (!captureResult.ok) {
+      controller.reset()
+      if (previewUrlRef.current !== null) {
+        URL.revokeObjectURL(previewUrlRef.current)
+        previewUrlRef.current = null
+      }
+      setPreview(null)
+      setError(captureResult.error)
+      setStats(controller.stats)
+      return
+    }
+    const capture = captureResult.capture
+    setError(null)
+    controller.request({
+      key: capture.key,
+      contextKey: capture.contextKey,
+      context: { capture },
+      frame: capture.frame,
+      width: capture.renderGate.width,
+      height: capture.renderGate.height,
+      revision: capture.revision,
+      generation: capture.generation,
+    })
+    setStats(controller.stats)
+  }, [open, captureResult])
+
+  const statusText = error !== null
+    ? error
+    : !captureResult.ok
+      ? captureResult.error
+      : preview !== null
+        ? `${preview.sourceLabel} · ${preview.outputWidth}×${preview.outputHeight} output · ${preview.width}×${preview.height} preview · rev ${preview.revision} · frame ${preview.frame}`
+        : stats?.active === true || stats?.pending === true
+          ? 'Rendering clean preview…'
+          : 'Waiting for the output frame…'
+
+  return (
+    <div
+      className={`output-monitor-dock${open ? ' output-monitor-dock--open' : ''}`}
+      data-output-monitor-panel=""
+      data-output-monitor-open={open ? 'true' : 'false'}
+      data-output-monitor-active={stats?.active === true ? 'true' : 'false'}
+      data-output-monitor-pending={stats?.pending === true ? 'true' : 'false'}
+      data-output-monitor-visible={stats?.visible === false ? 'false' : 'true'}
+      data-output-monitor-starts={String(stats?.starts ?? 0)}
+      data-output-monitor-frames={String(stats?.framesPublished ?? 0)}
+      data-output-monitor-disposed={String(stats?.sessionsDisposed ?? 0)}
+      data-output-monitor-skipped-hidden={String(stats?.skippedHidden ?? 0)}
+    >
+      <button
+        type="button"
+        className="output-monitor-toggle"
+        data-output-monitor-toggle=""
+        aria-expanded={open}
+        title="Toggle the clean output camera monitor"
+        onClick={onToggle}
+      >
+        {open ? 'Hide monitor' : 'Output monitor'}
+      </button>
+      {open && (
+        <aside
+          className="output-monitor-body"
+          data-output-monitor=""
+          aria-label="Output camera monitor"
+        >
+          <header className="output-monitor-header">
+            <span className="output-monitor-title">Output monitor</span>
+            <span className="output-monitor-source" data-output-monitor-source="">
+              {outputCameraName === null
+                ? 'Current view (frozen)'
+                : `Output · ${outputCameraName}`}
+            </span>
+          </header>
+          <div className="output-monitor-controls">
+            <label className="output-monitor-field">
+              <span>Gate</span>
+              <select
+                data-output-monitor-gate=""
+                aria-label="Output monitor gate"
+                value={gateId}
+                onChange={(event) => setGateId(event.target.value)}
+              >
+                {GIF_EXPORT_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              data-output-monitor-camera-helpers=""
+              aria-pressed={cameraHelpersMode}
+              title="Show selectable frusta and editable camera target handles"
+              onClick={onToggleCameraHelpers}
+            >
+              Camera helpers
+            </button>
+            {outputCameraId === null && (
+              <button
+                type="button"
+                data-output-monitor-use-view=""
+                title="Freeze the current editor view as the monitor camera"
+                onClick={onCaptureCurrentView}
+              >
+                Use current view
+              </button>
+            )}
+          </div>
+          <div
+            className="output-monitor-frame"
+            data-output-monitor-frame=""
+            style={{
+              aspectRatio: `${gate.width} / ${gate.height}`,
+            }}
+          >
+            {preview !== null && (
+              <img
+                className="output-monitor-image"
+                data-output-monitor-preview=""
+                data-output-monitor-key={preview.key}
+                data-output-monitor-revision={String(preview.revision)}
+                data-output-monitor-playhead-frame={String(preview.frame)}
+                data-output-monitor-width={String(preview.width)}
+                data-output-monitor-height={String(preview.height)}
+                src={preview.url}
+                alt="Clean output camera preview"
+              />
+            )}
+            <div
+              className="output-monitor-guides"
+              data-output-monitor-guides=""
+              aria-hidden="true"
+            >
+              <span className="output-monitor-safe" />
+            </div>
+            {preview === null && (
+              <p className="output-monitor-empty" data-output-monitor-empty="">
+                {statusText}
+              </p>
+            )}
+          </div>
+          <p
+            className="output-monitor-status"
+            data-output-monitor-status=""
+            role="status"
+            aria-live="polite"
+          >
+            {statusText}
+          </p>
+        </aside>
+      )}
+    </div>
+  )
+}
+
 export default function App() {
   const desktopRuntime = isDesktopRuntime()
   const [recoveryCache] = useState(() => new UnsavedRecoveryArchiveCache())
@@ -827,6 +1218,10 @@ export default function App() {
   const cameraPilotRef = useRef<CameraPilotState | null>(null)
   cameraPilotRef.current = cameraPilot
   const [cameraMoveSpeed, setCameraMoveSpeed] = useState(1)
+  const [outputMonitorOpen, setOutputMonitorOpen] = useState(false)
+  const [outputMonitorViewportPose, setOutputMonitorViewportPose] =
+    useState<ShotCameraPose | null>(null)
+  const [cameraHelpersMode, setCameraHelpersMode] = useState(false)
   const [orbitPivotPicked, setOrbitPivotPicked] = useState(false)
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
   const [animateTool, setAnimateTool] = useState<AnimateTool>('move')
@@ -5768,7 +6163,129 @@ export default function App() {
     setCameraMoveSpeed(speed)
   }
 
-  /** FL8.5: enter piloting with the selected saved camera as a draft. */
+  /** FL8.6: collapsible clean output monitor, frozen current view fallback. */
+  const handleToggleOutputMonitor = (): void => {
+    if (!outputMonitorOpen && outputCameraIdOf(document) === null) {
+      setOutputMonitorViewportPose(viewportRef.current?.getShotCamera() ?? null)
+    }
+    setOutputMonitorOpen((current) => !current)
+  }
+
+  const handleCaptureOutputMonitorView = (): void => {
+    const pose = viewportRef.current?.getShotCamera() ?? null
+    setOutputMonitorViewportPose(pose)
+    setStatus(
+      pose === null
+        ? 'No viewport camera to capture'
+        : 'Monitor view captured from the current editor camera',
+    )
+  }
+
+  /** FL8.6: select a saved camera from its viewport helper frustum/handle. */
+  const handleSelectHelperCamera = (cameraId: string): void => {
+    const record = namedCameras(document).find((camera) => camera.id === cameraId)
+    if (record === undefined) return
+    setSelectedNamedCameraId(cameraId)
+    setStatus(`Selected camera ${record.name}`)
+  }
+
+  /**
+   * FL8.6: commit one target-handle drag as a single undoable save-camera
+   * replace. Rejects stale revisions/generations, locked cameras and active
+   * edits without touching the document.
+   */
+  const handleCameraTargetDragEnd = (
+    drag: ViewportCameraHelperTargetDrag,
+  ): void => {
+    const record = namedCameras(document).find(
+      (camera) => camera.id === drag.cameraId,
+    )
+    const block = cameraTargetEditBlock({
+      cameraMode: cameraHelpersMode && editorMode === 'object',
+      helpersVisible,
+      record,
+      sessionIsEditing: session.isEditing || paintStrokeRef.current !== null,
+      baselineRevision: drag.baselineRevision,
+      currentRevision: session.revision,
+      baselineGeneration: drag.baselineGeneration,
+      currentGeneration: projectLifecycle.generation,
+    })
+    if (block !== null) {
+      const message =
+        block === 'camera-locked'
+          ? `Unlock the camera before moving ${record?.name ?? 'its'} target`
+          : block === 'stale-revision'
+            ? 'Project changed during the camera target drag · edit not applied'
+            : block === 'editing'
+              ? 'Finish the current edit before moving the camera target'
+              : block === 'camera-missing'
+                ? 'That saved camera no longer exists'
+                : 'Camera helpers are not active for editing'
+      setStatus(message)
+      return
+    }
+    const target = drag.target
+    if (
+      ![target.x, target.y, target.z].every(Number.isFinite) ||
+      Math.hypot(
+        target.x - record!.position.x,
+        target.y - record!.position.y,
+        target.z - record!.position.z,
+      ) <= 1e-9
+    ) {
+      setStatus('Camera target must be finite and differ from its position')
+      return
+    }
+    const draft = cameraInspectorDraftFromRecord(record!)
+    const planned = planCameraInspectorSave(record!, {
+      ...draft,
+      targetX: String(target.x),
+      targetY: String(target.y),
+      targetZ: String(target.z),
+    })
+    if (!planned.ok) {
+      setStatus(planned.error)
+      return
+    }
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: drag.baselineRevision,
+      commands: [planned.command],
+    })
+    if (!result.ok) {
+      setStatus(result.issues[0]?.message ?? 'Camera target edit failed')
+      return
+    }
+    setStatus(
+      `Moved target of camera ${record!.name} · 1 undo step`,
+    )
+  }
+
+  const viewportCameraHelpers = useMemo<ViewportCameraHelpers>(
+    () => ({
+      cameras: namedCameras(document),
+      selectedCameraId: selectedNamedCameraId,
+      outputCameraId: selectedOutputCameraId,
+      cameraMode:
+        cameraHelpersMode &&
+        editorMode === 'object' &&
+        helpersVisible,
+      onSelectCamera: (cameraId) => handleSelectHelperCamera(cameraId),
+      onTargetDragEnd: (drag) => handleCameraTargetDragEnd(drag),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      document,
+      selectedNamedCameraId,
+      selectedOutputCameraId,
+      cameraHelpersMode,
+      editorMode,
+      helpersVisible,
+      session.revision,
+      projectLifecycle.generation,
+    ],
+  )
+
   const handleStartCameraPilot = (): void => {
     if (cameraPilot !== null) return
     if (session.isEditing || paintStrokeRef.current !== null) {
@@ -9748,6 +10265,15 @@ export default function App() {
                     >
                       Lock
                     </button>
+                    <button
+                      type="button"
+                      data-camera-helpers-toggle=""
+                      aria-pressed={cameraHelpersMode}
+                      title="Show selectable camera frusta and editable target handles in the viewport"
+                      onClick={() => setCameraHelpersMode((v) => !v)}
+                    >
+                      Helpers
+                    </button>
                   </section>
                   <section
                     className="camera-pilot-section"
@@ -10446,6 +10972,7 @@ export default function App() {
                   }
                 : null
             }
+            cameraHelpers={viewportCameraHelpers}
             pointLights={lightingValues.pointLights}
             selectedPointLightId={selectedPointLightId}
             onSelectPointLight={setSelectedPointLightId}
@@ -10469,6 +10996,24 @@ export default function App() {
                 }
               />
             }
+          />
+          <OutputMonitorPanel
+            key={projectLifecycle.generation}
+            open={outputMonitorOpen}
+            onToggle={handleToggleOutputMonitor}
+            document={document}
+            activeClip={activeClip}
+            hiddenPartIds={hiddenPartIds}
+            outputCameraId={selectedOutputCameraId}
+            viewportPose={outputMonitorViewportPose}
+            onCaptureCurrentView={handleCaptureOutputMonitorView}
+            revision={session.revision}
+            generation={projectLifecycle.generation}
+            playheadClipId={animation.activeClipId}
+            playheadFrame={animation.frame}
+            ditheredLighting={ditheredLighting}
+            cameraHelpersMode={cameraHelpersMode}
+            onToggleCameraHelpers={() => setCameraHelpersMode((v) => !v)}
           />
           {cameraPilot !== null && (
             <div

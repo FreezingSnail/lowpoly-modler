@@ -25,6 +25,7 @@ import {
 import * as THREE from 'three'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type {
+  NamedCameraRecord,
   PartRecord,
   PointLightRecord,
   ProjectDocument,
@@ -93,6 +94,8 @@ import { resolveLightingRig } from './ditheredLighting'
 import {
   editorRendererCreationOptions,
   resolveEditorAntialias,
+  buildCameraHelperFrustum,
+  translateCameraTargetDrag,
 } from './editorRenderer'
 import {
   gestureSnapSteps,
@@ -159,6 +162,24 @@ export type PaintTool =
   | 'rectangle'
 
 export type ShapeAxis = 'x' | 'y' | 'z'
+
+/** FL8.6: editable saved-camera helpers and target drag commit callback. */
+export interface ViewportCameraHelperTargetDrag {
+  readonly cameraId: string
+  readonly target: Vec3
+  readonly baselineRevision: number
+  readonly baselineGeneration: number
+}
+
+export interface ViewportCameraHelpers {
+  readonly cameras: readonly NamedCameraRecord[]
+  readonly selectedCameraId: string | null
+  readonly outputCameraId: string | null
+  /** Dedicated camera mode: frustum/target picks are live only here. */
+  readonly cameraMode: boolean
+  readonly onSelectCamera?: (cameraId: string) => void
+  readonly onTargetDragEnd?: (drag: ViewportCameraHelperTargetDrag) => void
+}
 
 export interface ViewportHandle {
   /** Look along the requested document axis with the orthographic camera. */
@@ -476,6 +497,13 @@ export interface ViewportProps {
   projectGeneration?: number
   /** Active animation clip sample shown by the viewport, or null. */
   animationSample?: { clipId: string; frame: number } | null
+  /**
+   * FL8.6 saved-camera helper layer: selectable frusta/aim lines and editable
+   * target handles. Rendered on a viewport-only helper layer outside
+   * DocumentScene so it never enters scene bounds, picks or clean capture.
+   * Omitted = no camera helpers.
+   */
+  cameraHelpers?: ViewportCameraHelpers
 }
 
 interface PaintTraceEntry {
@@ -543,6 +571,7 @@ interface ViewportRuntime {
   isOrbitPivotPickArmed: () => boolean
   stopFlyMotion: () => void
   isCameraInteractionActive: () => boolean
+  syncCameraHelpers: () => void
 }
 
 function applyClearColor(
@@ -640,6 +669,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   )
   const onSelectPointLightRef = useRef(props.onSelectPointLight)
   const helpersVisibleRef = useRef<boolean | undefined>(props.helpersVisible)
+  const cameraHelpersRef = useRef<ViewportCameraHelpers | undefined>(
+    props.cameraHelpers,
+  )
   const lightGestureRef = useRef(props.lightGesture ?? null)
   const onLightingPatchRef = useRef(props.onLightingPatch)
   const pointLightGizmoDisabledRef = useRef(
@@ -956,6 +988,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.helpersVisible])
 
   useEffect(() => {
+    cameraHelpersRef.current = props.cameraHelpers
+  }, [props.cameraHelpers])
+
+  useEffect(() => {
     lightGestureRef.current = props.lightGesture ?? null
   }, [props.lightGesture])
 
@@ -1142,6 +1178,430 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       onCameraSpeedChangeRef.current?.(cameraRig.moveSpeed)
     }
 
+    // FL8.6 helper layer: saved-camera frusta, aim lines and DOM target
+    // handles. Stored outside DocumentScene (separate scene child), picked
+    // only while cameraMode is on, and never part of clean shot capture.
+    const cameraHelperGroup = new THREE.Group()
+    cameraHelperGroup.name = 'CameraHelperLayer'
+    scene.add(cameraHelperGroup)
+    const cameraHelperOverlay = document.createElement('div')
+    cameraHelperOverlay.className = 'camera-helper-overlay'
+    cameraHelperOverlay.dataset.cameraHelperOverlay = ''
+    host.appendChild(cameraHelperOverlay)
+    host.dataset.cameraHelpers = 'none'
+    host.dataset.cameraHelpersMode = 'false'
+    host.dataset.cameraHelperCount = '0'
+    host.dataset.cameraHelperSelected = ''
+    host.dataset.cameraHelperOutput = ''
+    host.dataset.cameraHelperDragging = ''
+    let cameraHelperFrustums = new Map<
+      string,
+      {
+        cameraId: string
+        segments: readonly number[]
+        aimLine: readonly number[]
+        target: Vec3
+      }
+    >()
+    const cameraHelperButtons = new Map<string, HTMLButtonElement>()
+    let cameraHelperDrag: {
+      cameraId: string
+      pointerId: number
+      startX: number
+      startY: number
+      originalTarget: Vec3
+      target: Vec3
+      baselineRevision: number
+      baselineGeneration: number
+      moved: boolean
+      detach: () => void
+    } | null = null
+    let cameraHelperDragPreview: { cameraId: string; target: Vec3 } | null =
+      null
+
+    const disposeCameraHelperGeometry = (): void => {
+      for (const child of [...cameraHelperGroup.children]) {
+        const line = child as THREE.LineSegments
+        line.geometry.dispose()
+        const material = line.material as THREE.Material
+        material.dispose()
+        cameraHelperGroup.remove(line)
+      }
+      cameraHelperFrustums = new Map()
+    }
+
+    const rebuildCameraHelperGeometry = (): void => {
+      disposeCameraHelperGeometry()
+      const helpers = cameraHelpersRef.current
+      if (
+        helpersVisibleRef.current === false ||
+        helpers === undefined ||
+        helpers.cameras.length === 0
+      ) {
+        return
+      }
+      const aspect = Math.max(host.clientWidth, 1) / Math.max(host.clientHeight, 1)
+      for (const record of helpers.cameras) {
+        const preview =
+          cameraHelperDragPreview?.cameraId === record.id
+            ? cameraHelperDragPreview.target
+            : null
+        const effective: NamedCameraRecord =
+          preview === null ? record : { ...record, target: preview }
+        const frustum = buildCameraHelperFrustum(effective, aspect)
+        if (frustum === null) continue
+        cameraHelperFrustums.set(record.id, {
+          cameraId: record.id,
+          segments: frustum.segments,
+          aimLine: frustum.aimLine,
+          target: frustum.target,
+        })
+        const combined = [...frustum.segments, ...frustum.aimLine]
+        const geometry = new THREE.BufferGeometry()
+        geometry.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(combined, 3),
+        )
+        const selected = helpers.selectedCameraId === record.id
+        const output = helpers.outputCameraId === record.id
+        const material = new THREE.LineBasicMaterial({
+          color: selected ? 0xffc857 : output ? 0x7fe7ff : 0x9fb6d9,
+          transparent: true,
+          opacity: selected ? 0.95 : output ? 0.8 : 0.55,
+          depthTest: false,
+        })
+        const lines = new THREE.LineSegments(geometry, material)
+        lines.name = `CameraHelper:${record.id}`
+        lines.renderOrder = 12
+        lines.frustumCulled = false
+        cameraHelperGroup.add(lines)
+      }
+    }
+
+    const cancelCameraHelperDrag = (): void => {
+      const drag = cameraHelperDrag
+      if (drag === null) return
+      drag.detach()
+      cameraHelperDrag = null
+      cameraHelperDragPreview = null
+      host.dataset.cameraHelperDragging = ''
+      rebuildCameraHelperGeometry()
+      updateCameraHelperOverlayNow()
+      requestRender()
+    }
+
+    const beginCameraHelperDrag = (
+      cameraId: string,
+      event: PointerEvent,
+      button: HTMLButtonElement,
+    ): void => {
+      const helpers = cameraHelpersRef.current
+      const record = helpers?.cameras.find((camera) => camera.id === cameraId)
+      if (
+        helpers === undefined ||
+        helpers.cameraMode !== true ||
+        record === undefined ||
+        record.locked === true ||
+        cameraHelperDrag !== null
+      ) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      helpers.onSelectCamera?.(cameraId)
+      const originalTarget = { ...record.target }
+      const onMove = (moveEvent: PointerEvent): void => {
+        const drag = cameraHelperDrag
+        if (drag === null || moveEvent.pointerId !== drag.pointerId) return
+        const deltaX = moveEvent.clientX - drag.startX
+        const deltaY = moveEvent.clientY - drag.startY
+        if (Math.hypot(deltaX, deltaY) > 0.5) drag.moved = true
+        const state = cameraRig.getCameraState()
+        const quaternion = cameraRig.camera.quaternion
+        const rightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(quaternion)
+        const upVec = new THREE.Vector3(0, 1, 0).applyQuaternion(quaternion)
+        const projection = state.projection ?? 'perspective'
+        const moved = translateCameraTargetDrag(
+          drag.originalTarget,
+          deltaX,
+          deltaY,
+          {
+            cameraPosition: state.position,
+            target: state.target,
+            right: { x: rightVec.x, y: rightVec.y, z: rightVec.z },
+            up: { x: upVec.x, y: upVec.y, z: upVec.z },
+            viewportHeight: Math.max(host.clientHeight, 1),
+            projection,
+            ...(projection === 'perspective'
+              ? { fovDegrees: state.fovDegrees ?? 45 }
+              : { orthoHeight: state.orthoHeight ?? 4 }),
+          },
+        )
+        if (moved === null) return
+        moveEvent.preventDefault()
+        drag.target = moved
+        cameraHelperDragPreview = { cameraId, target: moved }
+        rebuildCameraHelperGeometry()
+        updateCameraHelperOverlayNow()
+        requestRender()
+      }
+      const finish = (commit: boolean, endEvent: PointerEvent): void => {
+        const drag = cameraHelperDrag
+        if (drag === null || endEvent.pointerId !== drag.pointerId) return
+        drag.detach()
+        cameraHelperDrag = null
+        cameraHelperDragPreview = null
+        host.dataset.cameraHelperDragging = ''
+        rebuildCameraHelperGeometry()
+        updateCameraHelperOverlayNow()
+        requestRender()
+        const target = drag.target
+        const changed =
+          Math.abs(target.x - drag.originalTarget.x) +
+            Math.abs(target.y - drag.originalTarget.y) +
+            Math.abs(target.z - drag.originalTarget.z) >
+          1e-9
+        if (commit && drag.moved && changed) {
+          cameraHelpersRef.current?.onTargetDragEnd?.({
+            cameraId: drag.cameraId,
+            target: { ...target },
+            baselineRevision: drag.baselineRevision,
+            baselineGeneration: drag.baselineGeneration,
+          })
+        }
+      }
+      const onUp = (upEvent: PointerEvent): void => finish(true, upEvent)
+      const onCancel = (cancelEvent: PointerEvent): void =>
+        finish(false, cancelEvent)
+      const onBlur = (): void => cancelCameraHelperDrag()
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onCancel)
+      window.addEventListener('blur', onBlur)
+      const detach = (): void => {
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onCancel)
+        window.removeEventListener('blur', onBlur)
+      }
+      cameraHelperDrag = {
+        cameraId,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        originalTarget,
+        target: originalTarget,
+        baselineRevision: documentRevisionRef.current,
+        baselineGeneration: projectGenerationRef.current,
+        moved: false,
+        detach,
+      }
+      cameraHelperDragPreview = { cameraId, target: originalTarget }
+      host.dataset.cameraHelperDragging = cameraId
+      rebuildCameraHelperGeometry()
+      updateCameraHelperOverlayNow()
+      requestRender()
+      void button
+    }
+
+    const rebuildCameraHelperButtons = (): void => {
+      cameraHelperOverlay.textContent = ''
+      cameraHelperButtons.clear()
+      const helpers = cameraHelpersRef.current
+      if (
+        helpersVisibleRef.current === false ||
+        helpers === undefined ||
+        helpers.cameras.length === 0
+      ) {
+        return
+      }
+      for (const record of helpers.cameras) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'camera-helper-target'
+        button.dataset.cameraHelperHandle = record.id
+        button.dataset.cameraHelperSelected =
+          helpers.selectedCameraId === record.id ? 'true' : 'false'
+        button.dataset.cameraHelperOutput =
+          helpers.outputCameraId === record.id ? 'true' : 'false'
+        button.dataset.cameraHelperLocked =
+          record.locked === true ? 'true' : 'false'
+        button.disabled = record.locked === true
+        button.setAttribute(
+          'aria-label',
+          `Camera target ${record.name}${record.locked === true ? ' (locked)' : ''}`,
+        )
+        button.title =
+          record.locked === true
+            ? `${record.name} target locked · unlock to drag`
+            : `${record.name} target · drag in camera mode to edit`
+        button.addEventListener('pointerdown', (event) => {
+          beginCameraHelperDrag(record.id, event, button)
+        })
+        cameraHelperOverlay.appendChild(button)
+        cameraHelperButtons.set(record.id, button)
+      }
+    }
+
+    const updateCameraHelperOverlayNow = (): void => {
+      const helpers = cameraHelpersRef.current
+      const visible =
+        helpersVisibleRef.current !== false &&
+        helpers !== undefined &&
+        helpers.cameras.length > 0
+      host.dataset.cameraHelpers = visible ? 'frustum' : 'none'
+      host.dataset.cameraHelpersMode =
+        helpers?.cameraMode === true ? 'true' : 'false'
+      host.dataset.cameraHelperSelected = helpers?.selectedCameraId ?? ''
+      host.dataset.cameraHelperOutput = helpers?.outputCameraId ?? ''
+      if (!visible) {
+        host.dataset.cameraHelperCount = '0'
+        cameraHelperOverlay.style.display = 'none'
+        return
+      }
+      cameraHelperOverlay.style.display = ''
+      let shown = 0
+      const width = Math.max(host.clientWidth, 1)
+      const height = Math.max(host.clientHeight, 1)
+      for (const record of helpers.cameras) {
+        const button = cameraHelperButtons.get(record.id)
+        if (button === undefined) continue
+        const target =
+          cameraHelperDragPreview?.cameraId === record.id
+            ? cameraHelperDragPreview.target
+            : record.target
+        const projected = new THREE.Vector3(
+          target.x,
+          target.y,
+          target.z,
+        ).project(cameraRig.camera)
+        if (
+          ![projected.x, projected.y, projected.z].every(Number.isFinite) ||
+          projected.z < -1 ||
+          projected.z > 1
+        ) {
+          button.style.display = 'none'
+          continue
+        }
+        button.style.display = ''
+        button.style.left = `${((projected.x * 0.5 + 0.5) * width).toFixed(1)}px`
+        button.style.top = `${((-projected.y * 0.5 + 0.5) * height).toFixed(1)}px`
+        shown += 1
+      }
+      host.dataset.cameraHelperCount = String(shown)
+    }
+
+    const pickCameraHelperAt = (
+      clientX: number,
+      clientY: number,
+    ): string | null => {
+      if (cameraHelpersRef.current?.cameraMode !== true) return null
+      const rect = renderer.domElement.getBoundingClientRect()
+      const localX = clientX - rect.left
+      const localY = clientY - rect.top
+      if (
+        localX < 0 ||
+        localY < 0 ||
+        localX > rect.width ||
+        localY > rect.height
+      ) {
+        return null
+      }
+      const camera = cameraRig.camera
+      camera.updateMatrixWorld(true)
+      let bestId: string | null = null
+      let bestDistance = 10
+      const projectedPoint = new THREE.Vector3()
+      const toScreen = (
+        x: number,
+        y: number,
+        z: number,
+      ): { x: number; y: number } | null => {
+        projectedPoint.set(x, y, z).project(camera)
+        if (
+          ![projectedPoint.x, projectedPoint.y, projectedPoint.z].every(
+            Number.isFinite,
+          ) ||
+          projectedPoint.z < -1 ||
+          projectedPoint.z > 1
+        ) {
+          return null
+        }
+        return {
+          x: (projectedPoint.x * 0.5 + 0.5) * rect.width,
+          y: (-projectedPoint.y * 0.5 + 0.5) * rect.height,
+        }
+      }
+      for (const descriptor of cameraHelperFrustums.values()) {
+        const lines = [descriptor.segments, descriptor.aimLine]
+        for (const line of lines) {
+          for (let index = 0; index + 5 < line.length; index += 6) {
+            const a = toScreen(
+              line[index]!,
+              line[index + 1]!,
+              line[index + 2]!,
+            )
+            const b = toScreen(
+              line[index + 3]!,
+              line[index + 4]!,
+              line[index + 5]!,
+            )
+            if (a === null || b === null) continue
+            const dx = b.x - a.x
+            const dy = b.y - a.y
+            const lengthSq = dx * dx + dy * dy
+            const t =
+              lengthSq <= 1e-9
+                ? 0
+                : Math.max(
+                    0,
+                    Math.min(
+                      1,
+                      ((localX - a.x) * dx + (localY - a.y) * dy) / lengthSq,
+                    ),
+                  )
+            const distance = Math.hypot(
+              localX - (a.x + t * dx),
+              localY - (a.y + t * dy),
+            )
+            if (distance < bestDistance) {
+              bestDistance = distance
+              bestId = descriptor.cameraId
+            }
+          }
+        }
+      }
+      return bestId
+    }
+
+    const syncCameraHelpers = (): void => {
+      if (
+        cameraHelperDrag !== null &&
+        cameraHelpersRef.current?.cameraMode !== true
+      ) {
+        cancelCameraHelperDrag()
+      }
+      rebuildCameraHelperGeometry()
+      rebuildCameraHelperButtons()
+      updateCameraHelperOverlayNow()
+      requestRender()
+    }
+    const disposeCameraHelpers = (): void => {
+      const drag = cameraHelperDrag
+      if (drag !== null) {
+        drag.detach()
+        cameraHelperDrag = null
+      }
+      cameraHelperDragPreview = null
+      disposeCameraHelperGeometry()
+      cameraHelperButtons.clear()
+      cameraHelperOverlay.textContent = ''
+      if (cameraHelperOverlay.parentNode === host) {
+        host.removeChild(cameraHelperOverlay)
+      }
+      scene.remove(cameraHelperGroup)
+    }
+
     let pivotPickArmed = false
     const setPivotPickArmed = (armed: boolean): void => {
       pivotPickArmed = armed
@@ -1230,6 +1690,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
     const invalidateCamera = (): void => {
       updateOrbitPivotIndicatorNow()
+      updateCameraHelperOverlayNow()
       scheduler.invalidate('render', 'pivot', 'overlay')
     }
     const invalidatePivot = (): void => {
@@ -3751,6 +4212,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         return
       }
+      // FL8.6 camera helper mode: a frustum/aim line click selects that
+      // saved camera and never starts an orbit or changes part selection.
+      if (event.button === 0 && !event.altKey && cameraHelpersRef.current?.cameraMode === true) {
+        const helperCameraId = pickCameraHelperAt(event.clientX, event.clientY)
+        if (helperCameraId !== null) {
+          event.preventDefault()
+          cameraHelpersRef.current.onSelectCamera?.(helperCameraId)
+          return
+        }
+      }
       // Plain left click (no Alt): the only press that may select via the
       // marker/socket shortcuts below. Camera buttons (middle/right/Alt)
       // fall through to the gesture resolver and never select on press.
@@ -4173,6 +4644,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         updateTransformPivotNow()
       }
       updateOrbitPivotIndicatorNow()
+      updateCameraHelperOverlayNow()
       if (renderDirty && !disposed) {
         syncLightingFrame()
         if (!isWebglContextLost()) {
@@ -4278,6 +4750,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       },
       stopFlyMotion,
       isCameraInteractionActive,
+      syncCameraHelpers,
     }
 
     // Initial frame is intentionally lazy too: mount effects mark the exact
@@ -4369,6 +4842,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       clearSelection()
       clearShapeScene()
+      disposeCameraHelpers()
       scene.remove(shapeGroup)
       if (shapeOverlay.parentNode === host) {
         host.removeChild(shapeOverlay)
@@ -4561,6 +5035,21 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.pointLightGizmoDisabled,
     props.lightGesture,
     props.mode,
+    antialiasKey,
+  ])
+
+  // FL8.6 saved-camera helper layer only: rebuild frusta, aim lines and
+  // target handles without touching the structural/document sync path.
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+    runtime.syncCameraHelpers()
+  }, [
+    props.cameraHelpers,
+    props.helpersVisible,
+    props.documentRevision,
     antialiasKey,
   ])
 
