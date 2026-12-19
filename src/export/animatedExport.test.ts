@@ -1411,3 +1411,99 @@ function meshesUnder(root: THREE.Object3D): THREE.Mesh[] {
   })
   return meshes
 }
+
+describe('camera animation tracks leave model GLB unchanged (FL8.10)', () => {
+  it('round-trips cameraTracks through archive and exports only original model tracks', async () => {
+    const fixture = createAnimationFixture()
+    const baseDocument = withCommittedClips(fixture.document, fixture.clips)
+    const camera = {
+      id: ANIMATION_FIXTURE_NODE_IDS.door,
+      name: 'Same-string camera',
+      position: { x: 0, y: 2, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    }
+    const cameraTrack = {
+      cameraId: camera.id,
+      keys: [
+        {
+          frame: 0,
+          eye: { x: 0, y: 2, z: 10 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          focus: 10,
+          fovDegrees: 50,
+        },
+        {
+          frame: 12,
+          eye: { x: 4, y: 3, z: 6 },
+          rotation: { x: 0.13052619, y: 0, z: 0, w: 0.99144486 },
+          focus: 8,
+          fovDegrees: 65,
+          shift: { x: 0.2, y: -0.1 },
+        },
+      ],
+    }
+    const withCamera: ProjectDocument = {
+      ...baseDocument,
+      cameras: [camera],
+      clips: baseDocument.clips.map((clip, index) =>
+        index === 0
+          ? { ...clip, cameraTracks: [cameraTrack] }
+          : clip,
+      ),
+    }
+    const saved = decodeProjectArchive(encodeProjectArchive(withCamera))
+    expect(saved.clips[0].cameraTracks).toEqual([cameraTrack])
+    expect(saved.cameras).toEqual([camera])
+    expect(saved.clips[0].tracks).toEqual(baseDocument.clips[0].tracks)
+
+    const baseStatic = parseGlb(await exportProjectGlb(baseDocument))
+    const cameraStatic = parseGlb(await exportProjectGlb(saved))
+    const baseAnimated = parseGlb(await exportProjectGlbAnimated(baseDocument, fixture.clips))
+    const cameraAnimated = parseGlb(await exportProjectGlbAnimated(saved, fixture.clips))
+
+    // Model geometry nodes and static matrices stay identical.
+    expect(cameraStatic.json.nodes.length).toBe(baseStatic.json.nodes.length)
+    expect(cameraStatic.json.meshes).toEqual(baseStatic.json.meshes)
+    const baseWorld = worldMatrices(baseStatic.json)
+    const cameraWorld = worldMatrices(cameraStatic.json)
+    for (let index = 0; index < baseWorld.length; index += 1) {
+      matrixClose(cameraWorld[index], baseWorld[index])
+    }
+
+    // Animated GLB keeps only the original model tracks: same clips, nodes,
+    // channels, accessor data and no camera node or camera animation.
+    const summarize = (glb: GlbChunks) => ({
+      nodeNames: glb.json.nodes.map((node: Record<string, any>) => node.name),
+      animations: glb.json.animations.map((animation: Record<string, any>) => ({
+        name: animation.name,
+        channels: animation.channels.map((channel: Record<string, any>) => ({
+          path: channel.target.path,
+          node: glb.json.nodes[channel.target.node].name,
+        })),
+        samplers: animation.samplers.map((sampler: Record<string, any>) => ({
+          interpolation: sampler.interpolation ?? 'LINEAR',
+          times: readAccessor(glb.json, glb.bin, sampler.input),
+          values: readAccessor(glb.json, glb.bin, sampler.output),
+        })),
+      })),
+    })
+    const baseSummary = summarize(baseAnimated)
+    const cameraSummary = summarize(cameraAnimated)
+    expect(cameraSummary).toEqual(baseSummary)
+    expect(cameraSummary.animations).toHaveLength(2)
+    expect(
+      cameraSummary.nodeNames.some((name: string) =>
+        String(name).includes('Same-string camera'),
+      ),
+    ).toBe(false)
+    expect(
+      cameraSummary.animations.every((animation: { channels: { node: string }[] }) =>
+        animation.channels.every(
+          (channel) => channel.node !== 'Same-string camera',
+        ),
+      ),
+    ).toBe(true)
+  })
+})

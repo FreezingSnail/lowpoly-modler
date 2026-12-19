@@ -1857,3 +1857,102 @@ describe('gif dialog portable export presets', () => {
     expect(settings.source).toEqual({ kind: 'camera' })
   })
 })
+
+describe('animated camera source resolution (FL8.10)', () => {
+  const camera = {
+    id: 'camera-hero',
+    name: 'Hero',
+    position: { x: 0, y: 2, z: 10 },
+    target: { x: 0, y: 0, z: 0 },
+    projection: 'perspective' as const,
+    fovDegrees: 50,
+  }
+
+  it('marks a camera with a clip camera track as animated and includes it in the identity', () => {
+    const clip: AnimationClip = {
+      id: 'clip-camera',
+      name: 'Camera move',
+      endFrame: 24,
+      loop: false,
+      tracks: [],
+      cameraTracks: [
+        {
+          cameraId: 'camera-hero',
+          keys: [
+            {
+              frame: 0,
+              eye: { x: 0, y: 2, z: 10 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+              focus: 10,
+              fovDegrees: 50,
+            },
+          ],
+        },
+      ],
+    }
+    const animated = resolveGifSourceSelection('camera:camera-hero', {
+      cameras: [camera],
+      viewport: null,
+      clip,
+    })
+    expect(animated.source).toEqual({
+      kind: 'camera',
+      cameraId: 'camera-hero',
+      animated: true,
+    })
+    expect(animated.identity).toBe('camera:camera-hero:animated')
+    expect(
+      gifSettingsKey({
+        clipId: clip.id,
+        width: 256,
+        height: 256,
+        background: { kind: 'transparent' },
+        repeat: false,
+        frameStep: 1,
+        source: animated.source!,
+      }),
+    ).toContain(`source:${animated.identity}`)
+
+    // Same clip without the camera track (or another clip) stays static.
+    const staticClip: AnimationClip = { ...clip, id: 'clip-static', cameraTracks: undefined }
+    const staticSelection = resolveGifSourceSelection('camera:camera-hero', {
+      cameras: [camera],
+      viewport: null,
+      clip: staticClip,
+    })
+    expect(staticSelection.source).toEqual({
+      kind: 'camera',
+      cameraId: 'camera-hero',
+    })
+    expect(staticSelection.identity).toBe('camera:camera-hero')
+
+    // A track for a different camera leaves the selected camera static.
+    const otherTrack: AnimationClip = {
+      ...clip,
+      cameraTracks: [
+        {
+          cameraId: 'camera-other',
+          keys: [
+            {
+              frame: 0,
+              eye: { x: 0, y: 0, z: 5 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+              focus: 5,
+              fovDegrees: 45,
+            },
+          ],
+        },
+      ],
+    }
+    const otherSelection = resolveGifSourceSelection('camera:camera-hero', {
+      cameras: [camera],
+      viewport: null,
+      clip: otherTrack,
+    })
+    expect(otherSelection.source).toEqual({
+      kind: 'camera',
+      cameraId: 'camera-hero',
+    })
+    expect(otherSelection.identity).toBe('camera:camera-hero')
+  })
+})

@@ -28,6 +28,7 @@ import { createLiveEditorApi } from './liveEditorApi'
 import { ViewportCamera } from '../viewport/cameraControls'
 import { EditorSession } from '../editor/session'
 import {
+  cameraPoseKeyFromRecord,
   resolveShotSourceCamera,
   type ShotCameraPose,
 } from '../export/shotResolution'
@@ -3786,5 +3787,123 @@ describe('saved camera shift and manual depth optics (FL8.4)', () => {
         camera: { ...base, near: -1, far: 2 },
       }),
     ).toThrowError(/near must be finite and > 0/)
+  })
+})
+
+describe('animated named camera shot resolution (FL8.10)', () => {
+  it('captures a rolled record pose as a key and resolves the same optics at the keyed frame', () => {
+    const position = { x: 4, y: 2, z: -7 }
+    const target = { x: 0.5, y: 0.25, z: 0.75 }
+    const up = { x: 0.3, y: 0.9, z: 0.15 }
+    const record = {
+      id: 'part-box',
+      name: 'Same-string camera',
+      position,
+      target,
+      up,
+      projection: 'perspective' as const,
+      fovDegrees: 57,
+      shift: { x: 0.12, y: -0.04 },
+      near: 0.05,
+      far: 100,
+    }
+    const document: ProjectDocument = {
+      ...createProject({
+        id: 'project-animated-camera',
+        name: 'Animated camera',
+        parts: [boxPart('part-box', { x: 0.5, y: 0.5, z: 0.5 })],
+        cameras: [record],
+      }),
+    }
+    const key = cameraPoseKeyFromRecord(record, 0)
+    expect(key.eye).toEqual(position)
+    expect(key.focus).toBeCloseTo(
+      Math.hypot(
+        target.x - position.x,
+        target.y - position.y,
+        target.z - position.z,
+      ),
+      12,
+    )
+    expect(key.fovDegrees).toBe(57)
+    expect(key.shift).toEqual({ x: 0.12, y: -0.04 })
+
+    const clip: AnimationClip = {
+      id: 'clip-camera',
+      name: 'Camera move',
+      endFrame: 24,
+      loop: false,
+      tracks: [],
+      cameraTracks: [{ cameraId: 'part-box', keys: [key] }],
+    }
+    const context = {
+      document,
+      width: 96,
+      height: 64,
+      clipBounds: visiblePosedBounds(document, new Set<string>(), undefined),
+    }
+    const staticShot = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'part-box' },
+      context,
+    )!
+    const animatedShot = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'part-box', animated: true },
+      { ...context, clip, frame: 0 },
+    )!
+    expect(animatedShot.cameraId).toBe('part-box')
+    expect(animatedShot.position).toEqual(staticShot.position)
+    expect(animatedShot.target.x).toBeCloseTo(staticShot.target.x, 10)
+    expect(animatedShot.target.y).toBeCloseTo(staticShot.target.y, 10)
+    expect(animatedShot.target.z).toBeCloseTo(staticShot.target.z, 10)
+    expect(animatedShot.up.x).toBeCloseTo(staticShot.up.x, 10)
+    expect(animatedShot.up.y).toBeCloseTo(staticShot.up.y, 10)
+    expect(animatedShot.up.z).toBeCloseTo(staticShot.up.z, 10)
+    expect(animatedShot.fovDegrees).toBe(staticShot.fovDegrees)
+    for (let index = 0; index < 16; index += 1) {
+      expect(animatedShot.viewMatrix[index]).toBeCloseTo(
+        staticShot.viewMatrix[index],
+        10,
+      )
+      expect(animatedShot.projectionMatrix[index]).toBeCloseTo(
+        staticShot.projectionMatrix[index],
+        10,
+      )
+    }
+  })
+
+  it('requires a clip/frame for animated sources and rejects unkeyed cameras', () => {
+    const record = {
+      id: 'camera-hero',
+      name: 'Hero',
+      position: { x: 0, y: 1, z: 5 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    }
+    const document = createProject({
+      id: 'project-animated-camera-errors',
+      name: 'Errors',
+      parts: [boxPart('part-box', { x: 0.5, y: 0.5, z: 0.5 })],
+      cameras: [record],
+    })
+    expect(() =>
+      resolveShotSourceCamera(
+        { kind: 'camera', cameraId: 'camera-hero', animated: true },
+        { document, width: 64, height: 64 },
+      ),
+    ).toThrow(/requires a clip and finite frame/)
+    const clip: AnimationClip = {
+      id: 'clip-empty',
+      name: 'Empty',
+      endFrame: 12,
+      loop: false,
+      tracks: [],
+    }
+    expect(() =>
+      resolveShotSourceCamera(
+        { kind: 'camera', cameraId: 'camera-hero', animated: true },
+        { document, width: 64, height: 64, clip, frame: 0 },
+      ),
+    ).toThrow(/no camera animation track/)
   })
 })

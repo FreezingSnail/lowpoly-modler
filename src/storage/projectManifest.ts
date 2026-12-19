@@ -119,13 +119,17 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * (`outputCameraId` inside `presentation`, FL8.4); older versions omit and
  * reject those fields explicitly, so legacy documents stay byte-identical
  * below it. Version 27 emission keeps the >= gates for every older field.
+ * Version 28 adds optional typed camera animation tracks
+ * (`cameraTracks` inside animation clips, FL8.10); older versions omit and
+ * reject that field explicitly, so projects without camera animation stay
+ * byte-identical below it.
  */
-export const PROJECT_FORMAT_VERSION = 27
+export const PROJECT_FORMAT_VERSION = 28
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28
 
 /** Manifest surface layer; source bytes live in the surfaces/ payload. */
 export interface ManifestNormalMapRecord {
@@ -1016,6 +1020,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 24 ||
     formatVersion === 25 ||
     formatVersion === 26 ||
+    formatVersion === 27 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1175,6 +1180,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 24 ||
     formatVersion === 25 ||
     formatVersion === 26 ||
+    formatVersion === 27 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1184,7 +1190,28 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         `expected a clips array for formatVersion ${formatVersion}`,
       )
     } else {
-      issues.push(...validateAnimationClips(value.clips, nodeIds))
+      issues.push(
+        ...validateAnimationClips(
+          value.clips,
+          nodeIds,
+          'clips',
+          Array.isArray(value.cameras) ? value.cameras : [],
+        ),
+      )
+      if (knownFormatVersion && formatVersion < 28) {
+        value.clips.forEach((clip, clipIndex) => {
+          if (
+            isRecord(clip) &&
+            clip.cameraTracks !== undefined
+          ) {
+            pushIssue(
+              issues,
+              `clips[${clipIndex}].cameraTracks`,
+              `camera animation tracks require formatVersion 28, received ${formatVersion}`,
+            )
+          }
+        })
+      }
     }
   }
 
@@ -2122,7 +2149,13 @@ export function serializeProjectManifest(
     (texture) => texture.normalMap !== undefined,
   )
 
-  const formatVersion: ProjectFormatVersion = hasCameraExtensionsV27
+  const hasCameraTracks = document.clips.some(
+    (clip) => clip.cameraTracks !== undefined,
+  )
+
+  const formatVersion: ProjectFormatVersion = hasCameraTracks
+    ? 28
+    : hasCameraExtensionsV27
     ? 27
     : hasNormalMap
     ? 26

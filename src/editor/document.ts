@@ -4480,7 +4480,14 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
     }
   }
 
-  issues.push(...validateAnimationClips(value.clips, nodeIds))
+  issues.push(
+    ...validateAnimationClips(
+      value.clips,
+      nodeIds,
+      'clips',
+      Array.isArray(value.cameras) ? value.cameras : [],
+    ),
+  )
 
   if (value.sharedRig !== undefined) {
     issues.push(...validateSharedRigDefinition(value.sharedRig))

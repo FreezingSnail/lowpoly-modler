@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { AnimationClip, PoseKey } from './animationTypes'
+import type {
+  AnimationClip,
+  CameraAnimationTrack,
+  CameraPoseKey,
+  PoseKey,
+} from './animationTypes'
 import {
   createGroup,
   createPart,
@@ -12,7 +17,10 @@ import {
 import {
   evaluateLoopClosure,
   localPosesEqual,
+  resolveCameraTracks,
   resolveClipTracks,
+  sampleCameraPose,
+  sampleClipCamera,
   sampleClipPose,
   type LocalPose,
 } from './animationPose'
@@ -558,5 +566,268 @@ describe('localPosesEqual', () => {
         restScale,
       ),
     ).toBe(false)
+  })
+})
+
+describe('camera animation tracks (FL8.10)', () => {
+  function cameraDocument(projection: 'perspective' | 'orthographic' = 'perspective'): ProjectDocument {
+    return createProject({
+      cameras: [
+        {
+          id: 'camera-hero',
+          name: 'Hero',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection,
+          ...(projection === 'perspective'
+            ? { fovDegrees: 50 }
+            : { orthoHeight: 6 }),
+        },
+      ],
+    })
+  }
+
+  function rotationYawPitchRoll(
+    yawDegrees: number,
+    pitchDegrees: number,
+    rollDegrees: number,
+  ): Quaternion {
+    const half = (degrees: number): number => (degrees * Math.PI) / 180 / 2
+    const sy = Math.sin(half(yawDegrees))
+    const cy = Math.cos(half(yawDegrees))
+    const sp = Math.sin(half(pitchDegrees))
+    const cp = Math.cos(half(pitchDegrees))
+    const sr = Math.sin(half(rollDegrees))
+    const cr = Math.cos(half(rollDegrees))
+    const qy = { x: 0, y: sy, z: 0, w: cy }
+    const qx = { x: sp, y: 0, z: 0, w: cp }
+    const qz = { x: 0, y: 0, z: sr, w: cr }
+    const mul = (a: Quaternion, b: Quaternion): Quaternion => ({
+      x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+      y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+      z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+      w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    })
+    return mul(mul(qy, qx), qz)
+  }
+
+  function cameraKey(
+    frame: number,
+    overrides: Partial<CameraPoseKey> = {},
+  ): CameraPoseKey {
+    return {
+      frame,
+      eye: { x: 0, y: 2, z: 10 },
+      rotation: { ...IDENTITY },
+      focus: 10,
+      fovDegrees: 50,
+      ...overrides,
+    }
+  }
+
+  function clipWithCamera(
+    keys: CameraPoseKey[],
+    endFrame = 24,
+    cameraTracks: CameraAnimationTrack[] = [{ cameraId: 'camera-hero', keys }],
+  ): AnimationClip {
+    return {
+      id: 'clip-camera',
+      name: 'Camera move',
+      endFrame,
+      loop: false,
+      tracks: [],
+      cameraTracks,
+    }
+  }
+
+  it('holds outside the keyed range and interpolates linear eye, focus, lens, shift and rotation', () => {
+    const document = cameraDocument()
+    const clip = clipWithCamera([
+      cameraKey(6, {
+        shift: { x: 0, y: 0 },
+      }),
+      cameraKey(18, {
+        eye: { x: 4, y: 4, z: 6 },
+        focus: 14,
+        fovDegrees: 70,
+        shift: { x: 0.2, y: -0.1 },
+      }),
+    ])
+    const tracks = resolveCameraTracks(document, clip)
+    expect(tracks).toHaveLength(1)
+    expect(tracks[0].projection).toBe('perspective')
+    expect(tracks[0].keys.map((key) => key.frame)).toEqual([6, 18])
+
+    const before = sampleCameraPose(tracks, 'camera-hero', 0)!
+    expect(before.eye).toEqual({ x: 0, y: 2, z: 10 })
+    expect(before.focus).toBe(10)
+    expect(before.fovDegrees).toBe(50)
+
+    const after = sampleCameraPose(tracks, 'camera-hero', 24)!
+    expect(after.eye).toEqual({ x: 4, y: 4, z: 6 })
+    expect(after.focus).toBe(14)
+    expect(after.fovDegrees).toBe(70)
+
+    const middle = sampleCameraPose(tracks, 'camera-hero', 12)!
+    expect(middle.eye.x).toBeCloseTo(2, 10)
+    expect(middle.eye.y).toBeCloseTo(3, 10)
+    expect(middle.eye.z).toBeCloseTo(8, 10)
+    expect(middle.focus).toBeCloseTo(12, 10)
+    expect(middle.fovDegrees).toBeCloseTo(60, 10)
+    expect(middle.shift.x).toBeCloseTo(0.1, 10)
+    expect(middle.shift.y).toBeCloseTo(-0.05, 10)
+    expect(middle.target.x).toBeCloseTo(2, 10)
+    expect(middle.target.y).toBeCloseTo(3, 10)
+    expect(middle.target.z).toBeCloseTo(-4, 10)
+    expect(middle.up.x).toBeCloseTo(0, 10)
+    expect(middle.up.y).toBeCloseTo(1, 10)
+    expect(middle.up.z).toBeCloseTo(0, 10)
+  })
+
+  it('applies outgoing hold before interpolation and eased smoothstep', () => {
+    const document = cameraDocument()
+    const clip = clipWithCamera([
+      cameraKey(0, { hold: 6, easing: 'eased', fovDegrees: 40 }),
+      cameraKey(24, { fovDegrees: 80, eye: { x: 8, y: 2, z: 10 } }),
+    ])
+    const tracks = resolveCameraTracks(document, clip)
+    const held = sampleCameraPose(tracks, 'camera-hero', 4)!
+    expect(held.eye).toEqual({ x: 0, y: 2, z: 10 })
+    expect(held.fovDegrees).toBe(40)
+
+    const midpoint = sampleCameraPose(tracks, 'camera-hero', 15)!
+    expect(midpoint.eye.x).toBeCloseTo(4, 10)
+    expect(midpoint.fovDegrees).toBeCloseTo(60, 10)
+
+    const quarter = sampleCameraPose(tracks, 'camera-hero', 10.5)!
+    expect(quarter.eye.x).toBeCloseTo(8 * 0.15625, 10)
+    expect(quarter.fovDegrees).toBeCloseTo(40 + 40 * 0.15625, 10)
+  })
+
+  it('clamps an outgoing hold to the next key and supports linear easing', () => {
+    const document = cameraDocument()
+    const clip = clipWithCamera([
+      cameraKey(0, { hold: 99, easing: 'linear', fovDegrees: 40 }),
+      cameraKey(12, { fovDegrees: 60, eye: { x: 6, y: 2, z: 10 } }),
+    ])
+    const tracks = resolveCameraTracks(document, clip)
+    const atHold = sampleCameraPose(tracks, 'camera-hero', 12)!
+    expect(atHold.eye.x).toBeCloseTo(6, 10)
+    expect(atHold.fovDegrees).toBe(60)
+    expect(sampleCameraPose(tracks, 'camera-hero', 6)!.eye.x).toBe(0)
+  })
+
+  it('uses shortest-arc slerp and converts rolled local up to target/up', () => {
+    const document = cameraDocument()
+    const end = rotationYawPitchRoll(90, 0, 0)
+    const negatedEnd = { x: -end.x, y: -end.y, z: -end.z, w: -end.w }
+    const clip = clipWithCamera([
+      cameraKey(0, { rotation: { ...IDENTITY } }),
+      cameraKey(24, { rotation: negatedEnd }),
+    ])
+    const tracks = resolveCameraTracks(document, clip)
+    const first = tracks[0].keys[0].rotation
+    const last = tracks[0].keys[1].rotation
+    expect(
+      first.x * last.x + first.y * last.y + first.z * last.z + first.w * last.w,
+    ).toBeGreaterThan(0)
+
+    const midpoint = sampleCameraPose(tracks, 'camera-hero', 12)!
+    const expectedHalf = rotationYawPitchRoll(45, 0, 0)
+    const dot =
+      midpoint.rotation.x * expectedHalf.x +
+      midpoint.rotation.y * expectedHalf.y +
+      midpoint.rotation.z * expectedHalf.z +
+      midpoint.rotation.w * expectedHalf.w
+    expect(Math.abs(dot)).toBeCloseTo(1, 10)
+
+    // A 30-degree roll about local Z rotates +Y to (-sin, cos, 0); at the
+    // midpoint the up vector reflects a 15-degree roll while forward stays -Z.
+    const rollEnd = rotationYawPitchRoll(0, 0, 30)
+    const rollClip = clipWithCamera([
+      cameraKey(0, { rotation: { ...IDENTITY } }),
+      cameraKey(24, { rotation: rollEnd }),
+    ])
+    const rolled = sampleCameraPose(resolveCameraTracks(document, rollClip), 'camera-hero', 12)!
+    expect(rolled.up.x).toBeCloseTo(-Math.sin((15 * Math.PI) / 180), 10)
+    expect(rolled.up.y).toBeCloseTo(Math.cos((15 * Math.PI) / 180), 10)
+    expect(rolled.up.z).toBeCloseTo(0, 10)
+    expect(rolled.target.x - rolled.eye.x).toBeCloseTo(0, 10)
+    expect(rolled.target.y - rolled.eye.y).toBeCloseTo(0, 10)
+    expect(rolled.target.z - rolled.eye.z).toBeCloseTo(-rolled.focus, 10)
+    expect(
+      Math.hypot(rolled.up.x, rolled.up.y, rolled.up.z),
+    ).toBeCloseTo(1, 10)
+  })
+
+  it('samples out of order identically and returns null for unkeyed cameras', () => {
+    const document = cameraDocument()
+    const clip = clipWithCamera([
+      cameraKey(0, { fovDegrees: 40 }),
+      cameraKey(12, { fovDegrees: 60, eye: { x: 4, y: 2, z: 10 } }),
+      cameraKey(24, { fovDegrees: 50, eye: { x: 0, y: 2, z: 6 } }),
+    ])
+    const tracks = resolveCameraTracks(document, clip)
+    const ordered = [0, 6, 12, 18, 24].map((frame) =>
+      sampleClipCamera(document, clip, 'camera-hero', frame),
+    )
+    const reversed = [24, 18, 12, 6, 0].map((frame) =>
+      sampleClipCamera(document, clip, 'camera-hero', frame),
+    )
+    expect(reversed.slice().reverse()).toEqual(ordered)
+    expect(sampleCameraPose(tracks, 'camera-other', 0)).toBeNull()
+    expect(sampleClipCamera(document, clip, 'camera-other', 0)).toBeNull()
+  })
+
+  it('supports orthographic lens keys and rejects projection mismatches', () => {
+    const document = cameraDocument('orthographic')
+    const clip = clipWithCamera([
+      cameraKey(0, {
+        fovDegrees: undefined,
+        orthoHeight: 8,
+      }),
+      cameraKey(24, {
+        fovDegrees: undefined,
+        orthoHeight: 4,
+      }),
+    ])
+    const tracks = resolveCameraTracks(document, clip)
+    expect(tracks[0].keys[0].orthoHeight).toBe(8)
+    const middle = sampleCameraPose(tracks, 'camera-hero', 12)!
+    expect(middle.projection).toBe('orthographic')
+    expect(middle.orthoHeight).toBeCloseTo(6, 10)
+    expect(middle.fovDegrees).toBeNull()
+
+    const mismatch = clipWithCamera([
+      cameraKey(0, { fovDegrees: 50, orthoHeight: 8 }),
+    ])
+    expect(() => resolveCameraTracks(document, mismatch)).toThrow(
+      /orthographic.*fovDegrees|fovDegrees.*orthographic/i,
+    )
+    const perspectiveMismatch = clipWithCamera([
+      cameraKey(0, { fovDegrees: undefined, orthoHeight: 8 }),
+    ])
+    expect(() =>
+      resolveCameraTracks(cameraDocument('perspective'), perspectiveMismatch),
+    ).toThrow(/perspective.*orthoHeight|orthoHeight.*perspective/i)
+  })
+
+  it('rejects empty, duplicate and out-of-range camera keys', () => {
+    const document = cameraDocument()
+    expect(() =>
+      resolveCameraTracks(
+        document,
+        clipWithCamera([], 24, [{ cameraId: 'camera-hero', keys: [] }]),
+      ),
+    ).toThrow(/empty camera track/i)
+    expect(() =>
+      resolveCameraTracks(
+        document,
+        clipWithCamera([cameraKey(12), cameraKey(12)]),
+      ),
+    ).toThrow(/repeats frame 12/i)
+    expect(() =>
+      resolveCameraTracks(document, clipWithCamera([cameraKey(25)])),
+    ).toThrow(/outside 0-24/i)
   })
 })

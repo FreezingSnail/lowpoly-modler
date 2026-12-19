@@ -34,7 +34,11 @@ import {
   visiblePosedBounds,
 } from './turntableFraming'
 import { ViewportCamera } from '../viewport/cameraControls'
-import type { ShotCameraPose, ShotSource } from './shotResolution'
+import {
+  resolveShotSourceCamera,
+  type ShotCameraPose,
+  type ShotSource,
+} from './shotResolution'
 
 function transform(
   position: { x: number; y: number; z: number },
@@ -2128,5 +2132,363 @@ describe('GIF phase instrumentation and bounded worker handoff', () => {
     expect(worker.posted.some((entry) => entry.type === 'gif-encoder-finish')).toBe(false)
     expect(worker.terminateCalls).toBe(1)
     expect(fake.disposed).toBe(true)
+  })
+})
+
+describe('animated camera shot source (FL8.10)', () => {
+  function cameraAnimatedFixture(): {
+    document: ProjectDocument
+    clip: AnimationClip
+    width: number
+    height: number
+  } {
+    const base = animatedFixture()
+    const cameraTrack = {
+      cameraId: 'camera-hero',
+      keys: [
+        {
+          frame: 0,
+          eye: { x: -3, y: 2.5, z: 8 },
+          rotation: { x: 0.13052619, y: 0, z: 0, w: 0.99144486 },
+          focus: 9,
+          fovDegrees: 42,
+          shift: { x: -0.05, y: 0.02 },
+        },
+        {
+          frame: 4,
+          eye: { x: 1, y: 3.5, z: 6 },
+          rotation: { x: 0.25881905, y: 0.08682409, z: 0.0669873, w: 0.95852254 },
+          focus: 8,
+          fovDegrees: 55,
+          shift: { x: 0.1, y: -0.04 },
+          easing: 'eased' as const,
+        },
+        {
+          frame: 8,
+          eye: { x: 5, y: 1.5, z: 7 },
+          rotation: { x: 0.13052619, y: 0.25881905, z: -0.1120719, w: 0.9495785 },
+          focus: 10,
+          fovDegrees: 68,
+          shift: { x: 0.2, y: 0.05 },
+        },
+      ],
+    }
+    const clip: AnimationClip = {
+      ...base.clip,
+      endFrame: 8,
+      cameraTracks: [cameraTrack],
+    }
+    const document: ProjectDocument = {
+      ...base.document,
+      cameras: [
+        {
+          id: 'camera-hero',
+          name: 'Hero',
+          position: { x: -3, y: 2.5, z: 8 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 42,
+          near: 0.1,
+          far: 200,
+        },
+      ],
+      clips: [clip],
+      presentation: {
+        ditheredLighting: true,
+        grain: { cellPx: 2, strength: 0.5, bands: 4 },
+        directionSpace: 'camera',
+        directional: {
+          color: [255, 244, 230],
+          intensity: 0.9,
+          direction: { x: 0.3, y: 0.6, z: 0.8 },
+        },
+      },
+    }
+    return { document, clip, width: 256, height: 256 }
+  }
+
+  function planSnapshot(
+    document: ProjectDocument,
+    clip: AnimationClip,
+    source: ShotSource,
+    dimensions: { width: number; height: number },
+  ): GifCaptureSnapshot {
+    const hidden = new Set<string>(['part-hidden'])
+    return {
+      document,
+      clip,
+      hiddenPartIds: hidden,
+      headingDegrees: 30,
+      tiltDegrees: -20,
+      ditheredLighting: true,
+      source,
+      plan: planGifExport(document, clip.id, dimensions, hidden),
+    }
+  }
+
+  it('resolves roll, location and lens per frame with identical midpoint and endpoint optics', async () => {
+    stubCanvas()
+    const { document, clip, width, height } = cameraAnimatedFixture()
+    const source: ShotSource = {
+      kind: 'camera',
+      cameraId: 'camera-hero',
+      animated: true,
+    }
+    const snapshot = planSnapshot(document, clip, source, { width, height })
+    const restBounds = visiblePosedBounds(document, new Set<string>(), undefined)
+    const referenceFor = (frame: number) => {
+      const resolved = resolveShotSourceCamera(source, {
+        document,
+        width,
+        height,
+        ...(restBounds === null ? {} : { clipBounds: restBounds }),
+        clip,
+        frame,
+      })
+      if (resolved === null) throw new Error('expected resolved animated camera')
+      return resolved
+    }
+
+    const fake = new FakeRenderer()
+    const session = await openGifCaptureSession(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    try {
+      // Out-of-order scrub: palette-style and preview-style sampling in one session.
+      const order = [8, 0, 4, 2, 0, 8]
+      for (const frame of order) {
+        session.captureFrame(frame)
+      }
+      expect(fake.viewMatrices).toHaveLength(order.length)
+      order.forEach((frame, index) => {
+        const reference = referenceFor(frame)
+        expect(fake.cameraPositions[index]).toEqual([
+          reference.position.x,
+          reference.position.y,
+          reference.position.z,
+        ])
+        fake.viewMatrices[index].forEach((value, component) => {
+          expect(value).toBeCloseTo(reference.viewMatrix[component], 10)
+        })
+        fake.projections[index].forEach((value, component) => {
+          expect(value).toBeCloseTo(reference.projectionMatrix[component], 10)
+        })
+        const grain = fake.grainFrames[index]
+        expect(grain).not.toBeNull()
+        expect(grain!.logicalHeight).toBe(height)
+        expect(grain!.projectionScale).toBeCloseTo(
+          Math.abs(fake.projections[index][5]),
+          12,
+        )
+        expect(grain!.directionSpaceCamera).toBe(1)
+      })
+
+      // Endpoint and midpoint frames differ in pose and lens.
+      expect(fake.cameraPositions[0]).not.toEqual(fake.cameraPositions[2])
+      expect(fake.projections[0][5]).not.toBeCloseTo(fake.projections[2][5], 5)
+
+      // Reopening a fresh session reproduces the same matrices per frame.
+      const secondFake = new FakeRenderer()
+      const second = await openGifCaptureSession(snapshot, {
+        rendererFactory: () => secondFake as unknown as THREE.WebGLRenderer,
+      })
+      try {
+        second.captureFrame(8)
+        second.captureFrame(0)
+        second.captureFrame(4)
+      } finally {
+        second.dispose()
+      }
+      expect(secondFake.viewMatrices[0]).toEqual(fake.viewMatrices[0])
+      expect(secondFake.viewMatrices[1]).toEqual(fake.viewMatrices[1])
+      expect(secondFake.viewMatrices[2]).toEqual(fake.viewMatrices[2])
+      // Static source keeps the frozen record pose despite cameraTracks.
+      const staticFake = new FakeRenderer()
+      const staticSnapshot = planSnapshot(
+        document,
+        clip,
+        { kind: 'camera', cameraId: 'camera-hero' },
+        { width, height },
+      )
+      await captureAnimationGifFrames(staticSnapshot, {
+        rendererFactory: () => staticFake as unknown as THREE.WebGLRenderer,
+      })
+      for (const viewMatrix of staticFake.viewMatrices) {
+        expect(viewMatrix).toEqual(staticFake.viewMatrices[0])
+      }
+    } finally {
+      session.dispose()
+    }
+  })
+
+  it('uses the same animated frame matrices in palette sampling and encoding', async () => {
+    stubCanvas()
+    const { document, clip, width, height } = cameraAnimatedFixture()
+    const source: ShotSource = {
+      kind: 'camera',
+      cameraId: 'camera-hero',
+      animated: true,
+    }
+    const snapshot = planSnapshot(document, clip, source, { width, height })
+    const restBounds = visiblePosedBounds(document, new Set<string>(), undefined)
+    const referenceFor = (frame: number) => {
+      const resolved = resolveShotSourceCamera(source, {
+        document,
+        width,
+        height,
+        ...(restBounds === null ? {} : { clipBounds: restBounds }),
+        clip,
+        frame,
+      })
+      if (resolved === null) throw new Error('expected resolved animated camera')
+      return resolved
+    }
+
+    const fake = new FakeRenderer()
+    const bytes = await exportAnimationGif(snapshot, {
+      encoder: 'main',
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    expect(String.fromCharCode(...bytes.subarray(0, 6))).toBe('GIF89a')
+    expect(fake.viewMatrices.length).toBeGreaterThan(
+      snapshot.plan.schedule.samples.length,
+    )
+    for (let index = 0; index < fake.viewMatrices.length; index += 1) {
+      const position = fake.cameraPositions[index]
+      const match = snapshot.plan.schedule.sourceFrames.find((frame) => {
+        const reference = referenceFor(frame)
+        return (
+          Math.abs(reference.position.x - position[0]) < 1e-9 &&
+          Math.abs(reference.position.y - position[1]) < 1e-9 &&
+          Math.abs(reference.position.z - position[2]) < 1e-9 &&
+          Math.abs(reference.projectionMatrix[5] - fake.projections[index][5]) < 1e-9
+        )
+      })
+      expect(match).toBeDefined()
+    }
+    // Palette pass frames and encoded frames share the exact per-frame optics.
+    const firstCapture = snapshot.plan.schedule.samples[0].sourceFrame
+    const referenceZero = referenceFor(firstCapture)
+    expect(fake.projections[0]).toEqual(fake.projections[fake.projections.length - snapshot.plan.schedule.samples.length])
+    expect(referenceZero.camera.projectionMatrix.elements[5]).toBeCloseTo(
+      fake.projections[0][5],
+      10,
+    )
+  })
+
+  it('uses trimmed play-once frames with per-frame animated camera optics', async () => {
+    stubCanvas()
+    const { document, clip, width, height } = cameraAnimatedFixture()
+    const hidden = new Set<string>(['part-hidden'])
+    const source: ShotSource = {
+      kind: 'camera',
+      cameraId: 'camera-hero',
+      animated: true,
+    }
+    const snapshot: GifCaptureSnapshot = {
+      ...planSnapshot(document, clip, source, { width, height }),
+      plan: planGifExport(
+        document,
+        clip.id,
+        {
+          width,
+          height,
+          startFrame: 2,
+          endFrame: 6,
+          frameStep: 1,
+          repeat: false,
+        },
+        hidden,
+      ),
+    }
+    expect(snapshot.plan.schedule.sourceFrames).toEqual([2, 3, 4, 5, 6])
+
+    const restBounds = visiblePosedBounds(document, new Set<string>(), undefined)
+    const referenceFor = (frame: number) => {
+      const resolved = resolveShotSourceCamera(source, {
+        document,
+        width,
+        height,
+        ...(restBounds === null ? {} : { clipBounds: restBounds }),
+        clip,
+        frame,
+      })
+      if (resolved === null) throw new Error('expected resolved animated camera')
+      return resolved
+    }
+    const fake = new FakeRenderer()
+    const result = await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    expect(result.frames.map((frame) => frame.frame)).toEqual([2, 3, 4, 5, 6])
+    result.frames.forEach((frame, index) => {
+      const reference = referenceFor(frame.frame)
+      expect(fake.viewMatrices[index]).toEqual(reference.viewMatrix)
+      expect(fake.projections[index]).toEqual(reference.projectionMatrix)
+    })
+    // Trimmed captured frames remain distinct where the camera moves and
+    // changes focal length between keys 0, 4 and 8.
+    expect(fake.viewMatrices[0]).not.toEqual(fake.viewMatrices[4])
+    expect(fake.projections[0][5]).not.toBeCloseTo(fake.projections[4][5], 5)
+  })
+
+  it('rejects missing tracks and projection-mismatched lenses before GPU allocation', async () => {
+    stubCanvas()
+    const base = cameraAnimatedFixture()
+    const noTrackDocument: ProjectDocument = {
+      ...base.document,
+      clips: [{ ...base.clip, cameraTracks: undefined }],
+    }
+    let factoryCalls = 0
+    const makeFactory = () => {
+      factoryCalls += 1
+      return new FakeRenderer() as unknown as THREE.WebGLRenderer
+    }
+    await expect(
+      captureAnimationGifFrames(
+        planSnapshot(
+          noTrackDocument,
+          noTrackDocument.clips[0],
+          { kind: 'camera', cameraId: 'camera-hero', animated: true },
+          { width: 256, height: 256 },
+        ),
+        { rendererFactory: makeFactory },
+      ),
+    ).rejects.toThrow(/no camera animation track/i)
+    expect(factoryCalls).toBe(0)
+
+    const mismatchClip: AnimationClip = {
+      ...base.clip,
+      cameraTracks: [
+        {
+          cameraId: 'camera-hero',
+          keys: [
+            {
+              frame: 0,
+              eye: { x: 0, y: 2, z: 10 },
+              rotation: IDENTITY,
+              focus: 10,
+              orthoHeight: 6,
+            },
+          ],
+        },
+      ],
+    }
+    const mismatchDocument: ProjectDocument = {
+      ...base.document,
+      clips: [mismatchClip],
+    }
+    await expect(
+      captureAnimationGifFrames(
+        planSnapshot(
+          mismatchDocument,
+          mismatchClip,
+          { kind: 'camera', cameraId: 'camera-hero', animated: true },
+          { width: 256, height: 256 },
+        ),
+        { rendererFactory: makeFactory },
+      ),
+    ).rejects.toThrow(/perspective and cannot use orthoHeight/i)
+    expect(factoryCalls).toBe(0)
   })
 })

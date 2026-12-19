@@ -5686,18 +5686,18 @@ export const SAVE_CAMERA_DECLARATION: EditCommandDeclaration = {
       required: false,
       kind: 'boolean',
       description:
-        'Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false). Replacing a locked record requires locked:false; otherwise it rejects camera-locked.',
+        'Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false). Replacing a locked record requires locked:false; otherwise it rejects camera-locked. A projection change that makes an existing clip camera lane incompatible rejects camera-projection-incompatible with affectedClipIds; a same-projection replacement is allowed.',
     },
     {
       name: 'remove',
       required: false,
       kind: 'boolean',
       description:
-        'Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Locked records reject camera-locked until unlocked; removing a startup/output reference clears it. Mutually exclusive with replace.',
+        'Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Locked records reject camera-locked until unlocked; a camera referenced by any clip camera lane rejects camera-in-use with affectedClipIds; removing a startup/output reference clears it. Mutually exclusive with replace.',
     },
   ],
   description:
-    'Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). Optional locked, normalized shift and manual near/far (FL8.4) persist in formatVersion 27. A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place (locked records reject camera-locked unless locked:false explicitly unlocks); remove:true instead deletes the record (pose fields must be omitted; locked records reject camera-locked; unknown ids reject with unknown-camera) and clears startup/output references. One undo step.',
+    'Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). Optional locked, normalized shift and manual near/far (FL8.4) persist in formatVersion 27. A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place (locked records reject camera-locked unless locked:false explicitly unlocks); replacing a camera with a different projection while any clip camera lane keys that camera rejects camera-projection-incompatible with affectedClipIds, while same-projection replacement is allowed; remove:true instead deletes the record (pose fields must be omitted; locked records reject camera-locked; unknown ids reject with unknown-camera; a camera referenced by any clip camera lane rejects camera-in-use with affectedClipIds) and clears startup/output references. One undo step.',
 }
 
 /** `set-presentation`: patch project presentation defaults (R12). */
@@ -6341,7 +6341,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'save-camera',
-    rule: 'cameraId is a caller-supplied stable id stored on the document cameras list: a duplicate id without replace:true rejects duplicate-id; remove:true or replace:true naming an unknown id rejects unknown-camera at commands[i].cameraId. Pose/lens shape validity is enforced by the DSL validator before planning.',
+    rule: 'cameraId is a caller-supplied stable id stored on the document cameras list: a duplicate id without replace:true rejects duplicate-id; remove:true or replace:true naming an unknown id rejects unknown-camera at commands[i].cameraId. Removing a camera referenced by any clip cameraTracks rejects camera-in-use and lists affectedClipIds; replacing a camera with a projection that makes existing clip camera keys incompatible rejects camera-projection-incompatible and lists affectedClipIds; same-projection replacement is allowed. Pose/lens shape validity is enforced by the DSL validator before planning; both reference rejections are atomic and non-destructive.',
   },
   {
     command: 'set-presentation',

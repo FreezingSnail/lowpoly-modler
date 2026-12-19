@@ -66,6 +66,10 @@ function renderTimeline(
     selectedNodeName?: string | null
     selectedNodeEditable?: boolean
     autoKey?: boolean
+    selectedCameraId?: string | null
+    selectedCameraName?: string | null
+    selectedCameraLocked?: boolean
+    onSetCameraKey?: () => void
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -99,6 +103,18 @@ function renderTimeline(
       onSetKey: vi.fn(),
       onMoveKey: vi.fn(),
       onDeleteKey: vi.fn(),
+      ...(options.selectedCameraId === undefined
+        ? {}
+        : { selectedCameraId: options.selectedCameraId }),
+      ...(options.selectedCameraName === undefined
+        ? {}
+        : { selectedCameraName: options.selectedCameraName }),
+      ...(options.selectedCameraLocked === undefined
+        ? {}
+        : { selectedCameraLocked: options.selectedCameraLocked }),
+      ...(options.onSetCameraKey === undefined
+        ? {}
+        : { onSetCameraKey: options.onSetCameraKey }),
     }),
   )
 }
@@ -287,5 +303,80 @@ describe('AnimationTimeline Auto Key toggle', () => {
     const off = renderTimeline(document, clip, { autoKey: false })
     expect(off).toContain('data-animation-auto-key-state="false"')
     expect(off).toMatch(/data-animation-auto-key=""[^>]*aria-pressed="false"/)
+  })
+})
+
+describe('AnimationTimeline camera lane (FL8.10)', () => {
+  const cameraKey = (frame: number) => ({
+    frame,
+    eye: { x: 0, y: 2, z: 10 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    focus: 10,
+    fovDegrees: 50,
+  })
+
+  function documentWithCameraClip(): {
+    document: ProjectDocument
+    clip: AnimationClip
+  } {
+    const base = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const document: ProjectDocument = {
+      ...base.document,
+      cameras: [
+        {
+          id: 'part-door',
+          name: 'Same id camera',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+      ],
+    }
+    return {
+      document,
+      clip: {
+        ...base.clip,
+        cameraTracks: [
+          {
+            cameraId: 'part-door',
+            keys: [cameraKey(0), cameraKey(12), cameraKey(24)],
+          },
+        ],
+      },
+    }
+  }
+
+  it('renders keyed camera rows with a camera lane marker and Add Camera Key action', () => {
+    const { document, clip } = documentWithCameraClip()
+    const markup = renderTimeline(document, clip, {
+      selectedCameraId: 'part-door',
+      selectedCameraName: 'Same id camera',
+      onSetCameraKey: vi.fn(),
+    })
+
+    expect(markup).toContain('data-animation-row-kind="camera"')
+    expect(markup).toContain('data-animation-row-camera-id="part-door"')
+    expect(markup).toContain('data-animation-key-target-kind="camera"')
+    expect(markup).toContain('aria-label="Key for Same id camera at frame 12"')
+    expect(markup).toContain('data-animation-set-camera-key=""')
+    expect(markup).toContain('Add Camera Key')
+    expect(markup).toContain('data-animation-selected-camera=""')
+    expect(markup).toContain('Camera: Same id camera')
+    expect(markup).toContain('data-animation-row-node-id="part-door"')
+  })
+
+  it('disables Add Camera Key when the selected camera is locked or absent', () => {
+    const { document, clip } = documentWithCameraClip()
+    const locked = renderTimeline(document, clip, {
+      selectedCameraId: 'part-door',
+      selectedCameraName: 'Same id camera',
+      selectedCameraLocked: true,
+      onSetCameraKey: vi.fn(),
+    })
+    expect(locked).toMatch(
+      /data-animation-set-camera-key=""[^>]*disabled=""/,
+    )
+    expect(locked).toContain('Camera: Same id camera · locked')
   })
 })

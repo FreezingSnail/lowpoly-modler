@@ -195,7 +195,7 @@ describe('manifest version selection', () => {
     const downgraded = { ...manifest, formatVersion: 25 }
     const issues = validateProjectManifest(downgraded)
     expect(issues.some((i) => i.path.includes('normalMap'))).toBe(true)
-    const future = { ...manifest, formatVersion: 28 }
+    const future = { ...manifest, formatVersion: 29 }
     expect(
       validateProjectManifest(future).some((i) => i.path === 'formatVersion'),
     ).toBe(true)

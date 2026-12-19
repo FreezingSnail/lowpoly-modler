@@ -14,10 +14,17 @@
  * one of its keys is rejected, leaving the document untouched.
  */
 
-import type { AnimationClip, PoseKey } from './animationTypes'
+import {
+  cameraProjectionFor,
+  type AnimationClip,
+  type CameraAnimationTrack,
+  type CameraPoseKey,
+  type PoseKey,
+} from './animationTypes'
 import { ANIMATION_FPS } from './animationTypes'
 import type {
   GroupRecord,
+  NamedCameraRecord,
   PartRecord,
   ProjectDocument,
   Vec3,
@@ -174,6 +181,14 @@ export function setClipLength(
       if (last !== undefined && last.frame > endFrame) {
         throw new Error(
           `Cannot shorten clip "${clipId}" to frame ${endFrame}: node "${track.nodeId}" has a key at frame ${last.frame}`,
+        )
+      }
+    }
+    for (const track of clip.cameraTracks ?? []) {
+      const last = track.keys[track.keys.length - 1]
+      if (last !== undefined && last.frame > endFrame) {
+        throw new Error(
+          `Cannot shorten clip "${clipId}" to frame ${endFrame}: camera "${track.cameraId}" has a key at frame ${last.frame}`,
         )
       }
     }
@@ -425,6 +440,311 @@ export function closeLoop(
   return replaceClip(document, clipId, () => ({ ...clip, tracks }))
 }
 
+function requireCamera(
+  document: ProjectDocument,
+  cameraId: string,
+): NamedCameraRecord {
+  const camera = (document.cameras ?? []).find(
+    (candidate) => candidate.id === cameraId,
+  )
+  if (camera === undefined) {
+    throw new Error(`Cannot key unknown camera "${cameraId}"`)
+  }
+  return camera
+}
+
+function requireUnlockedCamera(camera: NamedCameraRecord): void {
+  if (camera.locked === true) {
+    throw new Error(
+      `Cannot edit camera animation for locked camera "${camera.id}": unlock it first`,
+    )
+  }
+}
+
+function withCameraTracks(
+  clip: AnimationClip,
+  cameraTracks: CameraAnimationTrack[],
+): AnimationClip {
+  const { cameraTracks: _ignored, ...rest } = clip
+  void _ignored
+  return cameraTracks.length === 0
+    ? rest
+    : { ...rest, cameraTracks }
+}
+
+function normalizeCameraKey(
+  key: CameraPoseKey,
+  clip: AnimationClip,
+  clipId: string,
+  camera: NamedCameraRecord,
+  cameraId: string,
+): CameraPoseKey {
+  requireFrame(key.frame, 'camera key frame')
+  if (key.frame > clip.endFrame) {
+    throw new Error(
+      `Cannot set camera key at frame ${key.frame}: clip "${clipId}" ends at ${clip.endFrame}`,
+    )
+  }
+  requireFiniteVec3(key.eye, 'camera key eye')
+  if (!Number.isFinite(key.focus) || !(key.focus > 0)) {
+    throw new Error('camera key focus must be finite and positive')
+  }
+  const rotation = normalizeQuaternion(key.rotation)
+  const projection = cameraProjectionFor(camera)
+  let lens: { fovDegrees: number } | { orthoHeight: number }
+  if (projection === 'perspective') {
+    if (key.orthoHeight !== undefined) {
+      throw new Error(
+        `Camera "${cameraId}" is perspective and cannot use orthoHeight keys`,
+      )
+    }
+    if (
+      key.fovDegrees === undefined
+      || !Number.isFinite(key.fovDegrees)
+      || key.fovDegrees <= 0
+      || key.fovDegrees >= 180
+    ) {
+      throw new Error(
+        `Camera "${cameraId}" key fovDegrees must be finite with 0 < fov < 180`,
+      )
+    }
+    lens = { fovDegrees: key.fovDegrees }
+  } else {
+    if (key.fovDegrees !== undefined) {
+      throw new Error(
+        `Camera "${cameraId}" is orthographic and cannot use fovDegrees keys`,
+      )
+    }
+    if (
+      key.orthoHeight === undefined
+      || !Number.isFinite(key.orthoHeight)
+      || key.orthoHeight <= 0
+    ) {
+      throw new Error(
+        `Camera "${cameraId}" key orthoHeight must be finite and positive`,
+      )
+    }
+    lens = { orthoHeight: key.orthoHeight }
+  }
+  if (key.shift !== undefined) {
+    if (
+      !Number.isFinite(key.shift.x)
+      || !Number.isFinite(key.shift.y)
+      || Object.keys(key.shift).some((entry) => entry !== 'x' && entry !== 'y')
+    ) {
+      throw new Error('camera key shift must be a finite { x, y } object')
+    }
+  }
+  if (key.hold !== undefined && (!Number.isFinite(key.hold) || key.hold < 0)) {
+    throw new Error('camera key hold must be finite and non-negative')
+  }
+  if (
+    key.easing !== undefined
+    && key.easing !== 'linear'
+    && key.easing !== 'eased'
+  ) {
+    throw new Error("camera key easing must be 'linear' or 'eased'")
+  }
+
+  return {
+    frame: key.frame,
+    eye: { ...key.eye },
+    rotation,
+    focus: key.focus,
+    ...lens,
+    ...(key.shift === undefined
+      ? {}
+      : { shift: { x: key.shift.x, y: key.shift.y } }),
+    ...(key.hold === undefined ? {} : { hold: key.hold }),
+    ...(key.easing === undefined ? {} : { easing: key.easing }),
+  }
+}
+
+function sameEffectiveCameraKey(
+  left: CameraPoseKey,
+  right: CameraPoseKey,
+): boolean {
+  if (
+    Math.abs(left.eye.x - right.eye.x) > 1e-9
+    || Math.abs(left.eye.y - right.eye.y) > 1e-9
+    || Math.abs(left.eye.z - right.eye.z) > 1e-9
+  ) {
+    return false
+  }
+  if (Math.abs(left.focus - right.focus) > 1e-9) {
+    return false
+  }
+  const rotationDot =
+    left.rotation.x * right.rotation.x
+    + left.rotation.y * right.rotation.y
+    + left.rotation.z * right.rotation.z
+    + left.rotation.w * right.rotation.w
+  if (Math.abs(rotationDot) <= 1 - 1e-9) {
+    return false
+  }
+  if (
+    Math.abs((left.fovDegrees ?? 0) - (right.fovDegrees ?? 0)) > 1e-9
+    || Math.abs((left.orthoHeight ?? 0) - (right.orthoHeight ?? 0)) > 1e-9
+  ) {
+    return false
+  }
+  if (
+    Math.abs((left.shift?.x ?? 0) - (right.shift?.x ?? 0)) > 1e-9
+    || Math.abs((left.shift?.y ?? 0) - (right.shift?.y ?? 0)) > 1e-9
+  ) {
+    return false
+  }
+  return (
+    (left.hold ?? 0) === (right.hold ?? 0)
+    && (left.easing ?? 'linear') === (right.easing ?? 'linear')
+  )
+}
+
+/**
+ * Set or replace one full camera pose key at an integer frame (FL8.10).
+ * Locked cameras reject before any document snapshot is built. Rewriting the
+ * same effective pose returns the document unchanged.
+ */
+export function setCameraKey(
+  document: ProjectDocument,
+  clipId: string,
+  cameraId: string,
+  key: CameraPoseKey,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  const camera = requireCamera(document, cameraId)
+  requireUnlockedCamera(camera)
+  const storedKey = normalizeCameraKey(key, clip, clipId, camera, cameraId)
+
+  const cameraTracks = clip.cameraTracks ?? []
+  const existing = cameraTracks.find((track) => track.cameraId === cameraId)
+  const current = existing?.keys.find(
+    (candidate) => candidate.frame === storedKey.frame,
+  )
+  if (current !== undefined && sameEffectiveCameraKey(current, storedKey)) {
+    return document
+  }
+  const keys = existing === undefined
+    ? [storedKey]
+    : [
+        ...existing.keys.filter(
+          (candidate) => candidate.frame !== storedKey.frame,
+        ),
+        storedKey,
+      ]
+  keys.sort((left, right) => left.frame - right.frame)
+
+  const nextTracks = existing === undefined
+    ? [...cameraTracks, { cameraId, keys }]
+    : cameraTracks.map((track) =>
+        track.cameraId === cameraId ? { ...track, keys } : track,
+      )
+
+  return replaceClip(document, clipId, (currentClip) =>
+    withCameraTracks(currentClip, nextTracks),
+  )
+}
+
+/** Move one camera key to a new frame; occupied destinations reject. */
+export function moveCameraKey(
+  document: ProjectDocument,
+  clipId: string,
+  cameraId: string,
+  fromFrame: number,
+  toFrame: number,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  const camera = requireCamera(document, cameraId)
+  requireUnlockedCamera(camera)
+  requireFrame(fromFrame, 'source camera key frame')
+  requireFrame(toFrame, 'destination camera key frame')
+
+  if (toFrame > clip.endFrame) {
+    throw new Error(
+      `Cannot move camera key to frame ${toFrame}: clip "${clipId}" ends at ${clip.endFrame}`,
+    )
+  }
+
+  const track = (clip.cameraTracks ?? []).find(
+    (candidate) => candidate.cameraId === cameraId,
+  )
+  if (track === undefined) {
+    throw new Error(`Cannot find a camera key track for camera "${cameraId}"`)
+  }
+
+  const key = track.keys.find((candidate) => candidate.frame === fromFrame)
+  if (key === undefined) {
+    throw new Error(
+      `Cannot find a camera key for camera "${cameraId}" at frame ${fromFrame}`,
+    )
+  }
+  if (fromFrame === toFrame) {
+    return document
+  }
+  if (track.keys.some((candidate) => candidate.frame === toFrame)) {
+    throw new Error(
+      `Cannot move camera key to frame ${toFrame}: camera "${cameraId}" already has a key there`,
+    )
+  }
+
+  const keys = track.keys
+    .map((candidate) =>
+      candidate.frame === fromFrame
+        ? { ...candidate, frame: toFrame }
+        : candidate,
+    )
+    .sort((left, right) => left.frame - right.frame)
+
+  return replaceClip(document, clipId, (currentClip) =>
+    withCameraTracks(
+      currentClip,
+      (currentClip.cameraTracks ?? []).map((candidate) =>
+        candidate.cameraId === cameraId ? { ...candidate, keys } : candidate,
+      ),
+    ),
+  )
+}
+
+/**
+ * Delete one camera key; removing the final key removes the camera track and
+ * omits an empty cameraTracks field so legacy documents stay byte-identical.
+ */
+export function deleteCameraKey(
+  document: ProjectDocument,
+  clipId: string,
+  cameraId: string,
+  frame: number,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  const camera = requireCamera(document, cameraId)
+  requireUnlockedCamera(camera)
+  requireFrame(frame, 'camera key frame')
+
+  const track = (clip.cameraTracks ?? []).find(
+    (candidate) => candidate.cameraId === cameraId,
+  )
+  if (track === undefined) {
+    throw new Error(`Cannot find a camera key track for camera "${cameraId}"`)
+  }
+  const keys = track.keys.filter((candidate) => candidate.frame !== frame)
+  if (keys.length === track.keys.length) {
+    throw new Error(
+      `Cannot find a camera key for camera "${cameraId}" at frame ${frame}`,
+    )
+  }
+  const nextTracks = keys.length === 0
+    ? (clip.cameraTracks ?? []).filter(
+        (candidate) => candidate.cameraId !== cameraId,
+      )
+    : (clip.cameraTracks ?? []).map((candidate) =>
+        candidate.cameraId === cameraId ? { ...candidate, keys } : candidate,
+      )
+
+  return replaceClip(document, clipId, (currentClip) =>
+    withCameraTracks(currentClip, nextTracks),
+  )
+}
+
 /** Session-compatible edit for {@link createClip}. */
 export function createClipEdit(options: CreateClipOptions): DocumentEdit {
   return (document) => createClip(document, options)
@@ -495,4 +815,34 @@ export function deleteKeyEdit(
 /** Session-compatible edit for {@link closeLoop}. */
 export function closeLoopEdit(clipId: string): DocumentEdit {
   return (document) => closeLoop(document, clipId)
+}
+
+/** Session-compatible edit for {@link setCameraKey}. */
+export function setCameraKeyEdit(
+  clipId: string,
+  cameraId: string,
+  key: CameraPoseKey,
+): DocumentEdit {
+  return (document) => setCameraKey(document, clipId, cameraId, key)
+}
+
+/** Session-compatible edit for {@link moveCameraKey}. */
+export function moveCameraKeyEdit(
+  clipId: string,
+  cameraId: string,
+  fromFrame: number,
+  toFrame: number,
+): DocumentEdit {
+  return (document) =>
+    moveCameraKey(document, clipId, cameraId, fromFrame, toFrame)
+}
+
+/** Session-compatible edit for {@link deleteCameraKey}. */
+export function deleteCameraKeyEdit(
+  clipId: string,
+  cameraId: string,
+  frame: number,
+): DocumentEdit {
+  return (document) =>
+    deleteCameraKey(document, clipId, cameraId, frame)
 }

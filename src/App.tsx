@@ -173,15 +173,19 @@ import {
 import {
   closeLoopEdit,
   createClipEdit,
+  deleteCameraKeyEdit,
   deleteClipEdit,
   deleteKeyEdit,
+  moveCameraKeyEdit,
   moveKeyEdit,
   renameClipEdit,
+  setCameraKeyEdit,
   setClipLengthEdit,
   setClipLoopEdit,
   setKeyEdit,
 } from './editor/animationEdits'
 import { evaluateLoopClosure } from './editor/animationPose'
+import { cameraPoseKeyFromRecord } from './export/shotResolution'
 import {
   AnimationWorkspaceController,
   type AutoKeyGesture,
@@ -7164,6 +7168,85 @@ export default function App() {
     })
   }
 
+  const animationCameraName = (cameraId: string): string =>
+    namedCameras(document).find((camera) => camera.id === cameraId)?.name ??
+    cameraId
+
+  const handleAnimationSetCameraKey = (): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Add or choose a clip before adding a camera key')
+        return
+      }
+      if (selectedNamedCamera === undefined || selectedNamedCameraId === null) {
+        setStatus('Select a saved camera to key')
+        return
+      }
+      if (selectedNamedCamera.locked === true) {
+        setStatus('Unlock the camera before keying its animation')
+        return
+      }
+      if (animation.playing) {
+        setStatus('Pause playback before adding a camera key')
+        return
+      }
+      const frame = Math.min(
+        Math.max(Math.round(animationWorkspace.getSnapshot().frame), 0),
+        activeClip.endFrame,
+      )
+      const key = cameraPoseKeyFromRecord(selectedNamedCamera, frame)
+      const applied = session.apply(
+        setCameraKeyEdit(activeClip.id, selectedNamedCamera.id, key),
+      )
+      setStatus(
+        applied
+          ? `Camera key set for ${selectedNamedCamera.name} at frame ${frame} · Cmd/Ctrl+Z to undo`
+          : 'Camera key unchanged',
+      )
+    })
+  }
+
+  const handleAnimationMoveCameraKey = (
+    cameraId: string,
+    fromFrame: number,
+    toFrame: number,
+  ): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Select a camera key first')
+        return
+      }
+      const applied = session.apply(
+        moveCameraKeyEdit(activeClip.id, cameraId, fromFrame, toFrame),
+      )
+      setStatus(
+        applied
+          ? `Moved camera key for ${animationCameraName(cameraId)} ${fromFrame} → ${toFrame} · Cmd/Ctrl+Z to undo`
+          : 'Camera key already at that frame',
+      )
+    })
+  }
+
+  const handleAnimationDeleteCameraKey = (
+    cameraId: string,
+    frame: number,
+  ): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Select a camera key first')
+        return
+      }
+      const applied = session.apply(
+        deleteCameraKeyEdit(activeClip.id, cameraId, frame),
+      )
+      setStatus(
+        applied
+          ? `Deleted camera key for ${animationCameraName(cameraId)} at frame ${frame} · Cmd/Ctrl+Z to undo`
+          : 'Camera key unchanged',
+      )
+    })
+  }
+
   const handleAnimationSetLength = (endFrame: number): void => {
     applyAction(() => {
       if (activeClip === null) {
@@ -10977,6 +11060,21 @@ export default function App() {
                 onSetKey={handleAnimationSetKey}
                 onMoveKey={handleAnimationMoveKey}
                 onDeleteKey={handleAnimationDeleteKey}
+                selectedCameraId={selectedNamedCameraId}
+                selectedCameraName={
+                  selectedNamedCamera === undefined
+                    ? null
+                    : selectedNamedCamera.name
+                }
+                selectedCameraLocked={
+                  selectedNamedCamera?.locked === true
+                }
+                onSelectCamera={(cameraId) => {
+                  setSelectedNamedCameraId(cameraId)
+                }}
+                onSetCameraKey={handleAnimationSetCameraKey}
+                onMoveCameraKey={handleAnimationMoveCameraKey}
+                onDeleteCameraKey={handleAnimationDeleteCameraKey}
               />
             </>
           )}

@@ -2,13 +2,20 @@
  * Validation for editable animation clips.
  *
  * The same rules apply to a live project document and to clip records read
- * from an archive: clip ids are unique, every track targets an existing node,
- * frames are sorted distinct integers inside the clip, positions are finite and
- * rotations are finite, nonzero unit quaternions. An empty clip list and a
- * clip with no tracks are both valid.
+ * from an archive: clip ids are unique, every node track targets an existing
+ * node, every camera track targets an existing named camera, frames are sorted
+ * distinct integers inside the clip, positions and camera eyes/foci are
+ * finite, rotations are finite, nonzero unit quaternions, and camera lens
+ * fields match the saved camera's fixed projection. Node and camera ids live
+ * in separate namespaces, so the same string may identify both. An empty clip
+ * list and a clip with no tracks are both valid.
  */
 
-import type { AnimationClip } from './animationTypes'
+import {
+  cameraProjectionFor,
+  type AnimationClip,
+  type CameraProjectionKind,
+} from './animationTypes'
 import type { ValidationIssue } from './document'
 
 /** Maximum distance from unit length accepted for an authored rotation. */
@@ -201,10 +208,212 @@ function validateTrack(
   })
 }
 
+function validateCameraKey(
+  value: unknown,
+  path: string,
+  endFrame: number | null,
+  projection: CameraProjectionKind | null,
+  issues: ValidationIssue[],
+): number | null {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a camera pose key object')
+    return null
+  }
+
+  let frame: number | null = null
+  if (!isNonNegativeInteger(value.frame)) {
+    pushIssue(issues, `${path}.frame`, 'expected a non-negative integer frame')
+  } else {
+    frame = value.frame
+    if (endFrame !== null && frame > endFrame) {
+      pushIssue(
+        issues,
+        `${path}.frame`,
+        `frame ${frame} exceeds the clip end frame ${endFrame}`,
+      )
+    }
+  }
+
+  validatePosition(value.eye, `${path}.eye`, issues)
+  validateRotation(value.rotation, `${path}.rotation`, issues)
+
+  if (!isFiniteNumber(value.focus) || !(value.focus > 0)) {
+    pushIssue(issues, `${path}.focus`, 'expected a finite positive focus distance')
+  }
+
+  const hasFov = value.fovDegrees !== undefined
+  const hasOrtho = value.orthoHeight !== undefined
+  if (hasFov) {
+    if (
+      !isFiniteNumber(value.fovDegrees)
+      || value.fovDegrees <= 0
+      || value.fovDegrees >= 180
+    ) {
+      pushIssue(
+        issues,
+        `${path}.fovDegrees`,
+        'expected a finite number > 0 and < 180',
+      )
+    }
+  }
+  if (hasOrtho) {
+    if (!isFiniteNumber(value.orthoHeight) || value.orthoHeight <= 0) {
+      pushIssue(
+        issues,
+        `${path}.orthoHeight`,
+        'expected a finite number > 0',
+      )
+    }
+  }
+  if (projection === 'perspective') {
+    if (hasOrtho) {
+      pushIssue(
+        issues,
+        `${path}.orthoHeight`,
+        'orthoHeight is incompatible with perspective projection',
+      )
+    }
+    if (!hasFov) {
+      pushIssue(
+        issues,
+        `${path}.fovDegrees`,
+        'expected a fovDegrees lens for perspective projection',
+      )
+    }
+  } else if (projection === 'orthographic') {
+    if (hasFov) {
+      pushIssue(
+        issues,
+        `${path}.fovDegrees`,
+        'fovDegrees is incompatible with orthographic projection',
+      )
+    }
+    if (!hasOrtho) {
+      pushIssue(
+        issues,
+        `${path}.orthoHeight`,
+        'expected an orthoHeight lens for orthographic projection',
+      )
+    }
+  }
+
+  if (value.shift !== undefined) {
+    const shift = value.shift
+    if (
+      !isRecord(shift)
+      || !isFiniteNumber(shift.x)
+      || !isFiniteNumber(shift.y)
+      || Object.keys(shift).some((key) => key !== 'x' && key !== 'y')
+    ) {
+      pushIssue(
+        issues,
+        `${path}.shift`,
+        'expected a finite { x, y } normalized shift',
+      )
+    }
+  }
+
+  if (value.hold !== undefined) {
+    if (!isFiniteNumber(value.hold) || value.hold < 0) {
+      pushIssue(
+        issues,
+        `${path}.hold`,
+        'expected a finite non-negative hold length',
+      )
+    }
+  }
+
+  if (
+    value.easing !== undefined
+    && value.easing !== 'linear'
+    && value.easing !== 'eased'
+  ) {
+    pushIssue(
+      issues,
+      `${path}.easing`,
+      "expected 'linear' or 'eased'",
+    )
+  }
+
+  return frame
+}
+
+function validateCameraTrack(
+  value: unknown,
+  path: string,
+  endFrame: number | null,
+  cameraById: ReadonlyMap<string, CameraProjectionKind>,
+  trackCameraIds: Set<string>,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a camera track object')
+    return
+  }
+
+  let projection: CameraProjectionKind | null = null
+  if (!isNonEmptyString(value.cameraId)) {
+    pushIssue(issues, `${path}.cameraId`, 'expected a non-empty camera id')
+  } else {
+    const known = cameraById.get(value.cameraId)
+    if (known === undefined) {
+      pushIssue(
+        issues,
+        `${path}.cameraId`,
+        `references unknown camera "${value.cameraId}"`,
+      )
+    } else {
+      projection = known
+    }
+    if (trackCameraIds.has(value.cameraId)) {
+      pushIssue(
+        issues,
+        `${path}.cameraId`,
+        `duplicate track for camera "${value.cameraId}"`,
+      )
+    }
+    trackCameraIds.add(value.cameraId)
+  }
+
+  const keys = readArray(value.keys, `${path}.keys`, issues)
+  if (keys.length === 0) {
+    pushIssue(issues, `${path}.keys`, 'expected at least one camera pose key')
+  }
+
+  let previousFrame: number | null = null
+  keys.forEach((key, index) => {
+    const keyPath = `${path}.keys[${index}]`
+    const frame = validateCameraKey(
+      key,
+      keyPath,
+      endFrame,
+      projection,
+      issues,
+    )
+    if (frame === null) {
+      return
+    }
+
+    if (previousFrame !== null) {
+      if (frame === previousFrame) {
+        pushIssue(issues, `${keyPath}.frame`, `duplicate frame ${frame}`)
+      } else if (frame < previousFrame) {
+        pushIssue(
+          issues,
+          `${keyPath}.frame`,
+          'expected frames in ascending order',
+        )
+      }
+    }
+    previousFrame = frame
+  })
+}
+
 function validateClip(
   value: unknown,
   path: string,
   nodeIds: ReadonlySet<string>,
+  cameraById: ReadonlyMap<string, CameraProjectionKind>,
   clipIds: Set<string>,
   issues: ValidationIssue[],
 ): void {
@@ -251,23 +460,68 @@ function validateClip(
       issues,
     )
   })
+
+  if (value.cameraTracks !== undefined) {
+    const cameraTracks = readArray(
+      value.cameraTracks,
+      `${path}.cameraTracks`,
+      issues,
+    )
+    const trackCameraIds = new Set<string>()
+    cameraTracks.forEach((track, index) => {
+      validateCameraTrack(
+        track,
+        `${path}.cameraTracks[${index}]`,
+        endFrame,
+        cameraById,
+        trackCameraIds,
+        issues,
+      )
+    })
+  }
+}
+
+function cameraProjectionMap(
+  cameras: readonly unknown[],
+): Map<string, CameraProjectionKind> {
+  const result = new Map<string, CameraProjectionKind>()
+  for (const camera of cameras) {
+    if (!isRecord(camera)) {
+      continue
+    }
+    if (typeof camera.id === 'string' && camera.id.length > 0) {
+      result.set(camera.id, cameraProjectionFor(camera))
+    }
+  }
+  return result
 }
 
 /**
- * Validate a clip list against the project's existing node ids. Paths start at
- * `clips` so they can be surfaced directly as document or manifest issues.
+ * Validate a clip list against the project's existing node ids and optional
+ * named camera records. Paths start at `clips` so they can be surfaced
+ * directly as document or manifest issues. Camera ids are validated in their
+ * own namespace, separate from node ids.
  */
 export function validateAnimationClips(
   value: unknown,
   nodeIds: ReadonlySet<string>,
   path = 'clips',
+  cameras: readonly unknown[] = [],
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   const clips = readArray(value, path, issues)
   const clipIds = new Set<string>()
+  const cameraById = cameraProjectionMap(cameras)
 
   clips.forEach((clip, index) => {
-    validateClip(clip, `${path}[${index}]`, nodeIds, clipIds, issues)
+    validateClip(
+      clip,
+      `${path}[${index}]`,
+      nodeIds,
+      cameraById,
+      clipIds,
+      issues,
+    )
   })
 
   return issues
@@ -291,5 +545,29 @@ export function cloneAnimationClips(
         ...(key.scale === undefined ? {} : { scale: { ...key.scale } }),
       })),
     })),
+    ...(clip.cameraTracks === undefined
+      ? {}
+      : {
+          cameraTracks: clip.cameraTracks.map((track) => ({
+            cameraId: track.cameraId,
+            keys: track.keys.map((key) => ({
+              frame: key.frame,
+              eye: { ...key.eye },
+              rotation: { ...key.rotation },
+              focus: key.focus,
+              ...(key.fovDegrees === undefined
+                ? {}
+                : { fovDegrees: key.fovDegrees }),
+              ...(key.orthoHeight === undefined
+                ? {}
+                : { orthoHeight: key.orthoHeight }),
+              ...(key.shift === undefined
+                ? {}
+                : { shift: { x: key.shift.x, y: key.shift.y } }),
+              ...(key.hold === undefined ? {} : { hold: key.hold }),
+              ...(key.easing === undefined ? {} : { easing: key.easing }),
+            })),
+          })),
+        }),
   }))
 }

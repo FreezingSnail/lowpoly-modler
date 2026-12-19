@@ -607,7 +607,13 @@ export async function openGifCaptureSession(
 
   const { plan } = snapshot
   const source: ShotSource = snapshot.source ?? { kind: 'fit' }
+  const firstSourceFrame = plan.schedule.samples[0]?.sourceFrame ?? 0
+  const animatedCameraId =
+    source.kind === 'camera' && source.animated === true
+      ? source.cameraId
+      : null
   let explicitShot: ResolvedShotCamera | null = null
+  let explicitClipBounds: THREE.Box3 | null = null
   let framing: TurntableFraming
 
   if (source.kind === 'fit') {
@@ -669,11 +675,14 @@ export async function openGifCaptureSession(
         new Set<string>(),
         undefined,
       )
+      explicitClipBounds = restBounds
       explicitShot = resolveShotSourceCamera(source, {
         document: snapshot.document,
         width: plan.width,
         height: plan.height,
         ...(restBounds === null ? {} : { clipBounds: restBounds }),
+        clip: snapshot.clip,
+        frame: firstSourceFrame,
       })
     } else {
       explicitShot = resolveShotSourceCamera(source, {
@@ -807,12 +816,33 @@ export async function openGifCaptureSession(
     const activeCamera = camera
     const activePivotGroup = pivotGroup
 
+    const resolveFrameCamera = (frame: number) => {
+      if (animatedCameraId === null || source.kind !== 'camera') {
+        return activeCamera
+      }
+      const resolved = resolveShotSourceCamera(source, {
+        document: snapshot.document,
+        width: plan.width,
+        height: plan.height,
+        ...(explicitClipBounds === null
+          ? {}
+          : { clipBounds: explicitClipBounds }),
+        clip: snapshot.clip,
+        frame,
+      })
+      if (resolved === null) {
+        throw new Error('Cannot resolve the selected GIF camera.')
+      }
+      return resolved.camera
+    }
+
     const captureFrame = (frame: number): Uint8Array => {
       if (disposed) {
         throw new Error('GIF capture session has been disposed.')
       }
       throwIfAborted(options.signal)
       const captureStarted = nowMs()
+      const frameCamera = resolveFrameCamera(frame)
       activeDocumentScene.applyPose(
         snapshot.document,
         sampleClipPose(tracks, frame),
@@ -825,12 +855,14 @@ export async function openGifCaptureSession(
       // D04: supply the D03 grain frame from the actual raster camera
       // and this GIF's individual cell height (pixel ratio is 1),
       // refreshed for every capture so palette and frame passes share
-      // the effective camera. Captured frames stay pre-palette RGBA.
-      activeDocumentScene.setLightingFrame(activeCamera, plan.height)
+      // the effective camera. Animated camera sources resolve the pose
+      // and optics for this source frame first, then update lighting
+      // from that same camera. Captured frames stay pre-palette RGBA.
+      activeDocumentScene.setLightingFrame(frameCamera, plan.height)
 
       renderer.setRenderTarget(activeRenderTarget)
       renderer.clear(true, true, true)
-      renderer.render(activeScene, activeCamera)
+      renderer.render(activeScene, frameCamera)
       const captureEnded = nowMs()
       // Fresh owned buffer per frame: the streaming worker can transfer it
       // without retaining a second full-frame copy, and in-place row flipping

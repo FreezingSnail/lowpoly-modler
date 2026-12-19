@@ -16,6 +16,16 @@ import type {
   Vec3,
 } from '../editor/document'
 import { namedCameras } from '../editor/document'
+import {
+  sampleClipCamera,
+  type SampledClipCamera,
+} from '../editor/animationPose'
+import {
+  cameraProjectionFor,
+  type AnimationClip,
+  type CameraKeyEasing,
+  type CameraPoseKey,
+} from '../editor/animationTypes'
 
 /** Vertical FOV used when a perspective fixed pose omits fovDegrees. */
 export const DEFAULT_FIXED_CAMERA_FOV_DEGREES = 45
@@ -61,7 +71,15 @@ export interface ShotCameraPose {
 export type ShotSource =
   | { readonly kind: 'fit' }
   | { readonly kind: 'viewport'; readonly pose: ShotCameraPose }
-  | { readonly kind: 'camera'; readonly cameraId: string }
+  | {
+      readonly kind: 'camera'
+      readonly cameraId: string
+      /**
+       * Evaluate the clip's camera track for this camera per frame (FL8.10).
+       * Omitted or false keeps the static saved record pose.
+       */
+      readonly animated?: boolean
+    }
 
 /** Stable request/settings identity for one shot source. */
 export function shotSourceKey(source: ShotSource | undefined): string {
@@ -71,7 +89,9 @@ export function shotSourceKey(source: ShotSource | undefined): string {
   if (source.kind === 'viewport') {
     return 'viewport'
   }
-  return `camera:${source.cameraId}`
+  return source.animated === true
+    ? `camera:${source.cameraId}:animated`
+    : `camera:${source.cameraId}`
 }
 
 /** Resolved world-space camera with exact matrices and clip planes. */
@@ -106,6 +126,125 @@ export interface ShotCameraResolutionContext {
    * pass the same rest/scene bounds the native fixed renderer uses.
    */
   readonly clipBounds?: THREE.Box3 | null
+  /** Clip whose camera lane is sampled for an animated camera source. */
+  readonly clip?: AnimationClip
+  /** Source frame sampled for an animated camera source (finite). */
+  readonly frame?: number
+}
+
+/**
+ * Build one full camera pose key from a saved camera record (FL8.10).
+ * Orientation is captured from the record's target/up basis as a unit
+ * quaternion, `focus` is the eye-to-target distance, and the projection's
+ * active lens alone is stored. The record itself is never mutated.
+ */
+export function cameraPoseKeyFromRecord(
+  record: NamedCameraRecord,
+  frame: number,
+  options: { readonly hold?: number; readonly easing?: CameraKeyEasing } = {},
+): CameraPoseKey {
+  if (!Number.isSafeInteger(frame) || frame < 0) {
+    throw new RangeError(
+      `Camera key frame must be a non-negative integer; received ${frame}.`,
+    )
+  }
+  const eye = finiteVec3(record.position, 'Saved camera position')
+  const target = finiteVec3(record.target, 'Saved camera target')
+  const forward = target.clone().sub(eye)
+  const focus = forward.length()
+  if (!(focus > 1e-12) || !Number.isFinite(focus)) {
+    throw new RangeError('Saved camera target must differ from its position.')
+  }
+  const projection = cameraProjectionFor(record)
+  const up = record.up === undefined
+    ? new THREE.Vector3(0, 1, 0)
+    : finiteVec3(record.up, 'Saved camera up')
+  if (!(up.length() > 1e-12)) {
+    throw new RangeError('Saved camera up must be nonzero.')
+  }
+  up.normalize()
+  const parallel = new THREE.Vector3().crossVectors(
+    forward.clone().divideScalar(focus),
+    up,
+  )
+  if (parallel.length() <= 1e-9) {
+    throw new RangeError(
+      'Saved camera up must not be parallel to the view direction.',
+    )
+  }
+  const lookMatrix = new THREE.Matrix4().lookAt(eye, target, up)
+  const rotation = new THREE.Quaternion().setFromRotationMatrix(lookMatrix)
+  const lens =
+    projection === 'perspective'
+      ? {
+          fovDegrees:
+            record.fovDegrees ?? DEFAULT_FIXED_CAMERA_FOV_DEGREES,
+        }
+      : record.orthoHeight === undefined
+        ? null
+        : { orthoHeight: record.orthoHeight }
+  if (lens === null) {
+    throw new RangeError(
+      `Saved orthographic camera "${record.id}" needs an orthoHeight to key.`,
+    )
+  }
+  if (projection === 'perspective') {
+    const fov = lens.fovDegrees as number
+    if (!Number.isFinite(fov) || fov <= 0 || fov >= 180) {
+      throw new RangeError(
+        `Saved camera "${record.id}" fovDegrees must be > 0 and < 180.`,
+      )
+    }
+  } else {
+    const height = lens.orthoHeight as number
+    if (!Number.isFinite(height) || height <= 0) {
+      throw new RangeError(
+        `Saved camera "${record.id}" orthoHeight must be finite and positive.`,
+      )
+    }
+  }
+  if (options.hold !== undefined && (!Number.isFinite(options.hold) || options.hold < 0)) {
+    throw new RangeError('Camera key hold must be finite and non-negative.')
+  }
+  return {
+    frame,
+    eye: { x: eye.x, y: eye.y, z: eye.z },
+    rotation: { x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w },
+    focus,
+    ...lens,
+    ...(record.shift === undefined
+      ? {}
+      : { shift: { x: record.shift.x, y: record.shift.y } }),
+    ...(options.hold === undefined ? {} : { hold: options.hold }),
+    ...(options.easing === undefined ? {} : { easing: options.easing }),
+  }
+}
+
+/** Convert a sampled clip camera into the shared explicit pose shape. */
+export function shotCameraPoseFromSample(
+  record: NamedCameraRecord,
+  sample: SampledClipCamera,
+): ShotCameraPose {
+  const projection = cameraProjectionFor(record)
+  return {
+    position: { ...sample.eye },
+    target: { ...sample.target },
+    up: { ...sample.up },
+    projection,
+    ...(projection === 'perspective'
+      ? {
+          fovDegrees:
+            sample.fovDegrees ?? DEFAULT_FIXED_CAMERA_FOV_DEGREES,
+        }
+      : sample.orthoHeight === null
+        ? record.orthoHeight === undefined
+          ? {}
+          : { orthoHeight: record.orthoHeight }
+        : { orthoHeight: sample.orthoHeight }),
+    shift: { x: sample.shift.x, y: sample.shift.y },
+    ...(record.near === undefined ? {} : { near: record.near }),
+    ...(record.far === undefined ? {} : { far: record.far }),
+  }
 }
 
 /**
@@ -791,7 +930,32 @@ export function resolveShotSourceCamera(
       `Cannot export GIF from unknown camera "${source.cameraId}": the saved camera no longer exists.`,
     )
   }
-  const pose = resolveNamedCameraPose(record)
+  let pose: ShotCameraPose
+  if (source.animated === true) {
+    if (
+      context.clip === undefined
+      || context.frame === undefined
+      || !Number.isFinite(context.frame)
+    ) {
+      throw new Error(
+        `Animated camera "${record.id}" requires a clip and finite frame.`,
+      )
+    }
+    const sample = sampleClipCamera(
+      context.document,
+      context.clip,
+      record.id,
+      context.frame,
+    )
+    if (sample === null) {
+      throw new Error(
+        `Cannot export from camera "${record.id}": clip "${context.clip.id}" has no camera animation track for it.`,
+      )
+    }
+    pose = shotCameraPoseFromSample(record, sample)
+  } else {
+    pose = resolveNamedCameraPose(record)
+  }
   const resolved = resolveShotCameraPose(pose, {
     width: context.width,
     height: context.height,

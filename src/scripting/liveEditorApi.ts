@@ -539,7 +539,12 @@ import {
   mirrorGroup,
   mirrorPart,
 } from '../editor/copyPart'
-import { ANIMATION_FPS } from '../editor/animationTypes'
+import {
+  ANIMATION_FPS,
+  cameraProjectionFor,
+  type CameraPoseKey,
+  type CameraProjectionKind,
+} from '../editor/animationTypes'
 import type { EditorSession } from '../editor/session'
 import {
   SessionCheckpointError,
@@ -18276,11 +18281,61 @@ function applyCreateMaterial(
   return result.document
 }
 
+/** Clip ids whose camera lane references `cameraId` (document order). */
+function clipIdsReferencingCamera(
+  document: ProjectDocument,
+  cameraId: string,
+): string[] {
+  return document.clips
+    .filter((clip) =>
+      (clip.cameraTracks ?? []).some((track) => track.cameraId === cameraId),
+    )
+    .map((clip) => clip.id)
+}
+
+/** Whether one authored camera pose key can sample under `projection`. */
+function cameraKeyMatchesProjection(
+  key: CameraPoseKey,
+  projection: CameraProjectionKind,
+): boolean {
+  const hasFov = key.fovDegrees !== undefined
+  const hasOrtho = key.orthoHeight !== undefined
+  return projection === 'perspective'
+    ? hasFov && !hasOrtho
+    : hasOrtho && !hasFov
+}
+
+/**
+ * Clip ids whose camera lane references `cameraId` with at least one key
+ * incompatible with `projection` (document order).
+ */
+function clipIdsWithIncompatibleCameraProjection(
+  document: ProjectDocument,
+  cameraId: string,
+  projection: CameraProjectionKind,
+): string[] {
+  return document.clips
+    .filter((clip) => {
+      const track = (clip.cameraTracks ?? []).find(
+        (candidate) => candidate.cameraId === cameraId,
+      )
+      return (
+        track !== undefined &&
+        track.keys.some((key) => !cameraKeyMatchesProjection(key, projection))
+      )
+    })
+    .map((clip) => clip.id)
+}
+
 /**
  * `save-camera`: append one named camera record at a caller-supplied
  * stable id (R06). Pose/lens validity is enforced by the DSL
  * validator; a duplicate camera id rejects with `duplicate-id` and
- * nothing is saved.
+ * nothing is saved. Removing a camera referenced by any clip camera lane
+ * rejects with `camera-in-use`; replacing a camera with a projection that
+ * makes existing clip camera keys incompatible rejects with
+ * `camera-projection-incompatible`. Both typed rejections report the
+ * affected clip ids and leave the document untouched.
  */
 function applySaveCamera(
   working: ProjectDocument,
@@ -18315,6 +18370,22 @@ function applySaveCamera(
           `camera "${command.cameraId}" is locked; unlock it before removing`,
         ),
       )
+    }
+    const referencingClipIds = clipIdsReferencingCamera(
+      working,
+      command.cameraId,
+    )
+    if (referencingClipIds.length > 0) {
+      fail({
+        ...issue(
+          'camera-in-use',
+          `${commandPath}.cameraId`,
+          index,
+          'cameraId',
+          `camera "${command.cameraId}" is referenced by clip camera tracks in ${referencingClipIds.map((id) => `"${id}"`).join(', ')}; clear those tracks before removing`,
+        ),
+        affectedClipIds: referencingClipIds,
+      })
     }
     recordAffected(affected, 'camera', command.cameraId)
     const withoutRecord: ProjectDocument = {
@@ -18387,6 +18458,29 @@ function applySaveCamera(
     ...(command.near === undefined ? {} : { near: command.near }),
     ...(command.far === undefined ? {} : { far: command.far }),
   })
+  if (existingIndex !== -1) {
+    const previousProjection = cameraProjectionFor(cameras[existingIndex])
+    const nextProjection = cameraProjectionFor(record)
+    if (previousProjection !== nextProjection) {
+      const incompatibleClipIds = clipIdsWithIncompatibleCameraProjection(
+        working,
+        command.cameraId,
+        nextProjection,
+      )
+      if (incompatibleClipIds.length > 0) {
+        fail({
+          ...issue(
+            'camera-projection-incompatible',
+            `${commandPath}.cameraId`,
+            index,
+            'cameraId',
+            `camera "${command.cameraId}" clip camera tracks in ${incompatibleClipIds.map((id) => `"${id}"`).join(', ')} use ${previousProjection} lenses incompatible with ${nextProjection} projection; clear those tracks before changing projection`,
+          ),
+          affectedClipIds: incompatibleClipIds,
+        })
+      }
+    }
+  }
   recordAffected(affected, 'camera', command.cameraId)
   if (existingIndex === -1) {
     return { ...working, cameras: [...cameras, record] }

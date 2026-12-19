@@ -901,3 +901,108 @@ describe('camera extensions and output selection archives (FL8.4)', () => {
     expect(manifestOf(encodeProjectArchive(decoded))).toEqual(manifestOf(archive))
   })
 })
+
+describe('camera animation tracks archive round-trip (FL8.10)', () => {
+  function manifestOf(bytes: Uint8Array): ProjectManifest {
+    const entries = unzipSync(bytes)
+    return JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+  }
+
+  it('round-trips cameraTracks at v28 and rejects them in v27', () => {
+    const base = createFixtureDocument()
+    const document: ProjectDocument = {
+      ...base,
+      cameras: [
+        {
+          id: 'part-sign',
+          name: 'Same-string camera',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+      ],
+      clips: [
+        {
+          id: 'clip-camera',
+          name: 'Camera move',
+          endFrame: 24,
+          loop: false,
+          tracks: [],
+          cameraTracks: [
+            {
+              cameraId: 'part-sign',
+              keys: [
+                {
+                  frame: 0,
+                  eye: { x: 0, y: 2, z: 10 },
+                  rotation: { x: 0, y: 0, z: 0, w: 1 },
+                  focus: 10,
+                  fovDegrees: 50,
+                  shift: { x: 0.25, y: -0.1 },
+                  hold: 2,
+                  easing: 'eased',
+                },
+                {
+                  frame: 24,
+                  eye: { x: 4, y: 3, z: 6 },
+                  rotation: { x: 0.13052619, y: 0, z: 0, w: 0.99144486 },
+                  focus: 8,
+                  fovDegrees: 70,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const archive = encodeProjectArchive(document)
+    const manifest = manifestOf(archive)
+    expect(manifest.formatVersion).toBe(28)
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded).toEqual(document)
+    expect(decoded.clips[0].cameraTracks).toEqual(document.clips[0].cameraTracks)
+    expect(decoded.clips[0].cameraTracks).not.toBe(document.clips[0].cameraTracks)
+    expect(decoded.clips[0].cameraTracks![0].keys[0].eye).not.toBe(
+      document.clips[0].cameraTracks![0].keys[0].eye,
+    )
+    expect(manifestOf(encodeProjectArchive(decoded))).toEqual(manifest)
+
+    const lowered = createArchive(document, (entries, loweredManifest) => {
+      loweredManifest.formatVersion = 27 as ProjectManifest['formatVersion']
+      entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(loweredManifest))
+    })
+    expectArchiveError(lowered, 'invalid-manifest')
+
+    const missingCamera = createArchive(document, (entries, tampered) => {
+      delete tampered.cameras
+      entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(tampered))
+    })
+    const missingError = expectArchiveError(missingCamera, 'invalid-manifest')
+    expect(missingError.issues).toContainEqual(
+      expect.objectContaining({
+        path: 'clips[0].cameraTracks[0].cameraId',
+        message: 'references unknown camera "part-sign"',
+      }),
+    )
+
+    const incompatibleProjection = createArchive(document, (entries, tampered) => {
+      tampered.cameras![0].projection = 'orthographic'
+      delete tampered.cameras![0].fovDegrees
+      tampered.cameras![0].orthoHeight = 6
+      entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(tampered))
+    })
+    const projectionError = expectArchiveError(
+      incompatibleProjection,
+      'invalid-manifest',
+    )
+    expect(projectionError.issues).toContainEqual(
+      expect.objectContaining({
+        path: 'clips[0].cameraTracks[0].keys[0].fovDegrees',
+        message: 'fovDegrees is incompatible with orthographic projection',
+      }),
+    )
+  })
+})

@@ -3179,3 +3179,25 @@ describe('edit DSL targeted repair guidance', () => {
     expect(unknownKind?.guidance.length).toBeLessThanOrEqual(600)
   })
 })
+
+
+describe('save-camera command shape', () => {
+  it('accepts replace/remove shapes and leaves camera-track reference checks to planning', () => {
+    const base = {
+      type: 'save-camera' as const,
+      cameraId: 'camera-hero',
+      name: 'Hero',
+      position: { x: 0, y: 2, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+    }
+    expect(validateEditBatch({
+      dslVersion: EDIT_DSL_VERSION,
+      baseRevision: 0,
+      commands: [
+        { ...base, projection: 'perspective', fovDegrees: 50 },
+        { ...base, replace: true, projection: 'orthographic', orthoHeight: 6 },
+        { type: 'save-camera', cameraId: 'camera-hero', remove: true },
+      ],
+    })).toEqual([])
+  })
+})

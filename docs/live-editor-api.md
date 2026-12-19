@@ -1474,7 +1474,14 @@ reject replacement, removal and shot-parameter edits with `camera-locked`
 until an explicit replace carries `locked: false`. `presentation.outputCameraId`
 selects the explicit output camera independently from the startup camera;
 removing either referenced record clears that reference in the same undoable
-step. Save-camera and set-presentation remain one undoable transaction each.
+step. Clip camera lanes (`cameraTracks`, formatVersion 28) hold a stronger
+reference: `save-camera` rejects removing a camera referenced by any clip
+camera lane with `camera-in-use` and `affectedClipIds`, and rejects replacing
+a camera with a different projection that would make existing clip camera keys
+incompatible with `camera-projection-incompatible` and `affectedClipIds`;
+same-projection replacement is allowed. Both rejections are atomic and leave
+the document and clip lanes untouched. Save-camera and set-presentation remain
+one undoable transaction each.
 
 `inspect_scene` with `{ "kind": "cameras" }` now reports `isDefault: true` on
 exactly the `camera-hero` row and `isOutput: true` on the explicit output row

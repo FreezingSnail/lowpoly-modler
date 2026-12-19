@@ -70,6 +70,13 @@ textures/<texture-id>.png
     older version; older readers reject version 27 fields explicitly. Named
     camera records remain outside the group/part hierarchy, and removing a
     referenced camera clears its startup/output reference.
+  - Version 28 adds optional per-camera animation lanes (`cameraTracks` on an
+    animation clip). Projects without camera tracks keep their older
+    applicable version and omit the field, so legacy documents stay
+    byte-identical; older readers reject version 28 camera tracks explicitly
+    at the clip path. Node tracks and camera tracks are independent, so a
+    clip may animate both a part/group and a saved camera with the same id
+    string.
   - A still-only project with no imported texture metadata is written as
     version 1, so older fixtures stay byte-compatible.
   - Readers must reject other versions. New fields stay additive within the
@@ -204,7 +211,7 @@ source file; the in-package payload is always PNG.
 
 ## Animation clips
 
-Versions 2–5 store committed animation clips in the manifest:
+Versions 2 and later store committed animation clips in the manifest:
 
 ```json
 {
@@ -247,7 +254,61 @@ Versions 2–5 store committed animation clips in the manifest:
   `{ x, y, z }` vector. A key without `scale` inherits the target node's rest
   scale, so version 1/2 clips keep their exact meaning. Sampling interpolates
   each scale component linearly.
-- Animation adds no ZIP entries. The PNG layout is unchanged.
+- Version 28 adds an optional `cameraTracks` array to a clip. Each track names
+  one existing saved camera (`cameraId`) and must not repeat a camera id; ids
+  live in the camera namespace, separate from node track ids. Each track has
+  at least one key, and its keys have sorted, distinct integer frames within
+  `0..endFrame`.
+
+```json
+{
+  "cameraTracks": [
+    {
+      "cameraId": "camera-hero",
+      "keys": [
+        {
+          "frame": 0,
+          "eye": { "x": 0, "y": 2, "z": 10 },
+          "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+          "focus": 10,
+          "fovDegrees": 50,
+          "shift": { "x": 0.1, "y": 0 },
+          "hold": 2,
+          "easing": "eased"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- A camera key stores the world-space `eye` position, XYZW unit `rotation`
+  quaternion, positive `focus` distance along local forward (`-Z`) to the
+  target (`target = eye + forward * focus`), one projection-specific lens,
+  optional normalized `shift {x,y}`, and optional outgoing `hold` frames and
+  `easing` (`"linear"` default or `"eased"` smoothstep). Perspective keys
+  require finite `0 < fovDegrees < 180`; orthographic keys require finite
+  positive `orthoHeight`. The opposite lens field is rejected, keeping a
+  camera's projection fixed for the whole lane while still allowing keyed lens
+  changes within that projection (for example an animated focal length).
+- Document, manifest and archive validation reject a `cameraTracks` lane whose
+  `cameraId` no longer names a saved camera or whose lens fields are
+  incompatible with that camera's projection; a dangling or projection-mismatched
+  lane is an invalid project and fails archive decode with `invalid-manifest`.
+  Consequently `save-camera` rejects removing a referenced camera with
+  `camera-in-use` and rejects a projection-changing replace that would make
+  existing clip tracks incompatible with `camera-projection-incompatible`;
+  both typed errors carry `affectedClipIds`, and same-projection replacement
+  remains valid.
+- Sampling holds the first/last key outside the keyed range and holds each
+  key for its outgoing `hold` before interpolating toward the next key. Eye,
+  focus, lens and shift interpolate with the same outgoing eased parameter;
+  rotation uses shortest-arc spherical interpolation. Local forward and up
+  convert to the shared shot resolver's target/up, so animated optics use the
+  same projection, framing shift and clip planes as a fixed saved camera.
+- Camera animation is never exported as model animation: GLB model-only and
+  animated exports keep only the original node tracks and geometry. Animation
+  adds no ZIP entries. The PNG layout is unchanged.
 
 ## Shared Rig declaration
 

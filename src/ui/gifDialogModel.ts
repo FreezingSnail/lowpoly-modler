@@ -8,6 +8,7 @@
  */
 
 import type { NamedCameraRecord } from '../editor/document'
+import type { AnimationClip } from '../editor/animationTypes'
 import {
   DEFAULT_GIF_EXPORT_SIZE,
   GIF_EXPORT_PRESETS,
@@ -191,6 +192,8 @@ export function resolveGifSourceSelection(
   input: {
     readonly cameras: readonly NamedCameraRecord[]
     readonly viewport: ShotCameraPose | null
+    /** Selected clip; matching cameraTracks make the camera source animated. */
+    readonly clip?: AnimationClip | null
   },
 ): ResolvedGifSourceSelection {
   const choice = parseGifSourceValue(value)
@@ -238,9 +241,18 @@ export function resolveGifSourceSelection(
       error: `Saved camera "${choice.cameraId}" no longer exists. Choose another view or Fit whole animation.`,
     }
   }
+  const animated =
+    input.clip?.cameraTracks?.some(
+      (track) => track.cameraId === camera.id && track.keys.length > 0,
+    ) === true
+  const source = {
+    kind: 'camera' as const,
+    cameraId: camera.id,
+    ...(animated ? { animated: true } : {}),
+  }
   return {
-    source: { kind: 'camera', cameraId: camera.id },
-    identity: `camera:${camera.id}`,
+    source,
+    identity: shotSourceKey(source),
     label: camera.name.trim().length > 0 ? camera.name : camera.id,
     error: null,
   }

@@ -2002,3 +2002,162 @@ describe('outputCameraId presentation patch (FL8.4)', () => {
     }).map((issue) => issue.path)).toContain('presentation.outputCameraId')
   })
 })
+
+describe('camera animation tracks (FL8.10)', () => {
+  const camera = {
+    id: 'camera-hero',
+    name: 'Hero',
+    position: { x: 0, y: 2, z: 10 },
+    target: { x: 0, y: 0, z: 0 },
+    projection: 'perspective' as const,
+    fovDegrees: 50,
+  }
+  const cameraTracks = [
+    {
+      cameraId: 'camera-hero',
+      keys: [
+        {
+          frame: 0,
+          eye: { x: 0, y: 2, z: 10 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          focus: 10,
+          fovDegrees: 50,
+          shift: { x: 0.1, y: 0 },
+          hold: 2,
+          easing: 'eased' as const,
+        },
+        {
+          frame: 24,
+          eye: { x: 4, y: 3, z: 6 },
+          rotation: { x: 0.13052619, y: 0, z: 0, w: 0.99144486 },
+          focus: 8,
+          fovDegrees: 70,
+        },
+      ],
+    },
+  ]
+
+  it('round-trips cameraTracks at version 28 with deep copies', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(camera)]
+    document.clips = [
+      {
+        id: 'clip-camera',
+        name: 'Camera move',
+        endFrame: 24,
+        loop: false,
+        tracks: [],
+        cameraTracks: structuredClone(cameraTracks),
+      },
+    ]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(28)
+    expect(manifest.clips?.[0].cameraTracks).toEqual(cameraTracks)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.clips[0].cameraTracks).toEqual(cameraTracks)
+    expect(parsed.clips[0].cameraTracks).not.toBe(document.clips[0].cameraTracks)
+    expect(parsed.clips[0].cameraTracks![0].keys[0].eye).not.toBe(
+      document.clips[0].cameraTracks![0].keys[0].eye,
+    )
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('keeps legacy documents byte-identical below version 28', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(camera)]
+    document.clips = [
+      {
+        id: 'clip-model',
+        name: 'Model move',
+        endFrame: 24,
+        loop: false,
+        tracks: [
+          {
+            nodeId: 'part-wall',
+            keys: [
+              {
+                frame: 0,
+                position: { x: 0, y: 0, z: 0 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+            ],
+          },
+        ],
+      },
+    ]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(12)
+    expect(manifest.clips?.[0]).not.toHaveProperty('cameraTracks')
+    expect(serializeProjectManifest(
+      parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels()),
+    )).toEqual(manifest)
+  })
+
+  it('rejects cameraTracks below version 28 with a versioned path', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(camera)]
+    document.clips = [
+      {
+        id: 'clip-camera',
+        name: 'Camera move',
+        endFrame: 24,
+        loop: false,
+        tracks: [],
+        cameraTracks: structuredClone(cameraTracks),
+      },
+    ]
+    const manifest = JSON.parse(
+      JSON.stringify(serializeProjectManifest(document)),
+    ) as ProjectManifest
+    manifest.formatVersion = 27
+    const issues = validateProjectManifest(manifest)
+    expect(
+      issues.some(
+        (issue) =>
+          issue.path === 'clips[0].cameraTracks' &&
+          issue.message.includes('formatVersion 28'),
+      ),
+    ).toBe(true)
+    expect(() =>
+      parseProjectManifest(manifest, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+  })
+
+  it('validates camera references and lens projection through document and manifest', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(camera)]
+    document.clips = [
+      {
+        id: 'clip-camera',
+        name: 'Camera move',
+        endFrame: 24,
+        loop: false,
+        tracks: [],
+        cameraTracks: structuredClone(cameraTracks),
+      },
+    ]
+    const manifest = JSON.parse(
+      JSON.stringify(serializeProjectManifest(document)),
+    ) as ProjectManifest
+    manifest.clips![0].cameraTracks![0].cameraId = 'camera-missing'
+    expect(
+      validateProjectManifest(manifest).some(
+        (issue) =>
+          issue.path === 'clips[0].cameraTracks[0].cameraId' &&
+          issue.message.includes('unknown camera'),
+      ),
+    ).toBe(true)
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(serializeProjectManifest(document))),
+      () => signPixels(),
+    )
+    parsed.cameras = [{ ...parsed.cameras![0], projection: 'orthographic', orthoHeight: 6 }]
+    expect(validateProjectDocument(parsed).map((issue) => issue.path)).toContain(
+      'clips[0].cameraTracks[0].keys[0].fovDegrees',
+    )
+  })
+})

@@ -15,12 +15,17 @@ import { indexPartsTree } from './partsTree'
 
 export interface TimelineRow {
   readonly nodeId: string
-  /** Parts-tree display name, or the raw id for an orphaned track. */
+  /**
+   * Saved-camera id for a camera lane row (FL8.10). Camera rows share the
+   * row shape but live in a separate id namespace from node rows.
+   */
+  readonly cameraId?: string
+  /** Parts-tree display name, camera name, or raw id for an orphaned track. */
   readonly name: string
-  readonly kind: 'part' | 'group' | 'unknown'
-  /** Tree depth; root-level rows are 0. */
+  readonly kind: 'part' | 'group' | 'unknown' | 'camera'
+  /** Tree depth; root-level rows are 0. Camera rows are always depth 0. */
   readonly depth: number
-  /** True when the active clip already has a nonempty track for this node. */
+  /** True when the active clip already has a nonempty track for this target. */
   readonly keyed: boolean
   /** Sorted key frames for this row in the active clip. */
   readonly frames: readonly number[]
@@ -123,6 +128,7 @@ export function buildTimelineRows(
   document: ProjectDocument,
   clip: AnimationClip | null,
   selectedEditableNodeId: string | null,
+  selectedCameraId: string | null = null,
 ): TimelineRow[] {
   if (clip === null) {
     return []
@@ -216,6 +222,45 @@ export function buildTimelineRows(
         frames: (framesByNode.get(track.nodeId) ?? []).slice(),
       })
     }
+  }
+
+  // Dedicated camera lane: keyed camera tracks come after node rows in clip
+  // order. Camera ids use their own emitted set so a node and camera with the
+  // same id string produce two independent rows.
+  const camerasById = new Map(
+    (document.cameras ?? []).map((camera) => [camera.id, camera] as const),
+  )
+  const emittedCameras = new Set<string>()
+  for (const track of clip.cameraTracks ?? []) {
+    if (track.keys.length === 0) {
+      continue
+    }
+    emittedCameras.add(track.cameraId)
+    const camera = camerasById.get(track.cameraId)
+    rows.push({
+      nodeId: track.cameraId,
+      cameraId: track.cameraId,
+      name: camera?.name ?? track.cameraId,
+      kind: 'camera',
+      depth: 0,
+      keyed: true,
+      frames: track.keys.map((key) => key.frame),
+    })
+  }
+  if (
+    selectedCameraId !== null &&
+    !emittedCameras.has(selectedCameraId)
+  ) {
+    const camera = camerasById.get(selectedCameraId)
+    rows.push({
+      nodeId: selectedCameraId,
+      cameraId: selectedCameraId,
+      name: camera?.name ?? selectedCameraId,
+      kind: 'camera',
+      depth: 0,
+      keyed: false,
+      frames: [],
+    })
   }
 
   return rows

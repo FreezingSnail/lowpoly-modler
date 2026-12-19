@@ -1421,9 +1421,18 @@ export interface SaveCameraCommand {
   near?: number
   /** Manual far clip plane (FL8.4), paired with near: far > near > 0. */
   far?: number
-  /** Replace the whole record when cameraId exists instead of rejecting duplicate-id. */
+  /**
+   * Replace the whole record when cameraId exists instead of rejecting
+   * duplicate-id. A projection change that would make an existing clip
+   * camera lane incompatible rejects with `camera-projection-incompatible`
+   * and `affectedClipIds`; same-projection replacement is allowed.
+   */
   replace?: boolean
-  /** Remove the named camera (pose/lens fields must be omitted; id must exist). */
+  /**
+   * Remove the named camera (pose/lens fields must be omitted; id must
+   * exist). A camera referenced by any clip camera lane rejects with
+   * `camera-in-use` and `affectedClipIds`.
+   */
   remove?: boolean
 }
 
@@ -8629,6 +8638,8 @@ export type EditDslIssueCode =
   | 'duplicate-id'
   | 'unknown-camera'
   | 'camera-locked'
+  | 'camera-in-use'
+  | 'camera-projection-incompatible'
   | 'unknown-group'
   | 'group-not-empty'
   | 'invalid-parent'
@@ -8924,6 +8935,12 @@ export interface EditDslIssue {
   reference?: string
   /** Optional schema-valid single/two-chunk batch containing `example`. */
   batchExample?: string
+  /**
+   * Clip ids affected by a camera-track reference conflict
+   * (`camera-in-use` on remove; `camera-projection-incompatible` on
+   * projection-changing replace), in document order.
+   */
+  affectedClipIds?: string[]
 }
 
 /** Bounded repair metadata attached to recognized validation mistakes. */

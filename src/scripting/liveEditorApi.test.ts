@@ -16013,3 +16013,207 @@ describe('named camera lock, shift, depth planes and output selection (FL8.4)', 
     }
   })
 })
+
+
+// --- FL8.10 save-camera camera-lane reference protection ---
+describe('save-camera camera-lane reference protection (FL8.10)', () => {
+  const baseCameraRecord = {
+    id: 'camera-hero',
+    name: 'Hero',
+    position: { x: 6, y: 4, z: 8 },
+    target: { x: 0, y: 0.5, z: 0 },
+    projection: 'perspective' as const,
+    fovDegrees: 55,
+  }
+  const baseCamera = {
+    type: 'save-camera' as const,
+    cameraId: baseCameraRecord.id,
+    name: baseCameraRecord.name,
+    position: baseCameraRecord.position,
+    target: baseCameraRecord.target,
+    projection: baseCameraRecord.projection,
+    fovDegrees: baseCameraRecord.fovDegrees,
+  }
+  const clipWithCamera = (id: string, cameraId = 'camera-hero'): AnimationClip => ({
+    id,
+    name: `Clip ${id}`,
+    endFrame: 24,
+    loop: false,
+    tracks: [],
+    cameraTracks: [
+      {
+        cameraId,
+        keys: [
+          {
+            frame: 0,
+            eye: { x: 0, y: 2, z: 10 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+            focus: 10,
+            fovDegrees: 55,
+          },
+        ],
+      },
+    ],
+  })
+  const startDocument = () => createProject({
+    id: 'project-fl810-refs',
+    name: 'Camera lane refs',
+    cameras: [baseCameraRecord],
+    clips: [
+      clipWithCamera('clip-a'),
+      clipWithCamera('clip-b'),
+      makeClip('clip-other'),
+      makeClip('clip-model'),
+    ],
+  })
+
+  it('rejects removing a referenced camera atomically and lists affected clip ids', () => {
+    const start = startDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'save-camera',
+          cameraId: 'camera-new',
+          name: 'New',
+          position: { x: 0, y: 1, z: 5 },
+          target: { x: 0, y: 0, z: 0 },
+        },
+        { type: 'save-camera', cameraId: 'camera-hero', remove: true },
+      ],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'camera-in-use',
+          path: 'commands[1].cameraId',
+          commandIndex: 1,
+          field: 'cameraId',
+          affectedClipIds: ['clip-a', 'clip-b'],
+        }),
+      ],
+    })
+    if (!result.ok) {
+      expect(result.issues[0].message).toContain('"clip-a"')
+      expect(result.issues[0].message).toContain('"clip-b"')
+      expect(result.issues[0].message).not.toContain('clip-other')
+    }
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.document.cameras).toEqual([baseCameraRecord])
+    expect(session.document.clips).toBe(start.clips)
+  })
+
+  it('rejects projection-changing replace, allows same-projection replace and undoes atomically', () => {
+    const start = startDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const { fovDegrees: _fov, ...baseCameraWithoutLens } = baseCamera
+    void _fov
+    const incompatible = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          ...baseCameraWithoutLens,
+          replace: true,
+          projection: 'orthographic',
+          orthoHeight: 8,
+        },
+      ],
+    })
+    expect(incompatible).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'camera-projection-incompatible',
+          path: 'commands[0].cameraId',
+          commandIndex: 0,
+          field: 'cameraId',
+          affectedClipIds: ['clip-a', 'clip-b'],
+        }),
+      ],
+    })
+    if (!incompatible.ok) {
+      expect(incompatible.issues[0].message).toContain('perspective')
+      expect(incompatible.issues[0].message).toContain('orthographic')
+      expect(incompatible.issues[0].message).toContain('"clip-a"')
+      expect(incompatible.issues[0].message).toContain('"clip-b"')
+    }
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+    expect(session.document.clips).toBe(start.clips)
+
+    const compatible = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          ...baseCamera,
+          replace: true,
+          position: { x: 8, y: 5, z: 9 },
+          fovDegrees: 70,
+        },
+      ],
+    })
+    expect(compatible).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { cameraIds: ['camera-hero'] },
+    })
+    expect(session.document.cameras).toEqual([
+      {
+        ...baseCameraRecord,
+        position: { x: 8, y: 5, z: 9 },
+        fovDegrees: 70,
+      },
+    ])
+    expect(session.document.clips).toBe(start.clips)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.document.cameras).toEqual([baseCameraRecord])
+    expect(session.document.clips).toBe(start.clips)
+  })
+
+  it('rejects replacing a projection when the replaced command omits projection explicitly', () => {
+    const start = startDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const { projection: _projection, fovDegrees: _fov, ...rest } = baseCamera
+    void _projection
+    void _fov
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          ...rest,
+          replace: true,
+          orthoHeight: 8,
+        },
+      ],
+    })
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      issues: [
+        expect.objectContaining({
+          code: 'camera-projection-incompatible',
+          affectedClipIds: ['clip-a', 'clip-b'],
+        }),
+      ],
+    })
+    expect(session.document).toBe(start)
+    expect(session.revision).toBe(0)
+  })
+})

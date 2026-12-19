@@ -3,10 +3,12 @@
  *
  * Frames are integers on a shared 24 fps time base. A pose stores the node's
  * absolute local position and rotation, so it can be sampled without composing
- * neighbouring keys. The archive layer owns validation and persistence.
+ * neighbouring keys. Camera animation lives in a separate clip lane keyed by
+ * saved-camera id, never in the node track namespace. The archive layer owns
+ * validation and persistence.
  */
 
-import type { Quaternion, Vec3 } from './document'
+import type { CameraFramingShift, Quaternion, Vec3 } from './document'
 
 /** Frames per second shared by clip authoring, playback and export. */
 export const ANIMATION_FPS = 24
@@ -35,7 +37,76 @@ export interface AnimationTrack {
   keys: PoseKey[]
 }
 
-/** A named clip with one track per animated node. */
+/**
+ * Outgoing interpolation mode for a camera key (FL8.10). `'eased'` applies
+ * smoothstep to the interpolation parameter; `'linear'` keeps it constant
+ * speed. The default is linear.
+ */
+export type CameraKeyEasing = 'linear' | 'eased'
+
+/** Projection kind of a saved camera, derived from its record when omitted. */
+export type CameraProjectionKind = 'perspective' | 'orthographic'
+
+/**
+ * Derive the projection of a camera record with the shared R06 rule: an
+ * explicit `projection` wins, otherwise `orthoHeight` implies orthographic and
+ * anything else resolves as perspective.
+ */
+export function cameraProjectionFor(record: {
+  readonly projection?: unknown
+  readonly orthoHeight?: unknown
+}): CameraProjectionKind {
+  if (record.projection === 'orthographic') {
+    return 'orthographic'
+  }
+  if (record.projection === 'perspective') {
+    return 'perspective'
+  }
+  return record.orthoHeight !== undefined ? 'orthographic' : 'perspective'
+}
+
+/**
+ * One authored camera pose at an integer frame (FL8.10). Orientation is a
+ * world-space unit quaternion; evaluation converts its local forward and up
+ * into target/up for the shared shot resolver. `focus` is the positive
+ * distance along local forward to the focus point (target = eye + forward *
+ * focus). Lens fields are projection-specific and must match the saved camera
+ * record's fixed projection: perspective keys carry `fovDegrees`, orthographic
+ * keys carry `orthoHeight`.
+ */
+export interface CameraPoseKey {
+  /** Integer frame from zero through the clip's `endFrame`. */
+  frame: number
+  /** World-space eye position. */
+  eye: Vec3
+  /** World-space unit XYZW orientation. */
+  rotation: Quaternion
+  /** Positive distance along local forward (-Z) to the focus target. */
+  focus: number
+  /** Perspective vertical FOV in degrees; finite, 0 < fov < 180. */
+  fovDegrees?: number
+  /** Orthographic frustum height in world units; finite and positive. */
+  orthoHeight?: number
+  /**
+   * Normalized framing shift in full frame widths/heights, positive moving the
+   * subject right/up. Omitted or zero is unshifted.
+   */
+  shift?: CameraFramingShift
+  /** Outgoing hold length in frames before interpolation starts (default 0). */
+  hold?: number
+  /** Outgoing easing to the next key (default `'linear'`). */
+  easing?: CameraKeyEasing
+}
+
+/** Camera pose keys for one saved camera, ordered by frame. */
+export interface CameraAnimationTrack {
+  /** Stable id of a named camera in the same project document. */
+  cameraId: string
+  /** Sorted, distinct integer frames within the clip range; never empty. */
+  keys: CameraPoseKey[]
+}
+
+/** A named clip with one track per animated node and optional camera lane. */
 export interface AnimationClip {
   /** Stable clip id, unique within the project. */
   id: string
@@ -47,4 +118,11 @@ export interface AnimationClip {
   loop: boolean
   /** One unique target node per track. An empty clip is valid. */
   tracks: AnimationTrack[]
+  /**
+   * Optional typed camera animation lane (FL8.10): one unique track per saved
+   * camera id. Camera ids are a separate namespace from node ids, so the same
+   * string may identify both a node and a camera. Omitted clips stay
+   * byte-identical to legacy documents.
+   */
+  cameraTracks?: CameraAnimationTrack[]
 }

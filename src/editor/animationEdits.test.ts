@@ -9,20 +9,26 @@ import {
   type Quaternion,
   type Vec3,
 } from './document'
-import type { PoseKey } from './animationTypes'
+import type { CameraPoseKey, PoseKey } from './animationTypes'
 import {
   closeLoop,
   closeLoopEdit,
   createClip,
   createClipEdit,
+  deleteCameraKey,
+  deleteCameraKeyEdit,
   deleteClip,
   deleteClipEdit,
   deleteKey,
   deleteKeyEdit,
+  moveCameraKey,
+  moveCameraKeyEdit,
   moveKey,
   moveKeyEdit,
   renameClip,
   renameClipEdit,
+  setCameraKey,
+  setCameraKeyEdit,
   setClipLength,
   setClipLengthEdit,
   setClipLoop,
@@ -612,5 +618,279 @@ describe('deletion cleanup', () => {
     ).toEqual(['part-door'])
     expect(duplicated.partId).not.toBe('part-door')
     expect(validateProjectDocument(duplicated.document)).toEqual([])
+  })
+})
+
+describe('camera key edits (FL8.10)', () => {
+  const IDENTITY_ROTATION: Quaternion = { x: 0, y: 0, z: 0, w: 1 }
+
+  function cameraKey(
+    frame: number,
+    overrides: Partial<CameraPoseKey> = {},
+  ): CameraPoseKey {
+    return {
+      frame,
+      eye: { x: 0, y: 2, z: 10 },
+      rotation: { ...IDENTITY_ROTATION },
+      focus: 10,
+      fovDegrees: 50,
+      ...overrides,
+    }
+  }
+
+  function cameraDocument(locked = false): ProjectDocument {
+    return createProject({
+      cameras: [
+        {
+          id: 'camera-hero',
+          name: 'Hero',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+          ...(locked ? { locked: true } : {}),
+        },
+        {
+          id: 'camera-ortho',
+          name: 'Ortho',
+          position: { x: 0, y: 0, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'orthographic',
+          orthoHeight: 6,
+        },
+        {
+          id: 'part-door',
+          name: 'Same-string camera',
+          position: { x: 0, y: 0, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 45,
+        },
+      ],
+      groups: [createGroup({ id: 'group-root', name: 'Root' })],
+      parts: [
+        createPart({
+          id: 'part-door',
+          name: 'Door',
+          parentGroupId: 'group-root',
+        }),
+      ],
+      clips: [
+        {
+          id: 'clip-camera',
+          name: 'Camera clip',
+          endFrame: 24,
+          loop: false,
+          tracks: [],
+        },
+      ],
+    })
+  }
+
+  function cameraFrames(
+    document: ProjectDocument,
+    cameraId = 'camera-hero',
+  ): number[] {
+    const track = document.clips[0].cameraTracks?.find(
+      (candidate) => candidate.cameraId === cameraId,
+    )
+    return track === undefined ? [] : track.keys.map((key) => key.frame)
+  }
+
+  it('sets, replaces, sorts and no-ops camera keys with normalized rotations', () => {
+    let document = cameraDocument()
+    document = setCameraKey(document, 'clip-camera', 'camera-hero', cameraKey(12))
+    document = setCameraKey(
+      document,
+      'clip-camera',
+      'camera-hero',
+      cameraKey(0, {
+        eye: { x: 1, y: 2, z: 10 },
+        rotation: { x: 0, y: 0, z: 0, w: 2 },
+      }),
+    )
+    document = setCameraKey(document, 'clip-camera', 'camera-hero', cameraKey(24))
+    expect(cameraFrames(document)).toEqual([0, 12, 24])
+    const normalized = document.clips[0].cameraTracks![0].keys[0]
+    expect(normalized.rotation).toEqual(IDENTITY_ROTATION)
+    expect(validateProjectDocument(document)).toEqual([])
+
+    const session = new EditorSession(document)
+    const revision = session.revision
+    expect(
+      session.apply(
+        setCameraKeyEdit(
+          'clip-camera',
+          'camera-hero',
+          cameraKey(12, {
+            rotation: { x: -0, y: -0, z: -0, w: -1 },
+          }),
+        ),
+      ),
+    ).toBe(false)
+    expect(session.revision).toBe(revision)
+
+    const replaced = setCameraKey(
+      document,
+      'clip-camera',
+      'camera-hero',
+      cameraKey(12, {
+        fovDegrees: 70,
+        shift: { x: 0.2, y: 0.1 },
+        hold: 3,
+        easing: 'eased',
+      }),
+    )
+    const key = replaced.clips[0].cameraTracks![0].keys[1]
+    expect(key.fovDegrees).toBe(70)
+    expect(key.shift).toEqual({ x: 0.2, y: 0.1 })
+    expect(key.hold).toBe(3)
+    expect(key.easing).toBe('eased')
+    expect(validateProjectDocument(replaced)).toEqual([])
+  })
+
+  it('keeps same-string node and camera tracks independent', () => {
+    let document = cameraDocument()
+    document = setKey(
+      document,
+      'clip-camera',
+      'part-door',
+      key(0, { x: 2, y: 0, z: 0 }),
+    )
+    document = setCameraKey(
+      document,
+      'clip-camera',
+      'part-door',
+      cameraKey(6, { fovDegrees: 45 }),
+    )
+    expect(document.clips[0].tracks.map((track) => track.nodeId)).toEqual([
+      'part-door',
+    ])
+    expect(
+      document.clips[0].cameraTracks?.map((track) => track.cameraId),
+    ).toEqual(['part-door'])
+    expect(frames(document)).toEqual([0])
+    expect(cameraFrames(document, 'part-door')).toEqual([6])
+    expect(validateProjectDocument(document)).toEqual([])
+    expect(
+      deleteCameraKey(document, 'clip-camera', 'part-door', 6)
+        .clips[0].tracks,
+    ).toHaveLength(1)
+    expect(
+      deleteKey(document, 'clip-camera', 'part-door', 0)
+        .clips[0].cameraTracks,
+    ).toHaveLength(1)
+  })
+
+  it('moves and deletes camera keys, trimming tracks and fields when empty', () => {
+    let document = cameraDocument()
+    document = setCameraKey(document, 'clip-camera', 'camera-hero', cameraKey(0))
+    document = setCameraKey(document, 'clip-camera', 'camera-hero', cameraKey(12))
+    document = setCameraKey(document, 'clip-camera', 'camera-hero', cameraKey(24))
+
+    const moved = moveCameraKey(document, 'clip-camera', 'camera-hero', 12, 18)
+    expect(cameraFrames(moved)).toEqual([0, 18, 24])
+    expect(() =>
+      moveCameraKey(moved, 'clip-camera', 'camera-hero', 18, 24),
+    ).toThrow('already has a key')
+    expect(() =>
+      moveCameraKey(moved, 'clip-camera', 'camera-hero', 18, 30),
+    ).toThrow('ends at 24')
+    expect(moveCameraKey(moved, 'clip-camera', 'camera-hero', 18, 18)).toBe(moved)
+
+    const oneLeft = deleteCameraKey(moved, 'clip-camera', 'camera-hero', 18)
+    expect(cameraFrames(oneLeft)).toEqual([0, 24])
+    const afterA = deleteCameraKey(oneLeft, 'clip-camera', 'camera-hero', 0)
+    const empty = deleteCameraKey(afterA, 'clip-camera', 'camera-hero', 24)
+    expect(empty.clips[0]).not.toHaveProperty('cameraTracks')
+    expect(empty.clips[0].tracks).toEqual([])
+    expect(validateProjectDocument(empty)).toEqual([])
+  })
+
+  it('rejects lens/projection mismatches, locked cameras and unknown ids', () => {
+    const document = cameraDocument()
+    expect(() =>
+      setCameraKey(
+        document,
+        'clip-camera',
+        'camera-ortho',
+        cameraKey(0, { fovDegrees: 50, orthoHeight: 6 }),
+      ),
+    ).toThrow('orthographic')
+    expect(() =>
+      setCameraKey(
+        document,
+        'clip-camera',
+        'camera-hero',
+        cameraKey(0, { fovDegrees: undefined, orthoHeight: 6 }),
+      ),
+    ).toThrow('perspective')
+    expect(() =>
+      setCameraKey(
+        document,
+        'clip-camera',
+        'camera-hero',
+        cameraKey(0, { focus: 0 }),
+      ),
+    ).toThrow('focus')
+    expect(() =>
+      setCameraKey(document, 'clip-camera', 'camera-missing', cameraKey(0)),
+    ).toThrow('unknown camera')
+    expect(() =>
+      setCameraKey(document, 'clip-missing', 'camera-hero', cameraKey(0)),
+    ).toThrow('Cannot find')
+
+    const locked = cameraDocument(true)
+    expect(() =>
+      setCameraKey(locked, 'clip-camera', 'camera-hero', cameraKey(0)),
+    ).toThrow(/locked/i)
+    expect(() =>
+      moveCameraKey(locked, 'clip-camera', 'camera-hero', 0, 1),
+    ).toThrow(/locked/i)
+    expect(() =>
+      deleteCameraKey(locked, 'clip-camera', 'camera-hero', 0),
+    ).toThrow(/locked/i)
+  })
+
+  it('refuses to shorten a clip past a camera key and undoes camera key edits as one step', () => {
+    let document = cameraDocument()
+    document = setCameraKey(document, 'clip-camera', 'camera-hero', cameraKey(20))
+    expect(() => setClipLength(document, 'clip-camera', 16)).toThrow(
+      'camera "camera-hero" has a key at frame 20',
+    )
+    expect(document.clips[0].endFrame).toBe(24)
+
+    const session = new EditorSession(cameraDocument())
+    expect(
+      session.apply(
+        setCameraKeyEdit('clip-camera', 'camera-hero', cameraKey(0)),
+      ),
+    ).toBe(true)
+    expect(
+      session.apply(
+        setCameraKeyEdit('clip-camera', 'camera-hero', cameraKey(24)),
+      ),
+    ).toBe(true)
+    expect(
+      session.apply(
+        moveCameraKeyEdit('clip-camera', 'camera-hero', 24, 12),
+      ),
+    ).toBe(true)
+    expect(cameraFrames(session.document)).toEqual([0, 12])
+    expect(
+      session.apply(
+        deleteCameraKeyEdit('clip-camera', 'camera-hero', 12),
+      ),
+    ).toBe(true)
+    expect(cameraFrames(session.document)).toEqual([0])
+
+    expect(session.undo()).toBe(true)
+    expect(cameraFrames(session.document)).toEqual([0, 12])
+    expect(session.undo()).toBe(true)
+    expect(cameraFrames(session.document)).toEqual([0, 24])
+    expect(session.undo()).toBe(true)
+    expect(cameraFrames(session.document)).toEqual([0])
+    expect(session.undo()).toBe(true)
+    expect(session.document.clips[0]).not.toHaveProperty('cameraTracks')
   })
 })

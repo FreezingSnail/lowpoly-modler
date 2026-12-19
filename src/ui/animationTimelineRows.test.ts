@@ -171,3 +171,113 @@ describe('frame math', () => {
     expect(long.every((tick, index) => tick === index * step)).toBe(true)
   })
 })
+
+describe('camera lane rows (FL8.10)', () => {
+  const cameraKey = (frame: number) => ({
+    frame,
+    eye: { x: 0, y: 2, z: 10 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    focus: 10,
+    fovDegrees: 50,
+  })
+
+  function documentWithCameras(): ProjectDocument {
+    const base = robotDocument()
+    return {
+      ...base,
+      cameras: [
+        {
+          id: 'camera-hero',
+          name: 'Hero cam',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+        {
+          id: 'part-torso',
+          name: 'Node-named cam',
+          position: { x: 0, y: 0, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 45,
+        },
+      ],
+    }
+  }
+
+  it('appends keyed camera rows after node rows in clip order', () => {
+    const document = documentWithCameras()
+    const clip: AnimationClip = {
+      ...walkClip(document),
+      cameraTracks: [
+        { cameraId: 'camera-hero', keys: [cameraKey(0), cameraKey(24)] },
+      ],
+    }
+    const rows = buildTimelineRows(document, clip, null)
+    const cameraRow = rows[rows.length - 1]
+    expect(cameraRow).toMatchObject({
+      kind: 'camera',
+      cameraId: 'camera-hero',
+      name: 'Hero cam',
+      depth: 0,
+      keyed: true,
+      frames: [0, 24],
+    })
+  })
+
+  it('keeps a node and camera with the same id string as independent rows', () => {
+    const document = documentWithCameras()
+    const clip: AnimationClip = {
+      ...walkClip(document),
+      cameraTracks: [
+        { cameraId: 'part-torso', keys: [cameraKey(12)] },
+      ],
+    }
+    const rows = buildTimelineRows(document, clip, 'part-torso')
+    const nodeRow = rows.find(
+      (row) => row.kind !== 'camera' && row.nodeId === 'part-torso',
+    )
+    const cameraRow = rows.find((row) => row.kind === 'camera')
+    expect(nodeRow).toBeDefined()
+    expect(nodeRow?.kind).toBe('part')
+    expect(nodeRow?.frames).toEqual([])
+    expect(cameraRow).toMatchObject({
+      kind: 'camera',
+      cameraId: 'part-torso',
+      nodeId: 'part-torso',
+      name: 'Node-named cam',
+      keyed: true,
+      frames: [12],
+    })
+  })
+
+  it('lists orphaned camera tracks and the selected unkeyed camera', () => {
+    const document = documentWithCameras()
+    const clip: AnimationClip = {
+      ...walkClip(document),
+      cameraTracks: [
+        { cameraId: 'camera-removed', keys: [cameraKey(6)] },
+      ],
+    }
+    const rows = buildTimelineRows(document, clip, null, 'camera-hero')
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'camera',
+          cameraId: 'camera-removed',
+          name: 'camera-removed',
+          keyed: true,
+          frames: [6],
+        }),
+        expect.objectContaining({
+          kind: 'camera',
+          cameraId: 'camera-hero',
+          name: 'Hero cam',
+          keyed: false,
+          frames: [],
+        }),
+      ]),
+    )
+  })
+})

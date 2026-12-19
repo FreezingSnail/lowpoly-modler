@@ -13,13 +13,19 @@
  * is independent of `EditorSession` revisions.
  */
 
-import type {
-  AnimationClip,
-  AnimationTrack,
-  PoseKey,
+import {
+  cameraProjectionFor,
+  type AnimationClip,
+  type AnimationTrack,
+  type CameraAnimationTrack,
+  type CameraKeyEasing,
+  type CameraProjectionKind,
+  type PoseKey,
 } from './animationTypes'
 import type {
+  CameraFramingShift,
   GroupRecord,
+  NamedCameraRecord,
   PartRecord,
   ProjectDocument,
   Quaternion,
@@ -496,4 +502,362 @@ export function evaluateLoopClosure(
     closed: mismatches.length === 0,
     mismatches,
   }
+}
+
+/** One resolved camera key with normalized rotation and lens defaults filled. */
+export interface ResolvedCameraKey {
+  readonly frame: number
+  readonly eye: Vec3
+  readonly rotation: Quaternion
+  readonly focus: number
+  readonly fovDegrees: number | null
+  readonly orthoHeight: number | null
+  readonly shift: CameraFramingShift
+  readonly hold: number
+  readonly easing: CameraKeyEasing
+}
+
+/** A camera track whose keys are normalized and checked against its record. */
+export interface ResolvedCameraTrack {
+  readonly cameraId: string
+  readonly projection: CameraProjectionKind
+  readonly keys: readonly ResolvedCameraKey[]
+}
+
+/** Evaluated world-space camera pose ready for the shared shot resolver. */
+export interface SampledClipCamera {
+  readonly cameraId: string
+  readonly frame: number
+  readonly eye: Vec3
+  readonly rotation: Quaternion
+  /** World-space focus target: `eye + localForward * focus`. */
+  readonly target: Vec3
+  /** World-space camera up from the rotated local +Y. */
+  readonly up: Vec3
+  readonly focus: number
+  readonly projection: CameraProjectionKind
+  readonly fovDegrees: number | null
+  readonly orthoHeight: number | null
+  readonly shift: CameraFramingShift
+}
+
+function findCamera(
+  document: ProjectDocument,
+  cameraId: string,
+): NamedCameraRecord | undefined {
+  return (document.cameras ?? []).find((camera) => camera.id === cameraId)
+}
+
+function normalizedCameraKeys(
+  track: CameraAnimationTrack,
+  endFrame: number,
+  camera: NamedCameraRecord,
+  projection: CameraProjectionKind,
+): ResolvedCameraKey[] {
+  if (track.keys.length === 0) {
+    throw new Error(
+      `Cannot resolve empty camera track for camera "${track.cameraId}"`,
+    )
+  }
+
+  const keys = track.keys.map((key): ResolvedCameraKey => {
+    if (
+      !Number.isSafeInteger(key.frame)
+      || key.frame < 0
+      || key.frame > endFrame
+    ) {
+      throw new Error(
+        `Camera key frame ${key.frame} for camera "${track.cameraId}" is outside 0-${endFrame}`,
+      )
+    }
+    if (!Number.isFinite(key.focus) || !(key.focus > 0)) {
+      throw new Error(
+        `Camera key focus for camera "${track.cameraId}" must be finite and positive`,
+      )
+    }
+    if (
+      !Number.isFinite(key.eye.x)
+      || !Number.isFinite(key.eye.y)
+      || !Number.isFinite(key.eye.z)
+    ) {
+      throw new Error(
+        `Camera key eye for camera "${track.cameraId}" must have finite components`,
+      )
+    }
+    let fovDegrees: number | null = null
+    let orthoHeight: number | null = null
+    if (projection === 'perspective') {
+      if (key.orthoHeight !== undefined) {
+        throw new Error(
+          `Camera "${track.cameraId}" is perspective and cannot use orthoHeight keys`,
+        )
+      }
+      const fov = key.fovDegrees
+      if (
+        fov === undefined
+        || !Number.isFinite(fov)
+        || fov <= 0
+        || fov >= 180
+      ) {
+        throw new Error(
+          `Camera key for perspective camera "${track.cameraId}" needs a finite fovDegrees in (0, 180)`,
+        )
+      }
+      fovDegrees = fov
+    } else {
+      if (key.fovDegrees !== undefined) {
+        throw new Error(
+          `Camera "${track.cameraId}" is orthographic and cannot use fovDegrees keys`,
+        )
+      }
+      const height = key.orthoHeight ?? camera.orthoHeight
+      if (height === undefined || !Number.isFinite(height) || height <= 0) {
+        throw new Error(
+          `Camera key for orthographic camera "${track.cameraId}" needs a finite positive orthoHeight`,
+        )
+      }
+      orthoHeight = height
+    }
+
+    const shift = key.shift ?? { x: 0, y: 0 }
+    if (!Number.isFinite(shift.x) || !Number.isFinite(shift.y)) {
+      throw new Error(
+        `Camera key shift for camera "${track.cameraId}" must be finite`,
+      )
+    }
+    const hold = key.hold ?? 0
+    if (!Number.isFinite(hold) || hold < 0) {
+      throw new Error(
+        `Camera key hold for camera "${track.cameraId}" must be finite and non-negative`,
+      )
+    }
+    const easing = key.easing ?? 'linear'
+    if (easing !== 'linear' && easing !== 'eased') {
+      throw new Error(
+        `Camera key easing for camera "${track.cameraId}" must be 'linear' or 'eased'`,
+      )
+    }
+
+    return {
+      frame: key.frame,
+      eye: cloneVec3(key.eye),
+      rotation: normalizeQuaternion(key.rotation),
+      focus: key.focus,
+      fovDegrees,
+      orthoHeight,
+      shift: { x: shift.x, y: shift.y },
+      hold,
+      easing,
+    }
+  })
+
+  keys.sort((left, right) => left.frame - right.frame)
+  for (let index = 1; index < keys.length; index += 1) {
+    if (keys[index].frame === keys[index - 1].frame) {
+      throw new Error(
+        `Camera track for camera "${track.cameraId}" repeats frame ${keys[index].frame}`,
+      )
+    }
+  }
+
+  // Share a shortest-path quaternion sign chain along the track.
+  let previous: Quaternion | null = null
+  const aligned = keys.map((key): ResolvedCameraKey => {
+    if (previous !== null && dot(previous, key.rotation) < 0) {
+      const rotation = negate(key.rotation)
+      previous = rotation
+      return { ...key, rotation }
+    }
+    previous = key.rotation
+    return key
+  })
+  return aligned
+}
+
+/**
+ * Resolve every stored camera track against the document's named cameras.
+ * Keys are checked for range/order/projection-compatible lenses, normalized
+ * and sorted. The input clip is never modified.
+ */
+export function resolveCameraTracks(
+  document: ProjectDocument,
+  clip: AnimationClip,
+): ResolvedCameraTrack[] {
+  return (clip.cameraTracks ?? []).map((track) => {
+    const camera = findCamera(document, track.cameraId)
+    if (camera === undefined) {
+      throw new Error(
+        `Cannot resolve camera track for unknown camera "${track.cameraId}"`,
+      )
+    }
+    const projection = cameraProjectionFor(camera)
+    return {
+      cameraId: track.cameraId,
+      projection,
+      keys: normalizedCameraKeys(track, clip.endFrame, camera, projection),
+    }
+  })
+}
+
+/** Rotate a vector by a normalized quaternion (`q * v * q^-1`). */
+function rotateByQuaternion(vector: Vec3, rotation: Quaternion): Vec3 {
+  const qx = rotation.x
+  const qy = rotation.y
+  const qz = rotation.z
+  const qw = rotation.w
+
+  // t = 2 * cross(q.xyz, v)
+  const tx = 2 * (qy * vector.z - qz * vector.y)
+  const ty = 2 * (qz * vector.x - qx * vector.z)
+  const tz = 2 * (qx * vector.y - qy * vector.x)
+
+  // v' = v + qw * t + cross(q.xyz, t)
+  return {
+    x: vector.x + qw * tx + (qy * tz - qz * ty),
+    y: vector.y + qw * ty + (qz * tx - qx * tz),
+    z: vector.z + qw * tz + (qx * ty - qy * tx),
+  }
+}
+
+function cameraPoseFromKey(
+  cameraId: string,
+  frame: number,
+  key: ResolvedCameraKey,
+): SampledClipCamera {
+  const projection = key.orthoHeight !== null && key.fovDegrees === null
+    ? 'orthographic'
+    : 'perspective'
+  const forward = rotateByQuaternion({ x: 0, y: 0, z: -1 }, key.rotation)
+  const up = rotateByQuaternion({ x: 0, y: 1, z: 0 }, key.rotation)
+  return {
+    cameraId,
+    frame,
+    eye: cloneVec3(key.eye),
+    rotation: { ...key.rotation },
+    target: {
+      x: key.eye.x + forward.x * key.focus,
+      y: key.eye.y + forward.y * key.focus,
+      z: key.eye.z + forward.z * key.focus,
+    },
+    up,
+    focus: key.focus,
+    projection,
+    fovDegrees: key.fovDegrees,
+    orthoHeight: key.orthoHeight,
+    shift: { ...key.shift },
+  }
+}
+
+function lerpNumber(left: number, right: number, blend: number): number {
+  return left + (right - left) * blend
+}
+
+function easedBlend(blend: number, easing: CameraKeyEasing): number {
+  if (easing === 'eased') {
+    return blend * blend * (3 - 2 * blend)
+  }
+  return blend
+}
+
+/**
+ * Sample one resolved camera track at an integer or fractional frame.
+ * Outside the keyed range the first/last key is held. Between keys, the
+ * lower key's outgoing `hold` holds its pose, then eye/focus/lens/shift are
+ * interpolated with the same outgoing eased parameter and rotation uses
+ * shortest-arc spherical interpolation.
+ */
+export function sampleCameraTrack(
+  track: ResolvedCameraTrack,
+  cameraId: string,
+  frame: number,
+): SampledClipCamera {
+  if (!Number.isFinite(frame)) {
+    throw new Error('Camera sample frame must be a finite number')
+  }
+  const keys = track.keys
+  const first = keys[0]
+  const last = keys[keys.length - 1]
+
+  if (frame <= first.frame) {
+    return cameraPoseFromKey(cameraId, frame, first)
+  }
+  if (frame >= last.frame) {
+    return cameraPoseFromKey(cameraId, frame, last)
+  }
+
+  let low = 0
+  let high = keys.length - 1
+  while (low + 1 < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (keys[middle].frame <= frame) {
+      low = middle
+    } else {
+      high = middle
+    }
+  }
+
+  const lower = keys[low]
+  const upper = keys[high]
+  const holdUntil = Math.min(lower.frame + lower.hold, upper.frame)
+  if (frame <= holdUntil) {
+    return cameraPoseFromKey(cameraId, frame, lower)
+  }
+  const span = upper.frame - holdUntil
+  const blend = span <= 0 ? 0 : (frame - holdUntil) / span
+  const eased = easedBlend(blend, lower.easing)
+
+  const eye = lerpVec3(lower.eye, upper.eye, eased)
+  const rotation = slerp(lower.rotation, upper.rotation, eased)
+  const focus = lerpNumber(lower.focus, upper.focus, eased)
+  const shift = {
+    x: lerpNumber(lower.shift.x, upper.shift.x, eased),
+    y: lerpNumber(lower.shift.y, upper.shift.y, eased),
+  }
+  const fovDegrees =
+    lower.fovDegrees !== null && upper.fovDegrees !== null
+      ? lerpNumber(lower.fovDegrees, upper.fovDegrees, eased)
+      : null
+  const orthoHeight =
+    lower.orthoHeight !== null && upper.orthoHeight !== null
+      ? lerpNumber(lower.orthoHeight, upper.orthoHeight, eased)
+      : null
+
+  return cameraPoseFromKey(cameraId, frame, {
+    frame,
+    eye,
+    rotation,
+    focus,
+    fovDegrees,
+    orthoHeight,
+    shift,
+    hold: 0,
+    easing: lower.easing,
+  })
+}
+
+/**
+ * Sample one camera track at a frame, or null when the clip has no track for
+ * that camera. `tracks` comes from {@link resolveCameraTracks}.
+ */
+export function sampleCameraPose(
+  tracks: readonly ResolvedCameraTrack[],
+  cameraId: string,
+  frame: number,
+): SampledClipCamera | null {
+  const track = tracks.find((candidate) => candidate.cameraId === cameraId)
+  return track === undefined ? null : sampleCameraTrack(track, cameraId, frame)
+}
+
+/**
+ * Resolve and sample a clip's camera track for one camera at a frame. Returns
+ * null when the clip does not key that camera.
+ */
+export function sampleClipCamera(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  cameraId: string,
+  frame: number,
+): SampledClipCamera | null {
+  const tracks = resolveCameraTracks(document, clip)
+  return sampleCameraPose(tracks, cameraId, frame)
 }

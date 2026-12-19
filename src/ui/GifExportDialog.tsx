@@ -389,9 +389,20 @@ export default function GifExportDialog({
       }),
     [cameras, viewport],
   )
+  const selectedClip = useMemo(
+    () =>
+      snapshot.document.clips.find((candidate) => candidate.id === clipId) ??
+      null,
+    [clipId, snapshot.document.clips],
+  )
   const sourceResolution = useMemo(
-    () => resolveGifSourceSelection(sourceValue, { cameras, viewport }),
-    [cameras, sourceValue, viewport],
+    () =>
+      resolveGifSourceSelection(sourceValue, {
+        cameras,
+        viewport,
+        clip: selectedClip,
+      }),
+    [cameras, sourceValue, selectedClip, viewport],
   )
   const width = parseDimensionInput(widthText)
   const height = parseDimensionInput(heightText)

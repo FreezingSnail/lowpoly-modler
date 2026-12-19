@@ -994,6 +994,7 @@ export function planGifExportPresetApply(
   const sourceResolution = resolveGifSourceSelection(resolvedSource.value, {
     cameras,
     viewport: input.viewport,
+    clip,
   })
   if (sourceResolution.source === null) {
     return {

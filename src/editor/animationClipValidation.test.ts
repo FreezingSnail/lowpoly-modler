@@ -4,7 +4,7 @@ import {
   cloneAnimationClips,
   validateAnimationClips,
 } from './animationClipValidation'
-import type { AnimationClip, PoseKey } from './animationTypes'
+import type { AnimationClip, CameraPoseKey, PoseKey } from './animationTypes'
 import { ANIMATION_FPS } from './animationTypes'
 
 const NODE_IDS = new Set(['group-root', 'part-door'])
@@ -294,6 +294,279 @@ describe('cloneAnimationClips', () => {
     expect(cloned).toEqual(source)
     expect(cloned[0].tracks[0].keys[0].scale).not.toBe(
       source[0].tracks[0].keys[0].scale,
+    )
+  })
+})
+
+describe('camera animation tracks (FL8.10)', () => {
+  const CAMERAS = [
+    { id: 'camera-hero', name: 'Hero', projection: 'perspective', fovDegrees: 50 },
+    { id: 'camera-ortho', name: 'Ortho', projection: 'orthographic', orthoHeight: 6 },
+    { id: 'part-door', name: 'Node-named camera', projection: 'perspective', fovDegrees: 40 },
+  ]
+
+  function cameraKey(
+    frame: number,
+    overrides: Partial<CameraPoseKey> = {},
+  ): CameraPoseKey {
+    return {
+      frame,
+      eye: { x: 0, y: 2, z: 10 },
+      rotation: { ...IDENTITY },
+      focus: 10,
+      fovDegrees: 50,
+      ...overrides,
+    }
+  }
+
+  function cameraClip(
+    cameraTracks: unknown,
+    overrides: Partial<AnimationClip> = {},
+  ): unknown {
+    return {
+      id: 'clip-camera',
+      name: 'Camera clip',
+      endFrame: 24,
+      loop: false,
+      tracks: [],
+      cameraTracks,
+      ...overrides,
+    }
+  }
+
+  function cameraIssues(value: unknown) {
+    return validateAnimationClips(value, NODE_IDS, 'clips', CAMERAS)
+  }
+
+  it('accepts full camera keys and keeps node and camera id namespaces separate', () => {
+    const value = [
+      clip({
+        tracks: [{ nodeId: 'part-door', keys: [key(0), key(24)] }],
+        cameraTracks: [
+          {
+            cameraId: 'part-door',
+            keys: [
+              cameraKey(0, {
+                shift: { x: 0.1, y: -0.05 },
+                hold: 2,
+                easing: 'eased',
+              }),
+              cameraKey(24, { fovDegrees: 70 }),
+            ],
+          },
+          {
+            cameraId: 'camera-ortho',
+            keys: [
+              cameraKey(0, {
+                fovDegrees: undefined,
+                orthoHeight: 6,
+              }),
+            ],
+          },
+        ],
+      }),
+    ]
+
+    expect(cameraIssues(value)).toEqual([])
+  })
+
+  it('rejects unknown, duplicate and non-matching camera tracks', () => {
+    const unknown = cameraIssues([
+      cameraClip([{ cameraId: 'missing-camera', keys: [cameraKey(0)] }]),
+    ])
+    expect(unknown).toContainEqual({
+      path: 'clips[0].cameraTracks[0].cameraId',
+      message: 'references unknown camera "missing-camera"',
+    })
+
+    const duplicate = cameraIssues([
+      cameraClip([
+        { cameraId: 'camera-hero', keys: [cameraKey(0)] },
+        { cameraId: 'camera-hero', keys: [cameraKey(12)] },
+      ]),
+    ])
+    expect(duplicate).toContainEqual({
+      path: 'clips[0].cameraTracks[1].cameraId',
+      message: 'duplicate track for camera "camera-hero"',
+    })
+  })
+
+  it('rejects lens/projection mismatches and malformed key fields', () => {
+    const orthoFov = cameraIssues([
+      cameraClip([
+        {
+          cameraId: 'camera-ortho',
+          keys: [cameraKey(0, { fovDegrees: 50, orthoHeight: 6 })],
+        },
+      ]),
+    ])
+    expect(orthoFov).toContainEqual({
+      path: 'clips[0].cameraTracks[0].keys[0].fovDegrees',
+      message: 'fovDegrees is incompatible with orthographic projection',
+    })
+
+    const perspectiveOrtho = cameraIssues([
+      cameraClip([
+        {
+          cameraId: 'camera-hero',
+          keys: [cameraKey(0, { fovDegrees: 50, orthoHeight: 6 })],
+        },
+      ]),
+    ])
+    expect(perspectiveOrtho).toContainEqual({
+      path: 'clips[0].cameraTracks[0].keys[0].orthoHeight',
+      message: 'orthoHeight is incompatible with perspective projection',
+    })
+
+    const missingLens = cameraIssues([
+      cameraClip([
+        {
+          cameraId: 'camera-hero',
+          keys: [cameraKey(0, { fovDegrees: undefined })],
+        },
+      ]),
+    ])
+    expect(missingLens).toContainEqual({
+      path: 'clips[0].cameraTracks[0].keys[0].fovDegrees',
+      message: 'expected a fovDegrees lens for perspective projection',
+    })
+
+    const cases: Array<{ override: Record<string, unknown>; path: string }> = [
+      { override: { eye: { x: 0, y: 1 } }, path: 'clips[0].cameraTracks[0].keys[0].eye.z' },
+      { override: { rotation: { x: 0, y: 0, z: 0, w: 0 } }, path: 'clips[0].cameraTracks[0].keys[0].rotation' },
+      { override: { focus: 0 }, path: 'clips[0].cameraTracks[0].keys[0].focus' },
+      { override: { focus: Number.POSITIVE_INFINITY }, path: 'clips[0].cameraTracks[0].keys[0].focus' },
+      { override: { fovDegrees: 180 }, path: 'clips[0].cameraTracks[0].keys[0].fovDegrees' },
+      { override: { shift: { x: 1, y: Number.NaN } }, path: 'clips[0].cameraTracks[0].keys[0].shift' },
+      { override: { shift: { x: 1, y: 2, z: 3 } }, path: 'clips[0].cameraTracks[0].keys[0].shift' },
+      { override: { hold: -1 }, path: 'clips[0].cameraTracks[0].keys[0].hold' },
+      { override: { easing: 'bounce' }, path: 'clips[0].cameraTracks[0].keys[0].easing' },
+    ]
+    for (const testCase of cases) {
+      const issues = cameraIssues([
+        cameraClip([
+          {
+            cameraId: 'camera-hero',
+            keys: [cameraKey(0, testCase.override as Partial<CameraPoseKey>)],
+          },
+        ]),
+      ])
+      expect(issues.map((issue) => issue.path)).toContain(testCase.path)
+    }
+  })
+
+  it('rejects duplicate, out-of-order, out-of-range and empty camera keys', () => {
+    const duplicate = cameraIssues([
+      cameraClip([
+        { cameraId: 'camera-hero', keys: [cameraKey(0), cameraKey(12), cameraKey(12)] },
+      ]),
+    ])
+    expect(duplicate).toContainEqual({
+      path: 'clips[0].cameraTracks[0].keys[2].frame',
+      message: 'duplicate frame 12',
+    })
+
+    const order = cameraIssues([
+      cameraClip([
+        { cameraId: 'camera-hero', keys: [cameraKey(0), cameraKey(12), cameraKey(6)] },
+      ]),
+    ])
+    expect(order).toContainEqual({
+      path: 'clips[0].cameraTracks[0].keys[2].frame',
+      message: 'expected frames in ascending order',
+    })
+
+    const range = cameraIssues([
+      cameraClip([
+        { cameraId: 'camera-hero', keys: [cameraKey(0), cameraKey(30)] },
+      ]),
+    ])
+    expect(range).toContainEqual({
+      path: 'clips[0].cameraTracks[0].keys[1].frame',
+      message: 'frame 30 exceeds the clip end frame 24',
+    })
+
+    const empty = cameraIssues([
+      cameraClip([{ cameraId: 'camera-hero', keys: [] }]),
+    ])
+    expect(empty).toContainEqual({
+      path: 'clips[0].cameraTracks[0].keys',
+      message: 'expected at least one camera pose key',
+    })
+  })
+
+  it('rejects dangling and projection-incompatible camera tracks after camera removal or replacement', () => {
+    const clipValue = [
+      cameraClip([
+        { cameraId: 'camera-hero', keys: [cameraKey(0)] },
+      ]),
+    ]
+    const withoutHero = CAMERAS.filter((camera) => camera.id !== 'camera-hero')
+    expect(
+      validateAnimationClips(clipValue, NODE_IDS, 'clips', withoutHero),
+    ).toContainEqual({
+      path: 'clips[0].cameraTracks[0].cameraId',
+      message: 'references unknown camera "camera-hero"',
+    })
+
+    const replacedProjection = CAMERAS.map((camera) =>
+      camera.id === 'camera-hero'
+        ? { id: camera.id, name: camera.name, projection: 'orthographic', orthoHeight: 6 }
+        : camera,
+    )
+    expect(
+      validateAnimationClips(clipValue, NODE_IDS, 'clips', replacedProjection),
+    ).toContainEqual({
+      path: 'clips[0].cameraTracks[0].keys[0].fovDegrees',
+      message: 'fovDegrees is incompatible with orthographic projection',
+    })
+
+    const sameProjection = CAMERAS.map((camera) =>
+      camera.id === 'camera-hero'
+        ? { id: camera.id, name: camera.name, projection: 'perspective', fovDegrees: 70 }
+        : camera,
+    )
+    expect(
+      validateAnimationClips(clipValue, NODE_IDS, 'clips', sameProjection),
+    ).toEqual([])
+  })
+
+  it('clones camera tracks deeply without sharing vectors or shift objects', () => {
+    const source: AnimationClip[] = [
+      {
+        ...clip(),
+        cameraTracks: [
+          {
+            cameraId: 'camera-hero',
+            keys: [
+              {
+                frame: 0,
+                eye: { x: 1, y: 2, z: 3 },
+                rotation: { ...IDENTITY },
+                focus: 9,
+                fovDegrees: 55,
+                shift: { x: 0.25, y: -0.1 },
+                hold: 3,
+                easing: 'eased',
+              },
+            ],
+          },
+        ],
+      },
+    ]
+    const cloned = cloneAnimationClips(source)
+    expect(cloned).toEqual(source)
+    expect(cloned[0].cameraTracks).not.toBe(source[0].cameraTracks)
+    expect(cloned[0].cameraTracks![0]).not.toBe(source[0].cameraTracks![0])
+    expect(cloned[0].cameraTracks![0].keys).not.toBe(source[0].cameraTracks![0].keys)
+    expect(cloned[0].cameraTracks![0].keys[0].eye).not.toBe(
+      source[0].cameraTracks![0].keys[0].eye,
+    )
+    expect(cloned[0].cameraTracks![0].keys[0].rotation).not.toBe(
+      source[0].cameraTracks![0].keys[0].rotation,
+    )
+    expect(cloned[0].cameraTracks![0].keys[0].shift).not.toBe(
+      source[0].cameraTracks![0].keys[0].shift,
     )
   })
 })

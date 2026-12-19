@@ -19,12 +19,21 @@ camera frames the clip:
   as fixed single-frame renders. Missing ids fail before GPU allocation with a
   message naming the camera. A record without `projection` resolves as
   perspective when only `fovDegrees`/nothing is present, and as orthographic
-  when `orthoHeight` is present; inactive lens fields are discarded. Saved
-  camera records are inspectable scene objects in the editor's saved-camera
-  manage panel (capture/replace/remove, startup, explicit output and lock);
-  when `presentation.outputCameraId` names an existing camera, the View
-  selector defaults to that output camera, otherwise it keeps offering the
-  current view first.
+  when `orthoHeight` is present; inactive lens fields are discarded. When the
+  selected clip carries `cameraTracks` for that camera, the saved-camera
+  source becomes an animated source: every captured frame samples the lane
+  at its source frame (holding outside the keyed range, shortest-arc
+  quaternion rotation, outgoing hold and linear/eased interpolation) and
+  resolves eye, focus, framing shift, lens, manual depth and clip planes
+  through the same shared shot resolver. The palette pass, draft scrub/play
+  preview and encoded frames all use the per-frame camera and its matching
+  camera-relative lighting; a camera without a lane for the selected clip
+  stays frozen at its record pose. Saved camera records are inspectable scene
+  objects in the editor's saved-camera manage panel
+  (capture/replace/remove, startup, explicit output and lock); when
+  `presentation.outputCameraId` names an existing camera, the View selector
+  defaults to that output camera, otherwise it keeps offering the current
+  view first.
 - **Fit whole animation (legacy)** keeps the previous behavior: one fixed
   orthographic camera fitted to the union of visible posed bounds across every
   sampled frame, rotated through the export pivot using the editor heading and
@@ -120,10 +129,14 @@ the plan repeats). Scrubbing never triggers a full encode.
 Draft previews render through the same private capture path, frozen shot
 resolution and output gate as the encoded GIF, with the legacy Fit union
 cached per plan so repeated previews and the final encode reuse one fixed
-framing. Every frame comes from the frozen snapshot in world space with hidden
-parts and shading preserved; the live viewport, editor playhead, selection,
-helpers and history are never touched. Preview pixels are the clean
-pre-encode RGBA frame, shown through a temporary PNG object URL with no
+framing. For an animated saved-camera source, scrubbing or playing requests
+the planned source frame from the shared capture session, which resolves that
+frame's camera pose/optics and refreshes camera-relative lighting before
+rendering; repeated scrub requests in any order reproduce identical matrices
+and pixels. Every frame comes from the frozen snapshot in world space with
+hidden parts and shading preserved; the live viewport, editor playhead,
+selection, helpers and history are never touched. Preview pixels are the
+clean pre-encode RGBA frame, shown through a temporary PNG object URL with no
 overlays burned in.
 
 The preview controller keeps at most one active capture and one latest pending
