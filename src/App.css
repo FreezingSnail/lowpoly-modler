@@ -533,7 +533,8 @@
 
 /* FL8.4: Cameras section and inspector inside the saved-camera Manage panel. */
 .camera-section,
-.camera-inspector {
+.camera-inspector,
+.camera-pilot-section {
   flex: 1 1 100%;
   display: flex;
   flex-wrap: wrap;
@@ -542,9 +543,18 @@
   min-width: 0;
 }
 
-.camera-inspector {
+.camera-inspector,
+.camera-pilot-section {
   padding-top: 6px;
   border-top: 1px solid var(--putty-3);
+}
+
+.camera-pilot-draft,
+.camera-speed-value {
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  white-space: nowrap;
 }
 
 .camera-section-title {
@@ -980,6 +990,92 @@
 
 .viewport-host[data-interaction-mode='pan'] canvas {
   cursor: move;
+}
+
+.viewport-host[data-interaction-mode='fly'] canvas {
+  cursor: grab;
+}
+
+.viewport-host[data-orbit-pivot-pick-mode='armed'] canvas {
+  cursor: crosshair;
+}
+
+/* FL8.5 picked orbit pivot: DOM-only helper overlay above the canvas. */
+.orbit-pivot-indicator {
+  position: absolute;
+  z-index: 4;
+  width: 18px;
+  height: 18px;
+  margin-left: -9px;
+  margin-top: -9px;
+  border: 1px solid var(--amber);
+  border-radius: 50%;
+  background: transparent;
+  box-shadow:
+    0 0 0 1px #000,
+    inset 0 0 0 1px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.orbit-pivot-indicator::before,
+.orbit-pivot-indicator::after {
+  content: '';
+  position: absolute;
+  background: var(--amber);
+  box-shadow: 0 0 0 1px #000;
+}
+
+.orbit-pivot-indicator::before {
+  left: 7px;
+  top: -5px;
+  width: 2px;
+  height: 26px;
+}
+
+.orbit-pivot-indicator::after {
+  left: -5px;
+  top: 7px;
+  width: 26px;
+  height: 2px;
+}
+
+/* FL8.5 pilot draft banner: live Apply/Cancel while the viewport previews
+   the draft pose. Sits above the canvas without entering scene bounds. */
+.viewport-camera-pilot-banner {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 7;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  padding: 6px 8px;
+  border: 2px solid var(--amber);
+  background: var(--navy-deep);
+  color: var(--cream);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 11px;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.12),
+    2px 2px 0 rgba(0, 0, 0, 0.45);
+}
+
+.viewport-camera-pilot-label {
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.viewport-camera-pilot-speed {
+  color: var(--amber);
+  white-space: nowrap;
+}
+
+.viewport-camera-pilot-banner button {
+  min-height: 22px;
+  padding: 2px 6px;
+  font-size: 10px;
 }
 
 .viewport-host[data-shape-mode='paint'] canvas {

@@ -9,25 +9,29 @@ order: 30
 
 <img src="assets/images/bvq2-navigation-map.svg" alt="Cheat sheet of camera actions (orbit, pan, zoom, view presets, framing and saved cameras) and selection actions in the viewport and Parts rows" width="960" height="400" loading="lazy" decoding="async">
 
-<h2>Orbit, pan and zoom</h2>
+<h2>Orbit, pan, zoom and fly</h2>
 <table>
   <thead>
     <tr><th scope="col">Action</th><th scope="col">Mouse</th><th scope="col">Trackpad / touch</th></tr>
   </thead>
   <tbody>
-    <tr><td>Orbit</td><td>Left-drag on empty viewport space, or middle-drag anywhere</td><td>Drag empty space with one finger</td></tr>
+    <tr><td>Orbit</td><td>Left-drag on empty viewport space, or middle-drag anywhere, or turn on <strong>Orbit</strong></td><td>Drag empty space with one finger</td></tr>
     <tr><td>Pan</td><td>Right-drag or <kbd>Alt</kbd>+left-drag, or turn on <strong>Pan</strong> and left-drag</td><td>Two-finger drag; or <strong>Pan</strong> then drag</td></tr>
+    <tr><td>Fly look</td><td>Turn on <strong>Fly</strong> and left-drag to free-look around the fixed eye position; middle-drag still orbits</td><td>One-finger drag in Fly mode</td></tr>
+    <tr><td>Local movement</td><td>In Fly mode hold <kbd>W</kbd>/<kbd>S</kbd> forward/back, <kbd>A</kbd>/<kbd>D</kbd> left/right, <kbd>Q</kbd>/<kbd>E</kbd> down/up; speed adjusts with <kbd>[</kbd>/<kbd>]</kbd> or the Pilot <strong>Speed −</strong>/<strong>Speed +</strong> buttons</td><td>Pointer drag looks; keyboard moves</td></tr>
     <tr><td>Zoom</td><td>Wheel</td><td>Two-finger pinch, or pinch gesture</td></tr>
     <tr><td>Select</td><td>Plain left-click on a part (no drag)</td><td>Tap a part</td></tr>
   </tbody>
 </table>
-<p>The <strong>Pan</strong> toolbar button toggles the left-drag interaction mode between orbit and pan. Its tooltip lists the dedicated shortcuts: right-drag or <kbd>Alt</kbd>+drag to pan, middle-drag or drag to orbit, wheel or pinch to zoom. In Object mode, a left-drag that starts on a part becomes a camera orbit once it passes the drag threshold; a plain click without crossing that threshold still selects the part. In Shape, Paint and Animate mode, a drag on the model performs the active tool action instead (face selection, paint stroke or rig handle), while dragging empty space still orbits and scrolls zoom.</p>
+<p>The <strong>Orbit</strong>, <strong>Fly</strong> and <strong>Pan</strong> toolbar buttons make the left-drag camera mode explicit. The <strong>Pan</strong> button continues to toggle between pan and orbit; <strong>Fly</strong> toggles free-look/local movement. Dedicated shortcuts stay available: right-drag or <kbd>Alt</kbd>+drag pans, middle-drag or drag orbits, wheel or pinch zooms. Free look rotates the view direction while the eye stays fixed; translation moves the eye and look target together along the camera's local axes.</p>
+<p>In Object mode, a left-drag that starts on a part becomes a camera orbit once it passes the drag threshold; a plain click without crossing that threshold still selects the part. In Shape, Paint and Animate mode, a drag on the model performs the active tool action instead (face selection, paint stroke or rig handle), and keyboard fly movement is ignored while a non-Object tool is active. Dragging empty space still orbits and scrolls zoom. Camera keys are also ignored while focus is in a text field/select, while a dialog is open or a drag/edit is active, and on modifier shortcuts such as <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>/<kbd>Alt</kbd>/<kbd>Shift</kbd>; held fly movement stops when the window loses focus, the camera mode changes, or a camera pilot is applied, cancelled or dismissed with <kbd>Esc</kbd>.</p>
+<p>Orbit uses the current look target by default, and panning carries that pivot with it. Use <strong>Pick Pivot</strong> (in Manage → Pilot or the pilot banner) and click a surface to set an explicit world-space orbit pivot; a crosshair marker shows the picked point. <strong>Focus</strong> (or <kbd>F</kbd> in Object mode, and <strong>Frame Selection</strong>) focuses the selected part/group and makes its centre the orbit pivot. <strong>Clear Pivot</strong> returns the pivot to the look target.</p>
 
 <h2>View presets, framing and saved cameras</h2>
 <ul>
   <li><strong>View presets:</strong> the <strong>View</strong> group holds <strong>3D</strong>, <strong>Front</strong>, <strong>Side</strong> and <strong>Top</strong>. The active preset is pressed. <strong>3D</strong> returns to the perspective view; <strong>Front</strong>, <strong>Side</strong> and <strong>Top</strong> set named orthographic directions.</li>
-  <li><strong>Framing:</strong> <strong>Frame Selection</strong> fits the selected part or group in the view and stays disabled when nothing is selected. <strong>Frame Scene</strong> fits all visible geometry and stays disabled when the visible scene is empty.</li>
-  <li><strong>Saved cameras:</strong> the dropdown labelled <strong>Saved camera</strong> shows saved camera names after the <strong>Saved camera…</strong> placeholder; choosing one recalls it. Open <strong>Manage</strong> to reveal the <strong>Camera name</strong> field and the buttons <strong>Capture</strong>, <strong>Replace</strong>, <strong>Remove</strong> and <strong>Startup</strong> (pressed state marks the project's startup camera). These controls belong to the lighting/camera chapter: see <a href="lighting-cameras/">Lighting, cameras and presentation</a>.</li>
+  <li><strong>Framing:</strong> <strong>Frame Selection</strong> fits the selected part or group in the view and stays disabled when nothing is selected; it also resets the orbit pivot to the selection centre. <strong>Frame Scene</strong> fits all visible geometry and stays disabled when the visible scene is empty.</li>
+  <li><strong>Saved cameras:</strong> the dropdown labelled <strong>Saved camera</strong> shows saved camera names after the <strong>Saved camera…</strong> placeholder; choosing one recalls it. Open <strong>Manage</strong> to reveal the <strong>Camera name</strong> field and the buttons <strong>Capture</strong>, <strong>Replace</strong>, <strong>Remove</strong>, <strong>Startup</strong>, <strong>Output</strong>, <strong>Lock</strong> and the <strong>Pilot</strong> section. These controls belong to the lighting/camera chapter: see <a href="lighting-cameras/">Lighting, cameras and presentation</a>.</li>
   <li><strong>Viewport help:</strong> the <strong>?</strong> disclosure repeats the current mode hint and shortcut list. It is a quick reference while learning; click <strong>?</strong> again to close it.</li>
 </ul>
 
@@ -68,11 +72,14 @@ order: 30
     <tr><td><kbd>4</kbd> / <kbd>5</kbd> / <kbd>6</kbd></td><td>Shape / Paint / Animate mode</td></tr>
     <tr><td><kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd></td><td>Undo (cancels an in-progress paint stroke first, reporting <strong>Paint cancelled</strong>)</td></tr>
     <tr><td><kbd>⌘/Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Redo</td></tr>
-    <tr><td><kbd>Esc</kbd></td><td>Cancel a shape or transform drag, close a preview, or dismiss a menu/dialog</td></tr>
+    <tr><td><kbd>W</kbd>/<kbd>A</kbd>/<kbd>S</kbd>/<kbd>D</kbd>, <kbd>Q</kbd>/<kbd>E</kbd></td><td>Fly locally in Fly mode (Object mode): forward/back, strafe left/right, down/up</td></tr>
+    <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td>Decrease / increase fly speed (also Manage → Pilot Speed buttons)</td></tr>
+    <tr><td><kbd>F</kbd></td><td>Focus the selection and place the orbit pivot at its centre</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Cancel a shape/transform drag, cancel a pivot pick, cancel camera piloting (restoring the exact previous view and stopping held fly movement), close a preview, or dismiss a menu/dialog; camera pilot and pivot-pick Escape are suppressed while focus is in a text field/select, a dialog is open, or a drag/edit is active</td></tr>
     <tr><td><kbd>Tab</kbd></td><td>Move focus through toolbar controls, Parts rows and panels</td></tr>
   </tbody>
 </table>
-<p>Number shortcuts are ignored while focus is in a text field or select, while a gesture is active, and while the turntable dialog is open. Arrow keys move the Parts tree row focus rather than the camera.</p>
+<p>Number shortcuts are ignored while focus is in a text field or select, while a gesture is active, and while the turntable dialog is open. Arrow keys move the Parts tree row focus rather than the camera. Fly camera keys follow the same text/drag/dialog gates, require the explicit Fly camera mode, and are rejected in non-Object tools so paint and rig drags keep their own input.</p>
 
 <h2>Worked example: select two boxes, frame them and hide/restore</h2>
 <ol>

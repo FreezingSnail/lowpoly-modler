@@ -48,12 +48,16 @@ import {
   type ActiveCameraView,
   type CameraInteractionMode,
   type NamedView,
+  type ViewportCameraOrbitPivotInfo,
   type ViewportCameraPoseInput,
+  type ViewportCameraRigSnapshot,
   type ViewportCameraState,
 } from './cameraControls'
 import {
+  flyMovementFromKeys,
   pinchStep,
   resolveCameraDrag,
+  resolveCameraKeyCommand,
   selectDragConvertsToOrbit,
   type PinchPose,
 } from './cameraGesture'
@@ -163,6 +167,26 @@ export interface ViewportHandle {
   setPerspectiveView: () => void
   /** Fit the selected part, or the whole scene when nothing is selected. */
   frameSelection: () => void
+  /** FL8.5: focus the selected part/group and make its centre the orbit pivot. */
+  focusSelection: () => void
+  /** FL8.5: complete mutable camera rig snapshot for reversible piloting. */
+  captureRigSnapshot: () => ViewportCameraRigSnapshot | null
+  /** FL8.5: restore a snapshot verbatim (Cancel restores the exact view). */
+  restoreRigSnapshot: (snapshot: ViewportCameraRigSnapshot) => void
+  /** FL8.5: stop held-key fly movement and its timer immediately. */
+  stopCameraFlyMotion: () => void
+  /** FL8.5: true while a viewport camera/gizmo pointer drag is active. */
+  isCameraInteractionActive: () => boolean
+  /** FL8.5: current orbit pivot and whether it was explicitly picked. */
+  getOrbitPivot: () => ViewportCameraOrbitPivotInfo | null
+  setOrbitPivot: (point: Vec3 | null) => void
+  clearOrbitPivot: () => void
+  beginOrbitPivotPick: () => void
+  cancelOrbitPivotPick: () => void
+  isOrbitPivotPickArmed: () => boolean
+  getMoveSpeed: () => number
+  setMoveSpeed: (speed: number) => number
+  adjustMoveSpeed: (direction: -1 | 1) => number
   /** Fit specific document parts, such as a freshly imported group. */
   framePartIds: (partIds: readonly string[]) => void
   /**
@@ -381,6 +405,12 @@ export interface ViewportProps {
   onBlockedPaint?: (partId: string) => void
   /** Report which camera view control should appear active. */
   onCameraViewChange?: (view: ActiveCameraView) => void
+  /** FL8.5: called after any rig pose/speed/pivot mutation (pilot draft sync). */
+  onCameraChange?: () => void
+  onCameraSpeedChange?: (speed: number) => void
+  onOrbitPivotPick?: (pivot: Vec3 | null, partId: string | null) => void
+  /** Gate keyboard camera commands on modal/edit state from the host. */
+  cameraNavigationEnabled?: boolean
   /** Apply PS1 stepped shading to model materials; off shows authored colour. */
   ditheredLighting: boolean
   /**
@@ -467,7 +497,7 @@ interface DragState {
   startY: number
   lastX: number
   lastY: number
-  mode: 'orbit' | 'pan' | 'select' | 'paint' | 'eyedropper' | 'fill'
+  mode: 'orbit' | 'pan' | 'look' | 'select' | 'paint' | 'eyedropper' | 'fill'
   partId: string | null
   additive: boolean
   moved: boolean
@@ -507,6 +537,12 @@ interface ViewportRuntime {
   setVertexSnap: (enabled: boolean) => void
   setBackground: (background: readonly [number, number, number] | 'transparent' | undefined) => void
   setOutlines: (enabled: boolean) => void
+  focusSelection: () => void
+  beginOrbitPivotPick: () => void
+  cancelOrbitPivotPick: () => void
+  isOrbitPivotPickArmed: () => boolean
+  stopFlyMotion: () => void
+  isCameraInteractionActive: () => boolean
 }
 
 function applyClearColor(
@@ -590,6 +626,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const onFillFaceRef = useRef(props.onFillFace)
   const onBlockedPaintRef = useRef(props.onBlockedPaint)
   const onCameraViewChangeRef = useRef(props.onCameraViewChange)
+  const onCameraChangeRef = useRef(props.onCameraChange)
+  const onCameraSpeedChangeRef = useRef(props.onCameraSpeedChange)
+  const onOrbitPivotPickRef = useRef(props.onOrbitPivotPick)
+  const cameraNavigationEnabledRef = useRef(
+    props.cameraNavigationEnabled ?? true,
+  )
   const pointLightsRef = useRef<readonly PointLightRecord[]>(
     props.pointLights ?? [],
   )
@@ -696,8 +738,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     selectedGroupIdRef.current = props.selectedGroupId
   }, [props.selectedGroupId])
 
+  interactionModeRef.current = props.interactionMode
+
   useEffect(() => {
-    interactionModeRef.current = props.interactionMode
+    runtimeRef.current?.stopFlyMotion()
   }, [props.interactionMode])
 
   useEffect(() => {
@@ -880,6 +924,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   }, [props.onCameraViewChange])
 
   useEffect(() => {
+    onCameraChangeRef.current = props.onCameraChange
+  }, [props.onCameraChange])
+
+  useEffect(() => {
+    onCameraSpeedChangeRef.current = props.onCameraSpeedChange
+  }, [props.onCameraSpeedChange])
+
+  useEffect(() => {
+    onOrbitPivotPickRef.current = props.onOrbitPivotPick
+  }, [props.onOrbitPivotPick])
+
+  useEffect(() => {
+    cameraNavigationEnabledRef.current = props.cameraNavigationEnabled ?? true
+  }, [props.cameraNavigationEnabled])
+
+  useEffect(() => {
     pointLightsRef.current = props.pointLights ?? []
   }, [props.pointLights])
 
@@ -948,14 +1008,46 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   // lowpoly-modler-8kv headless gesture probe: read-only camera snapshot so
   // the desktop DOM flow can distinguish orbit, pan and zoom. Distinct from
   // the l5j.1 performance hook; never mutates the document or the camera.
+  // FL8.5 extends it with read-only pivot/speed/snapshot/projection reads.
   useEffect(() => {
     const target = window as typeof window & {
       __lowpolyViewportCamera8kv?: {
         getCameraState: () => ViewportCameraState | null
+        getOrbitPivot: () => ViewportCameraOrbitPivotInfo | null
+        getMoveSpeed: () => number
+        getRigSnapshot: () => ViewportCameraRigSnapshot | null
+        projectWorld: (point: Vec3) => {
+          x: number
+          y: number
+          z: number
+          visible: boolean
+        } | null
       }
     }
     target.__lowpolyViewportCamera8kv = {
       getCameraState: () => cameraRigRef.current?.getCameraState() ?? null,
+      getOrbitPivot: () => cameraRigRef.current?.getOrbitPivot() ?? null,
+      getMoveSpeed: () => cameraRigRef.current?.moveSpeed ?? 1,
+      getRigSnapshot: () =>
+        cameraRigRef.current?.captureRigSnapshot() ?? null,
+      projectWorld: (point: Vec3) => {
+        const rig = cameraRigRef.current
+        if (rig === null) return null
+        const projected = new THREE.Vector3(
+          point.x,
+          point.y,
+          point.z,
+        ).project(rig.camera)
+        return {
+          x: projected.x,
+          y: projected.y,
+          z: projected.z,
+          visible:
+            [projected.x, projected.y, projected.z].every(Number.isFinite) &&
+            projected.z >= -1 &&
+            projected.z <= 1,
+        }
+      },
     }
     return () => {
       delete target.__lowpolyViewportCamera8kv
@@ -1019,16 +1111,76 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     shapeOverlay.className = 'shape-overlay'
     shapeOverlay.dataset.shapeOverlay = ''
     host.appendChild(shapeOverlay)
+    const orbitPivotIndicator = document.createElement('div')
+    orbitPivotIndicator.className = 'orbit-pivot-indicator'
+    orbitPivotIndicator.dataset.orbitPivotIndicator = ''
+    orbitPivotIndicator.setAttribute('aria-hidden', 'true')
+    orbitPivotIndicator.style.display = 'none'
+    host.appendChild(orbitPivotIndicator)
     host.dataset.hoveredPartId = ''
     host.dataset.hoveredFaceId = ''
     host.dataset.selectionOutlinePartIds = ''
     host.dataset.transformTargetPartIds = ''
+    host.dataset.orbitPivot = ''
+    host.dataset.orbitPivotWorld = ''
+    host.dataset.orbitPivotPicked = 'false'
+    host.dataset.orbitPivotPickMode = ''
 
     if (cameraRigRef.current === null) {
       cameraRigRef.current = new ViewportCamera()
     }
     const cameraRig = cameraRigRef.current
     cameraRig.setViewportSize(host.clientWidth, host.clientHeight)
+
+    const notifyCameraView = (): void => {
+      onCameraViewChangeRef.current?.(cameraRig.view)
+    }
+    const notifyCameraChanged = (): void => {
+      onCameraChangeRef.current?.()
+    }
+    const notifyCameraSpeed = (): void => {
+      onCameraSpeedChangeRef.current?.(cameraRig.moveSpeed)
+    }
+
+    let pivotPickArmed = false
+    const setPivotPickArmed = (armed: boolean): void => {
+      pivotPickArmed = armed
+      host.dataset.orbitPivotPickMode = armed ? 'armed' : ''
+      renderer.domElement.style.cursor = armed ? 'crosshair' : ''
+    }
+    const updateOrbitPivotIndicatorNow = (): void => {
+      const info = cameraRig.getOrbitPivot()
+      if (!info.picked) {
+        orbitPivotIndicator.style.display = 'none'
+        host.dataset.orbitPivot = ''
+        host.dataset.orbitPivotWorld = ''
+        host.dataset.orbitPivotPicked = 'false'
+        return
+      }
+      host.dataset.orbitPivotWorld = `${info.point.x},${info.point.y},${info.point.z}`
+      host.dataset.orbitPivotPicked = 'true'
+      const world = new THREE.Vector3(
+        info.point.x,
+        info.point.y,
+        info.point.z,
+      )
+      const projected = world.clone().project(cameraRig.camera)
+      if (
+        ![projected.x, projected.y, projected.z].every(Number.isFinite) ||
+        projected.z < -1 ||
+        projected.z > 1
+      ) {
+        orbitPivotIndicator.style.display = 'none'
+        host.dataset.orbitPivot = ''
+        return
+      }
+      const x = (projected.x * 0.5 + 0.5) * host.clientWidth
+      const y = (-projected.y * 0.5 + 0.5) * host.clientHeight
+      orbitPivotIndicator.style.display = 'block'
+      orbitPivotIndicator.style.left = `${x.toFixed(1)}px`
+      orbitPivotIndicator.style.top = `${y.toFixed(1)}px`
+      host.dataset.orbitPivot = `${x.toFixed(1)},${y.toFixed(1)}`
+    }
 
     const overlayStats = {
       frameCount: 0,
@@ -1077,6 +1229,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       scheduler.invalidate('render')
     }
     const invalidateCamera = (): void => {
+      updateOrbitPivotIndicatorNow()
       scheduler.invalidate('render', 'pivot', 'overlay')
     }
     const invalidatePivot = (): void => {
@@ -1167,10 +1320,6 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       raycastBounds: () => documentScene.raycastBoundsReport(),
     }
     debugTarget.__lowpolyL5j1ViewportDebug = debugHook
-
-    const notifyCameraView = (): void => {
-      onCameraViewChangeRef.current?.(cameraRig.view)
-    }
 
     let selection: THREE.Group | null = null
 
@@ -2231,6 +2380,38 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return null
     }
 
+    /** Surface point under the pointer for the picked orbit pivot (FL8.5). */
+    const pickSurfacePointAt = (
+      clientX: number,
+      clientY: number,
+    ): { point: Vec3; partId: string } | null => {
+      const rect = renderer.domElement.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) {
+        return null
+      }
+      raycaster.setFromCamera(
+        new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1,
+        ),
+        cameraRig.camera,
+      )
+      for (const hit of intersectRootObjects()) {
+        const partId = documentScene.partIdForIntersection(hit)
+        if (partId === null) continue
+        const point = hit.point
+        if (
+          [point.x, point.y, point.z].every(Number.isFinite)
+        ) {
+          return {
+            point: { x: point.x, y: point.y, z: point.z },
+            partId,
+          }
+        }
+      }
+      return null
+    }
+
     const pickPointMarkerAt = (
       clientX: number,
       clientY: number,
@@ -3241,6 +3422,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (step.panDeltaX !== 0 || step.panDeltaY !== 0) {
         cameraRig.pan(step.panDeltaX, step.panDeltaY)
       }
+      notifyCameraChanged()
       invalidateCamera()
     }
 
@@ -3395,9 +3577,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (drag.mode === 'orbit') {
         cameraRig.orbit(deltaX, deltaY)
         notifyCameraView()
+        notifyCameraChanged()
         invalidateCamera()
       } else if (drag.mode === 'pan') {
         cameraRig.pan(deltaX, deltaY)
+        notifyCameraChanged()
+        invalidateCamera()
+      } else if (drag.mode === 'look') {
+        cameraRig.look(deltaX, deltaY)
+        notifyCameraView()
+        notifyCameraChanged()
         invalidateCamera()
       }
     }
@@ -3504,7 +3693,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (
         pinch === null &&
         drag !== null &&
-        (drag.mode === 'orbit' || drag.mode === 'pan') &&
+        (drag.mode === 'orbit' ||
+          drag.mode === 'pan' ||
+          drag.mode === 'look') &&
         drag.pointerType === 'touch' &&
         event.pointerType === 'touch' &&
         event.isPrimary === false
@@ -3543,6 +3734,23 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       clearShapeHover()
+      // FL8.5 picked orbit pivot: one left click on a surface chooses the
+      // pivot without changing selection or starting a drag.
+      if (pivotPickArmed && event.button === 0 && !event.altKey) {
+        event.preventDefault()
+        const picked = pickSurfacePointAt(event.clientX, event.clientY)
+        if (picked !== null) {
+          cameraRig.setOrbitPivot(picked.point)
+          setPivotPickArmed(false)
+          onOrbitPivotPickRef.current?.(picked.point, picked.partId)
+          notifyCameraChanged()
+          invalidateCamera()
+        } else {
+          setPivotPickArmed(false)
+          onOrbitPivotPickRef.current?.(null, null)
+        }
+        return
+      }
       // Plain left click (no Alt): the only press that may select via the
       // marker/socket shortcuts below. Camera buttons (middle/right/Alt)
       // fall through to the gesture resolver and never select on press.
@@ -3671,7 +3879,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           x: paintSample.x,
           y: paintSample.y,
         })
-      } else if (mode === 'orbit' || mode === 'pan') {
+      } else if (mode === 'orbit' || mode === 'pan' || mode === 'look') {
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
         renderer.domElement.style.cursor = 'grabbing'
@@ -3701,8 +3909,171 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const scale =
         event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
       cameraRig.zoom(event.deltaY * scale)
+      notifyCameraChanged()
       invalidateCamera()
     }
+
+    const focusSelectionNow = (): void => {
+      const groupId = selectedGroupIdRef.current
+      const groupPartIds =
+        groupId === null
+          ? []
+          : collectGroupPartIds(documentRef.current, groupId)
+      const partIds = frameSelectionPartIds({
+        groupId,
+        groupPartIds,
+        selectedPartIds: selectedPartIdsRef.current,
+        primaryPartId: selectedPartIdRef.current,
+      })
+      let box = combinePartBounds(partIds, (partId) =>
+        documentScene.getPartWorldBounds(partId),
+      )
+      if (
+        box === null &&
+        groupId === null &&
+        documentScene.root.children.length > 0
+      ) {
+        box = documentScene.visibleBounds()
+      }
+      cameraRig.frame(box)
+      notifyCameraChanged()
+      invalidateCamera()
+    }
+
+    const isTextInputTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false
+      const tag = target.tagName
+      return (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target.isContentEditable
+      )
+    }
+    const heldFlyKeys = new Set<string>()
+    let flyTimerHandle: number | null = null
+    let flyLastTimestamp: number | null = null
+    const stopFlyLoop = (): void => {
+      if (flyTimerHandle !== null) {
+        window.clearInterval(flyTimerHandle)
+        flyTimerHandle = null
+      }
+      flyLastTimestamp = null
+    }
+    const stopFlyMotion = (): void => {
+      heldFlyKeys.clear()
+      stopFlyLoop()
+    }
+    const isCameraInteractionActive = (): boolean =>
+      drag !== null ||
+      pinch !== null ||
+      transformControls.dragging ||
+      pointControls.dragging
+    const flyKeyboardBlocked = (): boolean =>
+      cameraNavigationEnabledRef.current === false ||
+      isCameraInteractionActive()
+    const tickFly = (): void => {
+      const movement = flyMovementFromKeys(heldFlyKeys)
+      const moving =
+        movement.forward !== 0 || movement.right !== 0 || movement.up !== 0
+      if (
+        !moving ||
+        interactionModeRef.current !== 'fly' ||
+        flyKeyboardBlocked()
+      ) {
+        stopFlyMotion()
+        return
+      }
+      const now = performance.now()
+      const deltaSeconds =
+        flyLastTimestamp === null
+          ? 0
+          : Math.min(Math.max((now - flyLastTimestamp) / 1000, 0), 0.1)
+      flyLastTimestamp = now
+      if (deltaSeconds > 0) {
+        cameraRig.fly(
+          movement.forward,
+          movement.right,
+          movement.up,
+          deltaSeconds,
+        )
+        notifyCameraChanged()
+        invalidateCamera()
+      }
+    }
+    const scheduleFlyLoop = (): void => {
+      if (flyTimerHandle !== null) return
+      flyLastTimestamp = performance.now()
+      flyTimerHandle = window.setInterval(tickFly, 16)
+    }
+    const onCameraKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return
+      const activeDrag = isCameraInteractionActive()
+      if (event.key === 'Escape' && pivotPickArmed) {
+        if (
+          isTextInputTarget(event.target) ||
+          cameraNavigationEnabledRef.current === false ||
+          activeDrag
+        ) {
+          return
+        }
+        event.preventDefault()
+        setPivotPickArmed(false)
+        onOrbitPivotPickRef.current?.(null, null)
+        return
+      }
+      const command = resolveCameraKeyCommand({
+        code: event.code,
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        textFocused: isTextInputTarget(event.target),
+        dialogOpen:
+          cameraNavigationEnabledRef.current === false || activeDrag,
+        activeDrag,
+        editing: false,
+        editorMode: modeRef.current,
+        interactionMode: interactionModeRef.current,
+      })
+      if (command === null) return
+      event.preventDefault()
+      if (command.kind === 'move') {
+        heldFlyKeys.add(command.code)
+        scheduleFlyLoop()
+      } else if (command.kind === 'speed') {
+        cameraRig.adjustMoveSpeed(command.direction)
+        notifyCameraSpeed()
+        notifyCameraChanged()
+        invalidateCamera()
+      } else if (command.kind === 'focus') {
+        focusSelectionNow()
+      }
+    }
+    const onCameraKeyUp = (event: KeyboardEvent): void => {
+      heldFlyKeys.delete(event.code)
+      if (heldFlyKeys.size === 0) stopFlyLoop()
+    }
+    const onCameraWindowBlur = (): void => {
+      stopFlyMotion()
+      if (pivotPickArmed) {
+        setPivotPickArmed(false)
+        onOrbitPivotPickRef.current?.(null, null)
+      }
+    }
+    const onCameraVisibilityChange = (): void => {
+      if (window.document.visibilityState === 'hidden') {
+        onCameraWindowBlur()
+      }
+    }
+    window.addEventListener('keydown', onCameraKeyDown)
+    window.addEventListener('keyup', onCameraKeyUp)
+    window.addEventListener('blur', onCameraWindowBlur)
+    window.document.addEventListener(
+      'visibilitychange',
+      onCameraVisibilityChange,
+    )
 
     let lastPivotKey: string | null = null
     const updateTransformPivotNow = (): void => {
@@ -3801,6 +4172,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (flags.has('pivot')) {
         updateTransformPivotNow()
       }
+      updateOrbitPivotIndicatorNow()
       if (renderDirty && !disposed) {
         syncLightingFrame()
         if (!isWebglContextLost()) {
@@ -3892,6 +4264,20 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         documentScene.setOutlinesEnabled(enabled)
         requestRender()
       },
+      focusSelection: focusSelectionNow,
+      beginOrbitPivotPick(): void {
+        setPivotPickArmed(true)
+      },
+      cancelOrbitPivotPick(): void {
+        if (pivotPickArmed) {
+          setPivotPickArmed(false)
+        }
+      },
+      isOrbitPivotPickArmed(): boolean {
+        return pivotPickArmed
+      },
+      stopFlyMotion,
+      isCameraInteractionActive,
     }
 
     // Initial frame is intentionally lazy too: mount effects mark the exact
@@ -3901,6 +4287,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     return () => {
       disposed = true
+      stopFlyMotion()
+      window.removeEventListener('keydown', onCameraKeyDown)
+      window.removeEventListener('keyup', onCameraKeyUp)
+      window.removeEventListener('blur', onCameraWindowBlur)
+      window.document.removeEventListener(
+        'visibilitychange',
+        onCameraVisibilityChange,
+      )
+      setPivotPickArmed(false)
+      if (orbitPivotIndicator.parentNode === host) {
+        host.removeChild(orbitPivotIndicator)
+      }
       endPinch()
       endDrag()
       for (const cleanup of [...activeHandleCleanups]) cleanup()
@@ -4225,6 +4623,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         runtime.cameraRig.setNamedView(view)
         onCameraViewChangeRef.current?.(runtime.cameraRig.view)
+        onCameraChangeRef.current?.()
         runtime.invalidateCamera()
       },
       setPerspectiveView(): void {
@@ -4234,40 +4633,88 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
         runtime.cameraRig.setPerspective()
         onCameraViewChangeRef.current?.(runtime.cameraRig.view)
+        onCameraChangeRef.current?.()
         runtime.invalidateCamera()
       },
       frameSelection(): void {
+        runtimeRef.current?.focusSelection()
+      },
+      focusSelection(): void {
+        runtimeRef.current?.focusSelection()
+      },
+      captureRigSnapshot(): ViewportCameraRigSnapshot | null {
+        return runtimeRef.current?.cameraRig.captureRigSnapshot() ?? null
+      },
+      restoreRigSnapshot(snapshot: ViewportCameraRigSnapshot): void {
         const runtime = runtimeRef.current
         if (runtime === null) {
           return
         }
-
-        const groupId = selectedGroupIdRef.current
-        const groupPartIds =
-          groupId === null
-            ? []
-            : collectGroupPartIds(documentRef.current, groupId)
-        const partIds = frameSelectionPartIds({
-          groupId,
-          groupPartIds,
-          selectedPartIds: selectedPartIdsRef.current,
-          primaryPartId: selectedPartIdRef.current,
-        })
-
-        let box = combinePartBounds(partIds, (partId) =>
-          runtime.documentScene.getPartWorldBounds(partId),
-        )
-
-        if (
-          box === null &&
-          groupId === null &&
-          runtime.documentScene.root.children.length > 0
-        ) {
-          box = runtime.documentScene.visibleBounds()
-        }
-
-        runtime.cameraRig.frame(box)
+        runtime.stopFlyMotion()
+        runtime.cameraRig.restoreRigSnapshot(snapshot)
+        onCameraViewChangeRef.current?.(runtime.cameraRig.view)
+        onCameraSpeedChangeRef.current?.(runtime.cameraRig.moveSpeed)
+        onCameraChangeRef.current?.()
         runtime.invalidateCamera()
+      },
+      stopCameraFlyMotion(): void {
+        runtimeRef.current?.stopFlyMotion()
+      },
+      isCameraInteractionActive(): boolean {
+        return runtimeRef.current?.isCameraInteractionActive() ?? false
+      },
+      getOrbitPivot(): ViewportCameraOrbitPivotInfo | null {
+        return runtimeRef.current?.cameraRig.getOrbitPivot() ?? null
+      },
+      setOrbitPivot(point: Vec3 | null): void {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return
+        }
+        runtime.cameraRig.setOrbitPivot(point)
+        onCameraChangeRef.current?.()
+        runtime.invalidateCamera()
+      },
+      clearOrbitPivot(): void {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return
+        }
+        runtime.cameraRig.clearOrbitPivot()
+        onCameraChangeRef.current?.()
+        runtime.invalidateCamera()
+      },
+      beginOrbitPivotPick(): void {
+        runtimeRef.current?.beginOrbitPivotPick()
+      },
+      cancelOrbitPivotPick(): void {
+        runtimeRef.current?.cancelOrbitPivotPick()
+      },
+      isOrbitPivotPickArmed(): boolean {
+        return runtimeRef.current?.isOrbitPivotPickArmed() ?? false
+      },
+      getMoveSpeed(): number {
+        return runtimeRef.current?.cameraRig.moveSpeed ?? 1
+      },
+      setMoveSpeed(speed: number): number {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return speed
+        }
+        const next = runtime.cameraRig.setMoveSpeed(speed)
+        onCameraSpeedChangeRef.current?.(next)
+        runtime.invalidateCamera()
+        return next
+      },
+      adjustMoveSpeed(direction: -1 | 1): number {
+        const runtime = runtimeRef.current
+        if (runtime === null) {
+          return 1
+        }
+        const next = runtime.cameraRig.adjustMoveSpeed(direction)
+        onCameraSpeedChangeRef.current?.(next)
+        runtime.invalidateCamera()
+        return next
       },
       framePartIds(partIds: readonly string[]): void {
         const runtime = runtimeRef.current
@@ -4284,6 +4731,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         }
 
         runtime.cameraRig.frame(box)
+        onCameraChangeRef.current?.()
         runtime.invalidateCamera()
       },
       frameScene(): void {
@@ -4296,6 +4744,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
         runtime.cameraRig.frame(box)
+        onCameraChangeRef.current?.()
         runtime.invalidateCamera()
       },
       getCaptureCamera(): {
@@ -4365,8 +4814,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         if (runtime === null) {
           return
         }
+        runtime.stopFlyMotion()
         runtime.cameraRig.setCameraState(state)
         onCameraViewChangeRef.current?.(runtime.cameraRig.view)
+        onCameraChangeRef.current?.()
         runtime.invalidateCamera()
       },
       previewLighting(
@@ -4412,10 +4863,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
                 ? 'Draw lines and rectangles in the 2D Texture panel · Drag empty space to orbit · Scroll to zoom'
                 : props.interactionMode === 'pan'
                   ? 'Drag on the model to paint · Drag empty space to pan · Scroll to zoom'
-                  : 'Drag on the model to paint · Drag empty space to orbit · Scroll to zoom'
-          : props.interactionMode === 'pan'
-            ? 'Drag to pan · Scroll to zoom'
-            : 'Drag empty space to orbit · Scroll to zoom'
+                  : props.interactionMode === 'fly'
+                    ? 'Drag to look around · WASD move · Q/E down/up · Scroll to zoom'
+                    : 'Drag on the model to paint · Drag empty space to orbit · Scroll to zoom'
+          : props.interactionMode === 'fly'
+            ? 'Drag to free-look (eye stays fixed) · WASD move · Q/E down/up · [ ] speed · F focus'
+            : props.interactionMode === 'pan'
+              ? 'Drag to pan · Scroll to zoom'
+              : 'Drag empty space to orbit · Scroll to zoom'
 
   return (
     <div
@@ -4520,12 +4975,25 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             </div>
             <div>
               <dt>Esc</dt>
-              <dd>Cancel a Shape drag</dd>
+              <dd>Cancel a drag or pivot pick</dd>
+            </div>
+            <div>
+              <dt>W/A/S/D · Q/E</dt>
+              <dd>Fly locally · Q down, E up</dd>
+            </div>
+            <div>
+              <dt>[ / ]</dt>
+              <dd>Fly speed down/up</dd>
+            </div>
+            <div>
+              <dt>F</dt>
+              <dd>Focus selection</dd>
             </div>
           </dl>
           <p className="viewport-help-hint viewport-help-hint--muted">
             Tab moves through the toolbar, Parts, Shape tools, and this help.
-            Number keys are ignored in fields and during drags.
+            Number and camera keys are ignored in fields, non-Object tools and
+            during drags; Fly movement also stops when the window loses focus.
           </p>
         </div>
       </details>

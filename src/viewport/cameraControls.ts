@@ -21,7 +21,94 @@ export type NamedView = 'front' | 'side' | 'top'
 /** Perspective is the free 3D view; null means an orbited-away named view. */
 export type ActiveCameraView = 'perspective' | NamedView | null
 
-export type CameraInteractionMode = 'orbit' | 'pan'
+export type CameraInteractionMode = 'orbit' | 'pan' | 'fly'
+
+/** Orbit pivot marker state: explicit picked point or the look target. */
+export interface ViewportCameraOrbitPivotInfo {
+  point: { x: number; y: number; z: number }
+  picked: boolean
+}
+
+export interface ViewportCameraVec3Snapshot {
+  x: number
+  y: number
+  z: number
+}
+
+export interface ViewportCameraBoxSnapshot {
+  min: ViewportCameraVec3Snapshot
+  max: ViewportCameraVec3Snapshot
+}
+
+export interface ViewportCameraPerspectiveSnapshot {
+  target: ViewportCameraVec3Snapshot
+  yaw: number
+  pitch: number
+  roll: number
+  distance: number
+}
+
+/**
+ * Complete mutable rig state for reversible camera piloting (FL8.5).
+ * Captured before a pilot draft starts and restored verbatim on Cancel so
+ * projection, named-view label, roll, picked pivot, speed and adaptive
+ * ceilings all return to the exact working view without touching the project.
+ */
+export interface ViewportCameraRigSnapshot {
+  active: 'perspective' | 'orthographic'
+  activeView: ActiveCameraView
+  target: ViewportCameraVec3Snapshot
+  yaw: number
+  pitch: number
+  roll: number
+  distance: number
+  orthoSize: number
+  fovDegrees: number
+  savedPerspective: ViewportCameraPerspectiveSnapshot | null
+  pickedPivot: ViewportCameraVec3Snapshot | null
+  moveSpeed: number
+  fitDistance: number | null
+  fitOrthoSize: number | null
+  maxDistanceAllowance: number
+  maxOrthoAllowance: number
+  sceneBounds: ViewportCameraBoxSnapshot | null
+  frameBounds: ViewportCameraBoxSnapshot | null
+}
+
+/** Default fly movement multiplier (1×). */
+export const DEFAULT_MOVE_SPEED = 1
+/** Fly speed multiplier bounds and one keyboard/button adjustment step. */
+export const MIN_MOVE_SPEED = 0.1
+export const MAX_MOVE_SPEED = 10
+export const MOVE_SPEED_STEP = 1.5
+/** Fraction of the orbit distance (or ortho height) flown per second at 1×. */
+export const FLY_BASE_FACTOR = 0.75
+
+/** One local-axis fly distance for a delta-time step (world units). */
+export function flyStepDistance(
+  state: {
+    distance: number
+    orthoSize: number
+    orthographic: boolean
+    speed: number
+  },
+  deltaSeconds: number,
+): number {
+  if (
+    !Number.isFinite(state.distance) ||
+    !Number.isFinite(state.orthoSize) ||
+    !Number.isFinite(state.speed) ||
+    !Number.isFinite(deltaSeconds) ||
+    state.speed <= 0 ||
+    deltaSeconds <= 0
+  ) {
+    return 0
+  }
+  const base = state.orthographic
+    ? Math.max(state.orthoSize, MIN_ORTHO_SIZE) * 2
+    : Math.max(state.distance, MIN_DISTANCE)
+  return base * FLY_BASE_FACTOR * state.speed * deltaSeconds
+}
 
 /**
  * Plain camera snapshot exchanged with host view actions (frameNodes)
@@ -130,6 +217,9 @@ export class ViewportCamera {
   private fitOrthoSize: number | null = null
   private maxDistanceAllowance = MAX_DISTANCE
   private maxOrthoAllowance = MAX_ORTHO_SIZE
+  /** Explicit picked orbit pivot; null follows the look target. */
+  private pickedPivot: THREE.Vector3 | null = null
+  private moveSpeedMultiplier = DEFAULT_MOVE_SPEED
 
   constructor() {
     this.perspective = new THREE.PerspectiveCamera(45, 1, 0.01, 1000)
@@ -243,6 +333,232 @@ export class ViewportCamera {
     return this.maxOrthoAllowance
   }
 
+  /** Fly/translate speed multiplier (FL8.5). */
+  get moveSpeed(): number {
+    return this.moveSpeedMultiplier
+  }
+
+  /** Set the speed multiplier, clamped to a finite positive range. */
+  setMoveSpeed(speed: number): number {
+    if (Number.isFinite(speed)) {
+      this.moveSpeedMultiplier = clamp(speed, MIN_MOVE_SPEED, MAX_MOVE_SPEED)
+    }
+    return this.moveSpeedMultiplier
+  }
+
+  /** Multiply speed by MOVE_SPEED_STEP (positive) or divide (negative). */
+  adjustMoveSpeed(direction: number): number {
+    if (!Number.isFinite(direction) || direction === 0) {
+      return this.moveSpeedMultiplier
+    }
+    return this.setMoveSpeed(
+      this.moveSpeedMultiplier *
+        (direction > 0 ? MOVE_SPEED_STEP : 1 / MOVE_SPEED_STEP),
+    )
+  }
+
+  /** Current orbit pivot plus whether it was explicitly picked (FL8.5). */
+  getOrbitPivot(): ViewportCameraOrbitPivotInfo {
+    const pivot = this.pickedPivot ?? this.target
+    return {
+      point: { x: pivot.x, y: pivot.y, z: pivot.z },
+      picked: this.pickedPivot !== null,
+    }
+  }
+
+  /**
+   * Pick a world-space orbit pivot or clear it back to the look target.
+   * Picking never moves the eye or look direction; subsequent orbit drags
+   * rotate the eye/target pair rigidly around this point.
+   */
+  setOrbitPivot(point: { x: number; y: number; z: number } | null): void {
+    if (point === null) {
+      this.pickedPivot = null
+      return
+    }
+    if (![point.x, point.y, point.z].every(Number.isFinite)) {
+      return
+    }
+    this.pickedPivot = new THREE.Vector3(point.x, point.y, point.z)
+  }
+
+  clearOrbitPivot(): void {
+    this.pickedPivot = null
+  }
+
+  /** Snapshot the complete mutable rig state for pilot Cancel (FL8.5). */
+  captureRigSnapshot(): ViewportCameraRigSnapshot {
+    const box = (value: THREE.Box3 | null): ViewportCameraBoxSnapshot | null =>
+      value === null
+        ? null
+        : {
+            min: { x: value.min.x, y: value.min.y, z: value.min.z },
+            max: { x: value.max.x, y: value.max.y, z: value.max.z },
+          }
+    const perspective = (
+      value: PerspectivePose | null,
+    ): ViewportCameraPerspectiveSnapshot | null =>
+      value === null
+        ? null
+        : {
+            target: {
+              x: value.target.x,
+              y: value.target.y,
+              z: value.target.z,
+            },
+            yaw: value.yaw,
+            pitch: value.pitch,
+            roll: value.roll,
+            distance: value.distance,
+          }
+    return {
+      active: this.active,
+      activeView: this.activeView,
+      target: { x: this.target.x, y: this.target.y, z: this.target.z },
+      yaw: this.yaw,
+      pitch: this.pitch,
+      roll: this.roll,
+      distance: this.distance,
+      orthoSize: this.orthoSize,
+      fovDegrees: this.perspective.fov,
+      savedPerspective: perspective(this.savedPerspective),
+      pickedPivot:
+        this.pickedPivot === null
+          ? null
+          : {
+              x: this.pickedPivot.x,
+              y: this.pickedPivot.y,
+              z: this.pickedPivot.z,
+            },
+      moveSpeed: this.moveSpeedMultiplier,
+      fitDistance: this.fitDistance,
+      fitOrthoSize: this.fitOrthoSize,
+      maxDistanceAllowance: this.maxDistanceAllowance,
+      maxOrthoAllowance: this.maxOrthoAllowance,
+      sceneBounds: box(this.sceneBounds),
+      frameBounds: box(this.frameBounds),
+    }
+  }
+
+  /**
+   * Restore a snapshot from captureRigSnapshot verbatim. Invalid or
+   * non-finite snapshots leave the rig untouched.
+   */
+  restoreRigSnapshot(snapshot: ViewportCameraRigSnapshot): void {
+    const finiteVec = (value: ViewportCameraVec3Snapshot): boolean =>
+      [value.x, value.y, value.z].every(Number.isFinite)
+    const finiteNumber = (value: number | null): boolean =>
+      value === null || Number.isFinite(value)
+    const finiteBox = (value: ViewportCameraBoxSnapshot | null): boolean =>
+      value === null || (finiteVec(value.min) && finiteVec(value.max))
+    const finitePerspective = (
+      value: ViewportCameraPerspectiveSnapshot | null,
+    ): boolean =>
+      value === null ||
+      (finiteVec(value.target) &&
+        Number.isFinite(value.yaw) &&
+        Number.isFinite(value.pitch) &&
+        Number.isFinite(value.roll) &&
+        Number.isFinite(value.distance))
+    if (
+      (snapshot.active !== 'perspective' &&
+        snapshot.active !== 'orthographic') ||
+      !(snapshot.activeView === 'perspective' ||
+        snapshot.activeView === 'front' ||
+        snapshot.activeView === 'side' ||
+        snapshot.activeView === 'top' ||
+        snapshot.activeView === null) ||
+      !finiteVec(snapshot.target) ||
+      ![
+        snapshot.yaw,
+        snapshot.pitch,
+        snapshot.roll,
+        snapshot.distance,
+        snapshot.orthoSize,
+        snapshot.fovDegrees,
+        snapshot.moveSpeed,
+        snapshot.maxDistanceAllowance,
+        snapshot.maxOrthoAllowance,
+      ].every(Number.isFinite) ||
+      !finiteNumber(snapshot.fitDistance) ||
+      !finiteNumber(snapshot.fitOrthoSize) ||
+      !finitePerspective(snapshot.savedPerspective) ||
+      !(snapshot.pickedPivot === null || finiteVec(snapshot.pickedPivot)) ||
+      !finiteBox(snapshot.sceneBounds) ||
+      !finiteBox(snapshot.frameBounds)
+    ) {
+      return
+    }
+    this.active = snapshot.active
+    this.activeView = snapshot.activeView
+    this.target.set(snapshot.target.x, snapshot.target.y, snapshot.target.z)
+    this.yaw = snapshot.yaw
+    this.pitch = snapshot.pitch
+    this.roll = snapshot.roll
+    this.distance = snapshot.distance
+    this.orthoSize = snapshot.orthoSize
+    this.perspective.fov = snapshot.fovDegrees
+    this.perspective.updateProjectionMatrix()
+    this.savedPerspective =
+      snapshot.savedPerspective === null
+        ? null
+        : {
+            target: new THREE.Vector3(
+              snapshot.savedPerspective.target.x,
+              snapshot.savedPerspective.target.y,
+              snapshot.savedPerspective.target.z,
+            ),
+            yaw: snapshot.savedPerspective.yaw,
+            pitch: snapshot.savedPerspective.pitch,
+            roll: snapshot.savedPerspective.roll,
+            distance: snapshot.savedPerspective.distance,
+          }
+    this.pickedPivot =
+      snapshot.pickedPivot === null
+        ? null
+        : new THREE.Vector3(
+            snapshot.pickedPivot.x,
+            snapshot.pickedPivot.y,
+            snapshot.pickedPivot.z,
+          )
+    this.moveSpeedMultiplier = snapshot.moveSpeed
+    this.fitDistance = snapshot.fitDistance
+    this.fitOrthoSize = snapshot.fitOrthoSize
+    this.maxDistanceAllowance = snapshot.maxDistanceAllowance
+    this.maxOrthoAllowance = snapshot.maxOrthoAllowance
+    this.sceneBounds =
+      snapshot.sceneBounds === null
+        ? null
+        : new THREE.Box3(
+            new THREE.Vector3(
+              snapshot.sceneBounds.min.x,
+              snapshot.sceneBounds.min.y,
+              snapshot.sceneBounds.min.z,
+            ),
+            new THREE.Vector3(
+              snapshot.sceneBounds.max.x,
+              snapshot.sceneBounds.max.y,
+              snapshot.sceneBounds.max.z,
+            ),
+          )
+    this.frameBounds =
+      snapshot.frameBounds === null
+        ? null
+        : new THREE.Box3(
+            new THREE.Vector3(
+              snapshot.frameBounds.min.x,
+              snapshot.frameBounds.min.y,
+              snapshot.frameBounds.min.z,
+            ),
+            new THREE.Vector3(
+              snapshot.frameBounds.max.x,
+              snapshot.frameBounds.max.y,
+              snapshot.frameBounds.max.z,
+            ),
+          )
+    this.update()
+  }
+
   /**
    * Publish the cached visible world union from the scene (4yi.1).
    * Refreshes the adaptive ceilings and clip depth from the new span;
@@ -349,6 +665,7 @@ export class ViewportCamera {
     }
     this.active = orthoHeight === undefined ? 'perspective' : 'orthographic'
     this.activeView = orthoHeight === undefined ? 'perspective' : null
+    this.pickedPivot = null
     this.target.set(state.target.x, state.target.y, state.target.z)
     {
       this.fitDistance = Math.max(this.fitDistance ?? 0, length)
@@ -413,8 +730,78 @@ export class ViewportCamera {
     this.update()
   }
 
-  /** Rotate around the target by a pointer delta in CSS pixels. */
+  /** Rotate around the chosen target or picked pivot by a pointer delta. */
   orbit(deltaX: number, deltaY: number): void {
+    if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+      return
+    }
+    const newYaw = this.yaw - deltaX * ORBIT_SPEED
+    const newPitch = clamp(
+      this.pitch + deltaY * ORBIT_SPEED,
+      -PITCH_LIMIT,
+      PITCH_LIMIT,
+    )
+    if (this.pickedPivot === null) {
+      this.yaw = newYaw
+      this.pitch = newPitch
+      if (this.active === 'orthographic') {
+        this.activeView = null
+      }
+      this.update()
+      return
+    }
+
+    // Orbit the eye and look target rigidly around the picked world point:
+    // the pivot stays fixed, distance/orientation relative to the target are
+    // preserved, and the look direction rotates by the same yaw/pitch delta.
+    const pivot = this.pickedPivot
+    const oldEye = this.camera.position.clone()
+    const oldQuaternion = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(this.pitch, this.yaw, this.roll, 'YXZ'),
+    )
+    const newQuaternion = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(newPitch, newYaw, this.roll, 'YXZ'),
+    )
+    const deltaQuaternion = newQuaternion
+      .clone()
+      .multiply(oldQuaternion.clone().invert())
+    const newEye = oldEye
+      .clone()
+      .sub(pivot)
+      .applyQuaternion(deltaQuaternion)
+      .add(pivot)
+    const anchorDistance =
+      this.active === 'perspective'
+        ? this.distance
+        : Math.max(oldEye.distanceTo(this.target), MIN_DISTANCE)
+    const back = new THREE.Vector3(0, 0, anchorDistance).applyQuaternion(
+      newQuaternion,
+    )
+    this.yaw = newYaw
+    this.pitch = newPitch
+    this.target.copy(newEye).sub(back)
+    if (this.active === 'orthographic') {
+      this.activeView = null
+    }
+    this.update()
+    if (this.active === 'orthographic') {
+      const error = oldEye.clone().sub(this.camera.position)
+      if (error.lengthSq() > 1e-18) {
+        this.target.add(error)
+        this.update()
+      }
+    }
+  }
+
+  /**
+   * Free look: rotate the view direction by a pointer delta while keeping the
+   * eye exactly fixed. The look target moves along the new forward ray.
+   */
+  look(deltaX: number, deltaY: number): void {
+    if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+      return
+    }
+    const eye = this.camera.position.clone()
     this.yaw -= deltaX * ORBIT_SPEED
     this.pitch = clamp(
       this.pitch + deltaY * ORBIT_SPEED,
@@ -423,8 +810,95 @@ export class ViewportCamera {
     )
     if (this.active === 'orthographic') {
       this.activeView = null
+      this.update()
+      // Keep the orthographic eye fixed against adaptive setback shifts.
+      for (let pass = 0; pass < 2; pass += 1) {
+        const error = eye.clone().sub(this.camera.position)
+        if (error.lengthSq() <= 1e-18) break
+        this.target.add(error)
+        this.update()
+      }
+      return
     }
+    const back = new THREE.Vector3(0, 0, this.distance).applyQuaternion(
+      new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(this.pitch, this.yaw, this.roll, 'YXZ'),
+      ),
+    )
+    this.target.copy(eye).sub(back)
     this.update()
+  }
+
+  /**
+   * Move the eye and look target together along the camera's local forward,
+   * right and up axes (world-unit distances). Orientation, distance and any
+   * picked pivot stay unchanged.
+   */
+  translateLocal(forward: number, right: number, up: number): void {
+    if (![forward, right, up].every(Number.isFinite)) {
+      return
+    }
+    const orientation = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(this.pitch, this.yaw, this.roll, 'YXZ'),
+    )
+    const delta = new THREE.Vector3()
+      .addScaledVector(
+        new THREE.Vector3(0, 0, -1).applyQuaternion(orientation),
+        forward,
+      )
+      .addScaledVector(
+        new THREE.Vector3(1, 0, 0).applyQuaternion(orientation),
+        right,
+      )
+      .addScaledVector(
+        new THREE.Vector3(0, 1, 0).applyQuaternion(orientation),
+        up,
+      )
+    if (delta.lengthSq() <= 1e-24) {
+      return
+    }
+    if (this.active === 'orthographic') {
+      const eyeBefore = this.camera.position.clone()
+      this.target.add(delta)
+      this.update()
+      const error = eyeBefore.add(delta).sub(this.camera.position)
+      if (error.lengthSq() > 1e-18) {
+        this.target.add(error)
+        this.update()
+      }
+      return
+    }
+    this.target.add(delta)
+    this.update()
+  }
+
+  /**
+   * Timed local fly movement: forward/right/up are unitless key axes scaled by
+   * the adaptive base distance and the current speed multiplier.
+   */
+  fly(
+    forward: number,
+    right: number,
+    up: number,
+    deltaSeconds = 1,
+  ): void {
+    const distance = flyStepDistance(
+      {
+        distance: this.distance,
+        orthoSize: this.orthoSize,
+        orthographic: this.isOrthographic,
+        speed: this.moveSpeedMultiplier,
+      },
+      deltaSeconds,
+    )
+    if (distance <= 0) {
+      return
+    }
+    this.translateLocal(
+      forward * distance,
+      right * distance,
+      up * distance,
+    )
   }
 
   /** Slide the target in the camera's screen plane. */
@@ -541,6 +1015,7 @@ export class ViewportCamera {
   frame(box: THREE.Box3 | null): void {
     if (box === null || box.isEmpty() || !boxFinite(box)) {
       this.frameBounds = null
+      this.pickedPivot = null
       this.target.set(0, 0, 0)
       this.orthoSize = 3.5
       this.distance = 7
@@ -552,6 +1027,7 @@ export class ViewportCamera {
     const size = box.getSize(new THREE.Vector3())
     const radius = Math.max(size.length() / 2, 0.5)
 
+    this.pickedPivot = null
     this.target.copy(center)
     this.frameBounds = box.clone()
     this.orthoSize = this.fitOrthoSizeForRadius(radius)

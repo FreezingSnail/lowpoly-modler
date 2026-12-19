@@ -12,17 +12,18 @@
  *    that is already in progress (rule 1).
  * 3. Left button (or touch/pen contact, which reports button 0) with a
  *    tool sample claimed -> none here; the caller runs the tool drag.
- * 4. Pan interaction toggle -> pan.
- * 5. No part under the pointer -> orbit.
- * 6. Otherwise -> select. In object mode the component converts a select
+ * 4. Explicit Fly mode -> free look (keeps the eye fixed; FL8.5).
+ * 5. Pan interaction toggle -> pan.
+ * 6. No part under the pointer -> orbit.
+ * 7. Otherwise -> select. In object mode the component converts a select
  *    drag to orbit once the pointer passes the drag threshold
  *    (`selectDragConvertsToOrbit`), so grabbing a part moves the camera
  *    while a plain click still selects it.
  */
 
-import { ZOOM_SPEED } from './cameraControls'
+import { ZOOM_SPEED, type CameraInteractionMode } from './cameraControls'
 
-export type CameraDragKind = 'orbit' | 'pan' | 'select'
+export type CameraDragKind = 'orbit' | 'pan' | 'look' | 'select'
 
 /** Mirrors the viewport EditorMode union without a circular import. */
 export type CameraGestureEditorMode = 'object' | 'shape' | 'paint' | 'animate'
@@ -31,7 +32,7 @@ export interface CameraGestureInput {
   button: number
   altKey: boolean
   pointerType: string
-  interactionMode: 'orbit' | 'pan'
+  interactionMode: CameraInteractionMode
   editorMode: CameraGestureEditorMode
   partHit: boolean
   /** Paint/eyedropper/fill sample under the pointer (left button only). */
@@ -66,8 +67,13 @@ export function resolveCameraDrag(
     return null
   }
 
+  // A claimed paint/eyedropper/fill sample owns the plain left press in
+  // every interaction mode, including Fly (FL8.5 active-tool gate).
   if (input.toolClaimed) {
     return null
+  }
+  if (input.interactionMode === 'fly') {
+    return 'look'
   }
   if (input.interactionMode === 'pan') {
     return 'pan'
@@ -76,6 +82,103 @@ export function resolveCameraDrag(
     return 'orbit'
   }
   return 'select'
+}
+
+/** Local fly axes from one keyboard code: forward, right, up. */
+export const CAMERA_FLY_KEY_AXES: Readonly<
+  Record<string, { forward: number; right: number; up: number }>
+> = {
+  KeyW: { forward: 1, right: 0, up: 0 },
+  KeyS: { forward: -1, right: 0, up: 0 },
+  KeyD: { forward: 0, right: 1, up: 0 },
+  KeyA: { forward: 0, right: -1, up: 0 },
+  KeyE: { forward: 0, right: 0, up: 1 },
+  KeyQ: { forward: 0, right: 0, up: -1 },
+}
+
+export interface CameraKeyInput {
+  code: string
+  key: string
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+  textFocused: boolean
+  dialogOpen: boolean
+  activeDrag: boolean
+  editing: boolean
+  editorMode: CameraGestureEditorMode
+  interactionMode: CameraInteractionMode
+}
+
+export type CameraKeyCommand =
+  | { kind: 'move'; code: string; forward: number; right: number; up: number }
+  | { kind: 'speed'; direction: -1 | 1 }
+  | { kind: 'focus' }
+  | null
+
+/**
+ * Resolve one camera navigation key (FL8.5). Keyboard fly/focus commands are
+ * gated on: no text/select focus, no open dialog, no active drag/edit, Object
+ * mode as the active modeling tool, and no modifier conflict. Movement and
+ * speed require explicit Fly mode; F focuses the selection in any camera mode.
+ */
+export function resolveCameraKeyCommand(
+  input: CameraKeyInput,
+): CameraKeyCommand {
+  if (
+    input.textFocused ||
+    input.dialogOpen ||
+    input.activeDrag ||
+    input.editing ||
+    input.metaKey ||
+    input.ctrlKey ||
+    input.altKey ||
+    input.shiftKey ||
+    input.editorMode !== 'object'
+  ) {
+    return null
+  }
+  if (input.code === 'KeyF' && input.key.toLowerCase() === 'f') {
+    return { kind: 'focus' }
+  }
+  if (input.interactionMode !== 'fly') {
+    return null
+  }
+  const axis = CAMERA_FLY_KEY_AXES[input.code]
+  if (axis !== undefined) {
+    return { kind: 'move', code: input.code, ...axis }
+  }
+  if (input.code === 'BracketRight' || input.code === 'NumpadAdd') {
+    return { kind: 'speed', direction: 1 }
+  }
+  if (input.code === 'BracketLeft' || input.code === 'NumpadSubtract') {
+    return { kind: 'speed', direction: -1 }
+  }
+  return null
+}
+
+/** Sum held fly-key axes; diagonal input is normalized to unit length. */
+export function flyMovementFromKeys(
+  codes: Iterable<string>,
+): { forward: number; right: number; up: number } {
+  let forward = 0
+  let right = 0
+  let up = 0
+  for (const code of codes) {
+    const axis = CAMERA_FLY_KEY_AXES[code]
+    if (axis === undefined) continue
+    forward += axis.forward
+    right += axis.right
+    up += axis.up
+  }
+  const length = Math.hypot(forward, right, up)
+  if (length > 1) {
+    forward /= length
+    right /= length
+    up /= length
+  }
+  return { forward, right, up }
 }
 
 /**

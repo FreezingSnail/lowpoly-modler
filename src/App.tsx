@@ -333,7 +333,11 @@ import Viewport, {
 } from './viewport/Viewport'
 import { animateToolLabel, type AnimateTool } from './viewport/animateTool'
 import { hasVisibleGeometry } from './viewport/frameSelection'
-import type { ActiveCameraView } from './viewport/cameraControls'
+import type {
+  ActiveCameraView,
+  CameraInteractionMode,
+  ViewportCameraRigSnapshot,
+} from './viewport/cameraControls'
 import BridgePanel from './ui/BridgePanel'
 import AgentAccessPanel from './ui/AgentAccessPanel'
 import AgentSessionPanel from './ui/AgentSessionPanel'
@@ -396,6 +400,7 @@ import {
   type PartsVisibilityFilters,
 } from './ui/partsTree'
 import {
+  cameraInspectorDraftFromPose,
   cameraInspectorDraftFromRecord,
   cameraOrientationReadout,
   cameraPoseFromRecord,
@@ -403,6 +408,7 @@ import {
   planCameraCapture,
   planCameraInspectorSave,
   planCameraLock,
+  planCameraPilotApply,
   planCameraRemove,
   planSetOutputCamera,
   planSetStartupCamera,
@@ -609,6 +615,7 @@ function isTextTarget(target: EventTarget | null): boolean {
   return (
     target.tagName === 'INPUT' ||
     target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT' ||
     target.isContentEditable
   )
 }
@@ -623,6 +630,41 @@ interface PendingDirtyReplacement {
   prepared: PreparedProjectReplacement
   kind: 'open' | 'new'
   confirmation: DirtyReplacementConfirmation
+}
+
+/**
+ * Complete editor-state snapshot captured when a saved camera enters pilot
+ * drafting (FL8.5). Cancel restores every field and the exact viewport rig
+ * without changing the project document or history.
+ */
+interface CameraPilotEditorSnapshot {
+  rig: ViewportCameraRigSnapshot
+  selectedNamedCameraId: string | null
+  namedCameraName: string
+  cameraInspectorDraft: CameraInspectorDraft | null
+  interactionMode: CameraInteractionMode
+  cameraView: ActiveCameraView
+  editorMode: EditorMode
+  transformTool: TransformTool
+  animateTool: AnimateTool
+  setPivotEnabled: boolean
+  attachPending: boolean
+  shapePointEditing: boolean
+  autoJoinOnPull: boolean
+  selectedPartIds: string[]
+  selectedGroupId: string | null
+  selectedFaceIds: string[]
+  selectedCornerIds: string[]
+  paintTool: PaintTool
+  selectedPointLightId: string | null
+}
+
+interface CameraPilotState {
+  cameraId: string
+  cameraName: string
+  baselineRevision: number
+  generation: number
+  snapshot: CameraPilotEditorSnapshot
 }
 
 /**
@@ -771,9 +813,8 @@ export default function App() {
    * hidden parts.
    */
   const [restoreHiddenSubset, setRestoreHiddenSubset] = useState<string[]>([])
-  const [interactionMode, setInteractionMode] = useState<'orbit' | 'pan'>(
-    'orbit',
-  )
+  const [interactionMode, setInteractionMode] =
+    useState<CameraInteractionMode>('orbit')
   const [cameraView, setCameraView] =
     useState<ActiveCameraView>('perspective')
   /** Named-camera picker selection (R16); recall is transient, capture is persistent. */
@@ -782,6 +823,11 @@ export default function App() {
   const [namedCameraName, setNamedCameraName] = useState('')
   const [cameraInspectorDraft, setCameraInspectorDraft] =
     useState<CameraInspectorDraft | null>(null)
+  const [cameraPilot, setCameraPilot] = useState<CameraPilotState | null>(null)
+  const cameraPilotRef = useRef<CameraPilotState | null>(null)
+  cameraPilotRef.current = cameraPilot
+  const [cameraMoveSpeed, setCameraMoveSpeed] = useState(1)
+  const [orbitPivotPicked, setOrbitPivotPicked] = useState(false)
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
   const [animateTool, setAnimateTool] = useState<AnimateTool>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
@@ -5608,6 +5654,7 @@ export default function App() {
     if (record === undefined) return
     viewportRef.current?.setCameraState(cameraPoseFromRecord(record))
     setSelectedNamedCameraId(cameraId)
+    setOrbitPivotPicked(false)
     setStatus(`Camera ${record.name}`)
   }
 
@@ -5702,6 +5749,255 @@ export default function App() {
       current === null ? current : { ...current, ...patch },
     )
   }
+
+  /** FL8.5: live draft preview keeps inspector fields in step with the rig. */
+  const handleViewportCameraChange = (): void => {
+    const pivot = viewportRef.current?.getOrbitPivot() ?? null
+    setOrbitPivotPicked(pivot?.picked ?? false)
+    if (cameraPilotRef.current === null) return
+    const state = viewportRef.current?.getCameraState() ?? null
+    if (state === null) return
+    setCameraInspectorDraft((current) =>
+      current === null
+        ? current
+        : cameraInspectorDraftFromPose(state, current),
+    )
+  }
+
+  const handleViewportCameraSpeedChange = (speed: number): void => {
+    setCameraMoveSpeed(speed)
+  }
+
+  /** FL8.5: enter piloting with the selected saved camera as a draft. */
+  const handleStartCameraPilot = (): void => {
+    if (cameraPilot !== null) return
+    if (session.isEditing || paintStrokeRef.current !== null) {
+      setStatus('Finish the current edit before piloting a camera')
+      return
+    }
+    if (selectedNamedCamera === undefined) {
+      setStatus('Select a saved camera to pilot')
+      return
+    }
+    if (selectedNamedCamera.locked === true) {
+      setStatus('Unlock the camera before piloting it')
+      return
+    }
+    const rig = viewportRef.current?.captureRigSnapshot() ?? null
+    if (rig === null) {
+      setStatus('No viewport camera to pilot')
+      return
+    }
+    const record = selectedNamedCamera
+    const snapshot: CameraPilotEditorSnapshot = {
+      rig,
+      selectedNamedCameraId,
+      namedCameraName,
+      cameraInspectorDraft:
+        cameraInspectorDraft === null ? null : { ...cameraInspectorDraft },
+      interactionMode,
+      cameraView,
+      editorMode,
+      transformTool,
+      animateTool,
+      setPivotEnabled,
+      attachPending,
+      shapePointEditing,
+      autoJoinOnPull,
+      selectedPartIds: [...selectedPartIds],
+      selectedGroupId,
+      selectedFaceIds: [...selectedFaceIds],
+      selectedCornerIds: [...selectedCornerIds],
+      paintTool,
+      selectedPointLightId,
+    }
+    viewportRef.current?.setCameraState(cameraPoseFromRecord(record))
+    setInteractionMode('fly')
+    setCameraInspectorDraft(cameraInspectorDraftFromRecord(record))
+    setOrbitPivotPicked(false)
+    setCameraPilot({
+      cameraId: record.id,
+      cameraName: record.name,
+      baselineRevision: session.revision,
+      generation: projectLifecycle.generation,
+      snapshot,
+    })
+    setStatus(`Piloting ${record.name} · draft · Apply or Esc to cancel`)
+  }
+
+  /** FL8.5: Apply the pilot draft as one undoable save-camera replace. */
+  const handleApplyCameraPilot = (): void => {
+    const pilot = cameraPilot
+    if (pilot === null) return
+    const state = viewportRef.current?.getCameraState() ?? null
+    if (state === null) {
+      setStatus('No viewport camera to apply')
+      return
+    }
+    const currentRecord = namedCameras(document).find(
+      (camera) => camera.id === pilot.cameraId,
+    )
+    const planned = planCameraPilotApply({
+      record: currentRecord,
+      draft: state,
+      baselineRevision: pilot.baselineRevision,
+      currentRevision: session.revision,
+      baselineGeneration: pilot.generation,
+      currentGeneration: projectLifecycle.generation,
+      sessionIsEditing: session.isEditing || paintStrokeRef.current !== null,
+    })
+    if (!planned.ok) {
+      setStatus(planned.message)
+      return
+    }
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: pilot.baselineRevision,
+      commands: [planned.command],
+    })
+    if (!result.ok) {
+      setStatus(result.issues[0]?.message ?? 'Camera apply failed')
+      return
+    }
+    viewportRef.current?.stopCameraFlyMotion()
+    setCameraPilot(null)
+    setInteractionMode(pilot.snapshot.interactionMode)
+    setSelectedNamedCameraId(pilot.cameraId)
+    setCameraMoveSpeed(viewportRef.current?.getMoveSpeed() ?? cameraMoveSpeed)
+    setStatus(
+      `Applied camera ${currentRecord?.name ?? pilot.cameraName} · 1 undo step`,
+    )
+  }
+
+  /** FL8.5: Cancel restores the exact pre-pilot rig and editor state. */
+  const handleCancelCameraPilot = (): void => {
+    const pilot = cameraPilot
+    if (pilot === null) return
+    viewportRef.current?.stopCameraFlyMotion()
+    viewportRef.current?.cancelOrbitPivotPick()
+    viewportRef.current?.restoreRigSnapshot(pilot.snapshot.rig)
+    const s = pilot.snapshot
+    setSelectedNamedCameraId(s.selectedNamedCameraId)
+    setNamedCameraName(s.namedCameraName)
+    setCameraInspectorDraft(
+      s.cameraInspectorDraft === null ? null : { ...s.cameraInspectorDraft },
+    )
+    setInteractionMode(s.interactionMode)
+    setCameraView(s.cameraView)
+    setEditorMode(s.editorMode)
+    setTransformTool(s.transformTool)
+    setAnimateTool(s.animateTool)
+    setSetPivotEnabled(s.setPivotEnabled)
+    setAttachPending(s.attachPending)
+    setShapePointEditing(s.shapePointEditing)
+    setAutoJoinOnPull(s.autoJoinOnPull)
+    setSelectedPartIds([...s.selectedPartIds])
+    setSelectedGroupId(s.selectedGroupId)
+    setSelectedFaceIds([...s.selectedFaceIds])
+    setSelectedCornerIds([...s.selectedCornerIds])
+    setPaintTool(s.paintTool)
+    setSelectedPointLightId(s.selectedPointLightId)
+    setOrbitPivotPicked(viewportRef.current?.getOrbitPivot()?.picked ?? false)
+    setCameraMoveSpeed(viewportRef.current?.getMoveSpeed() ?? cameraMoveSpeed)
+    setCameraPilot(null)
+    setStatus('Pilot cancelled · previous view restored')
+  }
+  const cancelCameraPilotRef = useRef<() => void>(() => {})
+  cancelCameraPilotRef.current = handleCancelCameraPilot
+
+  const handleAdjustCameraSpeed = (direction: -1 | 1): void => {
+    const next = viewportRef.current?.adjustMoveSpeed(direction)
+    if (next === undefined) return
+    setCameraMoveSpeed(next)
+    setStatus(`Camera speed ${next.toFixed(2)}×`)
+  }
+
+  const handleFocusSelectionFromCamera = (): void => {
+    if (primaryPartId === null && selectedGroupId === null) {
+      setStatus('Select a part or group to focus')
+      return
+    }
+    viewportRef.current?.focusSelection()
+    setOrbitPivotPicked(false)
+    setStatus('Focused selection · orbit pivot at selection centre')
+  }
+
+  const handleBeginOrbitPivotPick = (): void => {
+    viewportRef.current?.beginOrbitPivotPick()
+    setStatus('Click a part to pick the orbit pivot · Esc cancels')
+  }
+
+  const handleOrbitPivotPicked = (
+    pivot: Vec3 | null,
+    partId: string | null,
+  ): void => {
+    if (pivot === null) {
+      setStatus('Orbit pivot pick cancelled')
+      return
+    }
+    setOrbitPivotPicked(true)
+    setStatus(
+      `Orbit pivot picked${partId === null ? '' : ` on ${partId}`} · orbit now rotates around it`,
+    )
+  }
+
+  const handleClearOrbitPivot = (): void => {
+    viewportRef.current?.clearOrbitPivot()
+    setOrbitPivotPicked(false)
+    setStatus('Orbit pivot follows the look target')
+  }
+
+  useEffect(() => {
+    if (cameraPilot === null) return
+    if (cameraPilot.generation === projectLifecycle.generation) return
+    viewportRef.current?.stopCameraFlyMotion()
+    setCameraPilot(null)
+    setStatus('Pilot cancelled · project changed')
+  }, [cameraPilot, projectLifecycle.generation])
+
+  useEffect(() => {
+    if (cameraPilot === null) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        isTextTarget(event.target) ||
+        turntableOpen ||
+        gifOpen ||
+        glbExportSnapshot !== null ||
+        dirtyReplacement !== null ||
+        addOpen ||
+        session.isEditing ||
+        paintStrokeRef.current !== null ||
+        sidebarDragRef.current !== null ||
+        lightGesture.activeOwner !== null ||
+        simplifyPreview !== null ||
+        cutFacePreview !== null ||
+        bevelPreview !== null ||
+        renamingId !== null ||
+        viewportRef.current?.isCameraInteractionActive() === true
+      ) {
+        return
+      }
+      event.preventDefault()
+      cancelCameraPilotRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    cameraPilot,
+    turntableOpen,
+    gifOpen,
+    glbExportSnapshot,
+    dirtyReplacement,
+    addOpen,
+    session.isEditing,
+    simplifyPreview,
+    cutFacePreview,
+    bevelPreview,
+    renamingId,
+    lightGesture,
+  ])
 
   /** R16: remove the selected saved camera (persistent, undoable). */
   const handleRemoveNamedCamera = (): void => {
@@ -9454,6 +9750,111 @@ export default function App() {
                     </button>
                   </section>
                   <section
+                    className="camera-pilot-section"
+                    data-camera-pilot-panel=""
+                    aria-label="Camera pilot"
+                  >
+                    <span className="camera-section-title">Pilot</span>
+                    {cameraPilot === null ? (
+                      <button
+                        type="button"
+                        data-camera-pilot=""
+                        disabled={
+                          selectedNamedCamera === undefined ||
+                          selectedNamedCamera.locked === true ||
+                          session.isEditing
+                        }
+                        title={
+                          selectedNamedCamera?.locked === true
+                            ? 'Unlock the camera before piloting it'
+                            : selectedNamedCamera === undefined
+                              ? 'Select a saved camera to pilot'
+                              : 'Pilot this saved camera as a draft, then Apply or Cancel'
+                        }
+                        onClick={handleStartCameraPilot}
+                      >
+                        Pilot
+                      </button>
+                    ) : (
+                      <>
+                        <span
+                          className="camera-pilot-draft"
+                          data-camera-pilot-draft=""
+                        >
+                          Draft · {cameraPilot.cameraName}
+                        </span>
+                        <button
+                          type="button"
+                          data-camera-pilot-apply=""
+                          disabled={session.isEditing}
+                          title="Apply the pilot draft as one undoable camera edit"
+                          onClick={handleApplyCameraPilot}
+                        >
+                          Apply
+                        </button>
+                        <button
+                          type="button"
+                          data-camera-pilot-cancel=""
+                          title="Cancel and restore the exact pre-pilot view (Esc)"
+                          onClick={handleCancelCameraPilot}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      data-camera-pilot-focus=""
+                      disabled={
+                        primaryPartId === null && selectedGroupId === null
+                      }
+                      title="Focus the selected part or group and make its centre the orbit pivot"
+                      onClick={handleFocusSelectionFromCamera}
+                    >
+                      Focus
+                    </button>
+                    <button
+                      type="button"
+                      data-camera-pilot-pick-pivot=""
+                      title="Pick a surface point for the orbit pivot; Esc cancels"
+                      onClick={handleBeginOrbitPivotPick}
+                    >
+                      Pick Pivot
+                    </button>
+                    {orbitPivotPicked && (
+                      <button
+                        type="button"
+                        data-camera-pilot-clear-pivot=""
+                        title="Return the orbit pivot to the look target"
+                        onClick={handleClearOrbitPivot}
+                      >
+                        Clear Pivot
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-camera-speed-down=""
+                      title="Decrease fly speed ([)"
+                      onClick={() => handleAdjustCameraSpeed(-1)}
+                    >
+                      Speed −
+                    </button>
+                    <span
+                      className="camera-speed-value"
+                      data-camera-speed-value=""
+                    >
+                      {cameraMoveSpeed.toFixed(2)}×
+                    </span>
+                    <button
+                      type="button"
+                      data-camera-speed-up=""
+                      title="Increase fly speed (])"
+                      onClick={() => handleAdjustCameraSpeed(1)}
+                    >
+                      Speed +
+                    </button>
+                  </section>
+                  <section
                     className="camera-inspector"
                     data-camera-inspector=""
                     aria-label="Camera inspector"
@@ -9659,6 +10060,28 @@ export default function App() {
                 </div>
               </details>
             </div>
+            <button
+              type="button"
+              aria-pressed={interactionMode === 'orbit'}
+              data-camera-nav="orbit"
+              title="Orbit mode: drag to rotate around the chosen orbit pivot."
+              onClick={() => setInteractionMode('orbit')}
+            >
+              Orbit
+            </button>
+            <button
+              type="button"
+              aria-pressed={interactionMode === 'fly'}
+              data-camera-nav="fly"
+              title="Fly mode: drag to free-look with the eye fixed; WASD move locally, Q/E down/up, [ ] speed, F focus."
+              onClick={() =>
+                setInteractionMode((mode) =>
+                  mode === 'fly' ? 'orbit' : 'fly',
+                )
+              }
+            >
+              Fly
+            </button>
             <button
               type="button"
               aria-pressed={interactionMode === 'pan'}
@@ -9990,6 +10413,22 @@ export default function App() {
             onFillFace={handleFillFace}
             onBlockedPaint={handleBlockedPaint}
             onCameraViewChange={setCameraView}
+            onCameraChange={handleViewportCameraChange}
+            onCameraSpeedChange={handleViewportCameraSpeedChange}
+            onOrbitPivotPick={handleOrbitPivotPicked}
+            cameraNavigationEnabled={
+              !session.isEditing &&
+              paintStrokeRef.current === null &&
+              !turntableOpen &&
+              !gifOpen &&
+              glbExportSnapshot === null &&
+              dirtyReplacement === null &&
+              !addOpen &&
+              simplifyPreview === null &&
+              cutFacePreview === null &&
+              bevelPreview === null &&
+              renamingId === null
+            }
             ditheredLighting={ditheredLighting}
             continuousLighting={normalLitPreview}
             lightingPreviewActive={normalLitPreview}
@@ -10031,6 +10470,56 @@ export default function App() {
               />
             }
           />
+          {cameraPilot !== null && (
+            <div
+              className="viewport-camera-pilot-banner"
+              data-camera-pilot-banner=""
+              role="status"
+            >
+              <span
+                className="viewport-camera-pilot-label"
+                data-camera-pilot-banner-label=""
+              >
+                Piloting {cameraPilot.cameraName} · draft
+              </span>
+              <span
+                className="viewport-camera-pilot-speed"
+                data-camera-pilot-banner-speed=""
+              >
+                {cameraMoveSpeed.toFixed(2)}×
+              </span>
+              <button
+                type="button"
+                data-camera-pilot-banner-focus=""
+                disabled={primaryPartId === null && selectedGroupId === null}
+                onClick={handleFocusSelectionFromCamera}
+              >
+                Focus
+              </button>
+              <button
+                type="button"
+                data-camera-pilot-banner-pick-pivot=""
+                onClick={handleBeginOrbitPivotPick}
+              >
+                Pick Pivot
+              </button>
+              <button
+                type="button"
+                data-camera-pilot-banner-apply=""
+                disabled={session.isEditing}
+                onClick={handleApplyCameraPilot}
+              >
+                Apply
+              </button>
+              <button
+                type="button"
+                data-camera-pilot-banner-cancel=""
+                onClick={handleCancelCameraPilot}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
           {editorMode === 'paint' && (
             <TextureCanvas
               document={document}

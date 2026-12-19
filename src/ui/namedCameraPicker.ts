@@ -431,6 +431,173 @@ export function cameraInspectorDraftFromRecord(
   }
 }
 
+/**
+ * Update an inspector draft's pose/lens fields from a live viewport state
+ * while preserving authored name, framing shift and depth-plane fields
+ * (used by the FL8.5 pilot draft preview).
+ */
+export function cameraInspectorDraftFromPose(
+  state: ViewportCameraState,
+  base: CameraInspectorDraft,
+): CameraInspectorDraft {
+  const projection = state.projection ?? base.projection
+  const up = state.up ?? { x: 0, y: 1, z: 0 }
+  return {
+    ...base,
+    positionX: String(state.position.x),
+    positionY: String(state.position.y),
+    positionZ: String(state.position.z),
+    targetX: String(state.target.x),
+    targetY: String(state.target.y),
+    targetZ: String(state.target.z),
+    upX: String(up.x),
+    upY: String(up.y),
+    upZ: String(up.z),
+    projection,
+    fovDegrees:
+      state.fovDegrees !== undefined
+        ? String(state.fovDegrees)
+        : base.fovDegrees,
+    orthoHeight:
+      state.orthoHeight !== undefined
+        ? String(state.orthoHeight)
+        : base.orthoHeight,
+  }
+}
+
+export type CameraPilotApplyResult =
+  | { ok: true; command: SaveCameraCommand }
+  | {
+      ok: false
+      code:
+        | 'camera-missing'
+        | 'camera-locked'
+        | 'stale-revision'
+        | 'camera-busy'
+        | 'invalid-pose'
+      message: string
+    }
+
+/**
+ * Plan the single undoable Apply command for an FL8.5 pilot draft. Checks
+ * the lock, project generation/revision pin and active-edit gate before
+ * producing one replace save-camera command with the draft pose and lens
+ * (preserving authored name, lock, framing shift and manual depth planes).
+ */
+export function planCameraPilotApply(input: {
+  record: NamedCameraRecord | undefined
+  draft: ViewportCameraState
+  baselineRevision: number
+  currentRevision: number
+  baselineGeneration: number
+  currentGeneration: number
+  sessionIsEditing: boolean
+  activeToolBlocked?: boolean
+}): CameraPilotApplyResult {
+  if (input.record === undefined) {
+    return {
+      ok: false,
+      code: 'camera-missing',
+      message: 'Piloted camera no longer exists',
+    }
+  }
+  if (input.record.locked === true) {
+    return {
+      ok: false,
+      code: 'camera-locked',
+      message: 'Unlock the camera before applying the pilot draft',
+    }
+  }
+  if (
+    input.sessionIsEditing ||
+    input.activeToolBlocked === true
+  ) {
+    return {
+      ok: false,
+      code: 'camera-busy',
+      message: 'Finish the active tool or edit before applying the pilot draft',
+    }
+  }
+  if (
+    input.baselineRevision !== input.currentRevision ||
+    input.baselineGeneration !== input.currentGeneration
+  ) {
+    return {
+      ok: false,
+      code: 'stale-revision',
+      message:
+        'Project changed since pilot started · cancel or re-enter pilot before applying',
+    }
+  }
+  const state = input.draft
+  const finiteVec = (value: Vec3): boolean =>
+    [value.x, value.y, value.z].every(Number.isFinite)
+  if (!finiteVec(state.position) || !finiteVec(state.target)) {
+    return {
+      ok: false,
+      code: 'invalid-pose',
+      message: 'Pilot draft must have finite position and target',
+    }
+  }
+  const offset = new THREE.Vector3(
+    state.position.x - state.target.x,
+    state.position.y - state.target.y,
+    state.position.z - state.target.z,
+  )
+  if (!(offset.length() > 1e-12)) {
+    return {
+      ok: false,
+      code: 'invalid-pose',
+      message: 'Pilot draft target must differ from its position',
+    }
+  }
+  const projection = state.projection ?? 'perspective'
+  if (projection === 'orthographic') {
+    if (
+      state.orthoHeight === undefined ||
+      !Number.isFinite(state.orthoHeight) ||
+      !(state.orthoHeight > 0)
+    ) {
+      return {
+        ok: false,
+        code: 'invalid-pose',
+        message: 'Pilot draft orthographic height must be finite and > 0',
+      }
+    }
+  } else {
+    const fov = state.fovDegrees ?? 45
+    if (!Number.isFinite(fov) || !(fov > 0) || !(fov < 180)) {
+      return {
+        ok: false,
+        code: 'invalid-pose',
+        message: 'Pilot draft vertical FOV must satisfy 0 < FOV < 180',
+      }
+    }
+  }
+  const up = state.up
+  if (
+    up !== undefined &&
+    (!finiteVec(up) || Math.hypot(up.x, up.y, up.z) <= 1e-12)
+  ) {
+    return {
+      ok: false,
+      code: 'invalid-pose',
+      message: 'Pilot draft up must be finite and nonzero',
+    }
+  }
+  const command = planCameraSave(input.record, {
+    position: state.position,
+    target: state.target,
+    ...(up === undefined ? {} : { up }),
+    projection,
+    fovDegrees:
+      projection === 'perspective' ? state.fovDegrees ?? 45 : null,
+    orthoHeight:
+      projection === 'orthographic' ? state.orthoHeight! : null,
+  })
+  return { ok: true, command }
+}
+
 export type CameraInspectorSaveResult =
   | { ok: true; command: SaveCameraCommand }
   | { ok: false; error: string }

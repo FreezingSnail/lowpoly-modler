@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
-import { ViewportCamera } from './cameraControls'
+import {
+  ViewportCamera,
+  flyStepDistance,
+} from './cameraControls'
 
 function createRig(): ViewportCamera {
   const rig = new ViewportCamera()
@@ -497,5 +500,300 @@ describe('ViewportCamera up and roll preservation (FL8.4)', () => {
       up: { x: 0, y: 0, z: 0 },
     })
     expect(rig.getCameraState().up!.y).toBeCloseTo(1, 9)
+  })
+})
+
+describe('ViewportCamera free look, fly movement and picked pivots (FL8.5)', () => {
+  it('free look keeps the eye fixed and clamps at the poles without a singularity', () => {
+    const rig = createRig()
+    rig.orbit(35, -18)
+    rig.pan(40, -15)
+    const eye = rig.perspective.position.clone()
+    const oldTarget = rig.target.clone()
+    const distance = eye.distanceTo(oldTarget)
+    const oldDirection = new THREE.Vector3()
+    rig.perspective.getWorldDirection(oldDirection)
+
+    rig.look(90, -40)
+    expect(rig.perspective.position.distanceTo(eye)).toBeCloseTo(0, 9)
+    expect(rig.target.distanceTo(oldTarget)).toBeGreaterThan(0.1)
+    expect(rig.perspective.position.distanceTo(rig.target)).toBeCloseTo(
+      distance,
+      9,
+    )
+    const newDirection = new THREE.Vector3()
+    rig.perspective.getWorldDirection(newDirection)
+    expect(newDirection.distanceTo(oldDirection)).toBeGreaterThan(0.1)
+    expect(
+      newDirection.dot(
+        rig.target.clone().sub(rig.perspective.position).normalize(),
+      ),
+    ).toBeCloseTo(1, 9)
+
+    // Extreme vertical look clamps just inside both poles; the eye stays fixed
+    // and every derived pose remains finite.
+    for (const deltaY of [1e6, -1e6]) {
+      rig.look(0, deltaY)
+      expect(rig.perspective.position.distanceTo(eye)).toBeCloseTo(0, 6)
+      const direction = new THREE.Vector3()
+      rig.perspective.getWorldDirection(direction)
+      expect(Math.abs(direction.y)).toBeGreaterThan(0.999)
+      expect([direction.x, direction.y, direction.z].every(Number.isFinite)).toBe(true)
+      expect(
+        [rig.target.x, rig.target.y, rig.target.z].every(Number.isFinite),
+      ).toBe(true)
+    }
+    rig.orbit(0, 1e6)
+    expect([rig.perspective.position.x, rig.perspective.position.y, rig.perspective.position.z]
+      .every(Number.isFinite)).toBe(true)
+  })
+
+  it('orbits around panned targets and explicit picked pivots, then returns to target', () => {
+    const rig = createRig()
+    rig.orbit(30, 10)
+    rig.pan(80, -40)
+    const pannedTarget = rig.target.clone()
+    const distance = rig.perspective.position.distanceTo(pannedTarget)
+    rig.orbit(60, -25)
+    expect(rig.target.distanceTo(pannedTarget)).toBeCloseTo(0, 9)
+    expect(rig.perspective.position.distanceTo(rig.target)).toBeCloseTo(
+      distance,
+      9,
+    )
+    expect(rig.getOrbitPivot().point).toEqual({
+      x: pannedTarget.x,
+      y: pannedTarget.y,
+      z: pannedTarget.z,
+    })
+    expect(rig.getOrbitPivot().picked).toBe(false)
+
+    rig.orbit(20, 15)
+    rig.pan(15, 8)
+    const pivot = { x: 5, y: 2, z: -3 }
+    rig.setOrbitPivot(pivot)
+    const info = rig.getOrbitPivot()
+    expect(info).toEqual({ point: pivot, picked: true })
+    const eyeBefore = rig.perspective.position.clone()
+    const targetBefore = rig.target.clone()
+    const eyeDistance = eyeBefore.distanceTo(new THREE.Vector3(pivot.x, pivot.y, pivot.z))
+    const targetDistance = targetBefore.distanceTo(new THREE.Vector3(pivot.x, pivot.y, pivot.z))
+    const viewDistance = eyeBefore.distanceTo(targetBefore)
+
+    rig.orbit(120, -60)
+    const pivotVec = new THREE.Vector3(pivot.x, pivot.y, pivot.z)
+    expect(rig.perspective.position.distanceTo(pivotVec)).toBeCloseTo(
+      eyeDistance,
+      6,
+    )
+    expect(rig.target.distanceTo(pivotVec)).toBeCloseTo(targetDistance, 6)
+    expect(rig.perspective.position.distanceTo(rig.target)).toBeCloseTo(
+      viewDistance,
+      6,
+    )
+    expect(rig.perspective.position.distanceTo(eyeBefore)).toBeGreaterThan(0.1)
+    expect(rig.target.distanceTo(targetBefore)).toBeGreaterThan(0.1)
+    const pickedDirection = new THREE.Vector3()
+    rig.perspective.getWorldDirection(pickedDirection)
+    expect(
+      pickedDirection.dot(
+        rig.target.clone().sub(rig.perspective.position).normalize(),
+      ),
+    ).toBeCloseTo(1, 9)
+    // The picked pivot itself stays fixed while its world point remains
+    // unchanged by orbit.
+    expect(rig.getOrbitPivot()).toEqual({ point: pivot, picked: true })
+
+    // Pan translates the look target without moving the picked world pivot.
+    const pickedBeforePan = rig.getOrbitPivot().point
+    rig.pan(20, 10)
+    expect(rig.getOrbitPivot()).toEqual({
+      point: pickedBeforePan,
+      picked: true,
+    })
+
+    rig.clearOrbitPivot()
+    expect(rig.getOrbitPivot().picked).toBe(false)
+    expect(rig.getOrbitPivot().point).toEqual({
+      x: rig.target.x,
+      y: rig.target.y,
+      z: rig.target.z,
+    })
+    const targetAfterClear = rig.target.clone()
+    rig.orbit(40, 10)
+    expect(rig.target.distanceTo(targetAfterClear)).toBeCloseTo(0, 9)
+  })
+
+  it('translates eye and target together along local axes, including rolled cameras', () => {
+    const rig = createRig()
+    rig.setCameraState({
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      up: { x: 0.5, y: Math.sqrt(0.75), z: 0 },
+    })
+    const before = rig.getCameraState()
+    const orientation = rig.perspective.quaternion.clone()
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(orientation)
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(orientation)
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(orientation)
+    const expected =
+      forward.clone().multiplyScalar(2)
+        .addScaledVector(right, -1)
+        .addScaledVector(up, 0.5)
+    const eyeBefore = new THREE.Vector3().copy(before.position)
+
+    rig.translateLocal(2, -1, 0.5)
+    const after = rig.getCameraState()
+    const eyeAfter = new THREE.Vector3(
+      after.position.x,
+      after.position.y,
+      after.position.z,
+    )
+    const targetBefore = new THREE.Vector3(
+      before.target.x,
+      before.target.y,
+      before.target.z,
+    )
+    const targetAfter = new THREE.Vector3(
+      after.target.x,
+      after.target.y,
+      after.target.z,
+    )
+    expect(eyeAfter.clone().sub(eyeBefore).distanceTo(expected)).toBeCloseTo(0, 9)
+    expect(targetAfter.clone().sub(targetBefore).distanceTo(expected)).toBeCloseTo(
+      0,
+      9,
+    )
+    expect(
+      new THREE.Vector3(after.up!.x, after.up!.y, after.up!.z).distanceTo(
+        new THREE.Vector3(before.up!.x, before.up!.y, before.up!.z),
+      ),
+    ).toBeCloseTo(0, 9)
+    expect(
+      eyeAfter.distanceTo(targetAfter),
+    ).toBeCloseTo(eyeBefore.distanceTo(targetBefore), 9)
+  })
+
+  it('scales fly steps by distance, delta time and clamped speed adjustment', () => {
+    const rig = createRig()
+    const distance = rig.perspective.position.distanceTo(rig.target)
+    expect(
+      flyStepDistance(
+        { distance, orthoSize: 3.5, orthographic: false, speed: 1 },
+        0.5,
+      ),
+    ).toBeCloseTo(distance * 0.75 * 0.5, 9)
+    expect(
+      flyStepDistance(
+        { distance, orthoSize: 3.5, orthographic: false, speed: -1 },
+        0.5,
+      ),
+    ).toBe(0)
+    expect(
+      flyStepDistance(
+        { distance, orthoSize: 3.5, orthographic: false, speed: 1 },
+        Number.NaN,
+      ),
+    ).toBe(0)
+
+    const eye = rig.perspective.position.clone()
+    const target = rig.target.clone()
+    const forward = new THREE.Vector3()
+    rig.perspective.getWorldDirection(forward)
+    rig.setMoveSpeed(1)
+    rig.fly(1, 0, 0, 0.5)
+    const expectedStep = distance * 0.75 * 0.5
+    expect(rig.perspective.position.distanceTo(eye)).toBeCloseTo(
+      expectedStep,
+      9,
+    )
+    expect(rig.target.distanceTo(target)).toBeCloseTo(expectedStep, 9)
+    expect(
+      rig.perspective.position.clone().sub(eye).normalize().dot(forward),
+    ).toBeCloseTo(1, 9)
+
+    expect(rig.adjustMoveSpeed(1)).toBeCloseTo(1.5, 9)
+    expect(rig.setMoveSpeed(99)).toBe(10)
+    expect(rig.setMoveSpeed(-4)).toBe(0.1)
+    expect(rig.setMoveSpeed(Number.NaN)).toBe(0.1)
+    expect(rig.setMoveSpeed(2.5)).toBe(2.5)
+    expect(rig.moveSpeed).toBe(2.5)
+  })
+
+  it('keeps translate, fly and focus finite for panned targets in a large scene', () => {
+    const wide = new THREE.Box3(
+      new THREE.Vector3(45000, -5, -5),
+      new THREE.Vector3(55000, 5, 5),
+    )
+    const rig = new ViewportCamera()
+    rig.setViewportSize(1280, 800)
+    rig.setSceneBounds(wide.clone())
+    rig.frame(wide.clone())
+    expect(Number.isFinite(rig.target.x)).toBe(true)
+    const distance = rig.perspective.position.distanceTo(rig.target)
+    expect(distance).toBeGreaterThan(200)
+
+    rig.setOrbitPivot({ x: 50000, y: 2, z: 3 })
+    const targetBefore = rig.target.clone()
+    rig.translateLocal(0, 0, 1)
+    expect(Number.isFinite(rig.target.x)).toBe(true)
+    expect(rig.target.distanceTo(targetBefore)).toBeGreaterThan(0)
+    rig.fly(1, 0, 0, 0.25)
+    rig.orbit(45, -20)
+    for (const value of [
+      rig.perspective.position.x,
+      rig.perspective.position.y,
+      rig.perspective.position.z,
+      rig.target.x,
+      rig.target.y,
+      rig.target.z,
+    ]) {
+      expect(Number.isFinite(value)).toBe(true)
+    }
+    rig.frame(wide.clone())
+    expect(rig.getOrbitPivot().picked).toBe(false)
+    expect(rig.target.x).toBeCloseTo(50000, 6)
+  })
+
+  it('captures and restores the complete rig state, including view, roll, pivot and speed', () => {
+    const rig = createRig()
+    rig.setCameraState({
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      up: { x: 0.5, y: Math.sqrt(0.75), z: 0 },
+    })
+    rig.setOrbitPivot({ x: 2, y: 1, z: -1 })
+    rig.setMoveSpeed(2.25)
+    rig.setNamedView('front')
+    rig.setPerspective()
+    rig.pan(12, -3)
+    const snapshot = rig.captureRigSnapshot()
+    const beforeState = rig.getCameraState()
+    const beforeShot = rig.getShotCameraState()
+    const beforeView = rig.view
+    const beforePivot = rig.getOrbitPivot()
+    const beforeSpeed = rig.moveSpeed
+
+    rig.orbit(90, -45)
+    rig.look(30, 20)
+    rig.fly(1, 0, 0, 1)
+    rig.setOrbitPivot(null)
+    rig.setMoveSpeed(0.25)
+    rig.setNamedView('top')
+    rig.setPerspective()
+
+    rig.restoreRigSnapshot(snapshot)
+    expect(rig.getCameraState()).toEqual(beforeState)
+    expect(rig.getShotCameraState()).toEqual(beforeShot)
+    expect(rig.view).toBe(beforeView)
+    expect(rig.getOrbitPivot()).toEqual(beforePivot)
+    expect(rig.moveSpeed).toBe(beforeSpeed)
+
+    const invalid = {
+      ...snapshot,
+      yaw: Number.NaN,
+    }
+    const currentState = rig.getCameraState()
+    rig.restoreRigSnapshot(invalid)
+    expect(rig.getCameraState()).toEqual(currentState)
   })
 })

@@ -3,6 +3,7 @@ import type { NamedCameraRecord } from '../editor/document'
 import type { ViewportCameraState } from '../viewport/cameraControls'
 import {
   REFERENCE_SENSOR_HEIGHT_MM,
+  cameraInspectorDraftFromPose,
   cameraInspectorDraftFromRecord,
   cameraOrientationReadout,
   cameraPoseFromRecord,
@@ -12,6 +13,7 @@ import {
   planCameraCapture,
   planCameraInspectorSave,
   planCameraLock,
+  planCameraPilotApply,
   planCameraRemove,
   planCameraSave,
   planSetOutputCamera,
@@ -423,5 +425,174 @@ describe('camera save planning and inspector drafts (FL8.4)', () => {
     for (const candidate of invalid) {
       expect(planCameraInspectorSave(record, candidate).ok).toBe(false)
     }
+  })
+})
+
+describe('camera pilot draft planning (FL8.5)', () => {
+  const record: NamedCameraRecord = {
+    id: 'camera-shot',
+    name: 'Dock shot',
+    position: { x: 6, y: 4, z: 8 },
+    target: { x: 0, y: 0.5, z: 0 },
+    up: { x: 0, y: 1, z: 0 },
+    projection: 'perspective',
+    fovDegrees: 45,
+    shift: { x: 0.1, y: -0.05 },
+    near: 0.5,
+    far: 200,
+  }
+  const draft: ViewportCameraState = {
+    position: { x: -3, y: 2.5, z: -7 },
+    target: { x: 1, y: 0.25, z: -1.5 },
+    up: { x: 0.25, y: Math.sqrt(0.9375), z: 0 },
+    aspect: 1280 / 800,
+    fovDegrees: 55,
+    projection: 'perspective',
+  }
+
+  it('updates inspector draft pose/lens from the live rig and keeps authored extras', () => {
+    const base = cameraInspectorDraftFromRecord(record)
+    const next = cameraInspectorDraftFromPose(draft, base)
+    expect(next).toMatchObject({
+      name: 'Dock shot',
+      positionX: '-3',
+      positionY: '2.5',
+      positionZ: '-7',
+      targetX: '1',
+      targetY: '0.25',
+      targetZ: '-1.5',
+      upX: '0.25',
+      projection: 'perspective',
+      fovDegrees: '55',
+      shiftX: '0.1',
+      shiftY: '-0.05',
+      near: '0.5',
+      far: '200',
+    })
+    expect(next.upY).toBe(String(Math.sqrt(0.9375)))
+
+    const ortho = cameraInspectorDraftFromPose(
+      {
+        ...draft,
+        projection: 'orthographic',
+        orthoHeight: 9,
+      },
+      base,
+    )
+    expect(ortho.projection).toBe('orthographic')
+    expect(ortho.orthoHeight).toBe('9')
+  })
+
+  it('plans one save-camera replace preserving authored fields on a fresh revision', () => {
+    const result = planCameraPilotApply({
+      record,
+      draft,
+      baselineRevision: 7,
+      currentRevision: 7,
+      baselineGeneration: 2,
+      currentGeneration: 2,
+      sessionIsEditing: false,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.command).toEqual({
+      type: 'save-camera',
+      cameraId: 'camera-shot',
+      replace: true,
+      name: 'Dock shot',
+      position: { x: -3, y: 2.5, z: -7 },
+      target: { x: 1, y: 0.25, z: -1.5 },
+      up: { x: 0.25, y: Math.sqrt(0.9375), z: 0 },
+      projection: 'perspective',
+      fovDegrees: 55,
+      shift: { x: 0.1, y: -0.05 },
+      near: 0.5,
+      far: 200,
+    })
+
+    const ortho = planCameraPilotApply({
+      record,
+      draft: {
+        ...draft,
+        projection: 'orthographic',
+        orthoHeight: 9,
+      },
+      baselineRevision: 7,
+      currentRevision: 7,
+      baselineGeneration: 2,
+      currentGeneration: 2,
+      sessionIsEditing: false,
+    })
+    expect(ortho.ok).toBe(true)
+    if (!ortho.ok) return
+    expect(ortho.command).toMatchObject({
+      projection: 'orthographic',
+      orthoHeight: 9,
+    })
+    expect(ortho.command.fovDegrees).toBeUndefined()
+  })
+
+  it('rejects stale revisions, locked or missing cameras, active tools and invalid poses', () => {
+    const base = {
+      record,
+      draft,
+      baselineRevision: 7,
+      currentRevision: 7,
+      baselineGeneration: 2,
+      currentGeneration: 2,
+      sessionIsEditing: false,
+    }
+    expect(
+      planCameraPilotApply({ ...base, currentRevision: 8 }),
+    ).toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(
+      planCameraPilotApply({ ...base, currentGeneration: 3 }),
+    ).toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(
+      planCameraPilotApply({
+        ...base,
+        record: { ...record, locked: true },
+      }),
+    ).toMatchObject({ ok: false, code: 'camera-locked' })
+    expect(
+      planCameraPilotApply({ ...base, record: undefined }),
+    ).toMatchObject({ ok: false, code: 'camera-missing' })
+    expect(
+      planCameraPilotApply({ ...base, sessionIsEditing: true }),
+    ).toMatchObject({ ok: false, code: 'camera-busy' })
+    expect(
+      planCameraPilotApply({ ...base, activeToolBlocked: true }),
+    ).toMatchObject({ ok: false, code: 'camera-busy' })
+    expect(
+      planCameraPilotApply({
+        ...base,
+        draft: { ...draft, target: { ...draft.position } },
+      }),
+    ).toMatchObject({ ok: false, code: 'invalid-pose' })
+    expect(
+      planCameraPilotApply({
+        ...base,
+        draft: { ...draft, fovDegrees: 180 },
+      }),
+    ).toMatchObject({ ok: false, code: 'invalid-pose' })
+    expect(
+      planCameraPilotApply({
+        ...base,
+        draft: {
+          ...draft,
+          position: { x: Number.NaN, y: 0, z: 0 },
+        },
+      }),
+    ).toMatchObject({ ok: false, code: 'invalid-pose' })
+    expect(
+      planCameraPilotApply({
+        ...base,
+        draft: {
+          ...draft,
+          projection: 'orthographic',
+          orthoHeight: 0,
+        },
+      }),
+    ).toMatchObject({ ok: false, code: 'invalid-pose' })
   })
 })

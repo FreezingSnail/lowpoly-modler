@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  flyMovementFromKeys,
   pinchStep,
   resolveCameraDrag,
+  resolveCameraKeyCommand,
   selectDragConvertsToOrbit,
   type CameraGestureInput,
 } from './cameraGesture'
@@ -151,5 +153,144 @@ describe('pinchStep', () => {
       { distance: 100, midpointX: 0, midpointY: 0 },
     )
     expect(nan.zoomDeltaY).toBe(0)
+  })
+})
+
+describe('Fly mode drag and keyboard camera commands (FL8.5)', () => {
+  it('Fly mode left-drag free-looks except when a tool claims the press', () => {
+    const fly = { interactionMode: 'fly' as const }
+    expect(resolveCameraDrag(input(fly))).toBe('look')
+    expect(resolveCameraDrag(input({ ...fly, partHit: false }))).toBe('look')
+    expect(
+      resolveCameraDrag(input({ ...fly, editorMode: 'paint', toolClaimed: true })),
+    ).toBeNull()
+    // Middle/right/Alt dedicated camera buttons still keep their meanings.
+    expect(resolveCameraDrag(input({ ...fly, button: 1, toolClaimed: true }))).toBe('orbit')
+    expect(resolveCameraDrag(input({ ...fly, button: 2 }))).toBe('pan')
+    expect(resolveCameraDrag(input({ ...fly, altKey: true }))).toBe('pan')
+    expect(resolveCameraDrag(input({ ...fly, dragActive: true }))).toBeNull()
+    expect(resolveCameraDrag(input({ ...fly, gizmoDragging: true }))).toBeNull()
+    expect(
+      resolveCameraDrag(input({ ...fly, pointerType: 'touch' })),
+    ).toBe('look')
+  })
+
+  function keyInput(
+    overrides: Partial<Parameters<typeof resolveCameraKeyCommand>[0]> = {},
+  ): Parameters<typeof resolveCameraKeyCommand>[0] {
+    return {
+      code: 'KeyW',
+      key: 'w',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      textFocused: false,
+      dialogOpen: false,
+      activeDrag: false,
+      editing: false,
+      editorMode: 'object',
+      interactionMode: 'fly',
+      ...overrides,
+    }
+  }
+
+  it('maps local fly keys and bracket speed keys only in explicit Fly mode', () => {
+    expect(resolveCameraKeyCommand(keyInput())).toEqual({
+      kind: 'move',
+      code: 'KeyW',
+      forward: 1,
+      right: 0,
+      up: 0,
+    })
+    expect(resolveCameraKeyCommand(keyInput({ code: 'KeyS', key: 's' }))).toMatchObject({
+      kind: 'move', forward: -1, right: 0, up: 0,
+    })
+    expect(resolveCameraKeyCommand(keyInput({ code: 'KeyA', key: 'a' }))).toMatchObject({
+      kind: 'move', forward: 0, right: -1, up: 0,
+    })
+    expect(resolveCameraKeyCommand(keyInput({ code: 'KeyD', key: 'd' }))).toMatchObject({
+      kind: 'move', forward: 0, right: 1, up: 0,
+    })
+    expect(resolveCameraKeyCommand(keyInput({ code: 'KeyQ', key: 'q' }))).toMatchObject({
+      kind: 'move', forward: 0, right: 0, up: -1,
+    })
+    expect(resolveCameraKeyCommand(keyInput({ code: 'KeyE', key: 'e' }))).toMatchObject({
+      kind: 'move', forward: 0, right: 0, up: 1,
+    })
+    expect(
+      resolveCameraKeyCommand(keyInput({ code: 'BracketRight', key: ']' })),
+    ).toEqual({ kind: 'speed', direction: 1 })
+    expect(
+      resolveCameraKeyCommand(keyInput({ code: 'BracketLeft', key: '[' })),
+    ).toEqual({ kind: 'speed', direction: -1 })
+    expect(
+      resolveCameraKeyCommand(keyInput({ code: 'NumpadAdd', key: '+' })),
+    ).toEqual({ kind: 'speed', direction: 1 })
+    expect(
+      resolveCameraKeyCommand(keyInput({ code: 'NumpadSubtract', key: '-' })),
+    ).toEqual({ kind: 'speed', direction: -1 })
+    expect(resolveCameraKeyCommand(keyInput({ interactionMode: 'orbit' }))).toBeNull()
+    expect(resolveCameraKeyCommand(keyInput({ interactionMode: 'pan' }))).toBeNull()
+  })
+
+  it('gates keyboard commands on text focus, active tool, drag/edit/dialog state and modifiers', () => {
+    expect(resolveCameraKeyCommand(keyInput({ textFocused: true }))).toBeNull()
+    expect(resolveCameraKeyCommand(keyInput({ dialogOpen: true }))).toBeNull()
+    expect(resolveCameraKeyCommand(keyInput({ activeDrag: true }))).toBeNull()
+    expect(resolveCameraKeyCommand(keyInput({ editing: true }))).toBeNull()
+    for (const editorMode of ['shape', 'paint', 'animate'] as const) {
+      expect(resolveCameraKeyCommand(keyInput({ editorMode }))).toBeNull()
+      expect(
+        resolveCameraKeyCommand(keyInput({ code: 'KeyF', key: 'f', editorMode })),
+      ).toBeNull()
+    }
+    // Every modifier conflict leaves the browser/editor shortcut alone.
+    for (const modifiers of [
+      { metaKey: true },
+      { ctrlKey: true },
+      { altKey: true },
+      { shiftKey: true },
+    ]) {
+      expect(resolveCameraKeyCommand(keyInput(modifiers))).toBeNull()
+      expect(
+        resolveCameraKeyCommand(keyInput({ code: 'KeyF', key: 'f', ...modifiers })),
+      ).toBeNull()
+    }
+    expect(
+      resolveCameraKeyCommand(keyInput({ code: 'KeyW', key: 'W', shiftKey: true })),
+    ).toBeNull()
+    expect(
+      resolveCameraKeyCommand(keyInput({ code: 'KeyZ', key: 'z' })),
+    ).toBeNull()
+  })
+
+  it('focuses selection with F in any camera mode and ignores it in text fields', () => {
+    expect(
+      resolveCameraKeyCommand(keyInput({ code: 'KeyF', key: 'f', interactionMode: 'orbit' })),
+    ).toEqual({ kind: 'focus' })
+    expect(
+      resolveCameraKeyCommand(keyInput({ code: 'KeyF', key: 'f', interactionMode: 'pan' })),
+    ).toEqual({ kind: 'focus' })
+    expect(
+      resolveCameraKeyCommand(keyInput({ code: 'KeyF', key: 'f', textFocused: true })),
+    ).toBeNull()
+  })
+
+  it('sums held fly axes and normalizes diagonal motion', () => {
+    expect(flyMovementFromKeys(['KeyW'])).toEqual({ forward: 1, right: 0, up: 0 })
+    expect(flyMovementFromKeys([])).toEqual({ forward: 0, right: 0, up: 0 })
+    expect(flyMovementFromKeys(['KeyW', 'KeyS'])).toEqual({
+      forward: 0,
+      right: 0,
+      up: 0,
+    })
+    const diagonal = flyMovementFromKeys(['KeyW', 'KeyD'])
+    expect(Math.hypot(diagonal.forward, diagonal.right, diagonal.up)).toBeCloseTo(1, 9)
+    expect(diagonal.forward).toBeCloseTo(Math.SQRT1_2, 9)
+    expect(diagonal.right).toBeCloseTo(Math.SQRT1_2, 9)
+    const threeAxis = flyMovementFromKeys(['KeyW', 'KeyD', 'KeyE'])
+    expect(Math.hypot(threeAxis.forward, threeAxis.right, threeAxis.up)).toBeCloseTo(1, 9)
+    expect(threeAxis.up).toBeCloseTo(1 / Math.sqrt(3), 9)
   })
 })

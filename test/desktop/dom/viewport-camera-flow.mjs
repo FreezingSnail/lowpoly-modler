@@ -44,6 +44,7 @@ const ROOT = path.resolve(
   '..',
 )
 const OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-8kv')
+const PILOT_OUT = path.join(ROOT, 'evidence', 'lowpoly-modler-fl8.5')
 const CHROME =
   process.env.CHROME_PATH ??
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -55,6 +56,7 @@ const PART_ID = 'camera-box'
 const PART_NAME = 'Camera Box'
 
 mkdirSync(OUT, { recursive: true })
+mkdirSync(PILOT_OUT, { recursive: true })
 rmSync(PROFILE, { recursive: true, force: true })
 mkdirSync(PROFILE, { recursive: true })
 
@@ -148,6 +150,38 @@ async function waitFor(expression, label, timeout = 30000) {
 async function screenshot(name) {
   const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
   writeFileSync(path.join(OUT, name), Buffer.from(shot.data, 'base64'))
+}
+
+async function pilotScreenshot(name) {
+  const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
+  writeFileSync(path.join(PILOT_OUT, name), Buffer.from(shot.data, 'base64'))
+}
+
+async function keyDown(code, key, vk, modifiers = 0) {
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    code,
+    key,
+    windowsVirtualKeyCode: vk,
+    nativeVirtualKeyCode: vk,
+    modifiers,
+  })
+}
+
+async function keyUp(code, key, vk, modifiers = 0) {
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    code,
+    key,
+    windowsVirtualKeyCode: vk,
+    nativeVirtualKeyCode: vk,
+    modifiers,
+  })
+}
+
+async function pressEscape() {
+  await keyDown('Escape', 'Escape', 27)
+  await keyUp('Escape', 'Escape', 27)
 }
 
 async function canvasRect() {
@@ -317,6 +351,36 @@ async function wheel(point, deltaY) {
 
 const camera = () =>
   evaluate(`window.__lowpolyViewportCamera8kv?.getCameraState?.() ?? null`)
+const rigSnapshot = () =>
+  evaluate(`window.__lowpolyViewportCamera8kv?.getRigSnapshot?.() ?? null`)
+const orbitPivot = () =>
+  evaluate(`window.__lowpolyViewportCamera8kv?.getOrbitPivot?.() ?? null`)
+const moveSpeed = () =>
+  evaluate(`window.__lowpolyViewportCamera8kv?.getMoveSpeed?.() ?? 1`)
+const signal = () =>
+  evaluate(`(() => {
+    const host = document.querySelector('.viewport-host')
+    return {
+      interactionMode: host?.dataset.interactionMode ?? '',
+      shapeMode: host?.dataset.shapeMode ?? '',
+      pivotPicked: host?.dataset.orbitPivotPicked ?? '',
+      pivotPickMode: host?.dataset.orbitPivotPickMode ?? '',
+      pivotWorld: host?.dataset.orbitPivotWorld ?? '',
+      pivotIndicator: host?.querySelector('[data-orbit-pivot-indicator]')?.style.display ?? '',
+      banner: document.querySelector('[data-camera-pilot-banner]')?.textContent ?? null,
+      manageOpen: document.querySelector('[data-camera-manage]')?.open ?? false,
+      pilotButtonDisabled: document.querySelector('[data-camera-pilot]')?.disabled ?? null,
+      status: [...document.querySelectorAll('[role="status"]')]
+        .map((node) => node.textContent ?? '')
+        .join(' | '),
+    }
+  })()`)
+const inspectCameras = () =>
+  evaluate(`window.lowpolyEditorApi.inspectDetails({ kind: 'cameras' })`)
+const inspectCamera = async (cameraId) => {
+  const page = await inspectCameras()
+  return page?.items?.find((entry) => entry.id === cameraId) ?? null
+}
 const revision = () => evaluate(`window.lowpolyEditorApi.inspect().revision`)
 const selection = () =>
   evaluate(`window.lowpolyEditorApi.inspect().selection.partIds`)
@@ -363,6 +427,47 @@ const cameraSummary = (state) =>
         projection: state.projection ?? null,
         distance: camDistance(state),
       }
+const closeVecTol = (a, b, tolerance = 1e-3) =>
+  Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) <= tolerance
+const closeNumber = (a, b, tolerance = 1e-4) =>
+  typeof a === 'number' &&
+  typeof b === 'number' &&
+  Math.abs(a - b) <= tolerance
+const closeOptionalNumber = (a, b, tolerance = 1e-4) =>
+  a === undefined && b === undefined
+    ? true
+    : closeNumber(a, b, tolerance)
+const rigsClose = (a, b, tolerance = 1e-4) => {
+  if (a === null || b === null) return false
+  return (
+    a.active === b.active &&
+    a.activeView === b.activeView &&
+    closeVecTol(a.target, b.target, tolerance) &&
+    closeNumber(a.yaw, b.yaw, tolerance) &&
+    closeNumber(a.pitch, b.pitch, tolerance) &&
+    closeNumber(a.roll, b.roll, tolerance) &&
+    closeNumber(a.distance, b.distance, tolerance) &&
+    closeNumber(a.orthoSize, b.orthoSize, tolerance) &&
+    closeNumber(a.fovDegrees, b.fovDegrees, tolerance) &&
+    closeNumber(a.moveSpeed, b.moveSpeed, tolerance) &&
+    (a.pickedPivot === null
+      ? b.pickedPivot === null
+      : b.pickedPivot !== null &&
+        closeVecTol(a.pickedPivot, b.pickedPivot, tolerance))
+  )
+}
+const cameraStatesClose = (a, b, tolerance = 1e-4) => {
+  if (a === null || b === null) return false
+  return (
+    closeVecTol(a.position, b.position, tolerance) &&
+    closeVecTol(a.target, b.target, tolerance) &&
+    closeVecTol(a.up, b.up, tolerance) &&
+    closeNumber(a.fovDegrees, b.fovDegrees, tolerance) &&
+    closeNumber(a.aspect, b.aspect, tolerance) &&
+    a.projection === b.projection &&
+    closeOptionalNumber(a.orthoHeight, b.orthoHeight, tolerance)
+  )
+}
 
 const evidence = {
   issue: 'lowpoly-modler-8kv',
@@ -370,6 +475,14 @@ const evidence = {
   checks: {},
   gestures: {},
   pinch: { status: 'not-attempted' },
+}
+
+const pilotEvidence = {
+  issue: 'lowpoly-modler-fl8.5',
+  startedAt: new Date().toISOString(),
+  checks: {},
+  steps: {},
+  screenshots: [],
 }
 
 function check(name, condition, detail) {
@@ -544,6 +657,9 @@ async function main() {
       '--no-sandbox',
       '--enable-unsafe-swiftshader',
       '--use-angle=swiftshader',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
       `--remote-debugging-port=${DEBUG_PORT}`,
       `--user-data-dir=${PROFILE}`,
       '--no-first-run',
@@ -1147,6 +1263,1339 @@ async function main() {
     }
   }
 
+  // ---------------------------------------------------------------------
+  // FL8.5: pilot a saved camera, fly behind a cave arch, pick/orbit a dock
+  // light pivot, cancel to the exact working view, then apply in one undo.
+  // ---------------------------------------------------------------------
+  const pilotCheck = (name, condition, detail) => {
+    pilotEvidence.checks[name] = condition
+      ? { pass: true }
+      : { pass: false, detail: detail ?? null }
+    if (!condition) {
+      throw new Error(
+        `pilot-${name} failed${detail === undefined ? '' : `: ${JSON.stringify(detail)}`}`,
+      )
+    }
+  }
+  const SHOT_CAMERA_ID = 'camera-arch'
+  const shotPose = {
+    position: { x: 0, y: 3, z: 12 },
+    target: { x: 0, y: 3, z: 0 },
+    up: { x: 0, y: 1, z: 0 },
+    fovDegrees: 55,
+  }
+  const dockLightPoint = { x: 3, y: 2.2, z: -10 }
+
+  // Build a simple cave arch around the origin and a dock light beyond it,
+  // then save a shot from in front of the arch.
+  await executeBatch([
+    {
+      type: 'add-part',
+      partId: 'arch-left',
+      primitive: 'box',
+      name: 'Arch Left',
+      position: { x: -3.5, y: 3, z: 0 },
+      scale: { x: 2, y: 6, z: 1.5 },
+      baseColor: [96, 88, 80, 255],
+    },
+    {
+      type: 'add-part',
+      partId: 'arch-right',
+      primitive: 'box',
+      name: 'Arch Right',
+      position: { x: 3.5, y: 3, z: 0 },
+      scale: { x: 2, y: 6, z: 1.5 },
+      baseColor: [96, 88, 80, 255],
+    },
+    {
+      type: 'add-part',
+      partId: 'arch-top',
+      primitive: 'box',
+      name: 'Arch Top',
+      position: { x: 0, y: 6.5, z: 0 },
+      scale: { x: 9, y: 2, z: 1.5 },
+      baseColor: [110, 100, 90, 255],
+    },
+    {
+      type: 'add-part',
+      partId: 'dock-base',
+      primitive: 'box',
+      name: 'Dock',
+      position: { x: 3, y: 0.5, z: -10 },
+      scale: { x: 4, y: 1, z: 2.5 },
+      baseColor: [70, 82, 96, 255],
+    },
+    {
+      type: 'add-part',
+      partId: 'dock-light',
+      primitive: 'box',
+      name: 'Dock Light',
+      position: dockLightPoint,
+      scale: { x: 1.2, y: 1.8, z: 1.2 },
+      baseColor: [255, 210, 80, 255],
+    },
+    {
+      type: 'save-camera',
+      cameraId: SHOT_CAMERA_ID,
+      name: 'Cave Arch Shot',
+      position: shotPose.position,
+      target: shotPose.target,
+      up: shotPose.up,
+      projection: 'perspective',
+      fovDegrees: shotPose.fovDegrees,
+      shift: { x: 0.05, y: -0.02 },
+      near: 0.2,
+      far: 200,
+    },
+  ])
+  await waitFor(
+    `document.querySelector('[data-part-id="dock-light"]') !== null`,
+    'arch and dock parts',
+  )
+  await waitFor(
+    `[...document.querySelectorAll('[data-named-camera-select] option')].some((o) => o.value === ${JSON.stringify(SHOT_CAMERA_ID)})`,
+    'saved arch camera option',
+  )
+
+  // Select the saved camera (recalls it), then move to a different working
+  // view so Cancel must restore a distinct pose.
+  await evaluate(`(() => {
+    const select = document.querySelector('[data-named-camera-select]')
+    if (!(select instanceof HTMLSelectElement)) return false
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set
+    setter.call(select, ${JSON.stringify(SHOT_CAMERA_ID)})
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  })()`)
+  await sleep(300)
+  const recalledCamera = await camera()
+  pilotCheck(
+    'select-camera-recalls-shot',
+    recalledCamera !== null &&
+      closeVec(recalledCamera.position, shotPose.position, 1e-3) &&
+      closeVec(recalledCamera.target, shotPose.target, 1e-3) &&
+      Math.abs(recalledCamera.fovDegrees - shotPose.fovDegrees) < 1e-3,
+    { recalledCamera: cameraSummary(recalledCamera) },
+  )
+
+  if (!(await clickText('Frame Scene'))) throw new Error('Frame Scene missing')
+  await sleep(380)
+  if (!(await click('[data-tool="object"]'))) throw new Error('Object tool missing')
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.shapeMode === 'object'`,
+    'object mode before pilot',
+  )
+  if (!(await click('[data-camera-nav="orbit"]'))) throw new Error('Orbit control missing')
+  await sleep(160)
+  const workingEmpty = {
+    x: rect.left + rect.width * 0.84,
+    y: rect.top + rect.height * 0.26,
+  }
+  await drag(workingEmpty, { x: workingEmpty.x - 130, y: workingEmpty.y + 55 })
+  await drag(
+    { x: rect.left + rect.width * 0.72, y: rect.top + rect.height * 0.72 },
+    { x: rect.left + rect.width * 0.72 - 85, y: rect.top + rect.height * 0.72 + 32 },
+    { button: 'right' },
+  )
+  await wheel({ x: rect.left + rect.width * 0.6, y: rect.top + rect.height * 0.5 }, -120)
+  await evaluate(`(() => {
+    const row = document.querySelector('[data-part-id="${PART_ID}"]')
+    if (row instanceof HTMLElement) row.click()
+    return true
+  })()`)
+  await sleep(250)
+  const workingState = await camera()
+  const workingRig = await rigSnapshot()
+  const workingSig = await signal()
+  const workingSelection = await selection()
+  const workingRevision = await revision()
+  pilotEvidence.steps.working = {
+    camera: cameraSummary(workingState),
+    interactionMode: workingSig.interactionMode,
+    selection: workingSelection,
+    revision: workingRevision,
+  }
+  pilotCheck(
+    'working-view-distinct-from-shot',
+    workingState !== null &&
+      vecDistance(workingState.position, shotPose.position) > 0.5,
+    { working: cameraSummary(workingState), shot: shotPose },
+  )
+
+  // Open Manage and enter pilot drafting from the camera browser.
+  await evaluate(`(() => {
+    const details = document.querySelector('[data-camera-manage]')
+    if (details instanceof HTMLElement && !details.open) {
+      const summary = details.querySelector('summary')
+      if (summary instanceof HTMLElement) summary.click()
+    }
+    return details instanceof HTMLElement ? details.open : false
+  })()`)
+  await waitFor(
+    `document.querySelector('[data-camera-manage]')?.open === true`,
+    'Manage panel open',
+  )
+  const pilotDisabledBefore = await signal()
+  pilotCheck(
+    'pilot-available-for-unlocked-camera',
+    pilotDisabledBefore.pilotButtonDisabled === false,
+    pilotDisabledBefore,
+  )
+  if (!(await click('[data-camera-pilot]'))) throw new Error('Pilot button missing')
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') !== null`,
+    'pilot draft banner',
+  )
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.interactionMode === 'fly'`,
+    'pilot draft fly mode',
+  )
+  await sleep(260)
+  const pilotStartState = await camera()
+  const pilotStartSig = await signal()
+  const pilotStartRev = await revision()
+  pilotEvidence.steps.pilotStart = {
+    camera: cameraSummary(pilotStartState),
+    signal: pilotStartSig,
+    revision: pilotStartRev,
+  }
+  pilotCheck(
+    'pilot-start-recalls-shot-as-draft',
+    pilotStartState !== null &&
+      closeVec(pilotStartState.position, shotPose.position, 1e-3) &&
+      closeVec(pilotStartState.target, shotPose.target, 1e-3) &&
+      Math.abs(pilotStartState.fovDegrees - shotPose.fovDegrees) < 1e-3,
+    { pilotStartState: cameraSummary(pilotStartState) },
+  )
+  pilotCheck(
+    'pilot-start-no-document-mutation',
+    pilotStartRev === workingRevision,
+    { before: workingRevision, after: pilotStartRev },
+  )
+  pilotCheck(
+    'pilot-start-draft-fly-banner',
+    pilotStartSig.interactionMode === 'fly' &&
+      (pilotStartSig.banner ?? '').includes('Piloting Cave Arch Shot') &&
+      (pilotStartSig.banner ?? '').includes('draft'),
+    pilotStartSig,
+  )
+  await pilotScreenshot('01-arch-shot-draft.png')
+  pilotEvidence.screenshots.push('01-arch-shot-draft.png')
+
+  // Keyboard gating while piloting: text focus, modifier conflicts and the
+  // active Paint tool must not move the camera.
+  const textFocusInputValue = await evaluate(
+    `document.querySelector('[data-camera-inspector-field="positionX"]')?.value ?? null`,
+  )
+  await evaluate(`(() => {
+    const input = document.querySelector('[data-camera-inspector-field="positionX"]')
+    if (input instanceof HTMLInputElement) input.focus()
+    return document.activeElement === input
+  })()`)
+  const textFocusBefore = await camera()
+  await keyDown('KeyW', 'w', 87)
+  await sleep(240)
+  await keyUp('KeyW', 'w', 87)
+  const textFocusAfter = await camera()
+  await evaluate(`(() => {
+    const input = document.querySelector('[data-camera-inspector-field="positionX"]')
+    if (input instanceof HTMLElement) input.blur()
+    if (input instanceof HTMLInputElement) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      setter.call(input, ${JSON.stringify(textFocusInputValue ?? '')})
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    return true
+  })()`)
+  pilotCheck(
+    'text-focus-blocks-fly-keys',
+    closeVec(textFocusBefore.position, textFocusAfter.position, 1e-6) &&
+      closeVec(textFocusBefore.target, textFocusAfter.target, 1e-6),
+    { before: cameraSummary(textFocusBefore), after: cameraSummary(textFocusAfter) },
+  )
+
+  const modifierBefore = await camera()
+  await keyDown('KeyW', 'w', 87, 1)
+  await sleep(220)
+  await keyUp('KeyW', 'w', 87, 1)
+  await keyDown('KeyW', 'w', 87, 8)
+  await sleep(220)
+  await keyUp('KeyW', 'w', 87, 8)
+  const modifierAfter = await camera()
+  pilotCheck(
+    'modifier-conflicts-block-fly-keys',
+    closeVec(modifierBefore.position, modifierAfter.position, 1e-6) &&
+      closeVec(modifierBefore.target, modifierAfter.target, 1e-6),
+    { before: cameraSummary(modifierBefore), after: cameraSummary(modifierAfter) },
+  )
+
+  if (!(await click('[data-tool="paint"]'))) throw new Error('Paint tool missing')
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.shapeMode === 'paint'`,
+    'paint mode for camera key gate',
+  )
+  const paintKeyBefore = await camera()
+  await keyDown('KeyW', 'w', 87)
+  await sleep(240)
+  await keyUp('KeyW', 'w', 87)
+  const paintKeyAfter = await camera()
+  pilotCheck(
+    'paint-tool-blocks-fly-keys',
+    closeVec(paintKeyBefore.position, paintKeyAfter.position, 1e-6) &&
+      closeVec(paintKeyBefore.target, paintKeyAfter.target, 1e-6),
+    { before: cameraSummary(paintKeyBefore), after: cameraSummary(paintKeyAfter) },
+  )
+  if (!(await click('[data-tool="object"]'))) throw new Error('Object tool missing')
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.shapeMode === 'object'`,
+    'object mode after paint key gate',
+  )
+  await sleep(160)
+
+  // Speed adjustment is explicit (button and bracket keys) and changes only
+  // the fly multiplier, not the pose.
+  const speedBefore = await moveSpeed()
+  const speedPoseBefore = await camera()
+  await evaluate(`(() => {
+    const button = document.querySelector('[data-camera-speed-up]')
+    if (button instanceof HTMLElement) button.click()
+    return true
+  })()`)
+  await sleep(140)
+  const speedUp = await moveSpeed()
+  await evaluate(`(() => {
+    const button = document.querySelector('[data-camera-speed-down]')
+    if (button instanceof HTMLElement) button.click()
+    return true
+  })()`)
+  await sleep(140)
+  const speedBack = await moveSpeed()
+  const speedPoseAfter = await camera()
+  pilotCheck(
+    'speed-adjustment-scales-without-moving',
+    speedUp > speedBefore &&
+      Math.abs(speedBack - speedBefore) < 1e-6 &&
+      closeVec(speedPoseBefore.position, speedPoseAfter.position, 1e-6),
+    { speedBefore, speedUp, speedBack },
+  )
+
+  // Hide the Manage disclosure so canvas clicks reach the viewport while
+  // keeping the pilot banner actions available.
+  await evaluate(`(() => {
+    const details = document.querySelector('[data-camera-manage]')
+    if (details instanceof HTMLElement) details.open = false
+    return true
+  })()`)
+  await waitFor(
+    `document.querySelector('[data-camera-manage]')?.open === false`,
+    'Manage panel closed for viewport interaction',
+  )
+
+  // Fly locally forward through/behind the cave arch (arch plane z = 0).
+  const flyBefore = await camera()
+  await keyDown('KeyW', 'w', 87)
+  await sleep(1650)
+  await keyUp('KeyW', 'w', 87)
+  await sleep(260)
+  let flyAfter = await camera()
+  if (flyAfter !== null && flyAfter.position.z >= -0.2) {
+    await keyDown('KeyW', 'w', 87)
+    await sleep(380)
+    await keyUp('KeyW', 'w', 87)
+    await sleep(220)
+    flyAfter = await camera()
+  }
+  const flyBeforeVec = flyBefore.position
+  const flyAfterVec = flyAfter.position
+  const forward = {
+    x: flyBefore.target.x - flyBefore.position.x,
+    y: flyBefore.target.y - flyBefore.position.y,
+    z: flyBefore.target.z - flyBefore.position.z,
+  }
+  const fwdLen = Math.hypot(forward.x, forward.y, forward.z)
+  const flyDelta = {
+    x: flyAfterVec.x - flyBeforeVec.x,
+    y: flyAfterVec.y - flyBeforeVec.y,
+    z: flyAfterVec.z - flyBeforeVec.z,
+  }
+  const flyForwardDistance =
+    (flyDelta.x * forward.x + flyDelta.y * forward.y + flyDelta.z * forward.z) /
+    fwdLen
+  const flyTargetDelta = {
+    x: flyAfter.target.x - flyBefore.target.x,
+    y: flyAfter.target.y - flyBefore.target.y,
+    z: flyAfter.target.z - flyBefore.target.z,
+  }
+  const flyRev = await revision()
+  pilotEvidence.steps.flyBehindArch = {
+    before: cameraSummary(flyBefore),
+    after: cameraSummary(flyAfter),
+    forwardDistance: flyForwardDistance,
+    eyeTargetDeltaDistance: vecDistance(flyDelta, flyTargetDelta),
+  }
+  pilotCheck(
+    'fly-moves-eye-and-target-locally',
+    flyForwardDistance > 8 &&
+      vecDistance(flyDelta, flyTargetDelta) < 1e-4 &&
+      Math.abs(camDistance(flyBefore) - camDistance(flyAfter)) < 1e-3 &&
+      vecDistance(flyBefore.up, flyAfter.up) < 1e-6,
+    pilotEvidence.steps.flyBehindArch,
+  )
+  pilotCheck(
+    'fly-behind-cave-arch',
+    flyAfter.position.z < -0.2 && flyAfter.position.z > -7,
+    { flyAfter: cameraSummary(flyAfter) },
+  )
+  pilotCheck(
+    'fly-view-only-revision',
+    flyRev === workingRevision,
+    { before: workingRevision, after: flyRev },
+  )
+  await pilotScreenshot('02-fly-behind-arch.png')
+  pilotEvidence.screenshots.push('02-fly-behind-arch.png')
+
+  // Lost focus stops held movement keys (vertical strafe keeps the dock in view).
+  const lostBefore = await camera()
+  await keyDown('KeyQ', 'q', 81)
+  await sleep(170)
+  const lostMoving = await camera()
+  await evaluate(`(() => { window.dispatchEvent(new Event('blur')); return true })()`)
+  await sleep(60)
+  const lostAfterBlur = await camera()
+  await sleep(340)
+  const lostStillDown = await camera()
+  await keyUp('KeyQ', 'q', 81)
+  await sleep(120)
+  const lostAfterKeyUp = await camera()
+  pilotEvidence.steps.lostFocus = {
+    before: cameraSummary(lostBefore),
+    moving: cameraSummary(lostMoving),
+    afterBlur: cameraSummary(lostAfterBlur),
+    stillDown: cameraSummary(lostStillDown),
+    afterKeyUp: cameraSummary(lostAfterKeyUp),
+  }
+  pilotCheck(
+    'lost-focus-stops-fly',
+    vecDistance(lostBefore.position, lostMoving.position) > 0.02 &&
+      vecDistance(lostAfterBlur.position, lostStillDown.position) < 0.05 &&
+      closeVec(lostAfterBlur.position, lostAfterKeyUp.position, 0.05),
+    pilotEvidence.steps.lostFocus,
+  )
+
+  // Pick the dock light surface as the orbit pivot.
+  if (!(await click('[data-camera-pilot-banner-pick-pivot]'))) {
+    throw new Error('Pick Pivot banner button missing')
+  }
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.orbitPivotPickMode === 'armed'`,
+    'pivot pick armed',
+  )
+  const dockProjection = await evaluate(`(() => {
+    const projected = window.__lowpolyViewportCamera8kv.projectWorld(${JSON.stringify(dockLightPoint)})
+    const canvas = document.querySelector('.viewport-host canvas')
+    if (projected === null || canvas === null) return null
+    const box = canvas.getBoundingClientRect()
+    return {
+      ...projected,
+      x: box.left + (projected.x * 0.5 + 0.5) * box.width,
+      y: box.top + (-projected.y * 0.5 + 0.5) * box.height,
+    }
+  })()`)
+  pilotCheck(
+    'dock-light-visible-for-pivot-pick',
+    dockProjection !== null &&
+      dockProjection.visible &&
+      dockProjection.x > rect.left + 2 &&
+      dockProjection.x < rect.left + rect.width - 2 &&
+      dockProjection.y > rect.top + 2 &&
+      dockProjection.y < rect.top + rect.height - 2,
+    dockProjection,
+  )
+  await clickAt({ x: dockProjection.x, y: dockProjection.y })
+  await waitFor(
+    `window.__lowpolyViewportCamera8kv?.getOrbitPivot?.()?.picked === true`,
+    'picked orbit pivot',
+  )
+  await sleep(200)
+  const pickedPivot = await orbitPivot()
+  const pickedSig = await signal()
+  pilotEvidence.steps.pickedPivot = {
+    pivot: pickedPivot,
+    signal: pickedSig,
+    dockLightPoint,
+  }
+  pilotCheck(
+    'picked-dock-pivot-and-indicator',
+    pickedPivot !== null &&
+      pickedPivot.picked === true &&
+      vecDistance(pickedPivot.point, dockLightPoint) < 2 &&
+      pickedSig.pivotPicked === 'true' &&
+      pickedSig.pivotIndicator !== 'none' &&
+      pickedSig.pivotIndicator !== '',
+    pilotEvidence.steps.pickedPivot,
+  )
+  await pilotScreenshot('03-picked-dock-pivot.png')
+  pilotEvidence.screenshots.push('03-picked-dock-pivot.png')
+
+  // Explicit Orbit control drags around the picked pivot; the pivot point
+  // stays fixed while the eye/target rotate at preserved radii.
+  if (!(await click('[data-camera-nav="orbit"]'))) throw new Error('Orbit control missing')
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.interactionMode === 'orbit'`,
+    'orbit mode for picked pivot drag',
+  )
+  const orbitBefore = await camera()
+  const orbitPivotBefore = await orbitPivot()
+  const orbitSelectionBefore = await selection()
+  const orbitEmpty = {
+    x: rect.left + rect.width * 0.12,
+    y: rect.top + rect.height * 0.78,
+  }
+  await drag(orbitEmpty, { x: orbitEmpty.x + 130, y: orbitEmpty.y - 55 })
+  await sleep(220)
+  const orbitAfter = await camera()
+  const orbitPivotAfter = await orbitPivot()
+  const orbitSelectionAfter = await selection()
+  const pivotVec = pickedPivot.point
+  pilotEvidence.steps.orbitPicked = {
+    before: cameraSummary(orbitBefore),
+    after: cameraSummary(orbitAfter),
+    pivotBefore: orbitPivotBefore,
+    pivotAfter: orbitPivotAfter,
+  }
+  pilotCheck(
+    'orbit-picked-pivot-fixed',
+    orbitPivotAfter?.picked === true &&
+      closeVec(orbitPivotBefore.point, orbitPivotAfter.point, 1e-6) &&
+      vecDistance(orbitBefore.position, orbitAfter.position) > 0.1 &&
+      Math.abs(
+        vecDistance(orbitBefore.position, pivotVec) -
+          vecDistance(orbitAfter.position, pivotVec),
+      ) < 1e-3 &&
+      Math.abs(
+        vecDistance(orbitBefore.target, pivotVec) -
+          vecDistance(orbitAfter.target, pivotVec),
+      ) < 1e-3 &&
+      Math.abs(camDistance(orbitBefore) - camDistance(orbitAfter)) < 1e-3,
+    pilotEvidence.steps.orbitPicked,
+  )
+  pilotCheck(
+    'orbit-drag-keeps-selection-and-revision',
+    sameArray(orbitSelectionBefore, orbitSelectionAfter) &&
+      (await revision()) === workingRevision,
+    { before: orbitSelectionBefore, after: orbitSelectionAfter },
+  )
+  await pilotScreenshot('04-orbit-picked-dock.png')
+  pilotEvidence.screenshots.push('04-orbit-picked-dock.png')
+
+  // Cancel restores the exact pre-pilot rig and editor state without a
+  // document mutation.
+  if (!(await click('[data-camera-pilot-banner-cancel]'))) {
+    throw new Error('Pilot Cancel missing')
+  }
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') === null`,
+    'pilot banner closed on cancel',
+  )
+  await sleep(260)
+  const cancelledState = await camera()
+  const cancelledRig = await rigSnapshot()
+  const cancelledSig = await signal()
+  const cancelledSelection = await selection()
+  const cancelledRev = await revision()
+  pilotEvidence.steps.cancelled = {
+    camera: cameraSummary(cancelledState),
+    interactionMode: cancelledSig.interactionMode,
+    shapeMode: cancelledSig.shapeMode,
+    selection: cancelledSelection,
+    revision: cancelledRev,
+    status: cancelledSig.status,
+  }
+  pilotCheck(
+    'cancel-restores-exact-working-view',
+    cameraStatesClose(cancelledState, workingState) &&
+      rigsClose(cancelledRig, workingRig),
+    {
+      working: cameraSummary(workingState),
+      cancelled: cameraSummary(cancelledState),
+    },
+  )
+  pilotCheck(
+    'cancel-restores-editor-state-and-revision',
+    cancelledSig.interactionMode === workingSig.interactionMode &&
+      cancelledSig.shapeMode === workingSig.shapeMode &&
+      sameArray(cancelledSelection, workingSelection) &&
+      cancelledRev === workingRevision &&
+      cancelledSig.pivotPicked === 'false' &&
+      cancelledSig.status.includes('Pilot cancelled'),
+    pilotEvidence.steps.cancelled,
+  )
+  await pilotScreenshot('05-cancelled-working-view.png')
+  pilotEvidence.screenshots.push('05-cancelled-working-view.png')
+
+  // Second pilot drafts a new shot and applies it as one undoable document
+  // transaction; one Undo restores the original saved camera.
+  await evaluate(`(() => {
+    const details = document.querySelector('[data-camera-manage]')
+    if (details instanceof HTMLElement && !details.open) {
+      const summary = details.querySelector('summary')
+      if (summary instanceof HTMLElement) summary.click()
+    }
+    return true
+  })()`)
+  await waitFor(
+    `document.querySelector('[data-camera-manage]')?.open === true`,
+    'Manage panel reopened for apply',
+  )
+  if (!(await click('[data-camera-pilot]'))) throw new Error('Pilot button missing for apply')
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') !== null`,
+    'second pilot banner',
+  )
+  await sleep(220)
+  await evaluate(`(() => {
+    const details = document.querySelector('[data-camera-manage]')
+    if (details instanceof HTMLElement) details.open = false
+    return true
+  })()`)
+  await sleep(120)
+  await keyDown('KeyW', 'w', 87)
+  await sleep(460)
+  await keyUp('KeyW', 'w', 87)
+  await sleep(120)
+  const draftLookStart = { x: centre.x, y: centre.y }
+  await drag(draftLookStart, { x: centre.x + 85, y: centre.y + 30 })
+  await sleep(180)
+  const draftState = await camera()
+  const originalCamera = await inspectCamera(SHOT_CAMERA_ID)
+  const beforeApplyRevision = await revision()
+  pilotCheck(
+    'apply-draft-differs-from-saved-shot',
+    draftState !== null &&
+      vecDistance(draftState.position, shotPose.position) > 0.2,
+    { draft: cameraSummary(draftState) },
+  )
+  if (!(await click('[data-camera-pilot-banner-apply]'))) {
+    throw new Error('Pilot Apply missing')
+  }
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') === null`,
+    'pilot banner closed on apply',
+  )
+  await sleep(240)
+  const appliedRevision = await revision()
+  const appliedCamera = await inspectCamera(SHOT_CAMERA_ID)
+  const appliedSig = await signal()
+  pilotEvidence.steps.applied = {
+    revisionBefore: beforeApplyRevision,
+    revisionAfter: appliedRevision,
+    camera: appliedCamera,
+    draft: cameraSummary(draftState),
+    status: appliedSig.status,
+  }
+  pilotCheck(
+    'apply-commits-one-transaction',
+    appliedRevision === beforeApplyRevision + 1 &&
+      appliedCamera !== null &&
+      draftState !== null &&
+      closeVec(appliedCamera.position, draftState.position, 1e-4) &&
+      closeVec(appliedCamera.target, draftState.target, 1e-4) &&
+      closeVec(appliedCamera.up, draftState.up, 1e-4) &&
+      Math.abs(appliedCamera.fovDegrees - draftState.fovDegrees) < 1e-4 &&
+      appliedCamera.projection === draftState.projection,
+    pilotEvidence.steps.applied,
+  )
+  pilotCheck(
+    'apply-preserves-authored-extras-and-restores-mode',
+    appliedCamera !== null &&
+      originalCamera !== null &&
+      appliedCamera.name === originalCamera.name &&
+      appliedCamera.isDefault === originalCamera.isDefault &&
+      appliedCamera.isOutput === originalCamera.isOutput &&
+      appliedCamera.locked === originalCamera.locked &&
+      JSON.stringify(appliedCamera.shift) === JSON.stringify(originalCamera.shift) &&
+      appliedCamera.near === originalCamera.near &&
+      appliedCamera.far === originalCamera.far &&
+      appliedSig.interactionMode === workingSig.interactionMode,
+    { appliedCamera, originalCamera, interactionMode: appliedSig.interactionMode },
+  )
+  await pilotScreenshot('06-applied-shot.png')
+  pilotEvidence.screenshots.push('06-applied-shot.png')
+
+  const partsBeforeUndo = await evaluate(`(() => {
+    const inspect = window.lowpolyEditorApi.inspect()
+    return inspect.parts.map((part) => ({ id: part.id, position: part.position }))
+  })()`)
+  if (!(await clickText('Undo'))) throw new Error('Undo button missing for pilot')
+  await sleep(280)
+  const undoneRevision = await revision()
+  const undoneCamera = await inspectCamera(SHOT_CAMERA_ID)
+  const partsAfterUndo = await evaluate(`(() => {
+    const inspect = window.lowpolyEditorApi.inspect()
+    return inspect.parts.map((part) => ({ id: part.id, position: part.position }))
+  })()`)
+  pilotEvidence.steps.undo = {
+    revision: undoneRevision,
+    camera: undoneCamera,
+  }
+  pilotCheck(
+    'apply-single-undo-restores-original-camera',
+    undoneRevision !== appliedRevision &&
+      undoneCamera !== null &&
+      originalCamera !== null &&
+      closeVec(undoneCamera.position, originalCamera.position, 1e-6) &&
+      closeVec(undoneCamera.target, originalCamera.target, 1e-6) &&
+      closeVec(undoneCamera.up, originalCamera.up, 1e-6) &&
+      undoneCamera.fovDegrees === originalCamera.fovDegrees &&
+      JSON.stringify(undoneCamera.shift) === JSON.stringify(originalCamera.shift) &&
+      undoneCamera.near === originalCamera.near &&
+      undoneCamera.far === originalCamera.far &&
+      JSON.stringify(partsAfterUndo) === JSON.stringify(partsBeforeUndo),
+    {
+      applied: appliedCamera,
+      undone: undoneCamera,
+      original: originalCamera,
+    },
+  )
+
+  // Stale Apply is rejected without mutating; Cancel then restores the view.
+  const preStaleState = await camera()
+  const preStaleRig = await rigSnapshot()
+  await evaluate(`(() => {
+    const details = document.querySelector('[data-camera-manage]')
+    if (details instanceof HTMLElement && !details.open) {
+      const summary = details.querySelector('summary')
+      if (summary instanceof HTMLElement) summary.click()
+    }
+    return true
+  })()`)
+  await waitFor(
+    `document.querySelector('[data-camera-manage]')?.open === true`,
+    'Manage panel reopened for stale pilot',
+  )
+  if (!(await click('[data-camera-pilot]'))) throw new Error('Pilot button missing for stale apply')
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') !== null`,
+    'stale pilot banner',
+  )
+  await keyDown('KeyW', 'w', 87)
+  await sleep(260)
+  await keyUp('KeyW', 'w', 87)
+  await sleep(120)
+  await executeBatch([
+    {
+      type: 'add-part',
+      partId: 'stale-box',
+      primitive: 'box',
+      name: 'Stale Box',
+      position: { x: -6, y: 1, z: 3 },
+      scale: { x: 0.5, y: 0.5, z: 0.5 },
+      baseColor: [180, 90, 90, 255],
+    },
+  ])
+  await waitFor(
+    `document.querySelector('[data-part-id="stale-box"]') !== null`,
+    'stale edit part row',
+  )
+  const staleRevision = await revision()
+  const staleRecordBefore = await inspectCamera(SHOT_CAMERA_ID)
+  if (!(await click('[data-camera-pilot-banner-apply]'))) {
+    throw new Error('Pilot Apply missing for stale apply')
+  }
+  await sleep(280)
+  const staleAfterRevision = await revision()
+  const staleSig = await signal()
+  const staleRecordAfter = await inspectCamera(SHOT_CAMERA_ID)
+  pilotEvidence.steps.staleApply = {
+    revisionBefore: staleRevision,
+    revisionAfter: staleAfterRevision,
+    signal: staleSig,
+    recordBefore: staleRecordBefore,
+    recordAfter: staleRecordAfter,
+  }
+  pilotCheck(
+    'stale-apply-rejected-without-mutation',
+    staleAfterRevision === staleRevision &&
+      staleSig.banner !== null &&
+      staleSig.status.includes('Project changed since pilot started') &&
+      JSON.stringify(staleRecordAfter) === JSON.stringify(staleRecordBefore),
+    pilotEvidence.steps.staleApply,
+  )
+  if (!(await click('[data-camera-pilot-banner-cancel]'))) {
+    throw new Error('Pilot Cancel missing for stale pilot')
+  }
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') === null`,
+    'stale pilot cancelled',
+  )
+  await sleep(220)
+  const afterStaleCancelState = await camera()
+  const afterStaleCancelRig = await rigSnapshot()
+  pilotCheck(
+    'stale-cancel-restores-view',
+    cameraStatesClose(afterStaleCancelState, preStaleState) &&
+      rigsClose(afterStaleCancelRig, preStaleRig),
+    {
+      before: cameraSummary(preStaleState),
+      after: cameraSummary(afterStaleCancelState),
+    },
+  )
+  if (!(await clickText('Undo'))) throw new Error('Undo button missing for stale edit')
+  await sleep(260)
+  const staleRemoved = await evaluate(
+    `document.querySelector('[data-part-id="stale-box"]') === null`,
+  )
+  pilotCheck('stale-edit-cleaned-by-undo', staleRemoved === true, { staleRemoved })
+
+  // A locked camera disables Pilot until explicitly unlocked.
+  if (!(await click('[data-named-camera-lock]'))) throw new Error('Camera lock button missing')
+  await sleep(240)
+  const lockedSig = await signal()
+  const lockedCamera = await inspectCamera(SHOT_CAMERA_ID)
+  if (!(await click('[data-named-camera-lock]'))) throw new Error('Camera unlock button missing')
+  await sleep(240)
+  const unlockedSig = await signal()
+  const unlockedCamera = await inspectCamera(SHOT_CAMERA_ID)
+  pilotEvidence.steps.lock = { lockedSig, lockedCamera, unlockedSig, unlockedCamera }
+  pilotCheck(
+    'locked-camera-gates-pilot',
+    lockedCamera?.locked === true &&
+      lockedSig.pilotButtonDisabled === true &&
+      unlockedCamera?.locked === false &&
+      unlockedSig.pilotButtonDisabled === false,
+    pilotEvidence.steps.lock,
+  )
+
+  // ---------------------------------------------------------------------
+  // FL8.5 behavioral gates: held fly keys stop on pilot end (Apply, Cancel,
+  // Escape, mode change) so restored rigs stay exact, and Escape owns pilot
+  // / pivot-pick cancel only without text focus, a dialog or an active drag.
+  // ---------------------------------------------------------------------
+  const openManageForGate = async () => {
+    await evaluate(`(() => {
+      const details = document.querySelector('[data-camera-manage]')
+      if (details instanceof HTMLElement && !details.open) {
+        const summary = details.querySelector('summary')
+        if (summary instanceof HTMLElement) summary.click()
+      }
+      return true
+    })()`)
+    await waitFor(
+      `document.querySelector('[data-camera-manage]')?.open === true`,
+      'Manage panel open for behavioral gate',
+    )
+  }
+  const ensureCameraModeForGate = async (mode) => {
+    const current = await evaluate(
+      `document.querySelector('.viewport-host')?.dataset.interactionMode ?? ''`,
+    )
+    if (current === mode) return
+    if (mode === 'orbit') {
+      if (!(await click('[data-camera-nav="orbit"]'))) {
+        throw new Error('Orbit control missing for gate')
+      }
+    } else if (mode === 'fly') {
+      if (!(await click('[data-camera-nav="fly"]'))) {
+        throw new Error('Fly control missing for gate')
+      }
+    } else {
+      throw new Error(`unsupported gate mode ${mode}`)
+    }
+    await waitFor(
+      `document.querySelector('.viewport-host')?.dataset.interactionMode === ${JSON.stringify(mode)}`,
+      `camera mode ${mode} for gate`,
+    )
+    await sleep(140)
+  }
+  const startPilotForGate = async (label) => {
+    await openManageForGate()
+    if (!(await click('[data-camera-pilot]'))) {
+      throw new Error(`Pilot button missing for ${label}`)
+    }
+    await waitFor(
+      `document.querySelector('[data-camera-pilot-banner]') !== null`,
+      `${label} pilot banner`,
+    )
+    await waitFor(
+      `document.querySelector('.viewport-host')?.dataset.interactionMode === 'fly'`,
+      `${label} pilot fly mode`,
+    )
+    await evaluate(`(() => {
+      const details = document.querySelector('[data-camera-manage]')
+      if (details instanceof HTMLElement) details.open = false
+      return true
+    })()`)
+    await waitFor(
+      `document.querySelector('[data-camera-manage]')?.open === false`,
+      `${label} Manage closed`,
+    )
+    await sleep(120)
+  }
+
+  // Held W through Cancel: restored Fly mode must stay exact (keys cleared
+  // and the fly timer stopped, not merely gated on Orbit mode).
+  await ensureCameraModeForGate('fly')
+  const heldCancelBaselineState = await camera()
+  const heldCancelBaselineRig = await rigSnapshot()
+  const heldCancelBaselineSig = await signal()
+  const heldCancelBaselineRev = await revision()
+  await startPilotForGate('held cancel')
+  const heldCancelPilotStart = await camera()
+  await keyDown('KeyW', 'w', 87)
+  await sleep(300)
+  const heldCancelMoving = await camera()
+  if (!(await click('[data-camera-pilot-banner-cancel]'))) {
+    throw new Error('Pilot Cancel missing for held key')
+  }
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') === null`,
+    'held-key cancel banner closed',
+  )
+  await sleep(200)
+  const heldCancelRestored = await camera()
+  const heldCancelRestoredRig = await rigSnapshot()
+  const heldCancelRestoredSig = await signal()
+  const heldCancelRestoredRev = await revision()
+  await sleep(560)
+  const heldCancelStill = await camera()
+  const heldCancelStillRig = await rigSnapshot()
+  await keyUp('KeyW', 'w', 87)
+  await sleep(160)
+  const heldCancelAfterUp = await camera()
+  pilotEvidence.steps.heldCancel = {
+    baseline: cameraSummary(heldCancelBaselineState),
+    pilotStart: cameraSummary(heldCancelPilotStart),
+    moving: cameraSummary(heldCancelMoving),
+    restored: cameraSummary(heldCancelRestored),
+    stillHeld: cameraSummary(heldCancelStill),
+    afterUp: cameraSummary(heldCancelAfterUp),
+    interactionMode: heldCancelRestoredSig.interactionMode,
+  }
+  pilotCheck(
+    'held-key-cancel-moved-draft',
+    vecDistance(heldCancelPilotStart.position, heldCancelMoving.position) > 0.02,
+    pilotEvidence.steps.heldCancel,
+  )
+  pilotCheck(
+    'held-key-cancel-restores-exact-fly-rig',
+    cameraStatesClose(heldCancelRestored, heldCancelBaselineState) &&
+      rigsClose(heldCancelRestoredRig, heldCancelBaselineRig) &&
+      heldCancelRestoredSig.interactionMode === 'fly' &&
+      heldCancelRestoredSig.interactionMode === heldCancelBaselineSig.interactionMode &&
+      heldCancelRestoredRev === heldCancelBaselineRev &&
+      heldCancelRestoredSig.status.includes('Pilot cancelled'),
+    pilotEvidence.steps.heldCancel,
+  )
+  pilotCheck(
+    'held-key-cancel-no-motion-after-restore',
+    cameraStatesClose(heldCancelRestored, heldCancelStill) &&
+      rigsClose(heldCancelRestoredRig, heldCancelStillRig) &&
+      cameraStatesClose(heldCancelRestored, heldCancelAfterUp),
+    pilotEvidence.steps.heldCancel,
+  )
+
+  // Held Q through Escape cancel: same exact restore with no post-restore
+  // motion even though the restored interaction mode is Fly.
+  await ensureCameraModeForGate('fly')
+  const heldEscapeBaselineState = await camera()
+  const heldEscapeBaselineRig = await rigSnapshot()
+  const heldEscapeBaselineSig = await signal()
+  const heldEscapeBaselineRev = await revision()
+  await startPilotForGate('held escape cancel')
+  const heldEscapePilotStart = await camera()
+  await keyDown('KeyQ', 'q', 81)
+  await sleep(280)
+  const heldEscapeMoving = await camera()
+  await pressEscape()
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') === null`,
+    'held-key escape banner closed',
+  )
+  await sleep(200)
+  const heldEscapeRestored = await camera()
+  const heldEscapeRestoredRig = await rigSnapshot()
+  const heldEscapeRestoredSig = await signal()
+  const heldEscapeRestoredRev = await revision()
+  await sleep(560)
+  const heldEscapeStill = await camera()
+  const heldEscapeStillRig = await rigSnapshot()
+  await keyUp('KeyQ', 'q', 81)
+  await sleep(160)
+  const heldEscapeAfterUp = await camera()
+  pilotEvidence.steps.heldEscapeCancel = {
+    baseline: cameraSummary(heldEscapeBaselineState),
+    pilotStart: cameraSummary(heldEscapePilotStart),
+    moving: cameraSummary(heldEscapeMoving),
+    restored: cameraSummary(heldEscapeRestored),
+    stillHeld: cameraSummary(heldEscapeStill),
+    afterUp: cameraSummary(heldEscapeAfterUp),
+    interactionMode: heldEscapeRestoredSig.interactionMode,
+  }
+  pilotCheck(
+    'held-key-escape-moved-draft',
+    vecDistance(heldEscapePilotStart.position, heldEscapeMoving.position) > 0.02,
+    pilotEvidence.steps.heldEscapeCancel,
+  )
+  pilotCheck(
+    'held-key-escape-restores-exact-fly-rig',
+    cameraStatesClose(heldEscapeRestored, heldEscapeBaselineState) &&
+      rigsClose(heldEscapeRestoredRig, heldEscapeBaselineRig) &&
+      heldEscapeRestoredSig.interactionMode === 'fly' &&
+      heldEscapeRestoredSig.interactionMode === heldEscapeBaselineSig.interactionMode &&
+      heldEscapeRestoredRev === heldEscapeBaselineRev &&
+      heldEscapeRestoredSig.status.includes('Pilot cancelled'),
+    pilotEvidence.steps.heldEscapeCancel,
+  )
+  pilotCheck(
+    'held-key-escape-no-motion-after-restore',
+    cameraStatesClose(heldEscapeRestored, heldEscapeStill) &&
+      rigsClose(heldEscapeRestoredRig, heldEscapeStillRig) &&
+      cameraStatesClose(heldEscapeRestored, heldEscapeAfterUp),
+    pilotEvidence.steps.heldEscapeCancel,
+  )
+
+  // Escape behavior: mode change stops held fly, pick-pivot Escape cancels
+  // only the pick, and text focus/dialog/active drag suppress both pick and
+  // pilot Escape until the gate clears.
+  await ensureCameraModeForGate('orbit')
+  const gateBaselineState = await camera()
+  const gateBaselineRig = await rigSnapshot()
+  const gateBaselineSig = await signal()
+  const gateBaselineRev = await revision()
+  await startPilotForGate('escape gates')
+
+  const modeChangePilotStart = await camera()
+  await keyDown('KeyW', 'w', 87)
+  await sleep(260)
+  const modeChangeMoving = await camera()
+  if (!(await click('[data-camera-nav="orbit"]'))) {
+    throw new Error('Orbit control missing for mode change')
+  }
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.interactionMode === 'orbit'`,
+    'orbit mode after held fly',
+  )
+  await sleep(140)
+  const modeChangeAfter = await camera()
+  await sleep(460)
+  const modeChangeStill = await camera()
+  await keyUp('KeyW', 'w', 87)
+  await sleep(120)
+  const modeChangeAfterUp = await camera()
+  pilotEvidence.steps.modeChangeStopsFly = {
+    pilotStart: cameraSummary(modeChangePilotStart),
+    moving: cameraSummary(modeChangeMoving),
+    afterModeChange: cameraSummary(modeChangeAfter),
+    stillHeld: cameraSummary(modeChangeStill),
+    afterUp: cameraSummary(modeChangeAfterUp),
+  }
+  pilotCheck(
+    'mode-change-stops-held-fly',
+    vecDistance(modeChangePilotStart.position, modeChangeMoving.position) > 0.02 &&
+      cameraStatesClose(modeChangeAfter, modeChangeStill) &&
+      cameraStatesClose(modeChangeAfter, modeChangeAfterUp),
+    pilotEvidence.steps.modeChangeStopsFly,
+  )
+  await ensureCameraModeForGate('fly')
+
+  if (!(await click('[data-camera-pilot-banner-pick-pivot]'))) {
+    throw new Error('Pick Pivot banner missing for Escape gate')
+  }
+  await waitFor(
+    `document.querySelector('.viewport-host')?.dataset.orbitPivotPickMode === 'armed'`,
+    'pivot pick armed for Escape gate',
+  )
+  await sleep(100)
+  const pivotBeforeGates = await orbitPivot()
+
+  const focusedSearch = await evaluate(`(() => {
+    const input = document.querySelector('[data-parts-search]')
+    if (!(input instanceof HTMLInputElement)) return false
+    input.focus()
+    return document.activeElement === input
+  })()`)
+  pilotCheck('gate-parts-search-focusable', focusedSearch === true, { focusedSearch })
+  await pressEscape()
+  await sleep(160)
+  const pickAfterText = await signal()
+  pilotCheck(
+    'pick-pivot-escape-blocked-by-text-focus',
+    pickAfterText.pivotPickMode === 'armed' &&
+      pickAfterText.banner !== null &&
+      pickAfterText.interactionMode === 'fly',
+    pickAfterText,
+  )
+  await evaluate(`(() => {
+    const input = document.querySelector('[data-parts-search]')
+    if (input instanceof HTMLElement) input.blur()
+    return true
+  })()`)
+
+  const liveRect = await canvasRect()
+  const panStart = {
+    x: liveRect.left + liveRect.width * 0.55,
+    y: liveRect.top + liveRect.height * 0.55,
+  }
+  const panBefore = await camera()
+  await mouseDown(panStart.x, panStart.y, 'right', 0)
+  await sleep(60)
+  await mouseMove(panStart.x + 80, panStart.y + 40, 'right', 0)
+  await sleep(110)
+  const panDuring = await camera()
+  await pressEscape()
+  await sleep(160)
+  const pickAfterDrag = await signal()
+  pilotCheck(
+    'pick-pivot-escape-blocked-by-active-drag',
+    pickAfterDrag.pivotPickMode === 'armed' &&
+      pickAfterDrag.banner !== null &&
+      pickAfterDrag.interactionMode === 'fly' &&
+      vecDistance(panBefore.position, panDuring.position) > 1e-3,
+    {
+      pickAfterDrag,
+      panBefore: cameraSummary(panBefore),
+      panDuring: cameraSummary(panDuring),
+    },
+  )
+  await mouseUp(panStart.x + 80, panStart.y + 40, 'right', 0)
+  await sleep(180)
+
+  const openedGifForPick = await evaluate(`(() => {
+    const button = document.querySelector('[data-project-export-gif]')
+    if (!(button instanceof HTMLElement)) return false
+    button.click()
+    return true
+  })()`)
+  if (!openedGifForPick) throw new Error('GIF export button missing for pick dialog gate')
+  await waitFor(
+    `document.querySelector('[data-gif-dialog]') !== null`,
+    'GIF dialog for pivot gate',
+  )
+  await sleep(260)
+  await pressEscape()
+  await waitFor(
+    `document.querySelector('[data-gif-dialog]') === null`,
+    'GIF dialog closed by Escape for pivot gate',
+  )
+  await sleep(200)
+  const pickAfterDialog = await signal()
+  pilotCheck(
+    'pick-pivot-escape-blocked-by-dialog',
+    pickAfterDialog.pivotPickMode === 'armed' &&
+      pickAfterDialog.banner !== null &&
+      pickAfterDialog.interactionMode === 'fly',
+    pickAfterDialog,
+  )
+
+  await pressEscape()
+  await sleep(180)
+  const afterPickCancel = await signal()
+  const afterPickCancelPivot = await orbitPivot()
+  pilotEvidence.steps.pickEscapeCancel = {
+    before: pivotBeforeGates,
+    after: afterPickCancelPivot,
+    signal: afterPickCancel,
+  }
+  pilotCheck(
+    'pick-pivot-escape-cancels-pick-only',
+    afterPickCancel.pivotPickMode === '' &&
+      afterPickCancel.banner !== null &&
+      afterPickCancel.interactionMode === 'fly' &&
+      afterPickCancel.status.includes('Orbit pivot pick cancelled') &&
+      (afterPickCancelPivot?.picked ?? false) === (pivotBeforeGates?.picked ?? false),
+    pilotEvidence.steps.pickEscapeCancel,
+  )
+
+  await evaluate(`(() => {
+    const input = document.querySelector('[data-parts-search]')
+    if (input instanceof HTMLInputElement) input.focus()
+    return true
+  })()`)
+  await pressEscape()
+  await sleep(160)
+  const pilotAfterText = await signal()
+  pilotCheck(
+    'pilot-escape-blocked-by-text-focus',
+    pilotAfterText.banner !== null &&
+      pilotAfterText.interactionMode === 'fly',
+    pilotAfterText,
+  )
+  await evaluate(`(() => {
+    const input = document.querySelector('[data-parts-search]')
+    if (input instanceof HTMLElement) input.blur()
+    return true
+  })()`)
+
+  const openedGifForPilot = await evaluate(`(() => {
+    const button = document.querySelector('[data-project-export-gif]')
+    if (!(button instanceof HTMLElement)) return false
+    button.click()
+    return true
+  })()`)
+  if (!openedGifForPilot) throw new Error('GIF export button missing for pilot dialog gate')
+  await waitFor(
+    `document.querySelector('[data-gif-dialog]') !== null`,
+    'GIF dialog for pilot gate',
+  )
+  await sleep(260)
+  await pressEscape()
+  await waitFor(
+    `document.querySelector('[data-gif-dialog]') === null`,
+    'GIF dialog closed by Escape for pilot gate',
+  )
+  await sleep(200)
+  const pilotAfterDialog = await signal()
+  pilotCheck(
+    'pilot-escape-blocked-by-dialog',
+    pilotAfterDialog.banner !== null &&
+      pilotAfterDialog.interactionMode === 'fly',
+    pilotAfterDialog,
+  )
+
+  const lookStart = {
+    x: liveRect.left + liveRect.width * 0.45,
+    y: liveRect.top + liveRect.height * 0.45,
+  }
+  await mouseDown(lookStart.x, lookStart.y, 'left', 0)
+  await sleep(60)
+  await mouseMove(lookStart.x + 60, lookStart.y + 28, 'left', 0)
+  await sleep(120)
+  await pressEscape()
+  await sleep(160)
+  const pilotAfterDrag = await signal()
+  await mouseUp(lookStart.x + 60, lookStart.y + 28, 'left', 0)
+  await sleep(200)
+  const pilotAfterDragRelease = await signal()
+  pilotEvidence.steps.pilotEscapeGates = {
+    afterText: pilotAfterText,
+    afterDialog: pilotAfterDialog,
+    afterDrag: pilotAfterDrag,
+    afterDragRelease: pilotAfterDragRelease,
+  }
+  pilotCheck(
+    'pilot-escape-blocked-by-active-drag',
+    pilotAfterDrag.banner !== null &&
+      pilotAfterDrag.interactionMode === 'fly' &&
+      pilotAfterDragRelease.banner !== null &&
+      pilotAfterDragRelease.interactionMode === 'fly',
+    pilotEvidence.steps.pilotEscapeGates,
+  )
+
+  await pressEscape()
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') === null`,
+    'pilot cancelled by Escape',
+  )
+  await sleep(220)
+  const gateCancelledState = await camera()
+  const gateCancelledRig = await rigSnapshot()
+  const gateCancelledSig = await signal()
+  const gateCancelledRev = await revision()
+  const gateCancelledPivot = await orbitPivot()
+  pilotEvidence.steps.pilotEscapeCancel = {
+    baseline: cameraSummary(gateBaselineState),
+    cancelled: cameraSummary(gateCancelledState),
+    interactionMode: gateCancelledSig.interactionMode,
+    revision: gateCancelledRev,
+    status: gateCancelledSig.status,
+  }
+  pilotCheck(
+    'pilot-escape-cancels-and-restores-exact-view',
+    cameraStatesClose(gateCancelledState, gateBaselineState) &&
+      rigsClose(gateCancelledRig, gateBaselineRig) &&
+      gateCancelledSig.interactionMode === gateBaselineSig.interactionMode &&
+      gateCancelledSig.interactionMode === 'orbit' &&
+      gateCancelledRev === gateBaselineRev &&
+      gateCancelledSig.status.includes('Pilot cancelled') &&
+      (gateCancelledPivot?.picked ?? false) ===
+        (gateBaselineSig.pivotPicked === 'true'),
+    pilotEvidence.steps.pilotEscapeCancel,
+  )
+
+  // Held W through Apply: the applied pose, saved camera and restored mode
+  // must not drift after the Apply transaction ends.
+  await ensureCameraModeForGate('fly')
+  const heldApplyBaselineState = await camera()
+  const heldApplyBaselineRig = await rigSnapshot()
+  const heldApplyBaselineSig = await signal()
+  const heldApplyBaselineRev = await revision()
+  const heldApplyOriginalCamera = await inspectCamera(SHOT_CAMERA_ID)
+  await startPilotForGate('held apply')
+  const heldApplyPilotStart = await camera()
+  await keyDown('KeyW', 'w', 87)
+  await sleep(300)
+  const heldApplyMoving = await camera()
+  if (!(await click('[data-camera-pilot-banner-apply]'))) {
+    throw new Error('Pilot Apply missing for held key')
+  }
+  await waitFor(
+    `document.querySelector('[data-camera-pilot-banner]') === null`,
+    'held-key apply banner closed',
+  )
+  await sleep(200)
+  const heldApplyState = await camera()
+  const heldApplySaved = await inspectCamera(SHOT_CAMERA_ID)
+  const heldApplySig = await signal()
+  const heldApplyRev = await revision()
+  await sleep(560)
+  const heldApplyStill = await camera()
+  const heldApplyStillSaved = await inspectCamera(SHOT_CAMERA_ID)
+  await keyUp('KeyW', 'w', 87)
+  await sleep(160)
+  const heldApplyAfterUp = await camera()
+  pilotEvidence.steps.heldApply = {
+    baseline: cameraSummary(heldApplyBaselineState),
+    pilotStart: cameraSummary(heldApplyPilotStart),
+    moving: cameraSummary(heldApplyMoving),
+    applied: cameraSummary(heldApplyState),
+    stillHeld: cameraSummary(heldApplyStill),
+    afterUp: cameraSummary(heldApplyAfterUp),
+    interactionMode: heldApplySig.interactionMode,
+    revisionBefore: heldApplyBaselineRev,
+    revisionAfter: heldApplyRev,
+  }
+  pilotCheck(
+    'held-key-apply-moved-draft',
+    vecDistance(heldApplyPilotStart.position, heldApplyMoving.position) > 0.02,
+    pilotEvidence.steps.heldApply,
+  )
+  pilotCheck(
+    'held-key-apply-commits-once-and-restores-mode',
+    heldApplyRev === heldApplyBaselineRev + 1 &&
+      heldApplySig.interactionMode === heldApplyBaselineSig.interactionMode &&
+      heldApplySig.interactionMode === 'fly' &&
+      heldApplySaved !== null &&
+      closeVec(heldApplySaved.position, heldApplyState.position, 1e-4) &&
+      closeVec(heldApplySaved.target, heldApplyState.target, 1e-4),
+    pilotEvidence.steps.heldApply,
+  )
+  pilotCheck(
+    'held-key-apply-no-motion-after-apply',
+    cameraStatesClose(heldApplyState, heldApplyStill) &&
+      cameraStatesClose(heldApplyState, heldApplyAfterUp) &&
+      JSON.stringify(heldApplyStillSaved) === JSON.stringify(heldApplySaved),
+    pilotEvidence.steps.heldApply,
+  )
+  if (!(await clickText('Undo'))) throw new Error('Undo button missing for held-key apply')
+  await sleep(280)
+  const heldApplyUndoneCamera = await inspectCamera(SHOT_CAMERA_ID)
+  pilotCheck(
+    'held-key-apply-single-undo',
+    heldApplyUndoneCamera !== null &&
+      heldApplyOriginalCamera !== null &&
+      closeVec(heldApplyUndoneCamera.position, heldApplyOriginalCamera.position, 1e-6),
+    { original: heldApplyOriginalCamera, undone: heldApplyUndoneCamera },
+  )
+
+  pilotEvidence.finishedAt = new Date().toISOString()
+  pilotEvidence.ok = Object.values(pilotEvidence.checks).every(
+    (entry) => entry.pass,
+  )
+  writeFileSync(
+    path.join(PILOT_OUT, 'viewport-camera-pilot.json'),
+    `${JSON.stringify(pilotEvidence, null, 2)}\n`,
+  )
+
   evidence.finishedAt = new Date().toISOString()
   evidence.ok = Object.values(evidence.checks).every((entry) => entry.pass)
   writeFileSync(
@@ -1179,6 +2628,18 @@ try {
     writeFileSync(
       path.join(OUT, 'viewport-camera-flow.json'),
       `${JSON.stringify(evidence, null, 2)}\n`,
+    )
+  } catch {}
+  try {
+    pilotEvidence.finishedAt = new Date().toISOString()
+    pilotEvidence.ok = Object.values(pilotEvidence.checks).every(
+      (entry) => entry.pass,
+    )
+    pilotEvidence.error =
+      error instanceof Error ? error.stack ?? error.message : String(error)
+    writeFileSync(
+      path.join(PILOT_OUT, 'viewport-camera-pilot.json'),
+      `${JSON.stringify(pilotEvidence, null, 2)}\n`,
     )
   } catch {}
   console.error(error)

@@ -615,3 +615,136 @@ describe('Viewport sync effect split (F05)', () => {
     expect(region.split('.documentScene.applyPose(').length - 1).toBe(1)
   })
 })
+
+/**
+ * FL8.5: free look, local fly movement, picked orbit pivot and focus keep the
+ * world geometry and grid fixed. The React viewport cannot mount in Node, so
+ * the keyboard/pilot wiring is pinned structurally alongside the live rig
+ * behavior it drives.
+ */
+describe('Viewport camera pilot and picked-pivot navigation (FL8.5)', () => {
+  const viewportSource = readFileSync(
+    new URL('./Viewport.tsx', import.meta.url),
+    'utf8',
+  )
+  const appSource = readFileSync(
+    new URL('../App.tsx', import.meta.url),
+    'utf8',
+  )
+
+  it('free look, local fly movement and a picked far pivot leave world geometry fixed', () => {
+    const { documentScene, scene, grid, cameraRig } = setup()
+    const ids = ['part-ground', 'part-box']
+    try {
+      const before = snapshot(documentScene, ids, grid)
+      cameraRig.orbit(40, -20)
+      const eye = cameraRig.perspective.position.clone()
+      cameraRig.look(70, 25)
+      expect(cameraRig.perspective.position.distanceTo(eye)).toBeCloseTo(0, 6)
+      scene.updateMatrixWorld(true)
+      expect(snapshot(documentScene, ids, grid)).toEqual(before)
+
+      cameraRig.setOrbitPivot({ x: 20, y: 1, z: -20 })
+      const pivotBefore = cameraRig.getOrbitPivot()
+      cameraRig.orbit(80, 30)
+      expect(cameraRig.getOrbitPivot()).toEqual(pivotBefore)
+      cameraRig.fly(1, -0.5, 0.25, 0.4)
+      scene.updateMatrixWorld(true)
+      expect(snapshot(documentScene, ids, grid)).toEqual(before)
+
+      // Focus the wide ground: target becomes its centre and the picked
+      // pivot returns to the look target; geometry stays identical.
+      const ground = documentScene.getPartObject('part-ground')!
+      ground.object.updateMatrixWorld(true)
+      const box = new THREE.Box3().setFromObject(ground.object)
+      cameraRig.frame(box)
+      expect(cameraRig.target.x).toBeCloseTo(0, 6)
+      expect(cameraRig.target.y).toBeCloseTo(-0.11, 6)
+      expect(cameraRig.target.z).toBeCloseTo(0, 6)
+      expect(cameraRig.getOrbitPivot().picked).toBe(false)
+      scene.updateMatrixWorld(true)
+      expect(snapshot(documentScene, ids, grid)).toEqual(before)
+    } finally {
+      documentScene.dispose()
+    }
+  })
+
+  it('wires Fly drag, local keyboard movement, blur/lost-focus cleanup and pivot picking', () => {
+    for (const required of [
+      'flyMovementFromKeys',
+      'resolveCameraKeyCommand',
+      'cameraRig.look(deltaX, deltaY)',
+      'cameraRig.fly(',
+      'cameraNavigationEnabledRef',
+      'window.addEventListener(\'keydown\', onCameraKeyDown)',
+      'window.addEventListener(\'keyup\', onCameraKeyUp)',
+      'window.addEventListener(\'blur\', onCameraWindowBlur)',
+      'window.removeEventListener(\'keydown\', onCameraKeyDown)',
+      'window.removeEventListener(\'keyup\', onCameraKeyUp)',
+      'window.removeEventListener(\'blur\', onCameraWindowBlur)',
+      'heldFlyKeys.clear()',
+      'stopFlyLoop()',
+      'stopFlyMotion',
+      'stopCameraFlyMotion',
+      'isCameraInteractionActive',
+      "interactionModeRef.current !== 'fly'",
+      'isTextInputTarget(event.target)',
+      'pickSurfacePointAt',
+      'cameraRig.setOrbitPivot(picked.point)',
+      'orbit-pivot-indicator',
+      'host.dataset.orbitPivotPicked',
+      'host.dataset.orbitPivotPickMode',
+      'beginOrbitPivotPick',
+      'restoreRigSnapshot',
+      'captureRigSnapshot',
+      'focusSelectionNow',
+      'onCameraChangeRef',
+      'onCameraSpeedChangeRef',
+      'onOrbitPivotPickRef',
+    ]) {
+      expect(viewportSource, `Viewport missing ${required}`).toContain(required)
+    }
+    // Paint/tool samples still win over the Fly left-drag path and active
+    // drags block keyboard movement before it can mutate the rig.
+    expect(viewportSource).toContain('resolveCameraDrag({')
+    expect(viewportSource).toContain('if (mode === \'orbit\' || mode === \'pan\' || mode === \'look\')')
+    expect(viewportSource).toContain('if (event.key === \'Escape\' && pivotPickArmed)')
+    expect(viewportSource).toContain('pointerType: event.pointerType')
+  })
+
+  it('wires pilot draft Apply/Cancel, Escape and focus gating in the editor shell', () => {
+    for (const required of [
+      'planCameraPilotApply',
+      'captureRigSnapshot()',
+      'restoreRigSnapshot(',
+      'Pilot cancelled · previous view restored',
+      'onCameraPilotPick',
+      'onOrbitPivotPick={handleOrbitPivotPicked}',
+      'cameraNavigationEnabled={',
+      'isTextTarget(event.target)',
+      'event.key !== \'Escape\'',
+      'data-camera-pilot="',
+      'data-camera-pilot-apply="',
+      'data-camera-pilot-cancel="',
+      'data-camera-pilot-banner="',
+      'data-camera-nav="orbit"',
+      'data-camera-nav="fly"',
+      'data-camera-speed-value="',
+      'data-camera-speed-up="',
+      'data-camera-speed-down="',
+      'data-camera-pilot-pick-pivot="',
+      'data-camera-pilot-focus="',
+      'commands: [planned.command]',
+      'baseRevision: pilot.baselineRevision',
+      'stopCameraFlyMotion',
+      'isCameraInteractionActive',
+      'sidebarDragRef.current !== null',
+      'lightGesture.activeOwner !== null',
+    ]) {
+      const needle = required === 'onCameraPilotPick' ? 'onOrbitPivotPick' : required
+      expect(appSource, `App missing ${needle}`).toContain(needle)
+    }
+    expect(appSource).toContain('Unlock the camera before piloting it')
+    expect(appSource).toContain('Unlock the camera before replacing it')
+  })
+})
