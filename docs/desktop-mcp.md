@@ -482,10 +482,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 377,259 | baseline |
-| compact | 60,257 | −317,002 bytes (−84.03%) |
+| full | 378,725 | baseline |
+| compact | 60,356 | −318,369 bytes (−84.06%) |
 
-The compact catalog artifact itself is 109,181 bytes vs 560,739 bytes for the
+The compact catalog artifact itself is 109,280 bytes vs 562,436 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2809,6 +2809,39 @@ structured errors. If the encoded response would exceed the scene IPC bound,
 the call fails with `scene-too-large` instead of truncating the PNG. Renders
 are read-only: revision, selection, viewport, playhead and Undo history are
 unchanged (framed and frame-sampled renders included).
+
+#### Explicit and saved fixed cameras
+
+`render_scene.camera` supplies an explicit fixed pose that never refits across
+sampled frames:
+
+| Field | Meaning |
+| --- | --- |
+| `position`, `target` | Required absolute world-space vectors; they must differ. |
+| `up` | Optional non-zero up vector, default `+Y`; must not be parallel to the view direction. |
+| `projection` | `perspective` (default) or `orthographic` (implied by `orthoHeight`). |
+| `fovDegrees` | Perspective only: finite vertical field of view, `0 < fov < 180` (default `45`). |
+| `orthoHeight` | Orthographic only: finite world-unit frustum height, `> 0`; required for orthographic. |
+| `shift` | Optional normalized framing shift `{x, y}` in full frame widths/heights; positive `x` moves the subject right and positive `y` moves it up. |
+| `near`, `far` | Optional paired manual clip planes: finite `0 < near < far`, both supplied or both omitted; omitted planes derive from rest-pose scene depth. |
+
+`cameraId` selects a saved named camera and renders it through the same optics
+as an explicit fixed camera, honoring the record's stored normalized `shift`
+and manual `near`/`far` depth planes. Singular poses, zero or parallel `up`,
+mixed lenses, invalid `shift` and unpaired or reversed depth planes reject
+`invalid-arguments` naming the field. Explicit `camera` is incompatible with
+`cameraMode`, `view`, explicit `yawDegrees`/`tiltDegrees`, fit targets,
+`padding`/`zoom` and top-level `projection`/`fovDegrees`; legacy static calls
+that omit every fixed-camera field remain unchanged.
+
+The result carries additive `fixedCamera` metadata (`mode`, `projection`,
+`position`, `target`, `up`, `aspect`, `distance`, `near`, `far`,
+`fovDegrees`/`orthoHeight`, applied `shift` with zero when unshifted, and
+`manualDepth: true` only when authored manual planes were used). The
+`inspect_scene` `screen-layout` query resolves saved cameras and explicit poses
+through the same shared shot optics so projected rectangles match
+`render_scene` and GIF output; `kind: "cameras"` rows report `isDefault`,
+`isOutput`, `locked`, `shift`, `near` and `far`.
 
 #### Reproducible projection recipes
 

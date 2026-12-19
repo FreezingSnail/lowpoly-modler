@@ -63,6 +63,13 @@ textures/<texture-id>.png
     reject version 10 explicitly rather than silently dropping
     layouts, and versions 1–9 are read with no layout (a layout field
     in an older version is rejected).
+  - Version 27 adds extended saved-camera fields (`locked`, normalized
+    `shift {x,y}`, manual paired `near`/`far` with `0 < near < far`) and the
+    explicit output camera id (`presentation.outputCameraId`, independent from
+    `presentation.defaultCameraId`). Projects without those fields keep their
+    older version; older readers reject version 27 fields explicitly. Named
+    camera records remain outside the group/part hierarchy, and removing a
+    referenced camera clears its startup/output reference.
   - A still-only project with no imported texture metadata is written as
     version 1, so older fixtures stay byte-compatible.
   - Readers must reject other versions. New fields stay additive within the

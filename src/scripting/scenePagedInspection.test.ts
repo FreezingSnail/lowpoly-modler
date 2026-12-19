@@ -1224,7 +1224,7 @@ describe('screen-layout (V01)', () => {
       }],
       parts: [
         box('part-box', { x: 0, y: 0, z: 0 }),
-        box('part-near', { x: 0, y: 0, z: 9.9 }),
+        box('part-near', { x: 0, y: 0, z: 2.25 }),
         box('part-behind', { x: 0, y: 0, z: 20 }),
         box('part-rotor', { x: 0, y: 0, z: -5 }, { x: 2, y: 1, z: 1 }),
       ],
@@ -1399,6 +1399,78 @@ describe('screen-layout (V01)', () => {
     }
   })
 
+  it('saved camera shift and manual near/far match shared shot optics', () => {
+    const base = screenFixture()
+    const doc = createProject({
+      ...base,
+      cameras: [
+        ...(base.cameras ?? []),
+        {
+          id: 'camera-shift',
+          name: 'Shifted',
+          position: { x: 0, y: 0, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 90,
+          shift: { x: 0.2, y: 0.15 },
+        },
+        {
+          id: 'camera-near',
+          name: 'Manual near',
+          position: { x: 0, y: 0, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 90,
+          near: 9.9,
+          far: 12,
+        },
+        {
+          id: 'camera-far',
+          name: 'Manual far',
+          position: { x: 0, y: 0, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 90,
+          near: 0.5,
+          far: 5,
+        },
+      ],
+    })
+    const api = apiFor(doc)
+    const baseRow = screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-box'], cameraId: 'camera-main',
+      width: 100, height: 100,
+    }).items[0]
+    expect(baseRow.clipped).toBe(false)
+    expect(baseRow.rect).not.toBeNull()
+
+    const shiftedRow = screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-box'], cameraId: 'camera-shift',
+      width: 100, height: 100,
+    }).items[0]
+    expect(shiftedRow.clipped).toBe(false)
+    expect(shiftedRow.rect).not.toBeNull()
+    expect(shiftedRow.rect!.width).toBeCloseTo(baseRow.rect!.width, 9)
+    expect(shiftedRow.rect!.height).toBeCloseTo(baseRow.rect!.height, 9)
+    expect(shiftedRow.rect!.x).toBeGreaterThan(baseRow.rect!.x + 0.05)
+    expect(shiftedRow.rect!.y).toBeLessThan(baseRow.rect!.y - 0.05)
+
+    const nearRow = screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-box'], cameraId: 'camera-near',
+      width: 100, height: 100,
+    }).items[0]
+    expect(nearRow.clipped).toBe(true)
+    expect(nearRow.rect).not.toBeNull()
+    expect(nearRow.rect).not.toEqual(baseRow.rect)
+
+    const farRow = screenPage(api, {
+      kind: 'screen-layout', nodeIds: ['part-box'], cameraId: 'camera-far',
+      width: 100, height: 100,
+    }).items[0]
+    expect(farRow.clipped).toBe(true)
+    expect(farRow.rect).toBeNull()
+  })
+
   it('orthographic explicit camera projects with the supplied height', () => {
     const api = apiFor(screenFixture())
     const result = screenPage(api, {
@@ -1479,6 +1551,11 @@ describe('cameras inspection page (R15)', () => {
         fovDegrees: 50,
         orthoHeight: null,
         isDefault: false,
+        isOutput: false,
+        locked: false,
+        shift: null,
+        near: null,
+        far: null,
       },
       {
         id: 'camera-top',
@@ -1490,6 +1567,11 @@ describe('cameras inspection page (R15)', () => {
         fovDegrees: null,
         orthoHeight: 8,
         isDefault: false,
+        isOutput: false,
+        locked: false,
+        shift: null,
+        near: null,
+        far: null,
       },
     ])
   })

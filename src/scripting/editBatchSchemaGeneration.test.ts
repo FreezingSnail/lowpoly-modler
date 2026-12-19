@@ -370,11 +370,44 @@ describe('generated MCP apply_edits schema', () => {
       'visibilityChecks',
       'focusIds',
       'detailPairs',
+      'candidates',
+      'protectedIds',
+      'acceptedViews',
+      'finishIntent',
+      'reviewLimits',
+      'affectedIds',
     ])
     expect(reviewModel.inputSchema.examples).toEqual([{ baseRevision: 7 }])
     const reviewProps = object(reviewModel.inputSchema.properties)
     expect(object(reviewProps.focusIds).maxItems).toBe(16)
     expect(object(reviewProps.detailPairs).maxItems).toBe(16)
+    expect(object(reviewProps.candidates)).toMatchObject({
+      type: 'array',
+      minItems: 2,
+      maxItems: 3,
+    })
+    expect(object(reviewProps.candidates).items).toMatchObject({
+      required: ['id', 'previewBatch'],
+      additionalProperties: false,
+    })
+    expect(object(reviewProps.protectedIds).maxItems).toBe(16)
+    expect(object(reviewProps.acceptedViews).maxItems).toBe(9)
+    expect(object(reviewProps.finishIntent).maxLength).toBe(512)
+    expect(
+      object(object(object(reviewProps.reviewLimits).properties).maxReviewRounds)
+        .maximum,
+    ).toBe(8)
+    expect(object(reviewProps.affectedIds).maxItems).toBe(12)
+
+    const renderPreview = compact.tools.find(
+      (tool) => tool.name === 'render_preview',
+    )!
+    const previewProps = object(renderPreview.inputSchema.properties)
+    expect(object(previewProps.candidates)).toMatchObject({
+      type: 'array',
+      minItems: 2,
+      maxItems: 3,
+    })
     expect(
       object(
         object(object(object(reviewProps.detailPairs).items).properties)

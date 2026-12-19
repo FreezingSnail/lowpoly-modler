@@ -189,11 +189,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 377_259;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 378_725;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 60_257;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 60_356;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -3324,8 +3324,8 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "cameras",
-        phrases: &["named cameras", "saved cameras", "camera list"],
-        keywords: &["cameras", "saved", "named", "list", "view"],
+        phrases: &["named cameras", "saved cameras", "camera list", "output camera", "locked camera"],
+        keywords: &["cameras", "saved", "named", "list", "view", "isoutput", "isdefault", "locked", "shift", "near", "far"],
     },
     ReferenceQueryIntent {
         kind: "screen-layout",
@@ -5706,10 +5706,10 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
         },
         "cameras" => ReferenceQueryMeta {
             title: "Page saved named cameras",
-            units: "position/target/up are world-space meters; fovDegrees is degrees >0 and <180; orthoHeight is meters; lens fields are null when inapplicable.",
-            scope: "Whole project saved camera records in stable order; a fresh project returns an empty page. isDefault is false until a default-camera mechanism designates one; projection is perspective or orthographic.",
+            units: "position/target/up are world-space meters; fovDegrees is degrees >0 and <180; orthoHeight is meters; near/far are manual clip distances in meters (positive, near < far); shift is a normalized framing shift in full frame widths (x) and heights (y), positive moving the subject right/up; lens and shift fields are null when inapplicable or absent.",
+            scope: "Whole project saved camera records in stable order; a fresh project returns an empty page. Each row reports id, name, position, target, up, projection (perspective or orthographic), fovDegrees/orthoHeight, isDefault (startup presentation.defaultCameraId match; false until designated), isOutput (explicit presentation.outputCameraId match), locked (authored FL8.4 lock), shift ({x,y} or null) and near/far (numbers or null).",
             continuation: "Reuse nextCursor verbatim as cursor with the same kind until nextCursor is null; cursors are pinned to revision and reject stale-revision when expired.",
-            notes: &["No scope or field-projection fields."],
+            notes: &["No scope or field-projection fields. isOutput mirrors presentation.outputCameraId independently of isDefault; locked protects replacement/removal/shot edits with camera-locked until an explicit replace with locked:false; shift and paired manual near/far match render_scene, GIF and shared shot optics."],
             paginated: true,
             projection: None,
         },
@@ -8897,6 +8897,22 @@ mod tests {
             fixed_camera["properties"]["orthoHeight"]["exclusiveMinimum"],
             json!(0)
         );
+        assert_eq!(fixed_camera["properties"]["shift"]["type"], "object");
+        assert_eq!(fixed_camera["properties"]["shift"]["additionalProperties"], false);
+        assert_eq!(
+            fixed_camera["properties"]["shift"]["required"].as_array().unwrap(),
+            &vec![json!("x"), json!("y")]
+        );
+        assert_eq!(
+            fixed_camera["properties"]["shift"]["properties"]["x"]["type"],
+            "number"
+        );
+        assert_eq!(
+            fixed_camera["properties"]["shift"]["properties"]["y"]["type"],
+            "number"
+        );
+        assert_eq!(fixed_camera["properties"]["near"]["exclusiveMinimum"], json!(0));
+        assert_eq!(fixed_camera["properties"]["far"]["exclusiveMinimum"], json!(0));
         // Local vec3 def inside the render schema (no cross-tool $ref).
         assert_eq!(
             render["inputSchema"]["$defs"]["vec3"],
@@ -13478,6 +13494,20 @@ mod tests {
                 value["rules"]["notes"].as_array().is_some_and(|notes| !notes.is_empty()),
                 "{kind} notes"
             );
+            if kind == "cameras" {
+                let scope = value["rules"]["scope"].as_str().unwrap();
+                let notes = value["rules"]["notes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|note| note.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                for field in ["isOutput", "locked", "shift", "near", "far"] {
+                    assert!(scope.contains(field), "cameras scope missing {field}");
+                    assert!(notes.contains(field), "cameras notes missing {field}");
+                }
+            }
 
             let example = &value["example"];
             let example_registry_entry = &examples_registry["examples"][kind];

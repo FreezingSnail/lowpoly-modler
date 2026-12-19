@@ -655,7 +655,6 @@ import {
 import { texturePageLockedBlock } from '../editor/editPolicy'
 import {
   computeCameraFraming,
-  DEFAULT_SCENE_RENDER_FOV_DEGREES,
   parseFrameNodesRequest,
   parseSceneRenderRequest,
   posedBoundsForPartIds,
@@ -678,6 +677,10 @@ import {
   DITHER_LIGHT_DIRECTION,
 } from '../viewport/ditheredLighting'
 import { visiblePosedBounds } from '../export/turntableFraming'
+import {
+  resolveShotCameraPose,
+  resolveShotSourceCamera,
+} from '../export/shotResolution'
 import { countModelExport } from '../export/exportGlb'
 import {
   buildSceneGlb,
@@ -2392,6 +2395,7 @@ function inspectCameras(
   requireCursorRevision(cursor, revision)
   const cameras = namedCameras(document)
   const defaultCameraId = document.presentation?.defaultCameraId
+  const outputCameraId = document.presentation?.outputCameraId
   const offset = pageOffset(cursor, cameras.length)
   const items = cameras
     .slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
@@ -2413,6 +2417,14 @@ function inspectCameras(
         orthoHeight:
           projection === 'orthographic' ? (camera.orthoHeight ?? null) : null,
         isDefault: defaultCameraId !== undefined && camera.id === defaultCameraId,
+        isOutput: outputCameraId !== undefined && camera.id === outputCameraId,
+        locked: camera.locked === true,
+        shift:
+          camera.shift === undefined
+            ? null
+            : { x: camera.shift.x, y: camera.shift.y },
+        near: camera.near ?? null,
+        far: camera.far ?? null,
       }
     })
   const nextOffset = offset + items.length
@@ -6001,8 +6013,9 @@ function inspectSpatial(
  * explicit node ids under one fixed camera (saved `cameraId` or
  * explicit `camera`), with triangles clipped to the frustum in
  * homogeneous space. Pose sampling reuses the spatial clip rules;
- * clip planes derive from rest-pose scene depth so the camera is
- * identical at every sampled frame. Read-only.
+ * camera pose, lens, normalized shift, manual near/far and rest-pose
+ * clip planes resolve through the shared shot optics (`shotResolution`)
+ * so rectangles match render_scene and GIF output exactly. Read-only.
  */
 function inspectScreenLayout(
   document: ProjectDocument,
@@ -6011,127 +6024,55 @@ function inspectScreenLayout(
 ): ScreenLayoutInspectionResult {
   const width = query.width ?? 512
   const height = query.height ?? 512
-  const aspect = width / height
+  const clipBounds = visiblePosedBounds(document, new Set<string>(), undefined)
 
-  let position: Vec3
-  let target: Vec3
-  let up: Vec3
-  let projection: 'perspective' | 'orthographic'
-  let fovDegrees: number | undefined
-  let orthoHeight: number | undefined
-  if (query.cameraId !== undefined) {
-    const record = namedCameras(document).find(
-      (candidate) => candidate.id === query.cameraId,
-    )
-    if (record === undefined) {
-      failInspection('unknown-camera', `unknown camera "${query.cameraId}"`)
-    }
-    position = { ...record!.position }
-    target = { ...record!.target }
-    up = record!.up === undefined ? { x: 0, y: 1, z: 0 } : { ...record!.up }
-    projection = record!.projection
-      ?? (record!.orthoHeight !== undefined ? 'orthographic' : 'perspective')
-    fovDegrees = record!.fovDegrees
-    orthoHeight = record!.orthoHeight
-  } else {
-    const camera = query.camera!
-    position = { ...camera.position }
-    target = { ...camera.target }
-    up = camera.up === undefined ? { x: 0, y: 1, z: 0 } : { ...camera.up }
-    projection = camera.projection
-      ?? (camera.orthoHeight !== undefined ? 'orthographic' : 'perspective')
-    fovDegrees = camera.fovDegrees
-    orthoHeight = camera.orthoHeight
-  }
-  if (projection === 'orthographic' && orthoHeight === undefined) {
-    failInspection(
-      'invalid-arguments',
-      'camera.orthoHeight is required for an orthographic camera',
-    )
-  }
-  const viewDirection = new THREE.Vector3(
-    target.x - position.x,
-    target.y - position.y,
-    target.z - position.z,
-  )
-  const distance = viewDirection.length()
-  if (!(distance > 1e-12)) {
-    failInspection(
-      'invalid-arguments',
-      'camera.target must differ from camera.position',
-    )
-  }
-  viewDirection.divideScalar(distance)
-  const upVector = new THREE.Vector3(up.x, up.y, up.z)
-  const upLength = upVector.length()
-  if (!(upLength > 1e-12)) {
-    failInspection('invalid-arguments', 'camera.up must be nonzero')
-  }
-  const parallel = new THREE.Vector3().crossVectors(
-    viewDirection,
-    upVector.clone().divideScalar(upLength),
-  )
-  if (parallel.length() <= 1e-9) {
-    failInspection(
-      'invalid-arguments',
-      'camera.up must not be parallel to the view direction',
-    )
-  }
-
-  // Clip from rest-pose VERTEX depths (not AABB corners, whose nearest
-  // corner can sit far behind an intra-scene near-crossing object):
-  // near = half the closest in-front vertex depth, far = twice the
-  // farthest — frame-invariant like the R04 derivation.
-  const restDepths: number[] = []
-  for (const part of document.parts) {
-    const restWorld = createNodeWorldMatrix(part, document)
-    for (const vertex of part.mesh.vertices) {
-      const point = new THREE.Vector3(
-        vertex.position.x,
-        vertex.position.y,
-        vertex.position.z,
-      ).applyMatrix4(restWorld)
-      const depth = new THREE.Vector3(
-        point.x - position.x,
-        point.y - position.y,
-        point.z - position.z,
-      ).dot(viewDirection)
-      if (depth > 0) {
-        restDepths.push(depth)
+  let resolved: NonNullable<ReturnType<typeof resolveShotSourceCamera>>
+  try {
+    if (query.cameraId !== undefined) {
+      const record = namedCameras(document).find(
+        (candidate) => candidate.id === query.cameraId,
+      )
+      if (record === undefined) {
+        failInspection('unknown-camera', `unknown camera "${query.cameraId}"`)
       }
-    }
-  }
-  const clip = restDepths.length === 0
-    ? { near: 0.1, far: 1000 }
-    : {
-        near: Math.min(...restDepths) / 2,
-        far: Math.max(...restDepths) * 2,
+      resolved = resolveShotSourceCamera(
+        { kind: 'camera', cameraId: query.cameraId },
+        { document, width, height, clipBounds },
+      )!
+    } else {
+      const camera = query.camera!
+      const projection = camera.projection
+        ?? (camera.orthoHeight !== undefined ? 'orthographic' : 'perspective')
+      if (projection === 'orthographic' && camera.orthoHeight === undefined) {
+        failInspection(
+          'invalid-arguments',
+          'camera.orthoHeight is required for an orthographic camera',
+        )
       }
-  const camera: THREE.OrthographicCamera | THREE.PerspectiveCamera =
-    projection === 'perspective'
-      ? new THREE.PerspectiveCamera(
-          fovDegrees ?? DEFAULT_SCENE_RENDER_FOV_DEGREES,
-          aspect,
-          clip.near,
-          clip.far,
-        )
-      : new THREE.OrthographicCamera(
-          (-orthoHeight! * aspect) / 2,
-          (orthoHeight! * aspect) / 2,
-          orthoHeight! / 2,
-          -orthoHeight! / 2,
-          clip.near,
-          clip.far,
-        )
-  camera.position.set(position.x, position.y, position.z)
-  camera.up.copy(upVector)
-  camera.lookAt(target.x, target.y, target.z)
-  camera.updateMatrixWorld(true)
-  camera.updateProjectionMatrix()
-  const viewProjection = new THREE.Matrix4().multiplyMatrices(
-    camera.projectionMatrix,
-    camera.matrixWorldInverse,
-  )
+      resolved = resolveShotCameraPose(
+        {
+          position: { ...camera.position },
+          target: { ...camera.target },
+          ...(camera.up === undefined ? {} : { up: { ...camera.up } }),
+          projection,
+          ...(camera.fovDegrees === undefined ? {} : { fovDegrees: camera.fovDegrees }),
+          ...(camera.orthoHeight === undefined ? {} : { orthoHeight: camera.orthoHeight }),
+        },
+        { width, height, clipBounds, label: 'camera' },
+      )
+    }
+  } catch (error) {
+    if (error instanceof InspectionError) {
+      throw error
+    }
+    failInspection(
+      'invalid-arguments',
+      error instanceof Error ? error.message : 'invalid camera',
+    )
+  }
+  const viewProjection = new THREE.Matrix4().fromArray([...resolved.viewMatrix])
+  const projectionMatrix = new THREE.Matrix4().fromArray([...resolved.projectionMatrix])
+  viewProjection.premultiply(projectionMatrix)
 
   const poseOverrides = spatialPoseOverrides(document, query)
   const items = query.nodeIds.map((nodeId) => {
@@ -18364,14 +18305,33 @@ function applySaveCamera(
         ),
       )
     }
+    if (cameras[existingIndex].locked === true) {
+      fail(
+        issue(
+          'camera-locked',
+          `${commandPath}.cameraId`,
+          index,
+          'cameraId',
+          `camera "${command.cameraId}" is locked; unlock it before removing`,
+        ),
+      )
+    }
     recordAffected(affected, 'camera', command.cameraId)
     const withoutRecord: ProjectDocument = {
       ...working,
       cameras: cameras.filter((camera) => camera.id !== command.cameraId),
     }
-    // Removing the startup camera restores legacy startup (R08).
-    return withoutRecord.presentation?.defaultCameraId === command.cameraId
-      ? patchProjectPresentation(withoutRecord, { defaultCameraId: null })
+    // Removing startup/output references clears them (startup falls back to
+    // legacy; output falls back to no saved output choice).
+    const clearsStartup =
+      withoutRecord.presentation?.defaultCameraId === command.cameraId
+    const clearsOutput =
+      withoutRecord.presentation?.outputCameraId === command.cameraId
+    return clearsStartup || clearsOutput
+      ? patchProjectPresentation(withoutRecord, {
+          ...(clearsStartup ? { defaultCameraId: null } : {}),
+          ...(clearsOutput ? { outputCameraId: null } : {}),
+        })
       : withoutRecord
   }
   if (existingIndex === -1 && command.replace === true) {
@@ -18396,6 +18356,21 @@ function applySaveCamera(
       ),
     )
   }
+  if (
+    existingIndex !== -1 &&
+    cameras[existingIndex].locked === true &&
+    command.locked !== false
+  ) {
+    fail(
+      issue(
+        'camera-locked',
+        `${commandPath}.cameraId`,
+        index,
+        'cameraId',
+        `camera "${command.cameraId}" is locked; unlock it before replacing`,
+      ),
+    )
+  }
   const record = cloneNamedCameraRecord({
     id: command.cameraId,
     name: command.name!,
@@ -18405,6 +18380,12 @@ function applySaveCamera(
     ...(command.projection === undefined ? {} : { projection: command.projection }),
     ...(command.fovDegrees === undefined ? {} : { fovDegrees: command.fovDegrees }),
     ...(command.orthoHeight === undefined ? {} : { orthoHeight: command.orthoHeight }),
+    ...(command.locked === true ? { locked: true } : {}),
+    ...(command.shift === undefined
+      ? {}
+      : { shift: { x: command.shift.x, y: command.shift.y } }),
+    ...(command.near === undefined ? {} : { near: command.near }),
+    ...(command.far === undefined ? {} : { far: command.far }),
   })
   recordAffected(affected, 'camera', command.cameraId)
   if (existingIndex === -1) {
@@ -18444,6 +18425,23 @@ function applySetPresentation(
         index,
         'defaultCameraId',
         `unknown camera "${command.defaultCameraId}"`,
+      ),
+    )
+  }
+  if (
+    command.outputCameraId !== undefined &&
+    command.outputCameraId !== null &&
+    !(working.cameras ?? []).some(
+      (camera) => camera.id === command.outputCameraId,
+    )
+  ) {
+    fail(
+      issue(
+        'unknown-camera',
+        `commands[${index}].outputCameraId`,
+        index,
+        'outputCameraId',
+        `unknown camera "${command.outputCameraId}"`,
       ),
     )
   }

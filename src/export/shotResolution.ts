@@ -9,7 +9,12 @@
  */
 
 import * as THREE from 'three'
-import type { NamedCameraRecord, ProjectDocument, Vec3 } from '../editor/document'
+import type {
+  CameraFramingShift,
+  NamedCameraRecord,
+  ProjectDocument,
+  Vec3,
+} from '../editor/document'
 import { namedCameras } from '../editor/document'
 
 /** Vertical FOV used when a perspective fixed pose omits fovDegrees. */
@@ -43,6 +48,11 @@ export interface ShotCameraPose {
   /** Frozen clip planes; omitted planes derive from posed bounds. */
   readonly near?: number
   readonly far?: number
+  /**
+   * Normalized framing shift in full frame widths/heights (FL8.4): positive
+   * x moves the subject right, positive y moves it up. Omitted is unshifted.
+   */
+  readonly shift?: CameraFramingShift
   /** Viewport aspect captured with the pose (informational). */
   readonly aspect?: number
 }
@@ -185,6 +195,8 @@ export interface TurntablePerspectiveCameraOptions {
   readonly near?: number
   /** Far clip distance; must exceed `near`, defaults to twice the farthest corner depth. */
   readonly far?: number
+  /** Normalized framing shift in full frame widths/heights (FL8.4). */
+  readonly shift?: CameraFramingShift
 }
 
 /**
@@ -208,6 +220,8 @@ export interface TurntableFixedOrthographicCameraOptions {
   readonly near?: number
   /** Far clip distance; must exceed `near`, defaults derived from scene depth. */
   readonly far?: number
+  /** Normalized framing shift in full frame widths/heights (FL8.4). */
+  readonly shift?: CameraFramingShift
 }
 
 export interface TurntableFixedCameraMatricesOptions {
@@ -228,6 +242,7 @@ export interface NormalizedFixedCameraPose {
   readonly up: THREE.Vector3
   readonly near: number
   readonly far: number
+  readonly shift: CameraFramingShift
 }
 
 export interface NormalizedPerspectiveCamera extends NormalizedFixedCameraPose {
@@ -245,6 +260,36 @@ export interface ValidatedFixedCameraMatrices {
   readonly rasterProjection?: 'orthographic' | 'perspective'
 }
 
+/** Validate one optional normalized framing shift; omitted is unshifted. */
+export function normalizeCameraFramingShift(
+  shift: { readonly x: number; readonly y: number } | undefined,
+  label: string,
+): CameraFramingShift {
+  if (shift === undefined) {
+    return { x: 0, y: 0 }
+  }
+  if (!Number.isFinite(shift.x) || !Number.isFinite(shift.y)) {
+    throw new RangeError(`${label} shift must have finite x and y.`)
+  }
+  return { x: shift.x, y: shift.y }
+}
+
+/**
+ * Apply one normalized framing shift to a camera's projection (FL8.4).
+ * Positive x moves the subject right and positive y moves it up, measured
+ * in full frame widths/heights. Uses Three's view offset so perspective and
+ * orthographic cameras share identical sign and offset math.
+ */
+export function applyCameraFramingShift(
+  camera: THREE.PerspectiveCamera | THREE.OrthographicCamera,
+  shift: CameraFramingShift,
+): void {
+  if (shift.x === 0 && shift.y === 0) {
+    return
+  }
+  camera.setViewOffset(1, 1, -shift.x, shift.y, 1, 1)
+}
+
 /** Shared pose/clip validation for the fixed internal cameras (R14/R04). */
 export function normalizeFixedCameraPose(
   pose: {
@@ -254,6 +299,7 @@ export function normalizeFixedCameraPose(
     readonly aspect?: number
     readonly near?: number
     readonly far?: number
+    readonly shift?: CameraFramingShift
   },
   cellWidth: number,
   cellHeight: number,
@@ -304,7 +350,8 @@ export function normalizeFixedCameraPose(
       `${label} clip range must have finite near > 0 and far > near; received near ${near}, far ${far}.`,
     )
   }
-  return { aspect, position, target, up, near, far }
+  const shift = normalizeCameraFramingShift(pose.shift, label)
+  return { aspect, position, target, up, near, far, shift }
 }
 
 export function normalizePerspectiveCamera(
@@ -469,6 +516,7 @@ export function buildFixedShotCamera(
     camera.position.copy(plan.perspective.position)
     camera.up.copy(plan.perspective.up)
     camera.lookAt(plan.perspective.target)
+    applyCameraFramingShift(camera, plan.perspective.shift)
   } else if (plan.orthographic !== null) {
     camera = new THREE.OrthographicCamera(
       (-plan.orthographic.height * plan.orthographic.aspect) / 2,
@@ -481,6 +529,7 @@ export function buildFixedShotCamera(
     camera.position.copy(plan.orthographic.position)
     camera.up.copy(plan.orthographic.up)
     camera.lookAt(plan.orthographic.target)
+    applyCameraFramingShift(camera, plan.orthographic.shift)
   } else {
     camera = new THREE.OrthographicCamera(
       -framing.halfWidth,
@@ -601,6 +650,7 @@ export function resolveShotCameraPose(
   }
 
   const lens = normalizeLens(pose, label)
+  const shift = normalizeCameraFramingShift(pose.shift, label)
 
   let near: number
   let far: number
@@ -662,6 +712,7 @@ export function resolveShotCameraPose(
   }
   camera.updateMatrixWorld(true)
   camera.updateProjectionMatrix()
+  applyCameraFramingShift(camera, shift)
 
   const effectiveUp = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion)
   return {
@@ -703,6 +754,11 @@ export function resolveNamedCameraPose(record: NamedCameraRecord): ShotCameraPos
       : record.orthoHeight === undefined
         ? {}
         : { orthoHeight: record.orthoHeight }),
+    ...(record.shift === undefined
+      ? {}
+      : { shift: { x: record.shift.x, y: record.shift.y } }),
+    ...(record.near === undefined ? {} : { near: record.near }),
+    ...(record.far === undefined ? {} : { far: record.far }),
   }
 }
 

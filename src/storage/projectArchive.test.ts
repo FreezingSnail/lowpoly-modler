@@ -827,3 +827,77 @@ describe('shading profile archives (P02)', () => {
     expect(decoded.presentation).toBeUndefined()
   })
 })
+
+describe('camera extensions and output selection archives (FL8.4)', () => {
+  function manifestOf(bytes: Uint8Array): ProjectManifest {
+    const entries = unzipSync(bytes)
+    return JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+  }
+
+  const extendedDocument = () => {
+    const document = createFixtureDocument()
+    document.cameras = [{
+      id: 'camera-hero',
+      name: 'Hero',
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      up: { x: 0.2, y: 0.98, z: 0 },
+      projection: 'perspective',
+      fovDegrees: 55,
+      locked: true,
+      shift: { x: 0.25, y: -0.125 },
+      near: 0.3,
+      far: 90,
+    }]
+    document.presentation = {
+      defaultCameraId: 'camera-hero',
+      outputCameraId: 'camera-hero',
+    }
+    return document
+  }
+
+  it('round-trips extended cameras and outputCameraId at v27 with pixels intact', () => {
+    const document = extendedDocument()
+    const archive = encodeProjectArchive(document)
+    const manifest = manifestOf(archive)
+    expect(manifest.formatVersion).toBe(27)
+    expect(manifest.cameras).toEqual(document.cameras)
+    expect(manifest.presentation?.outputCameraId).toBe('camera-hero')
+
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded).toEqual(document)
+    expect(decoded.cameras).not.toBe(document.cameras)
+    expect(decoded.cameras![0].shift).not.toBe(document.cameras![0].shift)
+    expect(decoded.textures[0].pixels).toEqual(fixturePixels())
+    expect(manifestOf(encodeProjectArchive(decoded))).toEqual(manifest)
+  })
+
+  it('rejects extended fields in a v26 archive manifest', () => {
+    const document = extendedDocument()
+    const archive = createArchive(document, (entries, manifest) => {
+      manifest.formatVersion = 26 as ProjectManifest['formatVersion']
+      entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(manifest))
+    })
+    const error = expectArchiveError(archive, 'invalid-manifest')
+    expect(error.message).toMatch(/formatVersion 27/)
+  })
+
+  it('legacy camera archives stay below v27 and unchanged after reopen', () => {
+    const document = createFixtureDocument()
+    document.cameras = [{
+      id: 'camera-legacy',
+      name: 'Legacy',
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective',
+      fovDegrees: 50,
+    }]
+    const archive = encodeProjectArchive(document)
+    expect(manifestOf(archive).formatVersion).toBe(12)
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded.cameras).toEqual(document.cameras)
+    expect(manifestOf(encodeProjectArchive(decoded))).toEqual(manifestOf(archive))
+  })
+})

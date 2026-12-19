@@ -652,6 +652,9 @@ describe('MCP scene tool schema', () => {
       'projection',
       'fovDegrees',
       'orthoHeight',
+      'shift',
+      'near',
+      'far',
     ])
     for (const field of ['position', 'target', 'up'] as const) {
       expect(object(fixedCameraProps[field]).$ref).toBe('#/$defs/vec3')
@@ -669,6 +672,28 @@ describe('MCP scene tool schema', () => {
       type: 'number',
       exclusiveMinimum: 0,
     })
+    const shift = object(fixedCameraProps.shift)
+    expect(shift).toMatchObject({
+      type: 'object',
+      additionalProperties: false,
+      required: ['x', 'y'],
+    })
+    expect(object(shift.properties).x).toMatchObject({ type: 'number' })
+    expect(object(shift.properties).y).toMatchObject({ type: 'number' })
+    expect(object(fixedCameraProps.near)).toMatchObject({
+      type: 'number',
+      exclusiveMinimum: 0,
+    })
+    expect(object(fixedCameraProps.far)).toMatchObject({
+      type: 'number',
+      exclusiveMinimum: 0,
+    })
+    expect(fixedCamera.description).toContain('shift')
+    expect(fixedCamera.description).toContain('near')
+    expect(fixedCamera.description).toContain('far')
+    expect(fixedCamera.description).toContain('manualDepth')
+    expect(render.description).toContain('manualDepth')
+    expect(render.description).toContain('shift')
     // Local vec3 def inside the render schema (no cross-tool $ref).
     expect(object(render.inputSchema.$defs).vec3).toEqual({
       type: 'object',
@@ -1288,6 +1313,11 @@ describe('MCP scene tool schema', () => {
       'kind',
       'cursor',
     ])
+    expect(camerasQuery.description).toContain('isOutput')
+    expect(camerasQuery.description).toContain('locked')
+    expect(camerasQuery.description).toContain('shift')
+    expect(camerasQuery.description).toContain('near')
+    expect(camerasQuery.description).toContain('far')
     const lightingQuery = object(definitions.lightingQuery)
     expect(lightingQuery.required).toEqual(['kind'])
     expect(lightingQuery.additionalProperties).toBe(false)
@@ -1356,6 +1386,9 @@ describe('MCP scene tool schema', () => {
     ])
     expect(screenLayoutQuery.properties).not.toHaveProperty('cursor')
     expect(screenLayoutQuery.description).toContain('normalized')
+    expect(screenLayoutQuery.description).toContain('render_scene')
+    expect(screenLayoutQuery.description).toContain('shift')
+    expect(screenLayoutQuery.description).toContain('near/far')
     expect(inspect.description).toContain('materials query')
     expect(inspect.inputSchema.description).toContain('materials query')
     const instancesQuery = object(definitions.instancesQuery)
@@ -1768,7 +1801,31 @@ describe('MCP scene tool schema', () => {
       'directionSpace',
       'pointLights',
       'defaultCameraId',
+      'outputCameraId',
     ])
+    const saveCameraProps = object(object(definitions.saveCamera).properties)
+    expect(Object.keys(saveCameraProps)).toEqual([
+      'type',
+      'cameraId',
+      'name',
+      'position',
+      'target',
+      'up',
+      'projection',
+      'fovDegrees',
+      'orthoHeight',
+      'locked',
+      'shift',
+      'near',
+      'far',
+      'replace',
+      'remove',
+    ])
+    expect(object(saveCameraProps.shift)).toMatchObject({
+      type: 'object',
+      additionalProperties: false,
+      required: ['x', 'y'],
+    })
     const ambientVariants = object(setProps.ambient).oneOf as Array<Record<string, unknown>>
     expect(object(ambientVariants[0]).required).toEqual(['color', 'intensity'])
     expect(object(ambientVariants[0]).additionalProperties).toBe(false)

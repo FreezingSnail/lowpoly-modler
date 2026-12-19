@@ -531,6 +531,75 @@
   max-width: 100%;
 }
 
+/* FL8.4: Cameras section and inspector inside the saved-camera Manage panel. */
+.camera-section,
+.camera-inspector {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.camera-inspector {
+  padding-top: 6px;
+  border-top: 1px solid var(--putty-3);
+}
+
+.camera-section-title {
+  flex: 1 1 100%;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.camera-inspector-group {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
+.camera-inspector-field {
+  display: grid;
+  gap: 1px;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 8px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.camera-inspector-input {
+  width: 52px;
+  padding: 2px 3px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 10px;
+}
+
+.camera-inspector-field:first-child .camera-inspector-input[data-camera-inspector-field='name'] {
+  width: 120px;
+}
+
+.camera-inspector-readouts {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+}
+
 /* koe: the panel body no longer carries `toolbar-group`/`lighting-group`;
    those toolbar-row rules capped the absolutely positioned panel at the
    trigger width (`max-width: 100%` of its container). Panel-body-scoped

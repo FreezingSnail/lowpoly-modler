@@ -194,6 +194,7 @@ import {
   type SheetRegionRect,
   type TextureLayout,
   type AmbientPresentationLight,
+  type CameraFramingShift,
   type DirectionalPresentationLight,
   type GrainRecord,
   type PointLightRecord,
@@ -1412,6 +1413,14 @@ export interface SaveCameraCommand {
   fovDegrees?: number
   /** Orthographic only: frustum height in world units, finite and >0. */
   orthoHeight?: number
+  /** Authored lock (FL8.4); false is the explicit unlock bypass on replace. */
+  locked?: boolean
+  /** Normalized framing shift in full frame widths/heights (FL8.4). */
+  shift?: CameraFramingShift
+  /** Manual near clip plane (FL8.4), paired with far: 0 < near < far. */
+  near?: number
+  /** Manual far clip plane (FL8.4), paired with near: far > near > 0. */
+  far?: number
   /** Replace the whole record when cameraId exists instead of rejecting duplicate-id. */
   replace?: boolean
   /** Remove the named camera (pose/lens fields must be omitted; id must exist). */
@@ -1447,6 +1456,8 @@ export interface SetPresentationCommand {
   pointLights?: PointLightRecord[] | null
   /** Startup (default) named camera id (R08); planner requires an existing record. Null clears to legacy startup. */
   defaultCameraId?: string | null
+  /** Explicit output named camera id (FL8.4); planner requires an existing record. Null clears. */
+  outputCameraId?: string | null
 }
 
 export interface SetPartCommand {
@@ -7203,6 +7214,15 @@ export interface SceneInspectionCameraRow {
   fovDegrees: number | null
   orthoHeight: number | null
   isDefault: boolean
+  /** True when presentation.outputCameraId names this record (FL8.4). */
+  isOutput: boolean
+  /** Authored lock flag (FL8.4); absent means unlocked. */
+  locked: boolean
+  /** Normalized framing shift, or null when unshifted (FL8.4). */
+  shift: { x: number; y: number } | null
+  /** Manual depth planes, or null when automatic (FL8.4). */
+  near: number | null
+  far: number | null
 }
 
 /** Result of a cameras inspection query. */
@@ -8608,6 +8628,7 @@ export type EditDslIssueCode =
   | 'duplicate-socket-name'
   | 'duplicate-id'
   | 'unknown-camera'
+  | 'camera-locked'
   | 'unknown-group'
   | 'group-not-empty'
   | 'invalid-parent'
@@ -11840,6 +11861,10 @@ function validateSaveCamera(
       'projection',
       'fovDegrees',
       'orthoHeight',
+      'locked',
+      'shift',
+      'near',
+      'far',
     ] as const) {
       if (field in command) {
         issues.push(
@@ -12023,6 +12048,96 @@ function validateSaveCamera(
         ),
       )
     }
+  }
+  if ('locked' in command && typeof command.locked !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-transform',
+        `${path}.locked`,
+        commandIndex,
+        'locked',
+        'locked must be a boolean',
+      ),
+    )
+  }
+  if ('shift' in command) {
+    const shift = command.shift
+    if (
+      !isRecord(shift) ||
+      !isFiniteNumber(shift.x) ||
+      !isFiniteNumber(shift.y) ||
+      Object.keys(shift).some((key) => key !== 'x' && key !== 'y')
+    ) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.shift`,
+          commandIndex,
+          'shift',
+          'shift must be a finite { x, y } normalized shift',
+        ),
+      )
+    }
+  }
+  let nearValid = true
+  if ('near' in command) {
+    const near = command.near
+    nearValid =
+      typeof near === 'number' && Number.isFinite(near) && near > 0
+    if (!nearValid) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.near`,
+          commandIndex,
+          'near',
+          'near must be a finite number > 0',
+        ),
+      )
+    }
+  }
+  let farValid = true
+  if ('far' in command) {
+    const far = command.far
+    farValid = typeof far === 'number' && Number.isFinite(far) && far > 0
+    if (!farValid) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.far`,
+          commandIndex,
+          'far',
+          'far must be a finite number > 0',
+        ),
+      )
+    }
+  }
+  if (('near' in command) !== ('far' in command)) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        `${path}.${'near' in command ? 'far' : 'near'}`,
+        commandIndex,
+        'near' in command ? 'far' : 'near',
+        'near and far must be supplied together',
+      ),
+    )
+  } else if (
+    nearValid &&
+    farValid &&
+    typeof command.near === 'number' &&
+    typeof command.far === 'number' &&
+    !(command.far > command.near)
+  ) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        `${path}.far`,
+        commandIndex,
+        'far',
+        'far must be greater than near',
+      ),
+    )
   }
 }
 
@@ -12320,6 +12435,24 @@ function validateSetPresentation(
       )
     }
   }
+  if ('outputCameraId' in command) {
+    present = true
+    const outputCameraId = command.outputCameraId
+    if (
+      outputCameraId !== null &&
+      (typeof outputCameraId !== 'string' || outputCameraId.trim().length === 0)
+    ) {
+      issues.push(
+        issue(
+          'invalid-presentation',
+          `${path}.outputCameraId`,
+          commandIndex,
+          'outputCameraId',
+          'expected a nonblank camera id string or null',
+        ),
+      )
+    }
+  }
   if (!present) {
     issues.push(
       issue(
@@ -12327,7 +12460,7 @@ function validateSetPresentation(
         path,
         commandIndex,
         'background',
-        'set-presentation requires at least one of background, ditheredLighting, antialias, outlines, glow, ambient, directional, grain, directionSpace, pointLights, defaultCameraId',
+        'set-presentation requires at least one of background, ditheredLighting, antialias, outlines, glow, ambient, directional, grain, directionSpace, pointLights, defaultCameraId, outputCameraId',
       ),
     )
   }

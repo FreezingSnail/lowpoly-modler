@@ -277,6 +277,12 @@ export function cloneNamedCameraRecord(camera: NamedCameraRecord): NamedCameraRe
     ...(camera.projection === undefined ? {} : { projection: camera.projection }),
     ...(camera.fovDegrees === undefined ? {} : { fovDegrees: camera.fovDegrees }),
     ...(camera.orthoHeight === undefined ? {} : { orthoHeight: camera.orthoHeight }),
+    ...(camera.locked === undefined ? {} : { locked: camera.locked }),
+    ...(camera.shift === undefined
+      ? {}
+      : { shift: { x: camera.shift.x, y: camera.shift.y } }),
+    ...(camera.near === undefined ? {} : { near: camera.near }),
+    ...(camera.far === undefined ? {} : { far: camera.far }),
   }
 }
 
@@ -1191,6 +1197,27 @@ export interface NamedCameraRecord {
   fovDegrees?: number
   /** Orthographic only: frustum height in world units, finite and >0. */
   orthoHeight?: number
+  /**
+   * Authored lock (FL8.4): when true, replacing, removing or changing shot
+   * parameters rejects until the record is explicitly unlocked. Absent means
+   * unlocked; legacy records stay byte-identical.
+   */
+  locked?: boolean
+  /**
+   * Normalized framing shift in full frame widths (x) and heights (y),
+   * positive moving the subject right/up. Absent or zero is unshifted.
+   */
+  shift?: CameraFramingShift
+  /** Manual near clip plane, paired with far: finite and 0 < near < far. */
+  near?: number
+  /** Manual far clip plane, paired with near: finite and > near. */
+  far?: number
+}
+
+/** Normalized in-frame shift measured in full frame widths and heights. */
+export interface CameraFramingShift {
+  x: number
+  y: number
 }
 
 /**
@@ -1287,6 +1314,12 @@ export interface ProjectPresentation {
    * save-camera remove path) resolves to legacy startup at application time.
    */
   defaultCameraId?: string
+  /**
+   * Explicit output camera id (FL8.4), independent from the startup camera;
+   * absent = no saved output selection. A dangling id resolves to no output
+   * selection at application time.
+   */
+  outputCameraId?: string
 }
 
 /**
@@ -1581,6 +1614,9 @@ export function cloneProjectPresentation(
     ...(presentation.defaultCameraId === undefined
       ? {}
       : { defaultCameraId: presentation.defaultCameraId }),
+    ...(presentation.outputCameraId === undefined
+      ? {}
+      : { outputCameraId: presentation.outputCameraId }),
   }
 }
 
@@ -1668,6 +1704,8 @@ export interface ProjectPresentationPatch {
   pointLights?: PointLightRecord[] | null
   /** Startup named camera id (R08); null clears to legacy startup. */
   defaultCameraId?: string | null
+  /** Explicit output named camera id (FL8.4); null clears the output choice. */
+  outputCameraId?: string | null
 }
 
 /**
@@ -1774,6 +1812,13 @@ export function patchProjectPresentation(
       next.defaultCameraId = patch.defaultCameraId
     }
   }
+  if ('outputCameraId' in patch) {
+    if (patch.outputCameraId === null || patch.outputCameraId === undefined) {
+      delete next.outputCameraId
+    } else {
+      next.outputCameraId = patch.outputCameraId
+    }
+  }
   const unchanged =
     next.background === current?.background &&
     next.ditheredLighting === current?.ditheredLighting &&
@@ -1785,7 +1830,8 @@ export function patchProjectPresentation(
     ambientLightEqual(next.ambient, current?.ambient) &&
     directionalLightEqual(next.directional, current?.directional) &&
     pointLightsEqual(next.pointLights, current?.pointLights) &&
-    next.defaultCameraId === current?.defaultCameraId
+    next.defaultCameraId === current?.defaultCameraId &&
+    next.outputCameraId === current?.outputCameraId
   if (unchanged) return document
   const presentation =
     next.background === undefined &&
@@ -1798,7 +1844,8 @@ export function patchProjectPresentation(
     next.ambient === undefined &&
     next.directional === undefined &&
     (next.pointLights === undefined || next.pointLights.length === 0) &&
-    next.defaultCameraId === undefined
+    next.defaultCameraId === undefined &&
+    next.outputCameraId === undefined
       ? undefined
       : next
   const result: ProjectDocument = { ...document }
@@ -3649,6 +3696,17 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
           'expected a non-empty startup camera id',
         )
       }
+      if (
+        presentation.outputCameraId !== undefined &&
+        (typeof presentation.outputCameraId !== 'string' ||
+          presentation.outputCameraId.length === 0)
+      ) {
+        pushIssue(
+          issues,
+          `${presentationPath}.outputCameraId`,
+          'expected a non-empty output camera id',
+        )
+      }
     }
   }
 
@@ -3790,6 +3848,73 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
           issues,
           `${path}.orthoHeight`,
           'expected a finite number > 0',
+        )
+      }
+      if (camera.locked !== undefined && typeof camera.locked !== 'boolean') {
+        pushIssue(issues, `${path}.locked`, 'expected a boolean locked flag')
+      }
+      if (camera.shift !== undefined) {
+        const shift = camera.shift
+        if (
+          !isRecord(shift) ||
+          !isFiniteNumber(shift.x) ||
+          !isFiniteNumber(shift.y)
+        ) {
+          pushIssue(
+            issues,
+            `${path}.shift`,
+            'expected a finite { x, y } normalized shift',
+          )
+        } else if (
+          Object.keys(shift).some((key) => key !== 'x' && key !== 'y')
+        ) {
+          pushIssue(
+            issues,
+            `${path}.shift`,
+            'shift accepts only x and y',
+          )
+        }
+      }
+      const hasNear = camera.near !== undefined
+      const hasFar = camera.far !== undefined
+      if (hasNear !== hasFar) {
+        pushIssue(
+          issues,
+          hasNear ? `${path}.far` : `${path}.near`,
+          'near and far must be supplied together',
+        )
+      }
+      const nearValid =
+        !hasNear || (isFiniteNumber(camera.near) && camera.near > 0)
+      if (!nearValid) {
+        pushIssue(
+          issues,
+          `${path}.near`,
+          'expected a finite number > 0',
+        )
+      }
+      const farValid =
+        !hasFar || (isFiniteNumber(camera.far) && camera.far > 0)
+      if (!farValid) {
+        pushIssue(
+          issues,
+          `${path}.far`,
+          'expected a finite number > 0',
+        )
+      }
+      if (
+        hasNear &&
+        hasFar &&
+        nearValid &&
+        farValid &&
+        isFiniteNumber(camera.near) &&
+        isFiniteNumber(camera.far) &&
+        !(camera.far > camera.near)
+      ) {
+        pushIssue(
+          issues,
+          `${path}.far`,
+          'far must be greater than near',
         )
       }
       if (projectionValid && fovValid && orthoValid) {

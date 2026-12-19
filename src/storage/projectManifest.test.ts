@@ -1797,3 +1797,208 @@ describe('shading profile (P02)', () => {
     ).toBeUndefined()
   })
 })
+
+describe('camera lock, shift, depth planes and output selection (FL8.4)', () => {
+  const extendedCamera = {
+    id: 'camera-hero',
+    name: 'Hero shifted',
+    position: { x: 6, y: 4, z: 8 },
+    target: { x: 0, y: 0.5, z: 0 },
+    up: { x: 0.2, y: 0.98, z: 0 },
+    projection: 'perspective' as const,
+    fovDegrees: 55,
+    locked: true,
+    shift: { x: 0.25, y: -0.1 },
+    near: 0.25,
+    far: 120,
+  }
+
+  it('round-trips extended camera fields and outputCameraId at version 27', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(extendedCamera)]
+    document.presentation = {
+      defaultCameraId: 'camera-hero',
+      outputCameraId: 'camera-hero',
+    }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(27)
+    expect(manifest.cameras).toEqual([extendedCamera])
+    expect(manifest.presentation).toEqual({
+      defaultCameraId: 'camera-hero',
+      outputCameraId: 'camera-hero',
+    })
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.cameras).toEqual([extendedCamera])
+    expect(parsed.presentation?.outputCameraId).toBe('camera-hero')
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('keeps legacy documents without extended fields byte-identical below 27', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [{
+      id: 'camera-legacy',
+      name: 'Legacy',
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective',
+      fovDegrees: 50,
+    }]
+    document.presentation = { defaultCameraId: 'camera-legacy' }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(21)
+    expect(manifest.cameras?.[0]).not.toHaveProperty('locked')
+    expect(manifest.cameras?.[0]).not.toHaveProperty('shift')
+    expect(manifest.cameras?.[0]).not.toHaveProperty('near')
+    expect(manifest.presentation).not.toHaveProperty('outputCameraId')
+    expect(serializeProjectManifest(
+      parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels()),
+    )).toEqual(manifest)
+  })
+
+  it('rejects each new field below version 27 with its path', () => {
+    const document = createRoundTripDocument()
+    document.cameras = [structuredClone(extendedCamera)]
+    document.presentation = { outputCameraId: 'camera-hero' }
+    const baseline = serializeProjectManifest(document)
+    for (const field of ['locked', 'shift', 'near'] as const) {
+      const lowered = JSON.parse(JSON.stringify(baseline)) as ProjectManifest
+      lowered.formatVersion = 26 as ProjectManifest['formatVersion']
+      if (field === 'locked') {
+        delete lowered.cameras![0].far
+      } else if (field === 'near') {
+        // Keep a complete pair so the gate, not the pair rule, is observed.
+      }
+      const issues = validateProjectManifest(lowered)
+      expect(
+        issues.some((issue) => issue.path.includes(field) && issue.message.includes('formatVersion 27')),
+        `${field}: ${JSON.stringify(issues)}`,
+      ).toBe(true)
+    }
+    const loweredOutput = JSON.parse(JSON.stringify(baseline)) as ProjectManifest
+    loweredOutput.formatVersion = 26 as ProjectManifest['formatVersion']
+    expect(
+      validateProjectManifest(loweredOutput).some(
+        (issue) =>
+          issue.path === 'presentation.outputCameraId' &&
+          issue.message.includes('formatVersion 27'),
+      ),
+    ).toBe(true)
+    expect(() =>
+      parseProjectManifest(loweredOutput, () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+  })
+
+  it('rejects malformed shift and invalid depth planes', () => {
+    const make = (mutate: (manifest: ProjectManifest) => void) => {
+      const document = createRoundTripDocument()
+      document.cameras = [structuredClone(extendedCamera)]
+      const manifest = JSON.parse(
+        JSON.stringify(serializeProjectManifest(document)),
+      ) as ProjectManifest
+      mutate(manifest)
+      return validateProjectManifest(manifest)
+    }
+    expect(
+      make((manifest) => {
+        manifest.cameras![0].shift = { x: 1, y: Number.NaN }
+      }).some((issue) => issue.path === 'cameras[0].shift'),
+    ).toBe(true)
+    expect(
+      make((manifest) => {
+        manifest.cameras![0].shift = { x: 1, y: 2, z: 3 } as never
+      }).some((issue) => issue.path === 'cameras[0].shift'),
+    ).toBe(true)
+    expect(
+      make((manifest) => {
+        manifest.cameras![0].near = 5
+        manifest.cameras![0].far = 5
+      }).some((issue) => issue.path === 'cameras[0].far' && issue.message.includes('greater than near')),
+    ).toBe(true)
+    expect(
+      make((manifest) => {
+        manifest.cameras![0].near = -1
+      }).some((issue) => issue.path === 'cameras[0].near'),
+    ).toBe(true)
+    expect(
+      make((manifest) => {
+        delete manifest.cameras![0].far
+      }).some((issue) => issue.path === 'cameras[0].far'),
+    ).toBe(true)
+    expect(
+      make((manifest) => {
+        manifest.presentation = { outputCameraId: 42 as never }
+      }).some((issue) => issue.path === 'presentation.outputCameraId'),
+    ).toBe(true)
+    expect(
+      make((manifest) => {
+        manifest.presentation = { outputCameraId: '' }
+      }).some((issue) => issue.path === 'presentation.outputCameraId'),
+    ).toBe(true)
+  })
+
+  it('v27 combined features retain layouts, materials, cameras and presentation', () => {
+    const document = createRoundTripDocument()
+    document.textures[0].layout = {
+      regions: [{ name: 'front', x: 0, y: 0, width: 1, height: 1 }],
+      locked: true,
+    }
+    document.materials = [
+      { id: 'mat-teal', name: 'Teal', color: [20, 120, 130, 255], metallic: 0.4 },
+    ]
+    document.parts[0].mesh.faces[0].materialId = 'mat-teal'
+    document.cameras = [structuredClone(extendedCamera)]
+    document.presentation = {
+      defaultCameraId: 'camera-hero',
+      outputCameraId: 'camera-hero',
+      background: [12, 14, 18],
+      glow: true,
+    }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(27)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.textures[0].layout).toEqual(document.textures[0].layout)
+    expect(parsed.materials).toEqual(document.materials)
+    expect(parsed.cameras).toEqual(document.cameras)
+    expect(parsed.presentation).toEqual(document.presentation)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+})
+
+describe('outputCameraId presentation patch (FL8.4)', () => {
+  it('sets, clears and preserves outputCameraId independently from startup', () => {
+    const document = createRoundTripDocument()
+    const withOutput = patchProjectPresentation(document, {
+      outputCameraId: 'camera-out',
+    })
+    expect(withOutput.presentation).toEqual({ outputCameraId: 'camera-out' })
+    expect(document.presentation).toBeUndefined()
+    const both = patchProjectPresentation(withOutput, {
+      defaultCameraId: 'camera-start',
+    })
+    expect(both.presentation).toEqual({
+      outputCameraId: 'camera-out',
+      defaultCameraId: 'camera-start',
+    })
+    const cleared = patchProjectPresentation(both, { outputCameraId: null })
+    expect(cleared.presentation).toEqual({ defaultCameraId: 'camera-start' })
+    expect(patchProjectPresentation(withOutput, { outputCameraId: null }).presentation).toBeUndefined()
+    expect(patchProjectPresentation(withOutput, { outputCameraId: 'camera-out' })).toBe(withOutput)
+    expect(cloneProjectPresentation({
+      defaultCameraId: 'camera-start',
+      outputCameraId: 'camera-out',
+    })).toEqual({
+      defaultCameraId: 'camera-start',
+      outputCameraId: 'camera-out',
+    })
+    expect(validateProjectDocument({
+      ...document,
+      presentation: { outputCameraId: '' },
+    }).map((issue) => issue.path)).toContain('presentation.outputCameraId')
+  })
+})

@@ -409,3 +409,93 @@ describe('ViewportCamera large-scene fit, wheel and clipping (4yi.1)', () => {
     expect(rig.target.distanceTo(targetBefore)).toBeCloseTo(0)
   })
 })
+
+describe('ViewportCamera up and roll preservation (FL8.4)', () => {
+  it('returns the effective up vector and rolls to a recalled up basis', () => {
+    const rig = createRig()
+    rig.setCameraState({
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+    })
+    const unrolled = rig.getCameraState()
+    expect(unrolled.up!.x).toBeCloseTo(0, 9)
+    expect(unrolled.up!.y).toBeCloseTo(1, 9)
+    expect(unrolled.up!.z).toBeCloseTo(0, 9)
+
+    const rolledUp = {
+      x: Math.sin(Math.PI / 6),
+      y: Math.cos(Math.PI / 6),
+      z: 0,
+    }
+    rig.setCameraState({
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      up: rolledUp,
+    })
+    const captured = rig.getCameraState()
+    expect(captured.up!.x).toBeCloseTo(rolledUp.x, 9)
+    expect(captured.up!.y).toBeCloseTo(rolledUp.y, 9)
+    expect(captured.up!.z).toBeCloseTo(rolledUp.z, 9)
+    const shot = rig.getShotCameraState()
+    expect(shot.up!.x).toBeCloseTo(rolledUp.x, 9)
+    expect(shot.up!.y).toBeCloseTo(rolledUp.y, 9)
+    expect(shot.up!.z).toBeCloseTo(rolledUp.z, 9)
+
+    // Recall into a fresh rig preserves the rolled orientation both ways.
+    const recalled = createRig()
+    recalled.setCameraState(captured)
+    const recalledUp = recalled.getCameraState().up!
+    expect(recalledUp.x).toBeCloseTo(rolledUp.x, 9)
+    expect(recalledUp.y).toBeCloseTo(rolledUp.y, 9)
+    expect(recalledUp.z).toBeCloseTo(rolledUp.z, 9)
+
+    // A later unrolled pose clears the roll.
+    recalled.setCameraState({
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+    })
+    expect(recalled.getCameraState().up!.y).toBeCloseTo(1, 9)
+    expect(recalled.getCameraState().up!.x).toBeCloseTo(0, 9)
+  })
+
+  it('preserves roll through orthographic recall and reports effective axial up', () => {
+    const rig = createRig()
+    rig.setNamedView('top')
+    const top = rig.getCameraState()
+    expect(top.projection).toBe('orthographic')
+    expect(top.up!.x).toBeCloseTo(0, 9)
+    expect(top.up!.y).toBeCloseTo(0, 9)
+    expect(top.up!.z).toBeCloseTo(-1, 9)
+
+    const rolledOrtho = createRig()
+    const rolledUp = { x: 0.5, y: Math.sqrt(0.75), z: 0 }
+    // Looking down +Z from z=10 toward origin with a rolled up basis.
+    rolledOrtho.setCameraState({
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      up: rolledUp,
+      projection: 'orthographic',
+      orthoHeight: 4,
+    })
+    expect(rolledOrtho.isOrthographic).toBe(true)
+    expect(rolledOrtho.getCameraState().up!.x).toBeCloseTo(rolledUp.x, 9)
+    expect(rolledOrtho.getCameraState().up!.y).toBeCloseTo(rolledUp.y, 9)
+    expect(rolledOrtho.getCameraState().up!.z).toBeCloseTo(0, 9)
+  })
+
+  it('ignores degenerate or parallel up hints when recalling a pose', () => {
+    const rig = createRig()
+    rig.setCameraState({
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      up: { x: 0, y: 0, z: 1 },
+    })
+    expect(rig.getCameraState().up!.y).toBeCloseTo(1, 9)
+    rig.setCameraState({
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      up: { x: 0, y: 0, z: 0 },
+    })
+    expect(rig.getCameraState().up!.y).toBeCloseTo(1, 9)
+  })
+})

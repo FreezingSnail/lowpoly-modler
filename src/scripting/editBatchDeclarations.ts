@@ -658,6 +658,7 @@ export type EditFieldSchemaKind =
   | 'referenceId'
   | 'clipName'
   | 'vec3'
+  | 'cameraShift'
   | 'vec3Box'
   | 'vec3BoxList'
   | 'latheProfilePointList'
@@ -5651,22 +5652,52 @@ export const SAVE_CAMERA_DECLARATION: EditCommandDeclaration = {
         'Orthographic lens only: frustum height in world units, finite and >0. Incompatible with perspective projection.',
     },
     {
+      name: 'locked',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Authored camera lock (FL8.4): true protects the record from replacement, removal and shot-parameter changes until an explicit replace with locked:false.',
+    },
+    {
+      name: 'shift',
+      required: false,
+      kind: 'cameraShift',
+      description:
+        'Normalized framing shift in full frame widths (x) and heights (y), positive moving the subject right/up (FL8.4); finite x and y only.',
+    },
+    {
+      name: 'near',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Manual near clip plane (FL8.4), supplied together with far as finite 0 < near < far; omitted derives planes from posed bounds.',
+    },
+    {
+      name: 'far',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description:
+        'Manual far clip plane (FL8.4), supplied together with near as finite far > near > 0.',
+    },
+    {
       name: 'replace',
       required: false,
       kind: 'boolean',
       description:
-        'Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false).',
+        'Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false). Replacing a locked record requires locked:false; otherwise it rejects camera-locked.',
     },
     {
       name: 'remove',
       required: false,
       kind: 'boolean',
       description:
-        'Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Mutually exclusive with replace.',
+        'Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Locked records reject camera-locked until unlocked; removing a startup/output reference clears it. Mutually exclusive with replace.',
     },
   ],
   description:
-    'Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place; remove:true instead deletes the record (pose fields must be omitted; unknown ids reject with unknown-camera). The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step.',
+    'Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). Optional locked, normalized shift and manual near/far (FL8.4) persist in formatVersion 27. A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place (locked records reject camera-locked unless locked:false explicitly unlocks); remove:true instead deletes the record (pose fields must be omitted; locked records reject camera-locked; unknown ids reject with unknown-camera) and clears startup/output references. One undo step.',
 }
 
 /** `set-presentation`: patch project presentation defaults (R12). */
@@ -5748,10 +5779,17 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
       description:
         'Startup (default) named camera id (R08), applied once on project open; must name an existing saved camera (unknown ids reject unknown-camera). Null clears to the legacy default startup view.',
     },
+    {
+      name: 'outputCameraId',
+      required: false,
+      kind: 'nullableReferenceId',
+      description:
+        'Explicit output named camera id (FL8.4), independent from startup; must name an existing saved camera (unknown ids reject unknown-camera). Null clears the output selection.',
+    },
   ],
-  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['glow'], ['ambient'], ['directional'], ['grain'], ['directionSpace'], ['pointLights'], ['defaultCameraId']],
+  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['glow'], ['ambient'], ['directional'], ['grain'], ['directionSpace'], ['pointLights'], ['defaultCameraId'], ['outputCameraId']],
   description:
-    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain replaces the whole record and pointLights replaces the whole array. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
+    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera, outputCameraId explicit output camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain replaces the whole record and pointLights replaces the whole array. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
 }
 
 /**
@@ -7240,6 +7278,17 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'annularContourPointList':
         schema = annularContourPointListSchema()
+        break
+      case 'cameraShift':
+        schema = {
+          type: 'object',
+          additionalProperties: false,
+          required: ['x', 'y'],
+          properties: {
+            x: { type: 'number' },
+            y: { type: 'number' },
+          },
+        }
         break
       case 'vec3Box':
         schema = vec3BoxSchema()

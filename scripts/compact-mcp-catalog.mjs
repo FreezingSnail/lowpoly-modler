@@ -1034,7 +1034,7 @@ function renderSceneSchema() {
       camera: {
         type: 'object',
         description:
-          'Explicit camera {position, target, optional up, projection, fovDegrees, orthoHeight}.',
+          'Explicit camera {position, target, optional up, projection, fovDegrees, orthoHeight, shift {x,y}, near, far}; shift is normalized framing shift, near/far are paired manual clip planes.',
       },
       cameraId: string(),
       previewBatch: { type: 'object' },

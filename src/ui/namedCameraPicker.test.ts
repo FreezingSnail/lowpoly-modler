@@ -2,12 +2,24 @@ import { describe, expect, it } from 'vitest'
 import type { NamedCameraRecord } from '../editor/document'
 import type { ViewportCameraState } from '../viewport/cameraControls'
 import {
+  REFERENCE_SENSOR_HEIGHT_MM,
+  cameraInspectorDraftFromRecord,
+  cameraOrientationReadout,
   cameraPoseFromRecord,
+  focalLengthMmFromVerticalFovDegrees,
   nextNamedCameraId,
+  outputCameraIdOf,
   planCameraCapture,
+  planCameraInspectorSave,
+  planCameraLock,
   planCameraRemove,
+  planCameraSave,
+  planSetOutputCamera,
   planSetStartupCamera,
+  referenceFocalLengthMm,
   startupCameraPose,
+  verticalFovDegreesFromFocalLengthMm,
+  type CameraInspectorDraft,
 } from './namedCameraPicker'
 
 const perspState: ViewportCameraState = {
@@ -153,5 +165,263 @@ describe('startup camera (R08)', () => {
     expect(planSetStartupCamera(null)).toEqual({
       type: 'set-presentation', defaultCameraId: null,
     })
+  })
+})
+
+describe('up/roll capture and recall (FL8.4)', () => {
+  const rolledUp = { x: Math.sin(Math.PI / 6), y: Math.cos(Math.PI / 6), z: 0 }
+
+  it('capture preserves a supplied rolled up vector; recall preserves it too', () => {
+    const command = planCameraCapture(
+      [],
+      { ...perspState, up: rolledUp },
+      { cameraId: 'camera-rolled', name: 'Rolled' },
+    )
+    expect(command.up).toEqual(rolledUp)
+    const record: NamedCameraRecord = {
+      id: 'camera-rolled',
+      name: 'Rolled',
+      position: perspState.position,
+      target: perspState.target,
+      up: rolledUp,
+      projection: 'perspective',
+      fovDegrees: 60,
+      locked: true,
+      shift: { x: 0.25, y: -0.125 },
+      near: 0.5,
+      far: 80,
+    }
+    expect(cameraPoseFromRecord(record)).toEqual({
+      position: perspState.position,
+      target: perspState.target,
+      up: rolledUp,
+      projection: 'perspective',
+      fovDegrees: 60,
+    })
+    // Up is preserved independently from optional lens fields.
+    expect(cameraPoseFromRecord({ ...record, projection: undefined })).toMatchObject({
+      up: rolledUp,
+      projection: 'perspective',
+      fovDegrees: 60,
+    })
+  })
+
+  it('orthographic recall keeps up and ortho height', () => {
+    const record: NamedCameraRecord = {
+      id: 'camera-ortho-rolled',
+      name: 'Ortho rolled',
+      position: orthoState.position,
+      target: orthoState.target,
+      up: rolledUp,
+      projection: 'orthographic',
+      orthoHeight: 7,
+    }
+    expect(cameraPoseFromRecord(record)).toEqual({
+      position: orthoState.position,
+      target: orthoState.target,
+      up: rolledUp,
+      projection: 'orthographic',
+      orthoHeight: 7,
+    })
+  })
+})
+
+describe('output camera selection (FL8.4)', () => {
+  it('reads outputCameraId independently from startup and plans set-presentation', () => {
+    expect(outputCameraIdOf({})).toBeNull()
+    expect(outputCameraIdOf({
+      presentation: { defaultCameraId: 'camera-hero', outputCameraId: 'camera-dock' },
+    })).toBe('camera-dock')
+    expect(planSetOutputCamera('camera-dock')).toEqual({
+      type: 'set-presentation',
+      outputCameraId: 'camera-dock',
+    })
+    expect(planSetOutputCamera(null)).toEqual({
+      type: 'set-presentation',
+      outputCameraId: null,
+    })
+  })
+})
+
+describe('inspector optics conversion (FL8.4)', () => {
+  it('converts vertical FOV to/from reference focal length using 24 mm', () => {
+    expect(REFERENCE_SENSOR_HEIGHT_MM).toBe(24)
+    expect(focalLengthMmFromVerticalFovDegrees(45)).toBeCloseTo(
+      12 / Math.tan(Math.PI / 8),
+      12,
+    )
+    expect(verticalFovDegreesFromFocalLengthMm(50)).toBeCloseTo(
+      (2 * Math.atan(12 / 50) * 180) / Math.PI,
+      12,
+    )
+    for (const fov of [10, 24, 35, 50, 75, 120]) {
+      expect(
+        verticalFovDegreesFromFocalLengthMm(
+          focalLengthMmFromVerticalFovDegrees(fov),
+        ),
+      ).toBeCloseTo(fov, 10)
+    }
+    expect(() => focalLengthMmFromVerticalFovDegrees(0)).toThrow(RangeError)
+    expect(() => focalLengthMmFromVerticalFovDegrees(180)).toThrow(RangeError)
+    expect(() => verticalFovDegreesFromFocalLengthMm(0)).toThrow(RangeError)
+    expect(referenceFocalLengthMm({
+      id: 'camera-o',
+      name: 'O',
+      position: { x: 0, y: 0, z: 5 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'orthographic',
+      orthoHeight: 4,
+    })).toBeNull()
+    expect(referenceFocalLengthMm({
+      id: 'camera-p',
+      name: 'P',
+      position: { x: 0, y: 0, z: 5 },
+      target: { x: 0, y: 0, z: 0 },
+    })).toBeCloseTo(focalLengthMmFromVerticalFovDegrees(45), 12)
+  })
+
+  it('derives rotation and signed roll from the canonical target/up basis', () => {
+    const front = cameraOrientationReadout(
+      { x: 0, y: 0, z: 10 },
+      { x: 0, y: 0, z: 0 },
+    )
+    expect(front.rotationDegrees.x).toBeCloseTo(0, 9)
+    expect(front.rotationDegrees.y).toBeCloseTo(0, 9)
+    expect(front.rotationDegrees.z).toBeCloseTo(0, 9)
+    expect(front.rollDegrees).toBeCloseTo(0, 9)
+
+    // Rotate up +30° about forward (-Z): top of frame moves toward screen +X.
+    const httpRolled = cameraOrientationReadout(
+      { x: 0, y: 0, z: 10 },
+      { x: 0, y: 0, z: 0 },
+      { x: Math.sin(Math.PI / 6), y: Math.cos(Math.PI / 6), z: 0 },
+    )
+    expect(httpRolled.rollDegrees).toBeCloseTo(30, 9)
+    expect(Math.abs(httpRolled.rotationDegrees.z)).toBeGreaterThan(25)
+
+    const top = cameraOrientationReadout(
+      { x: 0, y: 10, z: 0 },
+      { x: 0, y: 0, z: 0 },
+      { x: 0, y: 0, z: -1 },
+    )
+    expect(top.rollDegrees).toBeCloseTo(0, 9)
+    expect(() =>
+      cameraOrientationReadout(
+        { x: 0, y: 0, z: 10 },
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 1, z: 0 },
+      ),
+    ).not.toThrow()
+    expect(() =>
+      cameraOrientationReadout(
+        { x: 0, y: 0, z: 10 },
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 1 },
+      ),
+    ).toThrow(RangeError)
+  })
+})
+
+describe('camera save planning and inspector drafts (FL8.4)', () => {
+  const record: NamedCameraRecord = {
+    id: 'camera-a',
+    name: 'Alpha',
+    position: { x: 4, y: 3, z: 8 },
+    target: { x: 0, y: 0, z: 0 },
+    up: { x: 0, y: 1, z: 0 },
+    projection: 'perspective',
+    fovDegrees: 50,
+    locked: true,
+    shift: { x: 0.2, y: -0.1 },
+    near: 1,
+    far: 100,
+  }
+
+  it('lock planning preserves fields and emits explicit false to unlock', () => {
+    const unlock = planCameraLock(record, false)
+    expect(unlock).toMatchObject({
+      type: 'save-camera',
+      cameraId: 'camera-a',
+      replace: true,
+      locked: false,
+      shift: { x: 0.2, y: -0.1 },
+      near: 1,
+      far: 100,
+    })
+    const lock = planCameraLock({ ...record, locked: undefined }, true)
+    expect(lock.locked).toBe(true)
+    expect(planCameraSave(record, { locked: undefined }).locked).toBe(true)
+  })
+
+  it('inspector draft round-trips and builds a replace command', () => {
+    const draft = cameraInspectorDraftFromRecord(record)
+    expect(draft).toMatchObject({
+      name: 'Alpha',
+      positionX: '4',
+      projection: 'perspective',
+      fovDegrees: '50',
+      shiftX: '0.2',
+      shiftY: '-0.1',
+      near: '1',
+      far: '100',
+    })
+    const edited: CameraInspectorDraft = {
+      ...draft,
+      name: 'Alpha shifted',
+      shiftX: '0.35',
+      shiftY: '0.15',
+      near: '0.25',
+      far: '40',
+    }
+    const result = planCameraInspectorSave(record, edited)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.command).toMatchObject({
+      type: 'save-camera',
+      cameraId: 'camera-a',
+      replace: true,
+      name: 'Alpha shifted',
+      shift: { x: 0.35, y: 0.15 },
+      near: 0.25,
+      far: 40,
+      up: { x: 0, y: 1, z: 0 },
+      locked: true,
+    })
+
+    const cleared = planCameraInspectorSave(record, {
+      ...draft,
+      shiftX: '',
+      shiftY: '',
+      near: '',
+      far: '',
+    })
+    expect(cleared.ok).toBe(true)
+    if (!cleared.ok) return
+    expect(cleared.command.shift).toBeUndefined()
+    expect(cleared.command.near).toBeUndefined()
+    expect(cleared.command.far).toBeUndefined()
+  })
+
+  it('rejects invalid depth planes, shifts, lenses and blank names', () => {
+    const draft = cameraInspectorDraftFromRecord({
+      ...record,
+      locked: undefined,
+      shift: undefined,
+      near: undefined,
+      far: undefined,
+    })
+    const invalid = [
+      { ...draft, name: '   ' },
+      { ...draft, near: '2', far: '2' },
+      { ...draft, near: '5', far: '1' },
+      { ...draft, near: '1', far: '' },
+      { ...draft, near: '-1', far: '10' },
+      { ...draft, shiftX: 'nan' },
+      { ...draft, fovDegrees: '180' },
+      { ...draft, projection: 'orthographic' as const, orthoHeight: '0' },
+    ]
+    for (const candidate of invalid) {
+      expect(planCameraInspectorSave(record, candidate).ok).toBe(false)
+    }
   })
 })

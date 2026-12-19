@@ -113,14 +113,19 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * explicitly, so projects without a layer stay byte-identical below it.
  * Version 26 emission also closes the >= gates for layouts (11+),
  * materials (6+) and cameras (12+) so combined-feature projects no
- * longer drop those fields at higher versions.
+ * longer drop those fields at higher versions. Version 27 adds camera
+ * lock (`locked`), normalized framing shift (`shift`), manual depth planes
+ * (`near`/`far`) on camera records and the explicit output camera id
+ * (`outputCameraId` inside `presentation`, FL8.4); older versions omit and
+ * reject those fields explicitly, so legacy documents stay byte-identical
+ * below it. Version 27 emission keeps the >= gates for every older field.
  */
-export const PROJECT_FORMAT_VERSION = 26
+export const PROJECT_FORMAT_VERSION = 27
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27
 
 /** Manifest surface layer; source bytes live in the surfaces/ payload. */
 export interface ManifestNormalMapRecord {
@@ -1010,6 +1015,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 23 ||
     formatVersion === 24 ||
     formatVersion === 25 ||
+    formatVersion === 26 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1168,6 +1174,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 23 ||
     formatVersion === 24 ||
     formatVersion === 25 ||
+    formatVersion === 26 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1623,6 +1630,25 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           )
         }
       }
+      if (presentation.outputCameraId !== undefined) {
+        if (knownFormatVersion && formatVersion < 27) {
+          pushIssue(
+            issues,
+            'presentation.outputCameraId',
+            `output camera requires formatVersion 27, received ${formatVersion}`,
+          )
+        }
+        if (
+          typeof presentation.outputCameraId !== 'string' ||
+          presentation.outputCameraId.length === 0
+        ) {
+          pushIssue(
+            issues,
+            'presentation.outputCameraId',
+            'expected a non-empty output camera id string',
+          )
+        }
+      }
     }
   }
 
@@ -1786,6 +1812,74 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
         !(isFiniteNumber(camera.orthoHeight) && camera.orthoHeight > 0)
       ) {
         pushIssue(issues, `${path}.orthoHeight`, 'expected a finite number > 0')
+      }
+      if (camera.locked !== undefined) {
+        if (knownFormatVersion && formatVersion < 27) {
+          pushIssue(
+            issues,
+            `${path}.locked`,
+            `camera lock requires formatVersion 27, received ${formatVersion}`,
+          )
+        }
+        if (typeof camera.locked !== 'boolean') {
+          pushIssue(issues, `${path}.locked`, 'expected a boolean locked flag')
+        }
+      }
+      if (camera.shift !== undefined) {
+        if (knownFormatVersion && formatVersion < 27) {
+          pushIssue(
+            issues,
+            `${path}.shift`,
+            `camera framing shift requires formatVersion 27, received ${formatVersion}`,
+          )
+        }
+        if (
+          !isRecord(camera.shift) ||
+          !isFiniteNumber(camera.shift.x) ||
+          !isFiniteNumber(camera.shift.y) ||
+          Object.keys(camera.shift).some((key) => key !== 'x' && key !== 'y')
+        ) {
+          pushIssue(
+            issues,
+            `${path}.shift`,
+            'expected a finite { x, y } normalized shift',
+          )
+        }
+      }
+      const hasNear = camera.near !== undefined
+      const hasFar = camera.far !== undefined
+      if (hasNear || hasFar) {
+        if (knownFormatVersion && formatVersion < 27) {
+          pushIssue(
+            issues,
+            hasNear ? `${path}.near` : `${path}.far`,
+            `manual camera depth planes require formatVersion 27, received ${formatVersion}`,
+          )
+        }
+        if (hasNear !== hasFar) {
+          pushIssue(
+            issues,
+            hasNear ? `${path}.far` : `${path}.near`,
+            'near and far must be supplied together',
+          )
+        }
+        if (hasNear && !(isFiniteNumber(camera.near) && camera.near > 0)) {
+          pushIssue(issues, `${path}.near`, 'expected a finite number > 0')
+        }
+        if (hasFar && !(isFiniteNumber(camera.far) && camera.far > 0)) {
+          pushIssue(issues, `${path}.far`, 'expected a finite number > 0')
+        }
+        if (
+          hasNear &&
+          hasFar &&
+          isFiniteNumber(camera.near) &&
+          isFiniteNumber(camera.far) &&
+          camera.near > 0 &&
+          camera.far > 0 &&
+          !(camera.far > camera.near)
+        ) {
+          pushIssue(issues, `${path}.far`, 'far must be greater than near')
+        }
       }
     })
   }
@@ -1961,6 +2055,16 @@ export function serializeProjectManifest(
 
   const hasCameras = (document.cameras?.length ?? 0) > 0
 
+  const hasCameraExtensions = (document.cameras ?? []).some(
+    (camera) =>
+      camera.locked !== undefined ||
+      camera.shift !== undefined ||
+      camera.near !== undefined ||
+      camera.far !== undefined,
+  )
+  const hasOutputCamera = document.presentation?.outputCameraId !== undefined
+  const hasCameraExtensionsV27 = hasCameraExtensions || hasOutputCamera
+
   const hasPhysicalFactors = (document.materials ?? []).some(
     (material) => material.metallic !== undefined || material.roughness !== undefined,
   )
@@ -1987,6 +2091,7 @@ export function serializeProjectManifest(
       document.presentation.outlines !== undefined ||
       document.presentation.glow !== undefined ||
       document.presentation.defaultCameraId !== undefined ||
+      document.presentation.outputCameraId !== undefined ||
       hasLighting)
 
   const hasInstanceLinks = (document.instanceLinks?.length ?? 0) > 0
@@ -2017,7 +2122,9 @@ export function serializeProjectManifest(
     (texture) => texture.normalMap !== undefined,
   )
 
-  const formatVersion: ProjectFormatVersion = hasNormalMap
+  const formatVersion: ProjectFormatVersion = hasCameraExtensionsV27
+    ? 27
+    : hasNormalMap
     ? 26
     : hasPaintOverrides
     ? 25

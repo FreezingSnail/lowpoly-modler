@@ -132,7 +132,7 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["kind"],
-            "description": "Paged named camera records (R15): saved ids, effective poses, projection and lens values, and isDefault flag; a fresh project returns an empty page. The cursor is revision-pinned; expired cursors reject stale-revision. Read-only.",
+            "description": "Paged named camera records (R15, extended FL8.4): saved ids, effective poses, projection and lens values, isDefault startup flag, isOutput output-camera flag, authored locked flag, normalized shift ({x,y} or null) and manual near/far depth planes (numbers or null); a fresh project returns an empty page. The cursor is revision-pinned; expired cursors reject stale-revision. Read-only.",
             "properties": {
               "kind": { "const": "cameras" },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
@@ -662,7 +662,7 @@
               { "required": ["cameraId"] },
               { "required": ["camera"] }
             ],
-            "description": "Measure normalized top-left screen rectangles for explicit node ids under one fixed physical camera (saved cameraId xor explicit camera with position/target/up and perspective fovDegrees or orthographic orthoHeight); triangles clip to the frustum in homogeneous space, behind-camera nodes return rect null and crossing nodes report clipped. Optional clipId+frame sampling pins the pose. Read-only.",
+            "description": "Measure normalized top-left screen rectangles for explicit node ids under one fixed physical camera (saved cameraId xor explicit camera with position/target/up and perspective fovDegrees or orthographic orthoHeight) resolved through the same shot optics as render_scene and GIF (saved-camera normalized shift and manual near/far honored); triangles clip to the frustum in homogeneous space, behind-camera nodes return rect null and crossing nodes report clipped. Optional clipId+frame sampling pins the pose. Read-only.",
             "properties": {
               "kind": { "const": "screen-layout" },
               "nodeIds": {
@@ -6387,16 +6387,47 @@
                 "minimum": 0,
                 "description": "Orthographic lens only: frustum height in world units, finite and >0. Incompatible with perspective projection."
               },
+              "locked": {
+                "type": "boolean",
+                "description": "Authored camera lock (FL8.4): true protects the record from replacement, removal and shot-parameter changes until an explicit replace with locked:false."
+              },
+              "shift": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "x",
+                  "y"
+                ],
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
+                },
+                "description": "Normalized framing shift in full frame widths (x) and heights (y), positive moving the subject right/up (FL8.4); finite x and y only."
+              },
+              "near": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Manual near clip plane (FL8.4), supplied together with far as finite 0 < near < far; omitted derives planes from posed bounds."
+              },
+              "far": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Manual far clip plane (FL8.4), supplied together with near as finite far > near > 0."
+              },
               "replace": {
                 "type": "boolean",
-                "description": "Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false)."
+                "description": "Replace the whole record when cameraId already exists instead of rejecting duplicate-id (default false). Replacing a locked record requires locked:false; otherwise it rejects camera-locked."
               },
               "remove": {
                 "type": "boolean",
-                "description": "Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Mutually exclusive with replace."
+                "description": "Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Locked records reject camera-locked until unlocked; removing a startup/output reference clears it. Mutually exclusive with replace."
               }
             },
-            "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place; remove:true instead deletes the record (pose fields must be omitted; unknown ids reject with unknown-camera). The record round-trips through the native project manifest (formatVersion 12); older projects without cameras keep existing defaults. One undo step."
+            "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). Optional locked, normalized shift and manual near/far (FL8.4) persist in formatVersion 27. A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place (locked records reject camera-locked unless locked:false explicitly unlocks); remove:true instead deletes the record (pose fields must be omitted; locked records reject camera-locked; unknown ids reject with unknown-camera) and clears startup/output references. One undo step."
           },
           "setPresentation": {
             "type": "object",
@@ -6649,6 +6680,17 @@
                   }
                 ],
                 "description": "Startup (default) named camera id (R08), applied once on project open; must name an existing saved camera (unknown ids reject unknown-camera). Null clears to the legacy default startup view."
+              },
+              "outputCameraId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Explicit output named camera id (FL8.4), independent from startup; must name an existing saved camera (unknown ids reject unknown-camera). Null clears the output selection."
               }
             },
             "anyOf": [
@@ -6706,9 +6748,14 @@
                 "required": [
                   "defaultCameraId"
                 ]
+              },
+              {
+                "required": [
+                  "outputCameraId"
+                ]
               }
             ],
-            "description": "Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain replaces the whole record and pointLights replaces the whole array. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
+            "description": "Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera, outputCameraId explicit output camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain replaces the whole record and pointLights replaces the whole array. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
           },
           "drawFaceShapes": {
             "type": "object",
@@ -9725,7 +9772,7 @@
     {
       "name": "render_scene",
       "title": "Render a revision-pinned PNG",
-      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Optionally supply projection ('perspective' default, or 'orthographic') and, for perspective only, an explicit vertical fovDegrees (>0 and <180; combining fovDegrees with orthographic is invalid-arguments). Optionally supply cameraMode 'physical' for a real perspective camera fitted aspect-safely to the framing bounds (returns additive camera metadata and rasterProjection 'perspective'; incompatible with projection 'orthographic'); omitted keeps the legacy raster. Alternatively supply cameraId to render through a saved named camera exactly like an explicit fixed camera (unknown ids fail unknown-camera; the result echoes cameraId). Optionally supply previewBatch (a normal edit envelope pinned to baseRevision) to preview pure synchronous transform-part/transform-group, additive (add-part/create-group/add-mesh), paint and key commands on a discarded working copy for this render only (everything else, including weld-parts, rejects by commands[i].type index) — the committed document, revision, history, selection and dirty state are untouched on success and failure, and passing the returned previewDigest to apply_edits commits exactly that batch. Optionally supply isolateNodeIds with physical rendering to draw only those subjects (groups include descendants) at the same framing; unknown ids fail unknown-node. Optionally supply visiblePixelTargets (1-16 part/group ids) to count visible pixels per target on a flat ID render against the whole scene (sample capped at 256 on the longest side; unselected occluders still hide pixels). Optionally add visiblePixelMasks true to return bit-packed scene/visible/silhouette masks plus baselineMetrics (resolved membership, geometry counts and mapped/normal-mapped world surface fractions); incompatible with views/frames. Optionally supply views (1-9 preset or saved-camera cells, row-major) with columns to render one composite contact sheet at fixed cell size (composites capped at 1024px per side); per-cell cameras ride in cells[]. Optionally supply frames (1-9 clip frames) instead of views to compare poses under one locked camera at the same fixed cell size. Optionally supply background as an opaque [r,g,b] clear color (alpha 255) or 'transparent'; omitted keeps the legacy transparent raster. Optionally supply ditheredLighting (default true; false renders flat matte shading with no dither grain) and antialias (default true; the result reports the effective antialiasing actually provided). Optionally supply outline true for a bounded crease and boundary edge overlay (capture-only; no lines are exported). Alternatively supply an explicit fixed camera object (camera with absolute position/target/up and a perspective fovDegrees or orthographic orthoHeight) that stays fixed across sampled frames and returns additive fixedCamera metadata; it is incompatible with cameraMode, view, explicit angles, fit targets, padding/zoom, and top-level projection/fovDegrees. Results also carry rasterProjection and column-major 16-number viewMatrix/projectionMatrix of the camera actually used (legacy composition is projection * view * pivotRotation(heading) * point; physical is projection * view * point). The returned framing always carries its projection, plus fovDegrees for perspective or frustumWidth/frustumHeight/orthoScale/pixelsPerUnit for orthographic. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
+      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Optionally supply projection ('perspective' default, or 'orthographic') and, for perspective only, an explicit vertical fovDegrees (>0 and <180; combining fovDegrees with orthographic is invalid-arguments). Optionally supply cameraMode 'physical' for a real perspective camera fitted aspect-safely to the framing bounds (returns additive camera metadata and rasterProjection 'perspective'; incompatible with projection 'orthographic'); omitted keeps the legacy raster. Alternatively supply cameraId to render through a saved named camera exactly like an explicit fixed camera (unknown ids fail unknown-camera; the result echoes cameraId). Optionally supply previewBatch (a normal edit envelope pinned to baseRevision) to preview pure synchronous transform-part/transform-group, additive (add-part/create-group/add-mesh), paint and key commands on a discarded working copy for this render only (everything else, including weld-parts, rejects by commands[i].type index) — the committed document, revision, history, selection and dirty state are untouched on success and failure, and passing the returned previewDigest to apply_edits commits exactly that batch. Optionally supply isolateNodeIds with physical rendering to draw only those subjects (groups include descendants) at the same framing; unknown ids fail unknown-node. Optionally supply visiblePixelTargets (1-16 part/group ids) to count visible pixels per target on a flat ID render against the whole scene (sample capped at 256 on the longest side; unselected occluders still hide pixels). Optionally add visiblePixelMasks true to return bit-packed scene/visible/silhouette masks plus baselineMetrics (resolved membership, geometry counts and mapped/normal-mapped world surface fractions); incompatible with views/frames. Optionally supply views (1-9 preset or saved-camera cells, row-major) with columns to render one composite contact sheet at fixed cell size (composites capped at 1024px per side); per-cell cameras ride in cells[]. Optionally supply frames (1-9 clip frames) instead of views to compare poses under one locked camera at the same fixed cell size. Optionally supply background as an opaque [r,g,b] clear color (alpha 255) or 'transparent'; omitted keeps the legacy transparent raster. Optionally supply ditheredLighting (default true; false renders flat matte shading with no dither grain) and antialias (default true; the result reports the effective antialiasing actually provided). Optionally supply outline true for a bounded crease and boundary edge overlay (capture-only; no lines are exported). Alternatively supply an explicit fixed camera object (camera with absolute position/target/up, a perspective fovDegrees or orthographic orthoHeight, optional normalized shift {x,y} and paired manual near/far clip planes) that stays fixed across sampled frames and returns additive fixedCamera metadata (including applied shift and manualDepth); it is incompatible with cameraMode, view, explicit angles, fit targets, padding/zoom, and top-level projection/fovDegrees. Results also carry rasterProjection and column-major 16-number viewMatrix/projectionMatrix of the camera actually used (legacy composition is projection * view * pivotRotation(heading) * point; physical is projection * view * point). The returned framing always carries its projection, plus fovDegrees for perspective or frustumWidth/frustumHeight/orthoScale/pixelsPerUnit for orthographic. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -9861,21 +9908,33 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["position", "target"],
-            "description": "Explicit fixed camera: absolute position/target (required), up (default +Y, not parallel to the view), projection ('perspective' default, or 'orthographic' implied by orthoHeight), fovDegrees for perspective or orthoHeight (world-unit frustum height, required for orthographic). Clip planes derive from rest-pose scene depth and the pose never refits across sampled frames. Incompatible with cameraMode, view, yawDegrees/tiltDegrees, targetPartIds/targetGroupIds, padding, zoom, and top-level projection/fovDegrees; conflicting or singular fields reject invalid-arguments naming the field.",
+            "description": "Explicit fixed camera: absolute position/target (required), up (default +Y, not parallel to the view), projection ('perspective' default, or 'orthographic' implied by orthoHeight), fovDegrees for perspective or orthoHeight (world-unit frustum height, required for orthographic), optional normalized shift {x,y} in full frame widths/heights (positive x moves the subject right, positive y moves it up), and optional paired manual near/far clip planes (finite 0 < near < far; supplied together; omitted derives planes from rest-pose scene depth). Clip planes derive from rest-pose scene depth unless manual near/far are supplied, and the pose never refits across sampled frames. Returns additive fixedCamera metadata including the applied shift ({x,y}, zero when unshifted) and manualDepth:true when authored manual planes were used. Incompatible with cameraMode, view, yawDegrees/tiltDegrees, targetPartIds/targetGroupIds, padding, zoom, and top-level projection/fovDegrees; conflicting or singular fields reject invalid-arguments naming the field.",
             "properties": {
               "position": { "$ref": "#/$defs/vec3" },
               "target": { "$ref": "#/$defs/vec3" },
               "up": { "$ref": "#/$defs/vec3" },
               "projection": { "type": "string", "enum": ["perspective", "orthographic"] },
               "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
-              "orthoHeight": { "type": "number", "exclusiveMinimum": 0 }
+              "orthoHeight": { "type": "number", "exclusiveMinimum": 0 },
+              "shift": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["x", "y"],
+                "description": "Normalized framing shift in full frame widths/heights; positive x moves the subject right and positive y moves it up.",
+                "properties": {
+                  "x": { "type": "number" },
+                  "y": { "type": "number" }
+                }
+              },
+              "near": { "type": "number", "exclusiveMinimum": 0, "description": "Manual near clip plane, supplied together with far (finite 0 < near < far)." },
+              "far": { "type": "number", "exclusiveMinimum": 0, "description": "Manual far clip plane, supplied together with near (finite far > near > 0)." }
             }
           },
           "cameraId": {
             "type": "string",
             "minLength": 1,
             "pattern": "\\S",
-            "description": "Named saved camera to render through exactly like an explicit fixed camera (pose fixed across sampled frames, clip derived from rest-pose scene depth); unknown ids fail unknown-camera. Incompatible with cameraMode, camera, view, yawDegrees/tiltDegrees, targetPartIds/targetGroupIds, padding, zoom, and top-level projection/fovDegrees."
+            "description": "Named saved camera to render through exactly like an explicit fixed camera (pose, normalized shift and manual near/far depth planes honored when stored; clip derived from rest-pose scene depth unless manual planes are stored); unknown ids fail unknown-camera. Incompatible with cameraMode, camera, view, yawDegrees/tiltDegrees, targetPartIds/targetGroupIds, padding, zoom, and top-level projection/fovDegrees."
           },
           "previewBatch": {
             "type": "object",

@@ -13,7 +13,11 @@
 
 import { decode as decodePng, encode as encodePng } from 'fast-png'
 import { namedCameras } from '../editor/document'
-import type { ProjectDocument, Vec3 } from '../editor/document'
+import type {
+  CameraFramingShift,
+  ProjectDocument,
+  Vec3,
+} from '../editor/document'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import {
   resolveClipTracks,
@@ -644,6 +648,12 @@ export interface SceneRenderFixedCameraRequest {
   fovDegrees?: number
   /** Orthographic lens only: full frustum height in world units, finite and >0. */
   orthoHeight?: number
+  /** Normalized framing shift in full frame widths/heights (FL8.4). */
+  shift?: CameraFramingShift
+  /** Manual near clip plane (paired with far): finite and 0 < near < far. */
+  near?: number
+  /** Manual far clip plane (paired with near): finite and > near. */
+  far?: number
 }
 
 /** Effective explicit fixed camera actually used (R04 result metadata). */
@@ -659,6 +669,10 @@ export interface SceneRenderFixedCamera {
   far: number
   fovDegrees: number | null
   orthoHeight: number | null
+  /** Normalized framing shift actually applied (zero when unshifted). */
+  shift: CameraFramingShift
+  /** Present only when authored manual near/far planes were used. */
+  manualDepth?: true
 }
 
 /** Measured geometry counts for one baseline scope (parts subset or scene). */
@@ -1150,7 +1164,17 @@ function vec3EqualApprox(a: unknown, b: unknown, tolerance = 1e-6): boolean {
 }
 
 function namedCameraMatchesStoredCamera(
-  record: { position: Vec3; target: Vec3; up?: Vec3; projection?: string; fovDegrees?: number; orthoHeight?: number },
+  record: {
+    position: Vec3
+    target: Vec3
+    up?: Vec3
+    projection?: string
+    fovDegrees?: number
+    orthoHeight?: number
+    shift?: CameraFramingShift
+    near?: number
+    far?: number
+  },
   expected: Record<string, unknown>,
 ): boolean {
   if (isRecord(expected.position) && !vec3EqualApprox(record.position, expected.position)) {
@@ -1178,6 +1202,31 @@ function namedCameraMatchesStoredCamera(
     && typeof record.fovDegrees === 'number'
     && typeof expected.fovDegrees === 'number'
     && Math.abs(record.fovDegrees - expected.fovDegrees) > 1e-6) {
+    return false
+  }
+  if (isRecord(expected.shift)) {
+    const currentShift = record.shift ?? { x: 0, y: 0 }
+    if (
+      typeof expected.shift.x === 'number'
+      && typeof expected.shift.y === 'number'
+      && (Math.abs(currentShift.x - expected.shift.x) > 1e-6
+        || Math.abs(currentShift.y - expected.shift.y) > 1e-6)
+    ) {
+      return false
+    }
+  }
+  if (expected.manualDepth === true) {
+    if (
+      typeof record.near !== 'number'
+      || typeof record.far !== 'number'
+      || (typeof expected.near === 'number'
+        && Math.abs(record.near - expected.near) > 1e-6)
+      || (typeof expected.far === 'number'
+        && Math.abs(record.far - expected.far) > 1e-6)
+    ) {
+      return false
+    }
+  } else if (record.near !== undefined || record.far !== undefined) {
     return false
   }
   return true
@@ -1697,6 +1746,9 @@ const FIXED_CAMERA_FIELDS = new Set([
   'projection',
   'fovDegrees',
   'orthoHeight',
+  'shift',
+  'near',
+  'far',
 ])
 
 function fixedCameraError(message: string): SceneRenderError {
@@ -1830,6 +1882,59 @@ function requireFixedCamera(value: unknown): SceneRenderFixedCameraRequest | und
       'render_scene.camera.orthoHeight is required for an orthographic fixed camera.',
     )
   }
+  let shift: CameraFramingShift | undefined
+  if (camera.shift !== undefined) {
+    if (
+      !isRecord(camera.shift)
+      || !Number.isFinite(camera.shift.x)
+      || !Number.isFinite(camera.shift.y)
+      || Object.keys(camera.shift).some((key) => key !== 'x' && key !== 'y')
+    ) {
+      throw fixedCameraError(
+        'render_scene.camera.shift must be a finite {x,y} normalized shift.',
+      )
+    }
+    shift = {
+      x: camera.shift.x as number,
+      y: camera.shift.y as number,
+    }
+  }
+  let near: number | undefined
+  if (camera.near !== undefined) {
+    if (
+      typeof camera.near !== 'number'
+      || !Number.isFinite(camera.near)
+      || camera.near <= 0
+    ) {
+      throw fixedCameraError(
+        'render_scene.camera.near must be finite and > 0.',
+      )
+    }
+    near = camera.near
+  }
+  let far: number | undefined
+  if (camera.far !== undefined) {
+    if (
+      typeof camera.far !== 'number'
+      || !Number.isFinite(camera.far)
+      || camera.far <= 0
+    ) {
+      throw fixedCameraError(
+        'render_scene.camera.far must be finite and > 0.',
+      )
+    }
+    far = camera.far
+  }
+  if ((near === undefined) !== (far === undefined)) {
+    throw fixedCameraError(
+      'render_scene.camera.near and render_scene.camera.far must be supplied together.',
+    )
+  }
+  if (near !== undefined && far !== undefined && !(far > near)) {
+    throw fixedCameraError(
+      'render_scene.camera.far must be greater than render_scene.camera.near.',
+    )
+  }
   return {
     position,
     target,
@@ -1837,6 +1942,9 @@ function requireFixedCamera(value: unknown): SceneRenderFixedCameraRequest | und
     ...(projection === undefined ? {} : { projection }),
     ...(fovDegrees === undefined ? {} : { fovDegrees }),
     ...(orthoHeight === undefined ? {} : { orthoHeight }),
+    ...(shift === undefined ? {} : { shift }),
+    ...(near === undefined ? {} : { near }),
+    ...(far === undefined ? {} : { far }),
   }
 }
 
@@ -2837,6 +2945,9 @@ export async function renderScenePng(
       ...(record.projection === undefined ? {} : { projection: record.projection }),
       ...(record.fovDegrees === undefined ? {} : { fovDegrees: record.fovDegrees }),
       ...(record.orthoHeight === undefined ? {} : { orthoHeight: record.orthoHeight }),
+      ...(record.shift === undefined ? {} : { shift: { x: record.shift.x, y: record.shift.y } }),
+      ...(record.near === undefined ? {} : { near: record.near }),
+      ...(record.far === undefined ? {} : { far: record.far }),
     }
     resolvedCameraId = record.id
   }
@@ -2853,9 +2964,51 @@ export async function renderScenePng(
     // Clip derives from the REST-pose scene bounds, not the sampled
     // frame's bounds, so the fixed camera (planes included) is identical
     // at every sampled frame; the 0.5x/2x margins absorb pose motion.
+    // Manual finite 0 < near < far overrides the derived interval.
     const restBounds = visiblePosedBounds(document, new Set<string>(), undefined)
       ?? framingBounds
-    const clip = deriveSceneClipRange(requested.position, requested.target, restBounds)
+    const manualClip = requested.near !== undefined || requested.far !== undefined
+    if (
+      manualClip
+      && (requested.near === undefined
+        || requested.far === undefined
+        || !Number.isFinite(requested.near)
+        || !Number.isFinite(requested.far)
+        || !(requested.near > 0)
+        || !(requested.far > requested.near))
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'Camera clip range requires finite near > 0 and far > near.',
+      )
+    }
+    const manuallyShifted =
+      requested.shift !== undefined
+      && Number.isFinite(requested.shift.x)
+      && Number.isFinite(requested.shift.y)
+    if (
+      requested.shift !== undefined
+      && !manuallyShifted
+    ) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'Camera shift must have finite x and y.',
+      )
+    }
+    const clip = manualClip
+      ? {
+          near: requested.near!,
+          far: requested.far!,
+          distance: Math.hypot(
+            requested.target.x - requested.position.x,
+            requested.target.y - requested.position.y,
+            requested.target.z - requested.position.z,
+          ),
+        }
+      : deriveSceneClipRange(requested.position, requested.target, restBounds)
+    const shift = manuallyShifted
+      ? { x: requested.shift!.x, y: requested.shift!.y }
+      : undefined
     fixedCamera = {
       mode: 'explicit',
       projection,
@@ -2870,6 +3023,8 @@ export async function renderScenePng(
         ? (requested.fovDegrees ?? DEFAULT_SCENE_RENDER_FOV_DEGREES)
         : null,
       orthoHeight: projection === 'orthographic' ? (requested.orthoHeight ?? null) : null,
+      shift: shift === undefined ? { x: 0, y: 0 } : { ...shift },
+      ...(manualClip ? { manualDepth: true as const } : {}),
     }
     if (projection === 'perspective') {
       turntableCamera = {
@@ -2880,6 +3035,7 @@ export async function renderScenePng(
         up: fixedCamera.up,
         near: clip.near,
         far: clip.far,
+        ...(shift === undefined ? {} : { shift }),
       }
     } else {
       fixedOrthographicCamera = {
@@ -2890,6 +3046,7 @@ export async function renderScenePng(
         up: fixedCamera.up,
         near: clip.near,
         far: clip.far,
+        ...(shift === undefined ? {} : { shift }),
       }
     }
   }

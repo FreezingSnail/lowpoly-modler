@@ -392,11 +392,20 @@ import {
   type PartsVisibilityFilters,
 } from './ui/partsTree'
 import {
+  cameraInspectorDraftFromRecord,
+  cameraOrientationReadout,
   cameraPoseFromRecord,
+  outputCameraIdOf,
   planCameraCapture,
+  planCameraInspectorSave,
+  planCameraLock,
   planCameraRemove,
+  planSetOutputCamera,
   planSetStartupCamera,
+  referenceFocalLengthMm,
   startupCameraPose,
+  type CameraInspectorDraft,
+  type CameraOrientationReadout,
 } from './ui/namedCameraPicker'
 import { resolveLightingControlValues } from './ui/lightingControls'
 import {
@@ -767,6 +776,8 @@ export default function App() {
   const [selectedNamedCameraId, setSelectedNamedCameraId] =
     useState<string | null>(null)
   const [namedCameraName, setNamedCameraName] = useState('')
+  const [cameraInspectorDraft, setCameraInspectorDraft] =
+    useState<CameraInspectorDraft | null>(null)
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
   const [animateTool, setAnimateTool] = useState<AnimateTool>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
@@ -828,6 +839,27 @@ export default function App() {
   const lightingValues = resolveLightingControlValues(presentation)
   const presentationBackground = presentation?.background
   const presentationBackgroundValue = backgroundSelectValue(presentationBackground)
+  const selectedNamedCamera = namedCameras(document).find(
+    (camera) => camera.id === selectedNamedCameraId,
+  )
+  const selectedNamedCameraKey =
+    selectedNamedCamera === undefined ? '' : JSON.stringify(selectedNamedCamera)
+  const selectedOutputCameraId = outputCameraIdOf(document)
+  let cameraInspectorOrientation: CameraOrientationReadout | null = null
+  let cameraInspectorFocalMm: number | null = null
+  if (selectedNamedCamera !== undefined) {
+    try {
+      cameraInspectorOrientation = cameraOrientationReadout(
+        selectedNamedCamera.position,
+        selectedNamedCamera.target,
+        selectedNamedCamera.up,
+      )
+      cameraInspectorFocalMm = referenceFocalLengthMm(selectedNamedCamera)
+    } catch {
+      cameraInspectorOrientation = null
+      cameraInspectorFocalMm = null
+    }
+  }
   // Fresh Custom selection opens the picker locally until a colour commits;
   // any committed document change (colour edit, undo, open) clears it.
   const [customBackgroundPending, setCustomBackgroundPending] = useState(false)
@@ -1441,6 +1473,17 @@ export default function App() {
       projectReplaced,
     })
   }, [animationWorkspace, document, projectLifecycle, session])
+
+  // FL8.4: keep the inspector draft synced to the selected record whenever
+  // selection, committed record content or project identity changes (typing
+  // an unrelated draft does not alter the record, so it is never clobbered).
+  useEffect(() => {
+    setCameraInspectorDraft(
+      selectedNamedCamera === undefined
+        ? null
+        : cameraInspectorDraftFromRecord(selectedNamedCamera),
+    )
+  }, [selectedNamedCameraId, selectedNamedCameraKey, projectGeneration])
 
   // R08: apply the startup (default) camera once per project generation on
   // open; afterward the rig is free. Legacy projects resolve to null and
@@ -5525,6 +5568,14 @@ export default function App() {
       setStatus('Choose a saved camera to replace')
       return
     }
+    if (
+      replace &&
+      existingId !== null &&
+      cameras.find((camera) => camera.id === existingId)?.locked === true
+    ) {
+      setStatus('Unlock the camera before replacing it')
+      return
+    }
     const command = planCameraCapture(cameras, state, {
       ...(existingId !== null ? { cameraId: existingId } : {}),
       name: namedCameraName,
@@ -5574,6 +5625,78 @@ export default function App() {
     } else {
       setStatus(result.issues[0]?.message ?? 'Startup camera failed')
     }
+  }
+
+  /**
+   * FL8.4: choose (or clear) the selected camera as the explicit output
+   * camera, independent from the startup camera (persistent, undoable).
+   */
+  const handleToggleOutputCamera = (): void => {
+    if (selectedNamedCameraId === null) return
+    const isOutput = selectedOutputCameraId === selectedNamedCameraId
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [planSetOutputCamera(isOutput ? null : selectedNamedCameraId)],
+    })
+    if (result.ok) {
+      setStatus(isOutput ? 'Cleared output camera' : 'Set output camera')
+    } else {
+      setStatus(result.issues[0]?.message ?? 'Output camera failed')
+    }
+  }
+
+  /** FL8.4: toggle the selected camera's authored lock (one undo step). */
+  const handleToggleCameraLock = (): void => {
+    if (selectedNamedCamera === undefined) return
+    const locked = selectedNamedCamera.locked === true
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [planCameraLock(selectedNamedCamera, !locked)],
+    })
+    if (result.ok) {
+      setStatus(
+        locked
+          ? `Unlocked camera ${selectedNamedCamera.name}`
+          : `Locked camera ${selectedNamedCamera.name}`,
+      )
+    } else {
+      setStatus(result.issues[0]?.message ?? 'Camera lock failed')
+    }
+  }
+
+  /** FL8.4: commit the inspector draft as one undoable replace. */
+  const handleApplyCameraInspector = (): void => {
+    if (selectedNamedCamera === undefined || cameraInspectorDraft === null) {
+      return
+    }
+    const planned = planCameraInspectorSave(
+      selectedNamedCamera,
+      cameraInspectorDraft,
+    )
+    if (!planned.ok) {
+      setStatus(planned.error)
+      return
+    }
+    const result = liveApi.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [planned.command],
+    })
+    if (result.ok) {
+      setStatus(`Updated camera ${selectedNamedCamera.name}`)
+    } else {
+      setStatus(result.issues[0]?.message ?? 'Camera update failed')
+    }
+  }
+
+  const updateCameraInspectorDraft = (
+    patch: Partial<CameraInspectorDraft>,
+  ): void => {
+    setCameraInspectorDraft((current) =>
+      current === null ? current : { ...current, ...patch },
+    )
   }
 
   /** R16: remove the selected saved camera (persistent, undoable). */
@@ -9152,66 +9275,304 @@ export default function App() {
                   role="group"
                   aria-label="Saved camera management"
                 >
-                  <input
-                    className="named-camera-name"
-                    aria-label="Named camera name"
-                    placeholder="Camera name"
-                    value={namedCameraName}
-                    onChange={(event) =>
-                      setNamedCameraName(event.target.value)
-                    }
-                  />
-                  <button
-                    type="button"
-                    data-named-camera-capture=""
-                    onClick={() => handleCaptureNamedCamera(false)}
+                  <section
+                    className="camera-section"
+                    data-cameras-section=""
+                    aria-label="Cameras"
                   >
-                    Capture
-                  </button>
-                  <button
-                    type="button"
-                    data-named-camera-replace=""
-                    disabled={
-                      selectedNamedCameraId === null ||
-                      !namedCameras(document).some(
-                        (c) => c.id === selectedNamedCameraId,
-                      )
-                    }
-                    onClick={() => handleCaptureNamedCamera(true)}
+                    <span className="camera-section-title">Cameras</span>
+                    <input
+                      className="named-camera-name"
+                      aria-label="Named camera name"
+                      placeholder="Camera name"
+                      value={namedCameraName}
+                      onChange={(event) =>
+                        setNamedCameraName(event.target.value)
+                      }
+                    />
+                    <button
+                      type="button"
+                      data-named-camera-capture=""
+                      onClick={() => handleCaptureNamedCamera(false)}
+                    >
+                      Capture
+                    </button>
+                    <button
+                      type="button"
+                      data-named-camera-replace=""
+                      disabled={
+                        selectedNamedCamera === undefined ||
+                        selectedNamedCamera.locked === true
+                      }
+                      title={
+                        selectedNamedCamera?.locked === true
+                          ? 'Unlock the camera before replacing it'
+                          : undefined
+                      }
+                      onClick={() => handleCaptureNamedCamera(true)}
+                    >
+                      Replace
+                    </button>
+                    <button
+                      type="button"
+                      data-named-camera-remove=""
+                      disabled={
+                        selectedNamedCamera === undefined ||
+                        selectedNamedCamera.locked === true
+                      }
+                      title={
+                        selectedNamedCamera?.locked === true
+                          ? 'Unlock the camera before removing it'
+                          : undefined
+                      }
+                      onClick={handleRemoveNamedCamera}
+                    >
+                      Remove
+                    </button>
+                    <button
+                      type="button"
+                      data-named-camera-startup=""
+                      aria-pressed={
+                        selectedNamedCameraId !== null &&
+                        document.presentation?.defaultCameraId ===
+                          selectedNamedCameraId
+                      }
+                      disabled={selectedNamedCamera === undefined}
+                      onClick={handleToggleStartupCamera}
+                    >
+                      Startup
+                    </button>
+                    <button
+                      type="button"
+                      data-named-camera-output=""
+                      aria-pressed={
+                        selectedNamedCameraId !== null &&
+                        selectedOutputCameraId === selectedNamedCameraId
+                      }
+                      disabled={selectedNamedCamera === undefined}
+                      title="Use this saved camera as the explicit output camera, independent of startup"
+                      onClick={handleToggleOutputCamera}
+                    >
+                      Output
+                    </button>
+                    <button
+                      type="button"
+                      data-named-camera-lock=""
+                      aria-pressed={selectedNamedCamera?.locked === true}
+                      disabled={selectedNamedCamera === undefined}
+                      title={
+                        selectedNamedCamera?.locked === true
+                          ? 'Unlock this camera to edit, replace or remove it'
+                          : 'Lock this camera against edits, replacement and removal'
+                      }
+                      onClick={handleToggleCameraLock}
+                    >
+                      Lock
+                    </button>
+                  </section>
+                  <section
+                    className="camera-inspector"
+                    data-camera-inspector=""
+                    aria-label="Camera inspector"
                   >
-                    Replace
-                  </button>
-                  <button
-                    type="button"
-                    data-named-camera-remove=""
-                    disabled={
-                      selectedNamedCameraId === null ||
-                      !namedCameras(document).some(
-                        (c) => c.id === selectedNamedCameraId,
-                      )
-                    }
-                    onClick={handleRemoveNamedCamera}
-                  >
-                    Remove
-                  </button>
-                  <button
-                    type="button"
-                    data-named-camera-startup=""
-                    aria-pressed={
-                      selectedNamedCameraId !== null &&
-                      document.presentation?.defaultCameraId ===
-                        selectedNamedCameraId
-                    }
-                    disabled={
-                      selectedNamedCameraId === null ||
-                      !namedCameras(document).some(
-                        (c) => c.id === selectedNamedCameraId,
-                      )
-                    }
-                    onClick={handleToggleStartupCamera}
-                  >
-                    Startup
-                  </button>
+                    <span className="camera-section-title">Inspector</span>
+                    {selectedNamedCamera === undefined ||
+                    cameraInspectorDraft === null ? (
+                      <span className="panel-hint" data-camera-inspector-empty="">
+                        Select a saved camera to inspect.
+                      </span>
+                    ) : (
+                      <>
+                        <div className="camera-inspector-group">
+                          {((
+                            [
+                              ['Name', 'name'],
+                              ['Position X', 'positionX'],
+                              ['Position Y', 'positionY'],
+                              ['Position Z', 'positionZ'],
+                              ['Target X', 'targetX'],
+                              ['Target Y', 'targetY'],
+                              ['Target Z', 'targetZ'],
+                              ['Up X', 'upX'],
+                              ['Up Y', 'upY'],
+                              ['Up Z', 'upZ'],
+                            ] as const
+                          )).map(([label, field]) => (
+                            <label key={field} className="camera-inspector-field">
+                              <span>{label}</span>
+                              <input
+                                className="camera-inspector-input"
+                                data-camera-inspector-field={field}
+                                aria-label={`Camera ${label}`}
+                                disabled={selectedNamedCamera.locked === true}
+                                value={cameraInspectorDraft[field]}
+                                onChange={(event) =>
+                                  updateCameraInspectorDraft({
+                                    [field]: event.target.value,
+                                  } as Partial<CameraInspectorDraft>)
+                                }
+                              />
+                            </label>
+                          ))}
+                        </div>
+                        <div className="camera-inspector-group">
+                          <label className="camera-inspector-field">
+                            <span>Projection</span>
+                            <select
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="projection"
+                              aria-label="Camera projection"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.projection}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  projection:
+                                    event.target.value === 'orthographic'
+                                      ? 'orthographic'
+                                      : 'perspective',
+                                })
+                              }
+                            >
+                              <option value="perspective">Perspective</option>
+                              <option value="orthographic">Orthographic</option>
+                            </select>
+                          </label>
+                          <label className="camera-inspector-field">
+                            <span>Vertical FOV°</span>
+                            <input
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="fovDegrees"
+                              aria-label="Camera vertical FOV"
+                              disabled={
+                                selectedNamedCamera.locked === true ||
+                                cameraInspectorDraft.projection !== 'perspective'
+                              }
+                              value={cameraInspectorDraft.fovDegrees}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  fovDegrees: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="camera-inspector-field">
+                            <span>Ortho height</span>
+                            <input
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="orthoHeight"
+                              aria-label="Camera ortho height"
+                              disabled={
+                                selectedNamedCamera.locked === true ||
+                                cameraInspectorDraft.projection !== 'orthographic'
+                              }
+                              value={cameraInspectorDraft.orthoHeight}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  orthoHeight: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="camera-inspector-field">
+                            <span>Shift X</span>
+                            <input
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="shiftX"
+                              aria-label="Camera shift X"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.shiftX}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  shiftX: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="camera-inspector-field">
+                            <span>Shift Y</span>
+                            <input
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="shiftY"
+                              aria-label="Camera shift Y"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.shiftY}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  shiftY: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="camera-inspector-field">
+                            <span>Near</span>
+                            <input
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="near"
+                              aria-label="Camera near plane"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.near}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  near: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="camera-inspector-field">
+                            <span>Far</span>
+                            <input
+                              className="camera-inspector-input"
+                              data-camera-inspector-field="far"
+                              aria-label="Camera far plane"
+                              disabled={selectedNamedCamera.locked === true}
+                              value={cameraInspectorDraft.far}
+                              onChange={(event) =>
+                                updateCameraInspectorDraft({
+                                  far: event.target.value,
+                                })
+                              }
+                            />
+                          </label>
+                        </div>
+                        <div className="camera-inspector-readouts">
+                          <span data-camera-inspector-rotation="">
+                            Rotation{' '}
+                            {cameraInspectorOrientation === null
+                              ? '—'
+                              : `${cameraInspectorOrientation.rotationDegrees.x.toFixed(1)}, ${cameraInspectorOrientation.rotationDegrees.y.toFixed(1)}, ${cameraInspectorOrientation.rotationDegrees.z.toFixed(1)}°`}
+                          </span>
+                          <span data-camera-inspector-roll="">
+                            Roll{' '}
+                            {cameraInspectorOrientation === null
+                              ? '—'
+                              : `${cameraInspectorOrientation.rollDegrees.toFixed(1)}°`}
+                          </span>
+                          <span data-camera-inspector-focal="">
+                            Focal{' '}
+                            {cameraInspectorFocalMm === null
+                              ? '—'
+                              : `${cameraInspectorFocalMm.toFixed(1)} mm`}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          data-camera-inspector-apply=""
+                          disabled={
+                            selectedNamedCamera.locked === true ||
+                            session.isEditing
+                          }
+                          title={
+                            selectedNamedCamera.locked === true
+                              ? 'Unlock the camera before editing its shot'
+                              : 'Apply the inspector values as one undoable edit'
+                          }
+                          onClick={handleApplyCameraInspector}
+                        >
+                          Apply camera
+                        </button>
+                      </>
+                    )}
+                  </section>
                 </div>
               </details>
             </div>

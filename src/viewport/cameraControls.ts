@@ -31,6 +31,8 @@ export type CameraInteractionMode = 'orbit' | 'pan'
 export interface ViewportCameraState {
   position: { x: number; y: number; z: number }
   target: { x: number; y: number; z: number }
+  /** Effective rendered up vector, including any camera roll (FL8.4). */
+  up?: { x: number; y: number; z: number }
   /** Host viewport width/height ratio at capture time. */
   aspect: number
   /** Perspective vertical FOV in degrees (rig default 45). */
@@ -55,6 +57,7 @@ interface PerspectivePose {
   target: THREE.Vector3
   yaw: number
   pitch: number
+  roll: number
   distance: number
 }
 
@@ -112,6 +115,8 @@ export class ViewportCamera {
   private savedPerspective: PerspectivePose | null = null
   private yaw = Math.PI / 4
   private pitch = -0.45
+  /** Internal local-Z roll (radians); -rollDegrees in the inspector readout. */
+  private roll = 0
   private distance = 7
   private orthoSize = 3.5
   private width = 1
@@ -170,9 +175,12 @@ export class ViewportCamera {
   /** Snapshot the active camera position, controls target, aspect and lens (R05). */
   getCameraState(): ViewportCameraState {
     const position = this.camera.position
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion)
+    up.normalize()
     return {
       position: { x: position.x, y: position.y, z: position.z },
       target: { x: this.target.x, y: this.target.y, z: this.target.z },
+      up: { x: up.x, y: up.y, z: up.z },
       aspect: this.width / this.height,
       fovDegrees: this.perspective.fov,
       projection: this.isOrthographic ? 'orthographic' : 'perspective',
@@ -335,6 +343,7 @@ export class ViewportCamera {
         target: this.target.clone(),
         yaw: this.yaw,
         pitch: this.pitch,
+        roll: this.roll,
         distance: this.distance,
       }
     }
@@ -361,8 +370,36 @@ export class ViewportCamera {
         PITCH_LIMIT,
       )
       this.yaw = Math.atan2(offset.x, offset.z)
+      this.roll = this.rollForUp(state.up)
     }
     this.update()
+  }
+
+  /**
+   * Roll (radians) that turns the unrolled yaw/pitch basis so its up vector
+   * matches a supplied canonical up. Missing, non-finite or parallel ups fall
+   * back to unrolled (0).
+   */
+  private rollForUp(
+    up: { x: number; y: number; z: number } | undefined,
+  ): number {
+    if (up === undefined) return 0
+    if (![up.x, up.y, up.z].every(Number.isFinite)) return 0
+    const targetUp = new THREE.Vector3(up.x, up.y, up.z)
+    if (!(targetUp.length() > 1e-12)) return 0
+    targetUp.normalize()
+    const forward = this.forwardVector()
+    const projected = targetUp
+      .clone()
+      .addScaledVector(forward, -targetUp.dot(forward))
+    if (!(projected.length() > 1e-9)) return 0
+    projected.normalize()
+    const baseUp = this.upVector()
+    const cross = new THREE.Vector3().crossVectors(baseUp, projected)
+    const alpha = Math.atan2(cross.dot(forward), baseUp.dot(projected))
+    // rotation.set(pitch, yaw, roll, 'YXZ') rotates local up by -roll about
+    // the view direction, so the internal roll is the negated signed twist.
+    return -alpha
   }
 
   /** Update both cameras for a new host size. */
@@ -446,12 +483,14 @@ export class ViewportCamera {
         target: this.target.clone(),
         yaw: this.yaw,
         pitch: this.pitch,
+        roll: this.roll,
         distance: this.distance,
       }
     }
 
     this.active = 'orthographic'
     this.activeView = view
+    this.roll = 0
 
     switch (view) {
       case 'front':
@@ -485,6 +524,7 @@ export class ViewportCamera {
       this.target.copy(this.savedPerspective.target)
       this.yaw = this.savedPerspective.yaw
       this.pitch = this.savedPerspective.pitch
+      this.roll = this.savedPerspective.roll
       this.distance = this.savedPerspective.distance
     }
 
@@ -663,7 +703,7 @@ export class ViewportCamera {
       distance,
     })
     camera.position.set(orbitPosition.x, orbitPosition.y, orbitPosition.z)
-    camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
+    camera.rotation.set(this.pitch, this.yaw, this.roll, 'YXZ')
     camera.updateMatrixWorld()
     if (this.active === 'orthographic') {
       this.updateOrthoProjection()

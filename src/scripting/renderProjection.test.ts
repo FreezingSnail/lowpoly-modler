@@ -3579,3 +3579,212 @@ describe('shared shot camera resolution', () => {
     ).toThrowError(/unknown camera "gone-view".*no longer exists/i)
   })
 })
+
+describe('saved camera shift and manual depth optics (FL8.4)', () => {
+  function projectNdc(
+    viewMatrix: readonly number[],
+    projectionMatrix: readonly number[],
+    point: { x: number; y: number; z: number },
+  ): { x: number; y: number } {
+    const view = new THREE.Matrix4().fromArray([...viewMatrix])
+    const projection = new THREE.Matrix4().fromArray([...projectionMatrix])
+    const clip = new THREE.Vector4(point.x, point.y, point.z, 1)
+      .applyMatrix4(view)
+      .applyMatrix4(projection)
+    return { x: clip.x / clip.w, y: clip.y / clip.w }
+  }
+
+  function expectMatricesClose(expected: readonly number[], actual: readonly number[]): void {
+    expect(actual).toHaveLength(16)
+    for (let index = 0; index < 16; index += 1) {
+      expect(actual[index]).toBeCloseTo(expected[index], 9)
+    }
+  }
+
+  it('perspective shifted saved camera matches native fixed render and moves the subject right/up', async () => {
+    stubCanvas()
+    const baseCamera = {
+      id: 'shifted-view',
+      name: 'Shifted View',
+      position: { x: 4.5, y: 2.5, z: 5.5 },
+      target: { x: 0.25, y: 0.4, z: 0 },
+      up: { x: 0.1, y: 0.99, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 52,
+      shift: { x: 0.2, y: 0.15 },
+    }
+    const doc = createProject({
+      id: 'project-shifted-shot',
+      name: 'Shifted shot',
+      parts: [boxPart('part-box', { x: 0.5, y: 0.5, z: 0.5 })],
+      cameras: [baseCamera],
+    })
+    const width = 64
+    const height = 64
+    const native = await renderScenePng(
+      doc,
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        width,
+        height,
+        cameraId: 'shifted-view',
+      }),
+      renderOptions,
+    )
+    expect(native.ok).toBe(true)
+    if (!native.ok) return
+    expect(native.fixedCamera).toMatchObject({
+      shift: { x: 0.2, y: 0.15 },
+    })
+    const clipBounds = visiblePosedBounds(doc, new Set<string>(), undefined)
+    const resolved = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'shifted-view' },
+      { document: doc, width, height, clipBounds },
+    )!
+    expectMatricesClose(native.viewMatrix, resolved.viewMatrix)
+    expectMatricesClose(native.projectionMatrix, resolved.projectionMatrix)
+
+    const landmark = { x: 1.25, y: 1.0, z: 0.25 }
+    const nativeNdc = projectNdc(native.viewMatrix, native.projectionMatrix, landmark)
+    const resolvedNdc = projectNdc(resolved.viewMatrix, resolved.projectionMatrix, landmark)
+    expect(Math.abs(nativeNdc.x - resolvedNdc.x) * (width / 2)).toBeLessThan(0.5)
+    expect(Math.abs(nativeNdc.y - resolvedNdc.y) * (height / 2)).toBeLessThan(0.5)
+
+    const unshiftedDoc = createProject({
+      ...doc,
+      cameras: [{ ...baseCamera, shift: undefined }],
+    })
+    const unshifted = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'shifted-view' },
+      { document: unshiftedDoc, width, height, clipBounds },
+    )!
+    const unshiftedNdc = projectNdc(unshifted.viewMatrix, unshifted.projectionMatrix, landmark)
+    // Positive x moves subject right (+NDC x); positive y moves subject up (+NDC y).
+    expect(resolvedNdc.x).toBeGreaterThan(unshiftedNdc.x + 0.2)
+    expect(resolvedNdc.y).toBeGreaterThan(unshiftedNdc.y + 0.15)
+  })
+
+  it('orthographic shifted saved camera matches native fixed render', async () => {
+    stubCanvas()
+    const doc = createProject({
+      id: 'project-ortho-shift',
+      name: 'Ortho shift',
+      parts: [boxPart('part-box', { x: 0.5, y: 0.5, z: 0.5 })],
+      cameras: [{
+        id: 'ortho-shift',
+        name: 'Ortho shifted',
+        position: { x: 2, y: 3, z: 8 },
+        target: { x: 0, y: 0.5, z: 0 },
+        projection: 'orthographic',
+        orthoHeight: 4,
+        shift: { x: -0.1, y: 0.08 },
+      }],
+    })
+    const native = await renderScenePng(
+      doc,
+      0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 64, height: 64, cameraId: 'ortho-shift' }),
+      renderOptions,
+    )
+    expect(native.ok).toBe(true)
+    if (!native.ok) return
+    expect(native.fixedCamera).toMatchObject({ shift: { x: -0.1, y: 0.08 } })
+    const resolved = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'ortho-shift' },
+      {
+        document: doc,
+        width: 64,
+        height: 64,
+        clipBounds: visiblePosedBounds(doc, new Set<string>(), undefined),
+      },
+    )!
+    expectMatricesClose(native.viewMatrix, resolved.viewMatrix)
+    expectMatricesClose(native.projectionMatrix, resolved.projectionMatrix)
+  })
+
+  it('manual near/far drives resolver and native fixed render identically', async () => {
+    stubCanvas()
+    const doc = createProject({
+      id: 'project-manual-depth',
+      name: 'Manual depth',
+      parts: [boxPart('part-box', { x: 0.5, y: 0.5, z: 0.5 })],
+      cameras: [{
+        id: 'manual-depth',
+        name: 'Manual depth',
+        position: { x: 4, y: 3, z: 8 },
+        target: { x: 0, y: 0.5, z: 0 },
+        projection: 'perspective',
+        fovDegrees: 50,
+        near: 1.25,
+        far: 18,
+      }],
+    })
+    const native = await renderScenePng(
+      doc,
+      0,
+      parseSceneRenderRequest({ baseRevision: 0, width: 64, height: 64, cameraId: 'manual-depth' }),
+      renderOptions,
+    )
+    expect(native.ok).toBe(true)
+    if (!native.ok) return
+    expect(native.fixedCamera).toMatchObject({ near: 1.25, far: 18 })
+    const resolved = resolveShotSourceCamera(
+      { kind: 'camera', cameraId: 'manual-depth' },
+      {
+        document: doc,
+        width: 64,
+        height: 64,
+        clipBounds: visiblePosedBounds(doc, new Set<string>(), undefined),
+      },
+    )!
+    expect(resolved.near).toBeCloseTo(1.25, 12)
+    expect(resolved.far).toBeCloseTo(18, 12)
+    expectMatricesClose(native.viewMatrix, resolved.viewMatrix)
+    expectMatricesClose(native.projectionMatrix, resolved.projectionMatrix)
+  })
+
+  it('rejects invalid manual depth planes in resolver and explicit camera parse', () => {
+    const doc = createProject({
+      id: 'project-invalid-depth',
+      name: 'Invalid depth',
+      parts: [boxPart('part-box', { x: 0.5, y: 0.5, z: 0.5 })],
+      cameras: [{
+        id: 'bad-depth',
+        name: 'Bad depth',
+        position: { x: 0, y: 0, z: 5 },
+        target: { x: 0, y: 0, z: 0 },
+        near: 3,
+        far: 3,
+      }],
+    })
+    expect(() =>
+      resolveShotSourceCamera(
+        { kind: 'camera', cameraId: 'bad-depth' },
+        { document: doc, width: 64, height: 64 },
+      ),
+    ).toThrowError(/near > 0 and far > near/)
+    const base = {
+      position: { x: 0, y: 0, z: 5 },
+      target: { x: 0, y: 0, z: 0 },
+    }
+    expect(() =>
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        camera: { ...base, near: 2 },
+      }),
+    ).toThrowError(/near and render_scene\.camera\.far/)
+    expect(() =>
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        camera: { ...base, near: 4, far: 2 },
+      }),
+    ).toThrowError(/far must be greater than/)
+    expect(() =>
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        camera: { ...base, near: -1, far: 2 },
+      }),
+    ).toThrowError(/near must be finite and > 0/)
+  })
+})

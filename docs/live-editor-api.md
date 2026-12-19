@@ -1457,13 +1457,29 @@ so the surrounding assembly never occludes the subject.
 { "dslVersion": 1, "baseRevision": 0, "commands": [
   { "type": "save-camera", "cameraId": "camera-hero", "name": "Hero",
     "position": { "x": 0, "y": 0, "z": 10 }, "target": { "x": 0, "y": 0, "z": 0 },
-    "projection": "perspective", "fovDegrees": 40 },
-  { "type": "set-presentation", "defaultCameraId": "camera-hero" } ] }
+    "projection": "perspective", "fovDegrees": 40,
+    "locked": true, "shift": { "x": 0.1, "y": -0.05 },
+    "near": 0.5, "far": 80 },
+  { "type": "set-presentation", "defaultCameraId": "camera-hero",
+    "outputCameraId": "camera-hero" } ] }
 ```
 
+Saved cameras (FL8.4, archive formatVersion 27) carry optional `locked`,
+normalized `shift` (x/y in full frame widths/heights; positive moves the
+subject right/up), and manual `near`/`far` depth planes (`0 < near < far`,
+both supplied together). Orientation is stored once through `target`/`up`;
+rotation, signed roll and the 24 mm reference focal length shown by the
+inspector are derived from that pose and the vertical FOV. Locked records
+reject replacement, removal and shot-parameter edits with `camera-locked`
+until an explicit replace carries `locked: false`. `presentation.outputCameraId`
+selects the explicit output camera independently from the startup camera;
+removing either referenced record clears that reference in the same undoable
+step. Save-camera and set-presentation remain one undoable transaction each.
+
 `inspect_scene` with `{ "kind": "cameras" }` now reports `isDefault: true` on
-exactly the `camera-hero` row (zero rows when the startup id is missing or
-dangling). Render the module group on the named clip:
+exactly the `camera-hero` row and `isOutput: true` on the explicit output row
+(zero rows when the ids are missing or dangling), plus `locked`, `shift`, `near`
+and `far`. Render the module group on the named clip:
 
 ```json
 { "baseRevision": 1, "width": 256, "height": 256,

@@ -15718,3 +15718,298 @@ describe('inspection summary computes totals and group counts in one pass (F08)'
     )
   })
 })
+
+// --- FL8.4 camera lock, shift, depth planes and output selection ---
+describe('named camera lock, shift, depth planes and output selection (FL8.4)', () => {
+  const baseCamera = {
+    type: 'save-camera' as const,
+    cameraId: 'camera-hero',
+    name: 'Hero',
+    position: { x: 6, y: 4, z: 8 },
+    target: { x: 0, y: 0.5, z: 0 },
+    up: { x: 0.2, y: 0.98, z: 0 },
+    projection: 'perspective' as const,
+    fovDegrees: 55,
+  }
+
+  it('saves, inspects, undoes and redoes lock, shift, near/far and output selection', () => {
+    const start = createProject({ id: 'project-fl84-ext', name: 'Ext' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const saved = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          ...baseCamera,
+          locked: true,
+          shift: { x: 0.25, y: -0.125 },
+          near: 0.4,
+          far: 75,
+        },
+        { type: 'set-presentation', defaultCameraId: 'camera-hero', outputCameraId: 'camera-hero' },
+      ],
+    })
+    expect(saved).toMatchObject({
+      ok: true,
+      revision: 1,
+      affected: { cameraIds: ['camera-hero'] },
+    })
+    expect(session.document.cameras).toEqual([{
+      id: 'camera-hero',
+      name: 'Hero',
+      position: { x: 6, y: 4, z: 8 },
+      target: { x: 0, y: 0.5, z: 0 },
+      up: { x: 0.2, y: 0.98, z: 0 },
+      projection: 'perspective',
+      fovDegrees: 55,
+      locked: true,
+      shift: { x: 0.25, y: -0.125 },
+      near: 0.4,
+      far: 75,
+    }])
+    expect(session.document.presentation).toEqual({
+      defaultCameraId: 'camera-hero',
+      outputCameraId: 'camera-hero',
+    })
+    const cameras = api.inspectDetails({ kind: 'cameras' }) as unknown as {
+      items: Array<Record<string, unknown>>
+    }
+    expect(cameras.items).toEqual([
+      expect.objectContaining({
+        id: 'camera-hero',
+        isDefault: true,
+        isOutput: true,
+        locked: true,
+        shift: { x: 0.25, y: -0.125 },
+        near: 0.4,
+        far: 75,
+      }),
+    ])
+
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+    expect(session.document.cameras).toBeUndefined()
+    expect(session.document.presentation).toBeUndefined()
+    expect(session.redo()).toBe(true)
+    expect(session.document.cameras?.[0]).toMatchObject({
+      locked: true,
+      shift: { x: 0.25, y: -0.125 },
+      near: 0.4,
+      far: 75,
+    })
+    expect(session.document.presentation?.outputCameraId).toBe('camera-hero')
+  })
+
+  it('blocks replacing and removing a locked camera until explicitly unlocked', () => {
+    const start = createProject({ id: 'project-fl84-lock', name: 'Lock' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ ...baseCamera, locked: true }],
+    })).toMatchObject({ ok: true, revision: 1 })
+    const before = session.document
+
+    const replaceBlocked = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{
+        ...baseCamera,
+        replace: true,
+        position: { x: 12, y: 2, z: 6 },
+      }],
+    })
+    expect(replaceBlocked).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      issues: [
+        expect.objectContaining({
+          code: 'camera-locked',
+          path: 'commands[0].cameraId',
+          field: 'cameraId',
+        }),
+      ],
+    })
+    expect(session.document).toBe(before)
+
+    const removeBlocked = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{ type: 'save-camera', cameraId: 'camera-hero', remove: true }],
+    })
+    expect(removeBlocked).toMatchObject({ ok: false, code: 'invalid-batch' })
+    if (!removeBlocked.ok) {
+      expect(removeBlocked.issues[0]).toMatchObject({ code: 'camera-locked' })
+    }
+    expect(session.document).toBe(before)
+
+    // Explicit locked:false unlocks and updates in one undoable transaction.
+    const unlocked = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{
+        ...baseCamera,
+        replace: true,
+        locked: false,
+        position: { x: 12, y: 2, z: 6 },
+        shift: { x: 0.1, y: 0.2 },
+        near: 0.5,
+        far: 40,
+      }],
+    })
+    expect(unlocked).toMatchObject({ ok: true, revision: 2 })
+    expect(session.document.cameras?.[0]).toMatchObject({
+      position: { x: 12, y: 2, z: 6 },
+      shift: { x: 0.1, y: 0.2 },
+      near: 0.5,
+      far: 40,
+    })
+    expect(session.document.cameras?.[0]).not.toHaveProperty('locked')
+
+    // Now ordinary replace/remove work; undo restores the unlocked refusal state.
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [{ ...baseCamera, replace: true, locked: false, name: 'Renamed' }],
+    })).toMatchObject({ ok: true, revision: 3 })
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 3,
+      commands: [{ type: 'save-camera', cameraId: 'camera-hero', remove: true }],
+    })).toMatchObject({ ok: true, revision: 4 })
+    expect(session.document.cameras).toEqual([])
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document.cameras?.[0]).toMatchObject({
+      locked: true,
+      position: { x: 6, y: 4, z: 8 },
+      name: 'Hero',
+    })
+    expect(session.redo()).toBe(true)
+    expect(session.document.cameras?.[0]).toMatchObject({
+      position: { x: 12, y: 2, z: 6 },
+      shift: { x: 0.1, y: 0.2 },
+    })
+    expect(session.document.cameras?.[0]).not.toHaveProperty('locked')
+  })
+
+  it('keeps startup and output independent and clears both references on deletion', () => {
+    const start = createProject({ id: 'project-fl84-refs', name: 'Refs' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { ...baseCamera, cameraId: 'camera-start', name: 'Start' },
+        { ...baseCamera, cameraId: 'camera-out', name: 'Out', position: { x: 2, y: 2, z: 4 } },
+        { type: 'set-presentation', defaultCameraId: 'camera-start', outputCameraId: 'camera-out' },
+      ],
+    })).toMatchObject({ ok: true, revision: 1 })
+    const inspect = () => (api.inspectDetails({ kind: 'cameras' }) as unknown as {
+      items: Array<{ id: string; isDefault: boolean; isOutput: boolean }>
+    }).items
+    expect(inspect()).toEqual([
+      expect.objectContaining({ id: 'camera-start', isDefault: true, isOutput: false }),
+      expect.objectContaining({ id: 'camera-out', isDefault: false, isOutput: true }),
+    ])
+    expect(session.document.presentation).toEqual({
+      defaultCameraId: 'camera-start',
+      outputCameraId: 'camera-out',
+    })
+
+    // Output selection is allowed while a camera is locked and does not
+    // change startup.
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{
+        type: 'set-presentation',
+        outputCameraId: 'camera-start',
+      }],
+    })).toMatchObject({ ok: true, revision: 2 })
+    expect(session.document.presentation).toEqual({
+      defaultCameraId: 'camera-start',
+      outputCameraId: 'camera-start',
+    })
+    expect(inspect()[0]).toMatchObject({ isDefault: true, isOutput: true })
+
+    // Unknown output id rejects naming the field; document unchanged.
+    const beforeUnknown = session.document
+    const unknown = api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [{ type: 'set-presentation', outputCameraId: 'camera-missing' }],
+    })
+    expect(unknown).toMatchObject({ ok: false, code: 'invalid-batch' })
+    if (!unknown.ok) {
+      expect(unknown.issues[0]).toMatchObject({
+        code: 'unknown-camera',
+        path: 'commands[0].outputCameraId',
+        field: 'outputCameraId',
+      })
+    }
+    expect(session.document).toBe(beforeUnknown)
+
+    // Deleting one referenced record clears only its own references.
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 2,
+      commands: [
+        { type: 'set-presentation', outputCameraId: 'camera-out' },
+        { type: 'save-camera', cameraId: 'camera-start', remove: true },
+      ],
+    })).toMatchObject({ ok: true, revision: 3 })
+    expect(session.document.presentation).toEqual({ outputCameraId: 'camera-out' })
+    expect(api.execute({
+      dslVersion: 1,
+      baseRevision: 3,
+      commands: [{ type: 'save-camera', cameraId: 'camera-out', remove: true }],
+    })).toMatchObject({ ok: true, revision: 4 })
+    expect(session.document.presentation).toBeUndefined()
+    expect(session.document.cameras).toEqual([])
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation).toEqual({ outputCameraId: 'camera-out' })
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation).toEqual({
+      defaultCameraId: 'camera-start',
+      outputCameraId: 'camera-start',
+    })
+    expect(session.redo()).toBe(true)
+    expect(session.redo()).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+  })
+
+  it('rejects invalid shift and depth planes atomically with field paths', () => {
+    const start = createProject({ id: 'project-fl84-invalid', name: 'Invalid' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const bad = [
+      { ...baseCamera, shift: { x: 1, y: Number.NaN } },
+      { ...baseCamera, shift: { x: 1, y: 2, z: 3 } },
+      { ...baseCamera, near: 2 },
+      { ...baseCamera, far: 2 },
+      { ...baseCamera, near: 2, far: 2 },
+      { ...baseCamera, near: 4, far: 2 },
+      { ...baseCamera, near: -1, far: 2 },
+      { ...baseCamera, locked: 'yes' },
+    ]
+    for (const command of bad) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [command as never],
+      })
+      expect(result).toMatchObject({ ok: false, code: 'invalid-batch' })
+      if (!result.ok) {
+        expect(result.issues.length).toBeGreaterThan(0)
+        expect(result.issues.every((issue) => issue.path.startsWith('commands[0].'))).toBe(true)
+      }
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+    }
+  })
+})
