@@ -3673,6 +3673,17 @@ pre-simplify meshes exactly, and Redo reapplies them. See
 [live-editor-api.md](./live-editor-api.md#simplify-preview) for the
 preview result shape and totals semantics.
 
+**Reviewing a candidate render first.** `simplify-parts` is previewable
+through `render_scene.previewBatch` with the same planner, strict skip
+and material/appearance-conflict refusal rules, `previewRevision` pin
+checks and host lock/hidden state as apply. A successful preview returns
+the rendered candidate with `previewDigest` and a `previewImpacts` entry
+carrying the same totals as `simplify-preview`; commit the identical
+command with the digest to get matching pixels and counts. Skipped scoped
+parts, stale/future `previewRevision` values and late batch failures
+return the apply issue path/message and draw nothing; see
+[desktop-mcp.md](./desktop-mcp.md#previewing-an-uncommitted-batch-previewbatch).
+
 ### `set-primitive-segments` (preview, then apply)
 
 Change the tessellation resolution of eligible round primitives
@@ -3796,6 +3807,20 @@ bulk edit is one undo step.
 Editor view visibility stays separate: Hide/Restore controls change
 only the session `PartViewState`, never the project, revision, undo
 history or export visibility. Hidden parts remain saved and exported.
+
+**Reviewing a candidate render first.** `bulk-edit-parts` is previewable
+through `render_scene.previewBatch` with the same planner, previewRevision
+pins, filtered scope, material/unknown-target, lock, hidden-transform and
+linked-instance rules as apply. A successful preview returns the rendered
+candidate with `previewDigest` and a `previewImpacts` entry carrying the
+bulk-edit-preview counts (`partCount`, `faceCount`, `mappedFaceCount`,
+`hiddenPartCount`, `lockedPartCount`) measured on the working document
+before the command applies; changing the filter or scope changes both the
+counts and the digest. Rendered pixels and impacted geometry match the
+committed result after applying the identical command with the digest,
+and one Undo restores prior transforms, names, colours and materials;
+see
+[desktop-mcp.md](./desktop-mcp.md#previewing-an-uncommitted-batch-previewbatch).
 
 ### `create-paint-sheet`
 

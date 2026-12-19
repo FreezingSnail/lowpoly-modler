@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   createGroup,
@@ -27,6 +27,13 @@ import {
   type SimplifyPreviewResult,
 } from './editDsl'
 import { createLiveEditorApi, type LiveEditorApi } from './liveEditorApi'
+import {
+  PREVIEW_FIXED_CAMERA,
+  PreviewCaptureRenderer,
+  previewRenderRequest,
+  stubPreviewCanvas,
+} from './previewRenderTestSupport'
+import type { SceneRenderOptions } from './sceneRender'
 
 const IDENTITY_ROTATION = { x: 0, y: 0, z: 0, w: 1 }
 const NEUTRAL: Rgba = [200, 200, 200, 255]
@@ -158,17 +165,29 @@ interface Harness {
   api: LiveEditorApi
   session: EditorSession
   view: { hidden: string[]; locked: string[] }
+  renders: PreviewCaptureRenderer[]
+  lastRenderer: () => PreviewCaptureRenderer
 }
 
 function apiFor(document: ProjectDocument): Harness {
   const session = new EditorSession(document)
   const view = { hidden: [] as string[], locked: [] as string[] }
+  const renders: PreviewCaptureRenderer[] = []
+  const renderOptions: SceneRenderOptions = {
+    rendererFactory: () => {
+      const renderer = new PreviewCaptureRenderer()
+      renders.push(renderer)
+      return renderer as unknown as import('three').WebGLRenderer
+    },
+  }
   const api = createLiveEditorApi({
     session,
     getPartViewState: (): PartViewState =>
       createPartViewState({ hiddenPartIds: view.hidden, lockedPartIds: view.locked }),
+    renderOptions,
   })
-  return { api, session, view }
+  const lastRenderer = (): PreviewCaptureRenderer => renders[renders.length - 1]!
+  return { api, session, view, renders, lastRenderer }
 }
 
 function preview(api: LiveEditorApi, query: Record<string, unknown>): SimplifyPreviewResult {
@@ -1052,5 +1071,472 @@ describe('simplify guards', () => {
     expect(session.document.parts.map((p) => p.id)).toEqual(['container', 'inner', 'strip'])
     expect(partOf(session.document, 'inner').mesh.faces).toHaveLength(inner.mesh.faces.length)
     expect(partOf(session.document, 'strip').mesh.faces).toHaveLength(1)
+  })
+})
+
+// --- render_scene previewBatch simplify-parts (lowpoly-modler-4m0.8) ---
+function stationDocument(): ProjectDocument {
+  const panel = splitRect('hull-panel', 'station')
+  const trim = splitRect('station-trim', 'station')
+  const core = boxPart('station-core', 'station', { x: 0, y: 0, z: 0 }, 1)
+  const loose = splitRect('loose-panel')
+  return createProject({
+    id: 'p-station-preview',
+    name: 'Station preview',
+    groups: [group('station')],
+    parts: [panel, trim, core, loose],
+  })
+}
+
+describe('render_scene previewBatch simplify-parts (4m0.8)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('demo: previews station cleanup counts and pixels, commits with digest and Undo restores geometry', async () => {
+    stubPreviewCanvas()
+    const document = stationDocument()
+    const { api, session, renders, lastRenderer } = apiFor(document)
+    const originalParts = structuredClone(session.document.parts)
+    const query = preview(api, { groupId: 'station' })
+    expect(query.totals).toMatchObject({
+      beforeTriangles: 20,
+      afterTriangles: 16,
+      savedTriangles: 4,
+      simplifiableCount: 2,
+      unchangedCount: 1,
+      skippedCount: 0,
+    })
+
+    const commands = [
+      { type: 'simplify-parts', groupId: 'station', previewRevision: session.revision },
+    ]
+    const previewRender = await api.renderScene(
+      previewRenderRequest(commands, session.revision),
+    )
+    expect(previewRender.ok).toBe(true)
+    if (!previewRender.ok) return
+    expect(previewRender.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(previewRender.revision).toBe(0)
+    expect(previewRender.previewImpacts).toEqual([
+      {
+        commandIndex: 0,
+        type: 'simplify-parts',
+        ...query.totals,
+      },
+    ])
+    expect(renders).toHaveLength(1)
+    const previewFrame = lastRenderer().last
+    const previewSignature = lastRenderer().signature
+    expect(previewFrame.partIds).toEqual(
+      expect.arrayContaining(['hull-panel', 'station-trim', 'station-core', 'loose-panel']),
+    )
+    expect(previewFrame.vertexCounts.get('hull-panel')).toBe(6)
+    expect(previewFrame.vertexCounts.get('loose-panel')).toBe(12)
+
+    // Preview is read-only: document, revision and history are untouched.
+    expect(session.document).toBe(document)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    const committed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: previewRender.previewDigest,
+      commands,
+    })
+    expect(committed).toMatchObject({ ok: true, revision: 1 })
+    if (committed.ok) {
+      expect(committed.affected.partIds).toEqual(['hull-panel', 'station-trim'])
+    }
+    expect(partOf(session.document, 'hull-panel').mesh.faces).toHaveLength(1)
+    expect(partOf(session.document, 'station-trim').mesh.faces).toHaveLength(1)
+    expect(partOf(session.document, 'station-core').mesh.faces).toHaveLength(6)
+    expect(partOf(session.document, 'loose-panel').mesh.faces).toHaveLength(2)
+
+    const committedRender = await api.renderScene({
+      baseRevision: session.revision,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(committedRender.ok).toBe(true)
+    if (!committedRender.ok) return
+    expect(committedRender.png).toBe(previewRender.png)
+    expect(lastRenderer().last).toEqual(previewFrame)
+    expect(lastRenderer().signature).toBe(previewSignature)
+    console.log(
+      `demo 4m0.8 simplify: digest=${previewRender.previewDigest} ` +
+        `savedTriangles=${query.totals.savedTriangles} ` +
+        `impactSavedTriangles=${previewRender.previewImpacts![0]!.type === 'simplify-parts' ? previewRender.previewImpacts![0]!.savedTriangles : 'n/a'} ` +
+        `pngBytes=${previewRender.png.length} pixelMatch=true`,
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(session.document.parts).toEqual(originalParts)
+    expect(session.canUndo).toBe(false)
+    console.log('demo 4m0.8 simplify: one Undo restored prior station geometry')
+  })
+
+  it('routes locked, hidden and material/appearance conflicts through apply rejection rules and draws nothing', async () => {
+    stubPreviewCanvas()
+    const materials = [
+      { id: 'mat-a', name: 'A', color: [200, 30, 90, 255] as Rgba },
+      { id: 'mat-b', name: 'B', color: [40, 180, 120, 255] as Rgba },
+    ]
+    const cases: Array<{
+      name: string
+      document: ProjectDocument
+      setup: (view: { hidden: string[]; locked: string[] }) => void
+      reason: string
+    }> = [
+      {
+        name: 'locked part',
+        document: stationDocument(),
+        setup: (view) => {
+          view.locked = ['hull-panel']
+        },
+        reason: 'skipped: locked',
+      },
+      {
+        name: 'hidden part',
+        document: stationDocument(),
+        setup: (view) => {
+          view.hidden = ['hull-panel']
+        },
+        reason: 'skipped: hidden',
+      },
+      {
+        name: 'conflicting material assignments',
+        document: createProject({
+          id: 'p-station-material-conflict',
+          name: 'Material conflict',
+          groups: [group('station')],
+          parts: [splitRect('hull-panel', 'station', { materialIds: ['mat-a', 'mat-b'] })],
+          materials,
+        }),
+        setup: () => {},
+        reason: 'nonuniform-material',
+      },
+      {
+        name: 'conflicting appearance flags',
+        document: createProject({
+          id: 'p-station-appearance-conflict',
+          name: 'Appearance conflict',
+          groups: [group('station')],
+          parts: [
+            splitRect('hull-panel', 'station', {
+              faceExtras: [{ emissive: [1, 0, 0] }, { emissive: [0, 1, 0] }],
+            }),
+          ],
+        }),
+        setup: () => {},
+        reason: 'nonuniform-appearance',
+      },
+    ]
+
+    for (const testCase of cases) {
+      const harness = apiFor(testCase.document)
+      testCase.setup(harness.view)
+      const commands = [
+        { type: 'simplify-parts', groupId: 'station', previewRevision: 0 },
+      ]
+      const rejected = await harness.api.renderScene(previewRenderRequest(commands, 0))
+      expect(rejected.ok, testCase.name).toBe(false)
+      if (rejected.ok) continue
+      expect(rejected.code, testCase.name).toBe('invalid-arguments')
+      expect(rejected.message, testCase.name).toContain(testCase.reason)
+
+      const applied = harness.api.execute({ dslVersion: 1, baseRevision: 0, commands })
+      expect(applied.ok, testCase.name).toBe(false)
+      if (!applied.ok) {
+        expect(applied.issues[0].code, testCase.name).toBe('simplify-part-skipped')
+        expect(rejected.message, testCase.name).toBe(
+          `${applied.issues[0].path}: ${applied.issues[0].message}`,
+        )
+      }
+      expect(harness.renders, testCase.name).toHaveLength(0)
+      expect(harness.session.document, testCase.name).toBe(testCase.document)
+      expect(harness.session.revision, testCase.name).toBe(0)
+      expect(harness.session.canUndo, testCase.name).toBe(false)
+    }
+  })
+
+  it('handles no-op scopes with zero impact and unchanged candidate pixels', async () => {
+    stubPreviewCanvas()
+    for (const [label, document, scope] of [
+      [
+        'all-unchanged',
+        createProject({
+          id: 'p-station-noop',
+          name: 'No-op station',
+          groups: [group('station')],
+          parts: [boxPart('station-core', 'station')],
+        }),
+        { groupId: 'station' },
+      ],
+      [
+        'empty scope',
+        createProject({
+          id: 'p-station-empty',
+          name: 'Empty station',
+          groups: [group('station')],
+          parts: [boxPart('station-core')],
+        }),
+        { groupId: 'station' },
+      ],
+    ] as const) {
+      const harness = apiFor(document)
+      const query = preview(harness.api, scope)
+      expect(query.totals.savedTriangles, label).toBe(0)
+      const commands = [
+        { type: 'simplify-parts', ...scope, previewRevision: harness.session.revision },
+      ]
+      const previewRender = await harness.api.renderScene(
+        previewRenderRequest(commands, harness.session.revision),
+      )
+      expect(previewRender.ok, label).toBe(true)
+      if (!previewRender.ok) continue
+      expect(previewRender.previewImpacts, label).toEqual([
+        {
+          commandIndex: 0,
+          type: 'simplify-parts',
+          ...query.totals,
+        },
+      ])
+      expect(previewRender.previewImpacts?.[0], label).toMatchObject({
+        savedTriangles: 0,
+        simplifiableCount: 0,
+        skippedCount: 0,
+      })
+
+      const baseline = await harness.api.renderScene({
+        baseRevision: harness.session.revision,
+        width: 64,
+        height: 64,
+        camera: PREVIEW_FIXED_CAMERA,
+      })
+      expect(baseline.ok, label).toBe(true)
+      if (!baseline.ok) continue
+      expect(previewRender.png, label).toBe(baseline.png)
+
+      const committed = harness.api.execute({
+        dslVersion: 1,
+        baseRevision: harness.session.revision,
+        previewDigest: previewRender.previewDigest,
+        commands,
+      })
+      expect(committed.ok, label).toBe(true)
+      if (committed.ok) {
+        expect(committed.affected, label).toEqual({ partIds: [], faceIds: [] })
+        expect(committed.revision, label).toBe(0)
+      }
+      expect(harness.session.canUndo, label).toBe(false)
+    }
+  })
+
+  it('preserves UV paint and authored shading/material appearance through preview and commit', async () => {
+    stubPreviewCanvas()
+    const start = createProject({ id: 'p-preview-uv', name: 'UV preview', parts: [splitRect('rect')] })
+    const allocated = allocateUv(start, 'rect', ['rect-left', 'rect-right'])
+    let mapped = fillSlot(allocated.document, mappedFaceOf(partOf(allocated.document, 'rect'), 'rect-left'), INK)
+    mapped = fillSlot(mapped, mappedFaceOf(partOf(mapped, 'rect'), 'rect-right'), INK)
+    const mappedHarness = apiFor(mapped)
+    const query = preview(mappedHarness.api, { partId: 'rect' })
+    expect(query.rows[0].status).toBe('simplifiable')
+    const commands = [
+      { type: 'simplify-parts', partId: 'rect', previewRevision: 0 },
+    ]
+    const previewRender = await mappedHarness.api.renderScene(previewRenderRequest(commands, 0))
+    expect(previewRender.ok).toBe(true)
+    if (!previewRender.ok) return
+    expect(previewRender.previewImpacts).toEqual([
+      { commandIndex: 0, type: 'simplify-parts', ...query.totals },
+    ])
+    const committed = mappedHarness.api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: previewRender.previewDigest,
+      commands,
+    })
+    expect(committed.ok).toBe(true)
+    const joined = mappedFaceOf(partOf(mappedHarness.session.document, 'rect'), 'rect-left')
+    expect(joined.uvs).toHaveLength(4)
+    expect(slotHasColor(mappedHarness.session.document, joined, INK)).toBe(true)
+    const committedRender = await mappedHarness.api.renderScene({
+      baseRevision: 1,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(committedRender.ok).toBe(true)
+    if (!committedRender.ok) return
+    expect(committedRender.png).toBe(previewRender.png)
+    expect(mappedHarness.lastRenderer().last.mapped.get('rect')).toBe(true)
+    expect(mappedHarness.session.undo()).toBe(true)
+    expect(mappedHarness.session.document).toBe(mapped)
+
+    // Uniform material, emission, unlit and shading flags survive the same path.
+    const materials = [{ id: 'mat-a', name: 'A', color: [200, 30, 90, 255] as Rgba }]
+    const extras: Partial<Face> = {
+      materialId: 'mat-a',
+      emissive: [0.25, 0.5, 0.75],
+      unlit: true,
+      smoothShading: true,
+    }
+    const doc = createProject({
+      id: 'p-preview-appearance',
+      name: 'Appearance preview',
+      parts: [
+        splitRect('appearance', null, {
+          materialIds: ['mat-a', 'mat-a'],
+          faceExtras: [{ ...extras }, { ...extras }],
+        }),
+      ],
+      materials,
+    })
+    const harness = apiFor(doc)
+    const appQuery = preview(harness.api, { partId: 'appearance' })
+    const appCommands = [
+      { type: 'simplify-parts', partId: 'appearance', previewRevision: 0 },
+    ]
+    const appPreview = await harness.api.renderScene(previewRenderRequest(appCommands, 0))
+    expect(appPreview.ok).toBe(true)
+    if (!appPreview.ok) return
+    expect(appPreview.previewImpacts).toEqual([
+      { commandIndex: 0, type: 'simplify-parts', ...appQuery.totals },
+    ])
+    const appCommitted = harness.api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: appPreview.previewDigest,
+      commands: appCommands,
+    })
+    expect(appCommitted.ok).toBe(true)
+    const survivor = partOf(harness.session.document, 'appearance').mesh.faces[0]
+    expect(survivor.id).toBe('appearance-left')
+    expect(survivor.materialId).toBe('mat-a')
+    expect(survivor.emissive).toEqual([0.25, 0.5, 0.75])
+    expect(survivor.unlit).toBe(true)
+    expect(survivor.smoothShading).toBe(true)
+    expect(resolveUnlit(harness.session.document, survivor)).toBe(true)
+    expect(resolveEmissive(harness.session.document, survivor)).toEqual([0.25, 0.5, 0.75])
+    const appRender = await harness.api.renderScene({
+      baseRevision: 1,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(appRender.ok).toBe(true)
+    if (appRender.ok) expect(appRender.png).toBe(appPreview.png)
+    expect(harness.session.undo()).toBe(true)
+    expect(harness.session.document).toBe(doc)
+  })
+
+  it('rejects stale/future previewRevision, changed scopes and late failures without drawing or leaking', async () => {
+    stubPreviewCanvas()
+    const document = stationDocument()
+    const harness = apiFor(document)
+    // Bump revision so both stale (older) and future previewRevisions are testable.
+    const rename = harness.api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-part', partId: 'station-core', name: 'Core' }],
+    })
+    expect(rename.ok).toBe(true)
+    expect(harness.session.revision).toBe(1)
+    const afterRename = harness.session.document
+
+    for (const [previewRevision, expectedCode] of [
+      [0, 'stale-preview'],
+      [2, 'invalid-preview-revision'],
+    ] as const) {
+      const commands = [
+        { type: 'simplify-parts', groupId: 'station', previewRevision },
+      ]
+      const rejected = await harness.api.renderScene(previewRenderRequest(commands, 1))
+      expect(rejected.ok).toBe(false)
+      if (rejected.ok) continue
+      expect(rejected.code).toBe('invalid-arguments')
+      const applied = harness.api.execute({ dslVersion: 1, baseRevision: 1, commands })
+      expect(applied.ok).toBe(false)
+      if (!applied.ok) {
+        expect(applied.issues[0].code).toBe(expectedCode)
+        expect(rejected.message).toBe(
+          `${applied.issues[0].path}: ${applied.issues[0].message}`,
+        )
+      }
+      expect(harness.renders).toHaveLength(0)
+      expect(harness.session.document).toBe(afterRename)
+    }
+
+    // Preview a group scope, then change the scope: new digest and new impact.
+    const groupCommands = [
+      { type: 'simplify-parts', groupId: 'station', previewRevision: 1 },
+    ]
+    const groupPreview = await harness.api.renderScene(previewRenderRequest(groupCommands, 1))
+    expect(groupPreview.ok).toBe(true)
+    if (!groupPreview.ok) return
+    const partCommands = [
+      { type: 'simplify-parts', partId: 'hull-panel', previewRevision: 1 },
+    ]
+    const partPreview = await harness.api.renderScene(previewRenderRequest(partCommands, 1))
+    expect(partPreview.ok).toBe(true)
+    if (!partPreview.ok) return
+    expect(partPreview.previewDigest).not.toBe(groupPreview.previewDigest)
+    expect(partPreview.previewImpacts).toEqual([
+      {
+        commandIndex: 0,
+        type: 'simplify-parts',
+        beforeTriangles: 4,
+        afterTriangles: 2,
+        savedTriangles: 2,
+        simplifiableCount: 1,
+        unchangedCount: 0,
+        skippedCount: 0,
+      },
+    ])
+    expect(groupPreview.previewImpacts?.[0]).toMatchObject({ savedTriangles: 4 })
+
+    const digestMismatch = harness.api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      previewDigest: groupPreview.previewDigest,
+      commands: partCommands,
+    })
+    expect(digestMismatch.ok).toBe(false)
+    if (!digestMismatch.ok) {
+      expect(digestMismatch.issues[0].code).toBe('digest-mismatch')
+      expect(digestMismatch.issues[0].path).toBe('previewDigest')
+    }
+    expect(harness.session.document).toBe(afterRename)
+    expect(harness.session.revision).toBe(1)
+
+    // Late failure: earlier simplify impact is discarded and nothing is rendered.
+    const rendersBefore = harness.renders.length
+    const lateCommands = [
+      { type: 'simplify-parts', groupId: 'station', previewRevision: 1 },
+      { type: 'transform-part', partId: 'missing-part', position: { x: 1, y: 0, z: 0 } },
+    ]
+    const late = await harness.api.renderScene(previewRenderRequest(lateCommands, 1))
+    expect(late.ok).toBe(false)
+    if (!late.ok) {
+      expect(late.code).toBe('invalid-arguments')
+      const applied = harness.api.execute({
+        dslVersion: 1,
+        baseRevision: 1,
+        commands: lateCommands,
+      })
+      expect(applied.ok).toBe(false)
+      if (!applied.ok) {
+        expect(applied.issues[0].commandIndex).toBe(1)
+        expect(late.message).toBe(`${applied.issues[0].path}: ${applied.issues[0].message}`)
+      }
+    }
+    expect(harness.renders.length).toBe(rendersBefore)
+    expect(harness.session.document).toBe(afterRename)
+    expect(harness.session.revision).toBe(1)
+    expect(harness.session.canUndo).toBe(true)
+    expect(partOf(harness.session.document, 'hull-panel').mesh.faces).toHaveLength(2)
   })
 })

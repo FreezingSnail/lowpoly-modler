@@ -7,7 +7,7 @@
  * one batch, empty matches, hidden and locked members, mapped faces,
  * linked-instance protection and stale preview pins.
  */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createGroup,
   createPart,
@@ -23,6 +23,12 @@ import { createPartViewState } from '../editor/editability'
 import { hidePartSubset, restorePartSubset } from '../ui/partVisibility'
 import { EditorSession } from '../editor/session'
 import { createLiveEditorApi } from './liveEditorApi'
+import {
+  PREVIEW_FIXED_CAMERA,
+  PreviewCaptureRenderer,
+  previewRenderRequest,
+  stubPreviewCanvas,
+} from './previewRenderTestSupport'
 
 const COLOR: Rgba = [32, 40, 48, 255]
 const SOURCE_COLOR: Rgba = [10, 10, 10, 255]
@@ -138,11 +144,20 @@ function setup(
     hiddenPartIds: view.hidden ?? [],
     lockedPartIds: view.locked ?? [],
   })
+  const renders: PreviewCaptureRenderer[] = []
   const api = createLiveEditorApi({
     session,
     getPartViewState: () => viewState,
+    renderOptions: {
+      rendererFactory: () => {
+        const renderer = new PreviewCaptureRenderer()
+        renders.push(renderer)
+        return renderer as unknown as import('three').WebGLRenderer
+      },
+    },
   })
-  return { session, api }
+  const lastRenderer = (): PreviewCaptureRenderer => renders[renders.length - 1]!
+  return { session, api, renders, lastRenderer }
 }
 
 const batch = (baseRevision: number, commands: unknown[]) => ({
@@ -459,5 +474,555 @@ describe('bulk-edit-parts', () => {
       session.committedDocument.parts.find((part) => part.id === 'vent-copy')!.mesh
         .faces[0].materialId,
     ).toBe('material-vent')
+  })
+})
+
+// --- render_scene previewBatch bulk-edit-parts (lowpoly-modler-4m0.8) ---
+function linkedVentDocument(): ProjectDocument {
+  const linkedPart = createPart({
+    id: 'vent-copy',
+    name: 'Vent Copy',
+    parentGroupId: 'district-b',
+    transform: createIdentityTransform(),
+    mesh: {
+      vertices: [
+        { id: 'vent-copy-v0', position: { x: 0, y: 0, z: 0 } },
+        { id: 'vent-copy-v1', position: { x: 1, y: 0, z: 0 } },
+        { id: 'vent-copy-v2', position: { x: 0, y: 1, z: 0 } },
+      ],
+      faces: [solidFace('vent-copy-face', 'vent-copy')],
+    },
+  })
+  return fixture({
+    parts: [...fixture().parts, linkedPart],
+    instanceLinks: [
+      {
+        sourceGroupId: 'vents-a',
+        copyRootId: 'vent-copy',
+        signature: 'signature',
+        nodeIds: { 'vent-a-1': 'vent-copy' },
+        faceIds: { 'vent-a-1-face': 'vent-copy-face' },
+      },
+    ],
+  })
+}
+
+describe('render_scene previewBatch bulk-edit-parts (4m0.8)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('demo: previews filtered bulk edit counts and pixels, commits with digest and Undo restores', async () => {
+    stubPreviewCanvas()
+    const { session, api, renders, lastRenderer } = setup()
+    const query = api.inspectDetails({ kind: 'bulk-edit-preview', scope: defaultScope })
+    expect(query.kind).toBe('bulk-edit-preview')
+    if (query.kind !== 'bulk-edit-preview') return
+    expect(query).toMatchObject({
+      partCount: 4,
+      faceCount: 4,
+      mappedFaceCount: 1,
+      hiddenPartCount: 0,
+      lockedPartCount: 0,
+    })
+
+    const originalDocument = session.document
+    const originalJson = JSON.stringify(originalDocument)
+    const originalMapped = session.document.parts.find(
+      (part) => part.id === 'vent-a-2',
+    )!.mesh.faces[0]
+    const commands = [
+      {
+        type: 'bulk-edit-parts',
+        scope: defaultScope,
+        previewRevision: 0,
+        baseColor: COLOR,
+        materialId: 'material-vent',
+        translation: { x: 0, y: 0.25, z: 0 },
+      },
+    ]
+    const previewRender = await api.renderScene(previewRenderRequest(commands, 0))
+    expect(previewRender.ok).toBe(true)
+    if (!previewRender.ok) return
+    expect(previewRender.previewDigest).toMatch(/^[0-9a-f]{64}$/)
+    expect(previewRender.revision).toBe(0)
+    expect(previewRender.previewImpacts).toEqual([
+      {
+        commandIndex: 0,
+        type: 'bulk-edit-parts',
+        partCount: 4,
+        faceCount: 4,
+        mappedFaceCount: 1,
+        hiddenPartCount: 0,
+        lockedPartCount: 0,
+      },
+    ])
+    expect(renders).toHaveLength(1)
+    const previewFrame = lastRenderer().last
+    const previewSignature = lastRenderer().signature
+    expect(previewFrame.partIds).toEqual(
+      expect.arrayContaining([
+        'vent-a-2',
+        'vent-b-1',
+        'vent-a-1',
+        'vent-a-3',
+        'wall',
+      ]),
+    )
+    expect(previewFrame.mapped.get('vent-a-2')).toBe(true)
+
+    // Read-only before commit.
+    expect(session.document).toBe(originalDocument)
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+
+    const committed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: previewRender.previewDigest,
+      commands,
+    })
+    expect(committed.ok).toBe(true)
+    if (committed.ok) {
+      expect(committed.revision).toBe(1)
+      expect([...committed.affected.partIds].sort()).toEqual([
+        'vent-a-1',
+        'vent-a-2',
+        'vent-a-3',
+        'vent-b-1',
+      ])
+    }
+    const after = session.document
+    const mapped = after.parts.find((part) => part.id === 'vent-a-2')!.mesh.faces[0]
+    expect(mapped.textureId).toBe('texture-atlas')
+    expect(mapped.slot).toBe(0)
+    expect(mapped.uvs).toEqual(originalMapped.uvs)
+    expect(mapped.baseColor).toEqual(originalMapped.baseColor)
+    expect(mapped.materialId).toBe('material-vent')
+    expect(after.parts.find((part) => part.id === 'wall')!.mesh.faces[0].baseColor).toEqual(
+      SOURCE_COLOR,
+    )
+
+    const committedRender = await api.renderScene({
+      baseRevision: session.revision,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(committedRender.ok).toBe(true)
+    if (!committedRender.ok) return
+    expect(committedRender.png).toBe(previewRender.png)
+    expect(lastRenderer().last).toEqual(previewFrame)
+    expect(lastRenderer().signature).toBe(previewSignature)
+    console.log(
+      `demo 4m0.8 bulk: digest=${previewRender.previewDigest} ` +
+        `parts=${query.partCount} faces=${query.faceCount} ` +
+        `mapped=${query.mappedFaceCount} pngBytes=${previewRender.png.length} ` +
+        'pixelMatch=true',
+    )
+
+    expect(session.undo()).toBe(true)
+    expect(JSON.stringify(session.document)).toBe(originalJson)
+    console.log('demo 4m0.8 bulk: one Undo restored prior geometry, paint and materials')
+  })
+
+  it('routes protected assignments, material conflicts and linked-instance guards through apply rejection rules', async () => {
+    stubPreviewCanvas()
+    const cases: Array<{
+      name: string
+      document: ProjectDocument
+      view: { hidden?: string[]; locked?: string[] }
+      commands: unknown[]
+      expectedCode: string
+    }> = [
+      {
+        name: 'locked member',
+        document: fixture(),
+        view: { locked: ['vent-a-1'] },
+        commands: [bulkCommand({ baseColor: COLOR })],
+        expectedCode: 'part-locked',
+      },
+      {
+        name: 'hidden moving member',
+        document: fixture(),
+        view: { hidden: ['vent-b-1'] },
+        commands: [bulkCommand({ translation: { x: 1, y: 0, z: 0 } })],
+        expectedCode: 'part-hidden',
+      },
+      {
+        name: 'unknown material',
+        document: fixture(),
+        view: {},
+        commands: [bulkCommand({ materialId: 'missing-material', baseColor: COLOR })],
+        expectedCode: 'unknown-material',
+      },
+      {
+        name: 'linked copy property edit',
+        document: linkedVentDocument(),
+        view: {},
+        commands: [
+          bulkCommand({
+            scope: { partIds: ['vent-copy'] },
+            baseColor: COLOR,
+          }),
+        ],
+        expectedCode: 'linked-instance',
+      },
+    ]
+
+    for (const testCase of cases) {
+      const harness = setup(testCase.document, testCase.view)
+      const preview = await harness.api.renderScene(
+        previewRenderRequest(testCase.commands, 0),
+      )
+      expect(preview.ok, testCase.name).toBe(false)
+      if (preview.ok) continue
+      expect(preview.code, testCase.name).toBe('invalid-arguments')
+      const applied = harness.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: testCase.commands,
+      })
+      expect(applied.ok, testCase.name).toBe(false)
+      if (!applied.ok) {
+        expect(applied.issues[0].code, testCase.name).toBe(testCase.expectedCode)
+        expect(preview.message, testCase.name).toBe(
+          `${applied.issues[0].path}: ${applied.issues[0].message}`,
+        )
+      }
+      expect(harness.renders, testCase.name).toHaveLength(0)
+      expect(harness.session.document, testCase.name).toBe(testCase.document)
+      expect(harness.session.revision, testCase.name).toBe(0)
+      expect(harness.session.canUndo, testCase.name).toBe(false)
+    }
+
+    // Property edit on a hidden member is allowed and reports the hidden count.
+    const hiddenHarness = setup(fixture(), { hidden: ['vent-b-1'] })
+    const hiddenCommands = [bulkCommand({ baseColor: COLOR })]
+    const hiddenPreview = await hiddenHarness.api.renderScene(
+      previewRenderRequest(hiddenCommands, 0),
+    )
+    expect(hiddenPreview.ok).toBe(true)
+    if (hiddenPreview.ok) {
+      expect(hiddenPreview.previewImpacts).toEqual([
+        {
+          commandIndex: 0,
+          type: 'bulk-edit-parts',
+          partCount: 4,
+          faceCount: 4,
+          mappedFaceCount: 1,
+          hiddenPartCount: 1,
+          lockedPartCount: 0,
+        },
+      ])
+      const hiddenCommitted = hiddenHarness.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        previewDigest: hiddenPreview.previewDigest,
+        commands: hiddenCommands,
+      })
+      expect(hiddenCommitted.ok).toBe(true)
+      expect(
+        hiddenHarness.session.document.parts.find((part) => part.id === 'vent-b-1')!
+          .mesh.faces[0].baseColor,
+      ).toEqual(COLOR)
+    }
+
+    // Material-only override on a linked copy is permitted exactly like apply.
+    const linkedHarness = setup(linkedVentDocument())
+    const overrideCommands = [
+      bulkCommand({
+        scope: { partIds: ['vent-copy'] },
+        materialId: 'material-vent',
+      }),
+    ]
+    const overridePreview = await linkedHarness.api.renderScene(
+      previewRenderRequest(overrideCommands, 0),
+    )
+    expect(overridePreview.ok).toBe(true)
+    if (overridePreview.ok) {
+      expect(overridePreview.previewImpacts).toEqual([
+        {
+          commandIndex: 0,
+          type: 'bulk-edit-parts',
+          partCount: 1,
+          faceCount: 1,
+          mappedFaceCount: 0,
+          hiddenPartCount: 0,
+          lockedPartCount: 0,
+        },
+      ])
+      const overrideCommitted = linkedHarness.api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        previewDigest: overridePreview.previewDigest,
+        commands: overrideCommands,
+      })
+      expect(overrideCommitted.ok).toBe(true)
+      expect(
+        linkedHarness.session.document.parts.find((part) => part.id === 'vent-copy')!
+          .mesh.faces[0].materialId,
+      ).toBe('material-vent')
+    }
+  })
+
+  it('treats an empty filtered match as a zero-impact no-op with unchanged pixels', async () => {
+    stubPreviewCanvas()
+    const { session, api, renders, lastRenderer } = setup()
+    const scope = {
+      groupId: 'ship',
+      includeDescendants: true,
+      nameFilter: { kind: 'exact' as const, value: 'None' },
+    }
+    const query = api.inspectDetails({ kind: 'bulk-edit-preview', scope })
+    expect(query.kind).toBe('bulk-edit-preview')
+    if (query.kind !== 'bulk-edit-preview') return
+    expect(query.partCount).toBe(0)
+    expect(query.faceCount).toBe(0)
+    expect(query.mappedFaceCount).toBe(0)
+
+    const commands = [
+      { type: 'bulk-edit-parts', scope, previewRevision: 0, baseColor: COLOR },
+    ]
+    const previewRender = await api.renderScene(previewRenderRequest(commands, 0))
+    expect(previewRender.ok).toBe(true)
+    if (!previewRender.ok) return
+    expect(previewRender.previewImpacts).toEqual([
+      {
+        commandIndex: 0,
+        type: 'bulk-edit-parts',
+        partCount: 0,
+        faceCount: 0,
+        mappedFaceCount: 0,
+        hiddenPartCount: 0,
+        lockedPartCount: 0,
+      },
+    ])
+    expect(renders).toHaveLength(1)
+    const previewFrame = lastRenderer().last
+    const previewSignature = lastRenderer().signature
+
+    const baseline = await api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(baseline.ok).toBe(true)
+    if (!baseline.ok) return
+    expect(previewRender.png).toBe(baseline.png)
+    expect(lastRenderer().last).toEqual(previewFrame)
+    expect(lastRenderer().signature).toBe(previewSignature)
+
+    const committed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: previewRender.previewDigest,
+      commands,
+    })
+    expect(committed.ok).toBe(true)
+    if (committed.ok) {
+      expect(committed.affected).toEqual({ partIds: [], faceIds: [] })
+      expect(committed.revision).toBe(0)
+    }
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('preserves mapped UVs, texture pixels and shading flags through preview and commit', async () => {
+    stubPreviewCanvas()
+    const base = fixture()
+    const document: ProjectDocument = {
+      ...base,
+      parts: base.parts.map((part) =>
+        part.id === 'vent-a-3'
+          ? {
+              ...part,
+              mesh: {
+                ...part.mesh,
+                faces: part.mesh.faces.map((face) => ({
+                  ...face,
+                  smoothShading: true as const,
+                  twoSided: true as const,
+                })),
+              },
+            }
+          : part,
+      ),
+    }
+    const { session, api, lastRenderer } = setup(document)
+    const originalMapped = document.parts.find((part) => part.id === 'vent-a-2')!.mesh.faces[0]
+    const originalPixels = Uint8Array.from(document.textures[0].pixels)
+    const query = api.inspectDetails({ kind: 'bulk-edit-preview', scope: defaultScope })
+    if (query.kind !== 'bulk-edit-preview') return
+    const commands = [
+      bulkCommand({
+        baseColor: COLOR,
+        materialId: 'material-vent',
+        translation: { x: 0, y: 0.25, z: 0 },
+      }),
+    ]
+    const previewRender = await api.renderScene(previewRenderRequest(commands, 0))
+    expect(previewRender.ok).toBe(true)
+    if (!previewRender.ok) return
+    expect(previewRender.previewImpacts).toEqual([
+      {
+        commandIndex: 0,
+        type: 'bulk-edit-parts',
+        partCount: query.partCount,
+        faceCount: query.faceCount,
+        mappedFaceCount: query.mappedFaceCount,
+        hiddenPartCount: query.hiddenPartCount,
+        lockedPartCount: query.lockedPartCount,
+      },
+    ])
+    expect(lastRenderer().last.mapped.get('vent-a-2')).toBe(true)
+
+    const committed = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      previewDigest: previewRender.previewDigest,
+      commands,
+    })
+    expect(committed.ok).toBe(true)
+    const after = session.document
+    const mapped = after.parts.find((part) => part.id === 'vent-a-2')!.mesh.faces[0]
+    expect(mapped.textureId).toBe('texture-atlas')
+    expect(mapped.slot).toBe(originalMapped.slot)
+    expect(mapped.uvs).toEqual(originalMapped.uvs)
+    expect(mapped.baseColor).toEqual(originalMapped.baseColor)
+    expect(mapped.materialId).toBe('material-vent')
+    expect(after.textures[0].pixels).toEqual(originalPixels)
+
+    const shaded = after.parts.find((part) => part.id === 'vent-a-3')!.mesh.faces[0]
+    expect(shaded.smoothShading).toBe(true)
+    expect(shaded.twoSided).toBe(true)
+    expect(shaded.baseColor).toEqual(COLOR)
+    expect(shaded.materialId).toBe('material-vent')
+
+    const committedRender = await api.renderScene({
+      baseRevision: session.revision,
+      width: 64,
+      height: 64,
+      camera: PREVIEW_FIXED_CAMERA,
+    })
+    expect(committedRender.ok).toBe(true)
+    if (committedRender.ok) expect(committedRender.png).toBe(previewRender.png)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(document)
+  })
+
+  it('rejects stale/future impact pins, changed filters and late failures without drawing', async () => {
+    stubPreviewCanvas()
+    const { session, api, renders } = setup()
+    const renamed = api.execute(
+      batch(0, [{ type: 'set-part', partId: 'wall', name: 'Wall Panel Renamed' }]),
+    )
+    expect(renamed.ok).toBe(true)
+    expect(session.revision).toBe(1)
+    const afterRename = session.document
+
+    for (const [previewRevision, expectedCode] of [
+      [0, 'stale-preview'],
+      [2, 'invalid-preview-revision'],
+    ] as const) {
+      const commands = [bulkCommand({ previewRevision, baseColor: COLOR })]
+      const rejected = await api.renderScene(previewRenderRequest(commands, 1))
+      expect(rejected.ok).toBe(false)
+      if (rejected.ok) continue
+      expect(rejected.code).toBe('invalid-arguments')
+      const applied = api.execute(batch(1, commands))
+      expect(applied.ok).toBe(false)
+      if (!applied.ok) {
+        expect(applied.issues[0].code).toBe(expectedCode)
+        expect(rejected.message).toBe(
+          `${applied.issues[0].path}: ${applied.issues[0].message}`,
+        )
+      }
+      expect(renders).toHaveLength(0)
+      expect(session.document).toBe(afterRename)
+    }
+
+    // Change the name filter: different impact counts and a new preview digest.
+    const changedScope = {
+      groupId: 'ship',
+      includeDescendants: true,
+      nameFilter: { kind: 'exact' as const, value: 'Vent Intake 1' },
+    }
+    const defaultCommands = [bulkCommand({ previewRevision: 1, baseColor: COLOR })]
+    const changedCommands = [
+      {
+        type: 'bulk-edit-parts',
+        scope: changedScope,
+        previewRevision: 1,
+        baseColor: COLOR,
+      },
+    ]
+    const defaultPreview = await api.renderScene(previewRenderRequest(defaultCommands, 1))
+    expect(defaultPreview.ok).toBe(true)
+    if (!defaultPreview.ok) return
+    const changedPreview = await api.renderScene(previewRenderRequest(changedCommands, 1))
+    expect(changedPreview.ok).toBe(true)
+    if (!changedPreview.ok) return
+    expect(changedPreview.previewDigest).not.toBe(defaultPreview.previewDigest)
+    expect(changedPreview.previewImpacts).toEqual([
+      {
+        commandIndex: 0,
+        type: 'bulk-edit-parts',
+        partCount: 2,
+        faceCount: 2,
+        mappedFaceCount: 0,
+        hiddenPartCount: 0,
+        lockedPartCount: 0,
+      },
+    ])
+    expect(defaultPreview.previewImpacts?.[0]).toMatchObject({ partCount: 4 })
+
+    const digestMismatch = api.execute({
+      ...batch(1, changedCommands),
+      previewDigest: defaultPreview.previewDigest,
+    })
+    expect(digestMismatch.ok).toBe(false)
+    if (!digestMismatch.ok) {
+      expect(digestMismatch.issues[0].code).toBe('digest-mismatch')
+      expect(digestMismatch.issues[0].path).toBe('previewDigest')
+    }
+    expect(session.document).toBe(afterRename)
+
+    const committed = api.execute({
+      ...batch(1, changedCommands),
+      previewDigest: changedPreview.previewDigest,
+    })
+    expect(committed.ok).toBe(true)
+    if (committed.ok) {
+      expect(committed.revision).toBe(2)
+      expect(committed.affected.partIds).toEqual(['vent-b-1', 'vent-a-1'])
+    }
+    expect(session.document.parts.find((part) => part.id === 'vent-a-3')!.mesh.faces[0].baseColor)
+      .toEqual(SOURCE_COLOR)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(afterRename)
+    const afterUndoRevision = session.revision
+
+    // Late failure: the earlier bulk impact is discarded and nothing is rendered.
+    const rendersBefore = renders.length
+    const lateCommands = [
+      bulkCommand({ previewRevision: afterUndoRevision, baseColor: COLOR }),
+      { type: 'transform-part', partId: 'missing-part', position: { x: 1, y: 0, z: 0 } },
+    ]
+    const late = await api.renderScene(previewRenderRequest(lateCommands, afterUndoRevision))
+    expect(late.ok).toBe(false)
+    if (!late.ok) {
+      expect(late.code).toBe('invalid-arguments')
+      const applied = api.execute(batch(afterUndoRevision, lateCommands))
+      expect(applied.ok).toBe(false)
+      if (!applied.ok) {
+        expect(applied.issues[0].commandIndex).toBe(1)
+        expect(late.message).toBe(`${applied.issues[0].path}: ${applied.issues[0].message}`)
+      }
+    }
+    expect(renders.length).toBe(rendersBefore)
+    expect(session.document).toBe(afterRename)
+    expect(session.revision).toBe(afterUndoRevision)
   })
 })

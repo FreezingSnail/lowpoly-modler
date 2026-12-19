@@ -671,6 +671,7 @@ import {
   type RestoreViewResult,
   type SceneRenderFailure,
   type SceneRenderOptions,
+  type ScenePreviewCommandImpact,
   type SceneRenderResult,
 } from './sceneRender'
 import type {
@@ -28949,13 +28950,21 @@ function addressEditPlanError(
 /**
  * Plan an addressed command list on one detached working document. Addresses
  * come from a legacy batch or a transaction chunk list, so generated ids use
- * the global index while issue paths keep their envelope location.
+ * the global index while issue paths keep their envelope location. The
+ * optional observer runs after each successfully applied command with the
+ * pre-command document, used by previewBatch to measure simplify/bulk impact
+ * on the same working copy without re-planning.
  */
 function planAddressedBatch(
   document: ProjectDocument,
   addressed: readonly AddressedEditBatchCommand[],
   baseRevision: number,
   viewState: PartViewState,
+  onCommandPlanned?: (
+    before: ProjectDocument,
+    command: EditCommand,
+    index: number,
+  ) => void,
 ): PlannedBatch {
   const affected = newMutableAffected()
   let working = document
@@ -28977,6 +28986,7 @@ function planAddressedBatch(
         entry.index,
         affected,
       )
+      onCommandPlanned?.(before, entry.command, entry.index)
     } catch (error) {
       throw addressEditPlanError(error, entry)
     }
@@ -29007,12 +29017,18 @@ function planBatch(
   commands: readonly EditCommand[],
   baseRevision: number,
   viewState: PartViewState,
+  onCommandPlanned?: (
+    before: ProjectDocument,
+    command: EditCommand,
+    index: number,
+  ) => void,
 ): PlannedBatch {
   return planAddressedBatch(
     document,
     addressEditBatchCommands(commands),
     baseRevision,
     viewState,
+    onCommandPlanned,
   )
 }
 
@@ -29175,14 +29191,19 @@ function previewDigestFor(
 }
 
 type PreviewOutcome =
-  | { readonly ok: true; readonly document: ProjectDocument; readonly digest: string }
+  | {
+      readonly ok: true
+      readonly document: ProjectDocument
+      readonly digest: string
+      readonly impacts: readonly ScenePreviewCommandImpact[]
+    }
   | { readonly ok: false; readonly failure: SceneRenderFailure }
 
 /**
  * Previewable command types (V06 transforms, extended by V07, G05, D01,
- * S01, 4m0.7):
- * pure synchronous add, paint, key and 4m0.7 delete/reparent operations
- * only, plus `add-mesh`
+ * S01, 4m0.7, 4m0.8):
+ * pure synchronous add, paint, key, 4m0.7 delete/reparent and 4m0.8
+ * simplify/bulk-edit operations only, plus `add-mesh`
  * (G05), the profile creators `create-arc`, `lathe-profile`,
  * `extrude-profile`, `sweep-profile` and `loft-profile` (D01),
  * `create-shape` (audited at D03) and `create-surface` (S01). The
@@ -29283,6 +29304,21 @@ type PreviewOutcome =
  * digest stays SHA-256 over generation, base revision and the ordered
  * validated commands, so an intervening edit or project replacement
  * invalidates it and a mismatched commit leaves the document untouched.
+ *
+ * 4m0.8 simplify and bulk-edit audit: `simplify-parts` and
+ * `bulk-edit-parts` join the same list and plan through their ordinary
+ * canonical appliers on the discarded working copy. `simplify-parts`
+ * re-derives the simplify-preview classification on the working document
+ * (strict: any skipped part or material/appearance conflict rejects with
+ * `simplify-part-skipped` exactly like apply, unlocked/hidden rules and
+ * previewRevision pins included); `bulk-edit-parts` resolves its filtered
+ * scope on the working document with the same previewRevision, lock,
+ * hidden-transform, unknown-material and linked-instance rules as apply.
+ * Their impact counts are measured on that same working copy before each
+ * command applies, using the simplify-preview classifier/totals and the
+ * bulk-edit-preview match report, and returned with the digest as
+ * `previewImpacts` in batch order. A later failing command discards the
+ * whole batch, including impacts, and renders nothing.
  */
 const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'transform-part',
@@ -29292,6 +29328,8 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'reparent-node',
   'delete-part',
   'delete-group',
+  'bulk-edit-parts',
+  'simplify-parts',
   'add-mesh',
   'create-arc',
   'create-shape',
@@ -29339,11 +29377,68 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Evaluate a render preview batch (V06, extended by V07, G05 and 4m0.7) on a
- * discarded working copy: a normal edit envelope pinned to the render
- * revision, restricted to `PREVIEW_COMMAND_TYPES`, planned through the
+ * Measure simplify-preview impact for one previewed `simplify-parts`
+ * command against the pre-command working document through the same scope
+ * resolution, classifier and totals used by `simplify-preview` and apply.
+ * The command was already accepted by the planner, so this is a read-only
+ * measurement on a discarded copy.
+ */
+function simplifyCommandPreviewImpact(
+  before: ProjectDocument,
+  command: Extract<EditCommand, { type: 'simplify-parts' }>,
+  viewState: PartViewState,
+  index: number,
+): ScenePreviewCommandImpact {
+  const commandPath = `commands[${index}]`
+  const scoped = resolveSimplifyScope(before, command, commandPath, index)
+  const rows = scoped.map(
+    (part) => classifySimplifyPart(before, part, viewState).row,
+  )
+  return {
+    commandIndex: index,
+    type: 'simplify-parts',
+    ...summarizeSimplifyRows(rows),
+  }
+}
+
+/**
+ * Measure bulk-edit-preview impact counts for one previewed
+ * `bulk-edit-parts` command against the pre-command working document via
+ * the same match report resolver `bulk-edit-preview` uses. The command was
+ * already accepted by the planner, so this is a read-only measurement.
+ */
+function bulkEditCommandPreviewImpact(
+  before: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bulk-edit-parts' }>,
+  viewState: PartViewState,
+  index: number,
+): ScenePreviewCommandImpact {
+  const resolved = inspectBulkEditMatch(before, command.scope, viewState)
+  if (!resolved.ok) {
+    // The planner just accepted this scope; keep any unexpected mismatch
+    // on the indexed planner path instead of leaking an internal error.
+    bulkScopeFail(resolved.error, `commands[${index}]`, index)
+  }
+  const report = resolved.report
+  return {
+    commandIndex: index,
+    type: 'bulk-edit-parts',
+    partCount: report.partIds.length,
+    faceCount: report.faceCount,
+    mappedFaceCount: report.mappedFaceCount,
+    hiddenPartCount: report.hiddenPartIds.length,
+    lockedPartCount: report.lockedPartIds.length,
+  }
+}
+
+/**
+ * Evaluate a render preview batch (V06, extended by V07, G05, 4m0.7 and
+ * 4m0.8) on a discarded working copy: a normal edit envelope pinned to the
+ * render revision, restricted to `PREVIEW_COMMAND_TYPES`, planned through the
  * canonical `planBatch` path without touching the session. Unsupported
  * commands reject by index; planner failures report their issue path.
+ * Simplify and bulk-edit commands also return their preview-plan impact
+ * counts, measured on the same working copy before each command applies.
  */
 function previewRenderDocument(
   document: ProjectDocument,
@@ -29382,16 +29477,34 @@ function previewRenderDocument(
     if (!PREVIEW_COMMAND_TYPES.has(type)) {
       return fail(
         'invalid-arguments',
-        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, delete-part, delete-group, reparent-node, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, connect-points, detail-preset, paint and key commands only)`,
+        `commands[${index}].type: unsupported preview command "${type}" (previewBatch supports transform, add, add-mesh, create-arc, create-shape, create-surface, lathe-profile, extrude-profile, sweep-profile, loft-profile, delete-part, delete-group, reparent-node, simplify-parts, bulk-edit-parts, taper-part, bend-part, twist-part, shear-part, smooth-part, displace-part, subdivide-part, shell-part, conform-part, bridge-loops, connect-points, detail-preset, paint and key commands only)`,
       )
     }
   }
   try {
-    const planned = planBatch(document, batch.commands, batch.baseRevision, viewState)
+    const impacts: ScenePreviewCommandImpact[] = []
+    const planned = planBatch(
+      document,
+      batch.commands,
+      batch.baseRevision,
+      viewState,
+      (before, command, index) => {
+        if (command.type === 'simplify-parts') {
+          impacts.push(
+            simplifyCommandPreviewImpact(before, command, viewState, index),
+          )
+        } else if (command.type === 'bulk-edit-parts') {
+          impacts.push(
+            bulkEditCommandPreviewImpact(before, command, viewState, index),
+          )
+        }
+      },
+    )
     return {
       ok: true,
       document: planned.document,
       digest: previewDigestFor(generation, batch.baseRevision, batch.commands),
+      impacts,
     }
   } catch (error) {
     if (error instanceof EditPlanError) {
@@ -30715,6 +30828,7 @@ export function createLiveEditorApi(
       let renderDocument = document
       let renderRequest = request
       let previewDigest: string | undefined
+      let previewImpacts: ScenePreviewCommandImpact[] | undefined
       let bakeEcho: {
         bakeCandidateId: string
         hiddenPartIds?: string[]
@@ -30836,6 +30950,7 @@ export function createLiveEditorApi(
         renderDocument = preview.document
         renderRequest = { ...request, previewBatch: undefined }
         previewDigest = preview.digest
+        previewImpacts = preview.impacts.length > 0 ? [...preview.impacts] : undefined
       }
 
       try {
@@ -30868,7 +30983,10 @@ export function createLiveEditorApi(
         const withDigest = previewDigest === undefined
           ? rendered
           : { ...rendered, previewDigest }
-        return bakeEcho === undefined ? withDigest : { ...withDigest, ...bakeEcho }
+        const withImpacts = previewImpacts === undefined
+          ? withDigest
+          : { ...withDigest, previewImpacts }
+        return bakeEcho === undefined ? withImpacts : { ...withImpacts, ...bakeEcho }
       } catch (error) {
         if (error instanceof SceneRenderError) {
           return { ok: false, code: error.code, message: error.message }

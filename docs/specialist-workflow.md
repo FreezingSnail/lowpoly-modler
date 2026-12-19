@@ -178,7 +178,11 @@ helpers skip role dispatch and keep their usual tools and commands.
   denials back to the originating step path. Embedded batches inside
   unrestricted read tools (`render_scene.previewBatch`,
   `inspect_scene` edit-batch-preflight batches and weld-preview commands) are
-  checked the same way so secondary tools cannot bypass the matrix.
+  checked the same way so secondary tools cannot bypass the matrix. The
+  matrix is the same list for apply and preview: previewing a
+  `simplify-parts` or `bulk-edit-parts` batch requires the same role that may
+  commit it, and a role denied the command is denied its `previewBatch`
+  render at `previewBatch.commands[i].type`.
 - **Normal bake:** surface artists may start/status/cancel/commit normal bakes
   (including explicit `posePolicy: "rigid-rest"` previews and maps-only
   commits) without committing unwanted geometry. Non-empty `removePartIds` is

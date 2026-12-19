@@ -189,7 +189,7 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 379_765;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 380_676;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
@@ -7406,6 +7406,29 @@ fn render_result(value: Value) -> CallToolResult {
             );
         }
     }
+    // Additive preview impact counts (4m0.8) pass through verbatim when the
+    // editor supplied them: one array of typed command-impact objects.
+    let preview_impacts = value.get("previewImpacts").cloned();
+    if let Some(preview_impacts) = &preview_impacts {
+        let valid = preview_impacts.as_array().is_some_and(|entries| {
+            entries.iter().all(|entry| {
+                entry.is_object()
+                    && entry
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| {
+                            matches!(kind, "simplify-parts" | "bulk-edit-parts")
+                        })
+                    && entry.get("commandIndex").and_then(Value::as_u64).is_some()
+            })
+        });
+        if !valid {
+            return tool_error(
+                codes::INCOMPATIBLE,
+                "The Modler app returned an unexpected render result.",
+            );
+        }
+    }
     // Additive normal-bake candidate echo (8ya.2): candidate id must be a
     // string, hidden ids an array of strings, and the light direction an
     // {x,y,z} object, mirroring the guards above.
@@ -7555,6 +7578,9 @@ fn render_result(value: Value) -> CallToolResult {
     }
     if let Some(preview_digest) = preview_digest {
         structured["previewDigest"] = preview_digest;
+    }
+    if let Some(preview_impacts) = preview_impacts {
+        structured["previewImpacts"] = preview_impacts;
     }
     if let Some(candidate) = bake_candidate_id {
         structured["bakeCandidateId"] = candidate;
@@ -8793,6 +8819,10 @@ mod tests {
         assert!(render["description"].as_str().unwrap().contains(
             "transform-part/transform-group, additive (add-part/create-group/add-mesh), paint and key"
         ));
+        assert!(render["description"]
+            .as_str()
+            .unwrap()
+            .contains("previewImpacts"));
         assert!(!render["description"]
             .as_str()
             .unwrap()
@@ -11076,6 +11106,59 @@ mod tests {
         }));
         assert_eq!(malformed.is_error, Some(true));
         assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+    }
+
+    #[test]
+    fn render_result_passes_preview_impacts_through() {
+        let impacts = json!([
+            {
+                "commandIndex": 0,
+                "type": "simplify-parts",
+                "beforeTriangles": 20,
+                "afterTriangles": 16,
+                "savedTriangles": 4,
+                "simplifiableCount": 2,
+                "unchangedCount": 1,
+                "skippedCount": 0
+            },
+            {
+                "commandIndex": 1,
+                "type": "bulk-edit-parts",
+                "partCount": 4,
+                "faceCount": 4,
+                "mappedFaceCount": 1,
+                "hiddenPartCount": 0,
+                "lockedPartCount": 0
+            }
+        ]);
+        let result = render_result(json!({
+            "ok": true,
+            "revision": 7,
+            "width": 32,
+            "height": 24,
+            "png": "iVBORw0KGgo=",
+            "previewImpacts": impacts,
+        }));
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(structured(&result)["previewImpacts"], impacts);
+
+        for bad in [
+            json!([{"commandIndex": 0, "type": "unknown-command"}]),
+            json!([{"commandIndex": "0", "type": "simplify-parts"}]),
+            json!([3]),
+            json!({"commandIndex": 0, "type": "simplify-parts"}),
+        ] {
+            let malformed = render_result(json!({
+                "ok": true,
+                "revision": 7,
+                "width": 32,
+                "height": 24,
+                "png": "iVBORw0KGgo=",
+                "previewImpacts": bad,
+            }));
+            assert_eq!(malformed.is_error, Some(true));
+            assert_eq!(structured(&malformed)["code"], codes::INCOMPATIBLE);
+        }
     }
 
     #[test]

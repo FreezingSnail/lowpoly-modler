@@ -42,6 +42,7 @@ import { Box3, Vector3 } from 'three'
 import type * as THREE from 'three'
 import { fitPerspectiveDistance, orbitCameraPosition } from '../scene/sceneMath'
 import { measureWorldSurface, roundSurfaceValue } from './worldSurfaceArea'
+import type { SimplifyPreviewTotals } from './editDsl'
 
 /** Smallest accepted output dimension in pixels. */
 export const MIN_SCENE_RENDER_DIMENSION = 16
@@ -503,12 +504,14 @@ export interface SceneRenderRequest {
    */
   cameraId?: string
   /**
-   * Preview batch (V06, extended by 4m0.7): a normal edit envelope pinned
-   * to the render revision, validated and planned on a discarded working
-   * copy for this render only. Transform, additive, paint, clip-key,
-   * delete-part, delete-group and reparent-node commands are supported
-   * through the same canonical planner as commit (including key and
-   * texture ownership); anything else rejects by command index before
+   * Preview batch (V06, extended by 4m0.7/4m0.8): a normal edit envelope
+   * pinned to the render revision, validated and planned on a discarded
+   * working copy for this render only. Transform, additive, paint, clip-key,
+   * delete-part, delete-group, reparent-node, simplify-parts and
+   * bulk-edit-parts commands are supported through the same canonical
+   * planner and impact helpers as commit (including key and texture
+   * ownership, previewRevision pins, skipped-part/material/lock refusals and
+   * linked-instance guards); anything else rejects by command index before
    * rendering. The committed document, revision, history, selection,
    * playhead and dirty state are untouched. Stored raw here; the live API
    * validates and evaluates it.
@@ -727,6 +730,44 @@ export interface SceneBaselineMetrics {
   }
 }
 
+/**
+ * Per-command impact counts returned with a previewBatch render (4m0.8,
+ * additive). One entry per `simplify-parts` or `bulk-edit-parts` command in
+ * batch order, measured on the same discarded working document the planner
+ * used (including the effects of earlier commands in the batch) through the
+ * existing simplify-preview and bulk-edit-preview impact helpers:
+ * - `simplify-parts` carries the simplify-preview totals
+ *   (`beforeTriangles`, `afterTriangles`, `savedTriangles`,
+ *   `simplifiableCount`, `skippedCount`, `unchangedCount`, and
+ *   `skipReasonCounts` when present); a successful preview never contains a
+ *   skipped part because skipped parts reject exactly like apply.
+ * - `bulk-edit-parts` carries the bulk-edit-preview counts (`partCount`,
+ *   `faceCount`, `mappedFaceCount`, `hiddenPartCount`, `lockedPartCount`);
+ *   successful previews reject locked members and moving hidden members
+ *   exactly like apply, while property edits may include hidden members.
+ */
+export type ScenePreviewCommandImpact =
+  | ({
+      /** Zero-based index into the previewBatch `commands` array. */
+      commandIndex: number
+      type: 'simplify-parts'
+    } & SimplifyPreviewTotals)
+  | {
+      /** Zero-based index into the previewBatch `commands` array. */
+      commandIndex: number
+      type: 'bulk-edit-parts'
+      /** Matched part count in document order. */
+      partCount: number
+      /** Faces carried by every matched part. */
+      faceCount: number
+      /** Matched faces with a texture mapping (recolor leaves these). */
+      mappedFaceCount: number
+      /** Matched hidden parts in host view state. */
+      hiddenPartCount: number
+      /** Matched locked parts in host view state. */
+      lockedPartCount: number
+    }
+
 /** Successful render result carried over the scene IPC and MCP boundary. */
 export interface SceneRenderSuccess {
   ok: true
@@ -805,6 +846,16 @@ export interface SceneRenderSuccess {
    * batch; it grants no authority beyond the ordinary commit checks.
    */
   previewDigest?: string
+  /**
+   * Preview impact counts (4m0.8, additive): present only on previewBatch
+   * renders whose batch contains at least one `simplify-parts` or
+   * `bulk-edit-parts` command. One entry per such command in batch order,
+   * measured on the same discarded working copy before that command is
+   * planned (so earlier commands are reflected) through the existing
+   * simplify-preview and bulk-edit-preview impact helpers. A failing batch
+   * returns no impacts and draws nothing.
+   */
+  previewImpacts?: ScenePreviewCommandImpact[]
   /**
    * Normal-bake candidate actually rendered (8ya.2, additive): present
    * only on candidate comparison renders, echoing the resolved

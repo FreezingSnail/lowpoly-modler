@@ -588,7 +588,15 @@ The intended route is geometry (find the budget) → simplify-preview
 (forecast the savings) → `simplify-parts` with
 `previewRevision` set to this result's `revision` (apply, one undo
 step). The apply re-derives the classification and does not consume
-preview pages.
+preview pages. To review the candidate at a camera before committing,
+send `simplify-parts` in `render_scene.previewBatch`: it uses the same
+strict planner/classifier (skipped parts and material/appearance
+conflicts reject with the apply issue at the indexed path and draw
+nothing), returns `previewDigest` plus a `previewImpacts` entry carrying
+these totals on the working document before that command, and commits
+with matching pixels/counts when the identical batch is passed to
+`apply_edits` with the digest; see
+[desktop-mcp.md](./desktop-mcp.md#previewing-an-uncommitted-batch-previewbatch).
 
 ### edit-batch-preflight
 
@@ -2144,8 +2152,16 @@ hidden/locked members; echo its `revision` as the command's required
 reordered, and the name filter intersects the scoped set. The patch reuses
 `set-part`, `assign-material` and `transform-parts` semantics, rejects the
 whole batch on the first unknown/locked/hidden/linked target and commits one
-undo step. An empty match is a no-op. See
-[edit-dsl.md](./edit-dsl.md#bulk-edit-parts-preview-then-apply).
+undo step. An empty match is a no-op. The command is also previewable through
+`render_scene.previewBatch` through the same planner and guards: a successful
+preview returns `previewDigest` and a `previewImpacts` entry with the same
+counts (`partCount`, `faceCount`, `mappedFaceCount`, `hiddenPartCount`,
+`lockedPartCount`), measured against the working document before the
+command applies; changing the filter changes the counts and digest, stale
+`previewRevision` pins and late failures reject exactly like apply without
+drawing, and stale impact/digest checks leave the document untouched. See
+[edit-dsl.md](./edit-dsl.md#bulk-edit-parts-preview-then-apply) and
+[desktop-mcp.md](./desktop-mcp.md#previewing-an-uncommitted-batch-previewbatch).
 
 Editor Hide/Restore for a multi-part selection changes only session view
 state; it never enters the document, revision, undo history or export.

@@ -482,10 +482,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 379,765 | baseline |
-| compact | 60,356 | −319,409 bytes (−84.11%) |
+| full | 380,676 | baseline |
+| compact | 60,356 | −320,320 bytes (−84.15%) |
 
-The compact catalog artifact itself is 109,280 bytes vs 563,476 bytes for the
+The compact catalog artifact itself is 109,280 bytes vs 564,387 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2638,28 +2638,62 @@ same canonical planner as commit previews transform-part/transform-group,
 additive (add-part/create-group/add-mesh/create-arc/create-shape), the
 audited pure deformation commands (taper-part, bend-part, twist-part,
 subdivide-part), paint, clip-key, and deletion/replacement/hierarchy
-commands (delete-part, delete-group, reparent-node). Deletion hits keyed
-tracks and texture ownership exactly like apply: `delete-part` removes
-tracks targeting the part and re-owns a shared texture to the first
-surviving referencing part (or drops an unreferenced owned texture);
-`delete-group` keeps its empty-only default and preview-pinned subtree
-guard; `reparent-node` keeps world placement and the ordinary cycle,
-keyed-subtree, singular-parent and shear refusals. A same-id delete then
-add plans sequentially on the working copy, replacing the part in one
-batch. The whole batch is schema-validated and planned before rendering;
+commands (delete-part, delete-group, reparent-node), simplification
+(simplify-parts) and filtered bulk property edits (bulk-edit-parts).
+Deletion hits keyed tracks and texture ownership exactly like apply:
+`delete-part` removes tracks targeting the part and re-owns a shared
+texture to the first surviving referencing part (or drops an unreferenced
+owned texture); `delete-group` keeps its empty-only default and
+preview-pinned subtree guard; `reparent-node` keeps world placement and
+the ordinary cycle, keyed-subtree, singular-parent and shear refusals. A
+same-id delete then add plans sequentially on the working copy, replacing
+the part in one batch. `simplify-parts` re-derives the simplify-preview
+classification through the same strict planner as apply: any skipped
+scoped part (locked, hidden, conflicting `materialId` or authored
+appearance settings, unsupported mesh) rejects the whole preview with the
+same indexed `simplify-part-skipped` message apply produces, while clean
+seams merge with UV paint, shading flags and uniform material assignments
+preserved. `bulk-edit-parts` resolves its bounded explicit/group/name
+filter scope through the same planner as apply, keeping its
+`previewRevision` pin, unknown-material/scope, lock, hidden-transform and
+linked-instance rules aligned; property-only edits on hidden members and
+material-only overrides on linked copies remain allowed exactly as in
+apply. Previewed commands run through the same role matrix as apply, so
+a role that may not apply a command cannot preview it either. The whole
+batch is schema-validated and planned before rendering;
 unsupported commands (such as `delete-clip` or `weld-parts`) and planner
 failures reject at the indexed `commands[i]` path with `invalid-arguments`
 and nothing is drawn or committed. A stale envelope `baseRevision` rejects
-`stale-revision`, and a preview cannot run while the editor is busy with
-an active transaction. On success the result carries `previewDigest`,
-bound to the session generation, base revision and exact ordered command
-content; pass it unchanged to `apply_edits` with the identical batch to
-commit exactly what was drawn. An intervening edit, stale revision,
-changed command or project replacement invalidates the digest
+`stale-revision`, stale/future `previewRevision` pins reject like apply
+(`stale-preview` / `invalid-preview-revision` at the command path), and a
+preview cannot run while the editor is busy with an active transaction.
+On success the result carries `previewDigest`, bound to the session
+generation, base revision and exact ordered command content; pass it
+unchanged to `apply_edits` with the identical batch to commit exactly what
+was drawn. An intervening edit, stale revision, changed command, changed
+scope/filter or project replacement invalidates the digest
 (`stale-revision` or `digest-mismatch`) without touching the document.
-The committed document, revision, history, selection, dirty state and
-change journal are untouched on success and failure, and candidate
-geometry from a failing batch never leaks.
+When the batch includes at least one `simplify-parts` or `bulk-edit-parts`
+command, the successful result also carries `previewImpacts`: one entry
+per such command in batch order, measured on the same discarded working
+copy before that command applies (so earlier commands in the batch are
+reflected) with the existing simplify-preview and bulk-edit-preview
+impact helpers. A `simplify-parts` entry carries the simplify-preview
+totals (`beforeTriangles`, `afterTriangles`, `savedTriangles`,
+`simplifiableCount`, `skippedCount`, `unchangedCount`, plus
+`skipReasonCounts` when present); a `bulk-edit-parts` entry carries the
+bulk-edit-preview counts (`partCount`, `faceCount`, `mappedFaceCount`,
+`hiddenPartCount`, `lockedPartCount`). Counts are predictions from the
+same planner that renders the candidate, never authority; a later failing
+command discards the whole batch and returns no impacts, and an all-unchanged
+or empty scope is a valid zero-impact candidate whose pixels match the
+committed scene. The committed document, revision, history, selection,
+dirty state and change journal are untouched on success and failure, and
+candidate geometry from a failing batch never leaks. Limitations:
+`previewImpacts` reports counts only (no rows or id lists; use
+`simplify-preview`/`bulk-edit-preview` for detail), async worker commands
+such as `weld-parts` are still unsupported here, and the preview is one
+revision-pinned render of the exact candidate, not a saved project state.
 
 `add-mesh` (G05) previews through the same copy-on-write planner as
 apply: material/texture references resolve on the working document and
