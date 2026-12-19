@@ -117,6 +117,62 @@ the palette-sampling pass and the encode pass walk the scheduled source
 frames in order. Legacy full-clip defaults (0..end, step 1, forward, 1×)
 produce the existing timing and summary text.
 
+## Loop seam and boundary-motion report
+
+The pure `planShotSeamReport` in `src/export/shotSeam.ts` reads the resolved
+shot and the frozen presentation schedule without mutating the document,
+clip, source or schedule, without adding an output sample and without
+closing or repairing any key. It reports over output time, so uneven frame
+steps, speed and uneven holds are measured from the schedule's presentation
+timestamps and durations instead of raw sample indices.
+
+- **Sample roles and source IDs** — The report evaluates the actual
+  **last displayed** sample, the authored **boundary** frame (`endFrame`), the
+  **first displayed** sample, the authored start frame and, when available,
+  the adjacent displayed samples. Every sample carries its source frame,
+  displayed/schedule index, shot source identity (`camera:<id>` or
+  `camera:<id>:animated` for animated saved cameras, `viewport`), an exact
+  `<sourceId>@frame:<frame>` sample ID and its projected target state. A
+  repeating forward range intentionally omits the authored boundary from the
+  schedule (`boundaryDisplayed: false`, `boundaryOmitted: true`); play-once
+  ranges append and display it; reverse and ping-pong follow their schedule
+  order without duplicating turn frames.
+- **Comparisons** — `startToBoundary` compares the authored range start and
+  boundary camera eye, look target, shortest-arc rotation (sign-equivalent
+  `q` and `-q` are the same orientation), magnitude lens/projection changes
+  (FOV, orthographic height and normalized framing shift) and projected
+  target displacement. `displayedSeam` compares the last displayed and first
+  displayed samples, which is the wrap a viewer actually sees. `motion`
+  computes incoming, wrap and outgoing eye/angular/target velocities from the
+  schedule's presentation durations and reports velocity jumps.
+- **Projected target** — The default target is the center of the visible
+  posed subject bounds at each sampled frame; callers can instead pass a
+  fixed world point or a part ID. Projection uses the resolved view and
+  projection matrices and reports normalized/pixel coordinates with an
+  explicit state when a target is behind the camera, outside the clip range
+  or hidden. Explicit point/part targets also test line-of-sight against
+  posed visible geometry, so an occluded target is reported as missing
+  coverage instead of a fabricated displacement.
+- **Classifications vs advisory findings** — The report's `seamKind`
+  separates a normal repeating `loop` from a `one-shot` range, a deliberate
+  `ping-pong-turn`, a `deliberate-cut` (source frames supplied in `cuts`) and
+  `missing-coverage` (no seam samples, a single repeating sample, legacy Fit
+  framing without a resolved shot camera, or an unavailable/occluded target).
+  Ping-pong velocity reversals and cuts are not reported as velocity jumps
+  or camera closure failures. Loop findings are separate advisory codes:
+  `camera-position-jump`, `camera-rotation-jump`, `lens-discontinuity`,
+  `projected-target-shift` and `velocity-jump`. Lens discontinuity and
+  velocity jump are independent checks, so a lens-only change is identified
+  separately from equal endpoints with mismatched tangents.
+- **Visible tolerances, no repair** — Default tolerances are exported as
+  `DEFAULT_SHOT_SEAM_TOLERANCES` and overridable per call; every report
+  includes the resolved tolerances and every issue is marked `advisory:
+  true`. The GIF dialog preview shows the last-displayed, boundary and first
+  sample rows with their source IDs (marking the intentionally omitted loop
+  endpoint), the measured deltas, any findings and the advisory tolerances.
+  The panel is read-only: it never captures an extra frame, triggers an
+  encode, edits the project, or closes a seam automatically.
+
 ## Clean scrub preview and framing guides
 
 Before encoding, the dialog shows a clean draft of the composition from the

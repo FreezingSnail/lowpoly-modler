@@ -55,6 +55,8 @@ import {
   type GifSizeEstimate,
 } from '../export/gifRenderer'
 import type { ShotCameraPose } from '../export/shotResolution'
+import { planShotSeamReport, type ShotSeamReport } from '../export/shotSeam'
+import { GifSeamReportPanel } from './GifSeamReport'
 import {
   browserGifExportPresetStorage,
   createGifPortablePresetSettings,
@@ -526,6 +528,30 @@ export default function GifExportDialog({
     snapshot.ditheredLighting,
     plan.plan,
     sourceResolution.source,
+  ])
+
+  const seamReport = useMemo<ShotSeamReport | null>(() => {
+    if (plan.plan === null || sourceResolution.source === null) {
+      return null
+    }
+    try {
+      return planShotSeamReport({
+        document: snapshot.document,
+        clip: plan.plan.clip,
+        source: sourceResolution.source,
+        schedule: plan.plan.schedule,
+        width: plan.plan.width,
+        height: plan.plan.height,
+        hiddenPartIds: snapshot.hiddenPartIds,
+      })
+    } catch {
+      return null
+    }
+  }, [
+    plan.plan,
+    sourceResolution.source,
+    snapshot.document,
+    snapshot.hiddenPartIds,
   ])
 
   const dialogError = plan.error ?? sourceResolution.error
@@ -1274,6 +1300,9 @@ export default function GifExportDialog({
                   : 'No frames'}
               </span>
             </div>
+            {seamReport !== null && (
+              <GifSeamReportPanel report={seamReport} />
+            )}
             <fieldset className="turntable-presets gif-guides" data-gif-guides="">
               <legend>Framing guides</legend>
               <label className="turntable-field turntable-field--inline">
