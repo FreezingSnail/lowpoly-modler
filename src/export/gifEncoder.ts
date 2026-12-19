@@ -18,14 +18,14 @@
  * - `NETSCAPE2.0` infinite-loop extension only when repeat is enabled;
  *   play-once output omits repetition metadata entirely.
  *
- * Threading: encoding runs on the main thread, chunked per frame with an
- * abort check (and a macrotask yield in the async entry point) between
- * frames. The project has no worker/CSP precedent for export encoding
- * (the Weld worker is bundled separately), so a worker would add Vite/Tauri
- * CSP risk for no correctness gain. Long exports stay bounded because the
- * renderer captures and encodes one frame at a time. Cancellation is honored
- * between frames and all pixel buffers are caller-owned and released by the
- * caller.
+ * Threading: this module stays the canonical synchronous encoder. The GIF
+ * pipeline runs it in a bundled module worker (`gifEncoder.worker.ts` /
+ * `gifEncoderWorker.ts`) with bounded outstanding frames, ordered
+ * acknowledgments and owned transferred RGBA buffers; hosts without Workers
+ * (or explicit main-thread callers) run the same `StreamingGifEncoder` here
+ * with an abort check and macrotask yield between frames. Both paths produce
+ * byte-identical output. Cancellation is honored between frames and all
+ * pixel buffers are caller-owned and released by the caller.
  */
 
 export interface GifRgbaFrame {

@@ -49,6 +49,7 @@ import {
   openGifCaptureSession,
   type GifCaptureSession,
   type GifCaptureSnapshot,
+  type GifExportPhaseMetrics,
   type GifExportProgress,
   type GifRenderOptions,
   type GifSizeEstimate,
@@ -69,6 +70,8 @@ import {
   gifEncodeCanPublish,
   gifEstimateCanPublish,
   gifGuideGeometry,
+  gifPhaseMetricsForPublish,
+  gifPhaseMetricsText,
   gifPlanSummary,
   gifPresetSelectionValue,
   gifPreviewFrameLabel,
@@ -270,9 +273,15 @@ export default function GifExportDialog({
 
   const cameras = snapshot.document.cameras ?? []
   const viewport = snapshot.viewport ?? null
+  const explicitOutputCameraId = snapshot.document.presentation?.outputCameraId
+  const initialOutputCameraId =
+    explicitOutputCameraId !== undefined &&
+    cameras.some((camera) => camera.id === explicitOutputCameraId)
+      ? explicitOutputCameraId
+      : null
   const [clipId, setClipId] = useState(() => initialClipId(snapshot))
   const [sourceValue, setSourceValue] = useState(() =>
-    initialGifSourceValue(viewport !== null),
+    initialGifSourceValue(viewport !== null, initialOutputCameraId),
   )
   const [widthText, setWidthText] = useState(String(DEFAULT_GIF_EXPORT_SIZE))
   const [heightText, setHeightText] = useState(String(DEFAULT_GIF_EXPORT_SIZE))
@@ -303,6 +312,9 @@ export default function GifExportDialog({
     readonly key: string
     readonly estimate: GifSizeEstimate
   } | null>(null)
+  const [phaseMetrics, setPhaseMetrics] = useState<GifExportPhaseMetrics | null>(
+    null,
+  )
   const [estimateRunning, setEstimateRunning] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -529,6 +541,7 @@ export default function GifExportDialog({
     setProgress(null)
     setRunError(null)
     clearPreview()
+    setPhaseMetrics(null)
     cancelSizeEstimate()
     setSaveError(null)
     setSaveStatus(null)
@@ -815,8 +828,10 @@ export default function GifExportDialog({
     setRunning(true)
     setProgress(null)
     setRunError(null)
+    setPhaseMetrics(null)
     setSaveError(null)
     setSaveStatus(null)
+    let latestMetrics: GifExportPhaseMetrics | null = null
 
     try {
       const bytes = await renderGif(activeSnapshot, {
@@ -829,15 +844,17 @@ export default function GifExportDialog({
             setProgress(next)
           }
         },
+        onPhaseMetrics: (metrics) => {
+          latestMetrics = metrics
+        },
       })
-      if (
-        !gifEncodeCanPublish({
-          aborted: controller.signal.aborted,
-          tokenCurrent: requestRef.current.isCurrent(token),
-          encodedKey: runSettingsKey,
-          settingsKey: runSettingsKey,
-        })
-      ) {
+      const canPublish = gifEncodeCanPublish({
+        aborted: controller.signal.aborted,
+        tokenCurrent: requestRef.current.isCurrent(token),
+        encodedKey: runSettingsKey,
+        settingsKey: runSettingsKey,
+      })
+      if (!canPublish) {
         return
       }
       const url = createPreviewUrl(bytes)
@@ -849,6 +866,15 @@ export default function GifExportDialog({
       }
       previewRef.current = encoded
       setPreview(encoded)
+      setPhaseMetrics(
+        gifPhaseMetricsForPublish({
+          aborted: controller.signal.aborted,
+          tokenCurrent: requestRef.current.isCurrent(token),
+          encodedKey: runSettingsKey,
+          settingsKey: runSettingsKey,
+          metrics: latestMetrics,
+        }),
+      )
       setRunning(false)
       setProgress(null)
     } catch (error) {
@@ -859,6 +885,7 @@ export default function GifExportDialog({
         return
       }
       setRunError(describeGifCaptureError(error))
+      setPhaseMetrics(null)
       setRunning(false)
       setProgress(null)
     } finally {
@@ -874,6 +901,7 @@ export default function GifExportDialog({
     abortRef.current = null
     setRunning(false)
     setProgress(null)
+    setPhaseMetrics(null)
     previewControllerRef.current?.reset()
     setPlaying(false)
   }
@@ -1106,6 +1134,21 @@ export default function GifExportDialog({
                 {estimateRunning && sizeInfo.kind === 'raw-only'
                   ? ' · estimating approximate size…'
                   : ''}
+              </div>
+            )}
+            {currentPreview !== null && phaseMetrics !== null && (
+              <div
+                className="turntable-summary"
+                data-gif-phases=""
+                data-gif-phase-executor={phaseMetrics.executor}
+                data-gif-dominant-phase={phaseMetrics.dominantPhase}
+                data-gif-max-queue={String(phaseMetrics.maxQueueDepth)}
+                data-gif-max-outstanding-frames={String(phaseMetrics.maxOutstandingFrames)}
+                data-gif-max-queue-bytes={String(phaseMetrics.maxQueueBytes)}
+                role="status"
+                aria-live="polite"
+              >
+                {gifPhaseMetricsText(phaseMetrics)}
               </div>
             )}
             {snapshot.hasStagedPoses && (

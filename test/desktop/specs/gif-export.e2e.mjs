@@ -57,6 +57,31 @@ async function appState() {
         document.querySelector('[data-gif-progress]')?.textContent?.trim() ?? '',
       gifPreviewPresent:
         document.querySelector('[data-gif-preview]') !== null,
+      gifPhaseExecutor:
+        document
+          .querySelector('[data-gif-phases]')
+          ?.getAttribute('data-gif-phase-executor') ?? '',
+      gifDominantPhase:
+        document
+          .querySelector('[data-gif-phases]')
+          ?.getAttribute('data-gif-dominant-phase') ?? '',
+      gifMaxQueue: Number(
+        document
+          .querySelector('[data-gif-phases]')
+          ?.getAttribute('data-gif-max-queue') ?? NaN,
+      ),
+      gifMaxOutstandingFrames: Number(
+        document
+          .querySelector('[data-gif-phases]')
+          ?.getAttribute('data-gif-max-outstanding-frames') ?? NaN,
+      ),
+      gifMaxQueueBytes: Number(
+        document
+          .querySelector('[data-gif-phases]')
+          ?.getAttribute('data-gif-max-queue-bytes') ?? NaN,
+      ),
+      gifPhaseText:
+        document.querySelector('[data-gif-phases]')?.textContent?.trim() ?? '',
     }
   })
 }
@@ -407,7 +432,27 @@ async function runExportCase({ clipName, expectSummaryParts }) {
       },
       { timeout: 180000, label: `gif encoded preview for ${clipName}` },
     )
-    return readEncodedPreviewBytes()
+    const bytes = await readEncodedPreviewBytes()
+    const phaseState = await appState()
+    expect(['worker', 'main']).toContain(phaseState.gifPhaseExecutor)
+    expect(phaseState.gifMaxQueue).toBeGreaterThanOrEqual(1)
+    expect(phaseState.gifMaxQueue).toBeLessThanOrEqual(
+      phaseState.gifMaxOutstandingFrames,
+    )
+    expect(phaseState.gifMaxQueueBytes).toBeGreaterThan(0)
+    expect(phaseState.gifDominantPhase.length).toBeGreaterThan(0)
+    expect(phaseState.gifPhaseText).toContain('Encode phases:')
+    return {
+      ...bytes,
+      phases: {
+        executor: phaseState.gifPhaseExecutor,
+        dominantPhase: phaseState.gifDominantPhase,
+        maxQueue: phaseState.gifMaxQueue,
+        maxOutstandingFrames: phaseState.gifMaxOutstandingFrames,
+        maxQueueBytes: phaseState.gifMaxQueueBytes,
+        text: phaseState.gifPhaseText,
+      },
+    }
   })()
   if (encodedPreviewBefore.error) {
     throw new Error(encodedPreviewBefore.error)
@@ -444,6 +489,7 @@ async function runExportCase({ clipName, expectSummaryParts }) {
     previewBytesFetched: encodedPreviewBefore.byteLength,
     guideOverlaySeparateFromSavedImage:
       encodedPreviewBefore.guideOverlaySeparate,
+    phases: encodedPreviewBefore.phases,
     scrub,
   }
 }
@@ -516,6 +562,7 @@ describe(`packaged animated GIF export (${MODE})`, () => {
             previewBytesFetched: loopCase.previewBytesFetched,
             guideOverlaySeparateFromSavedImage:
               loopCase.guideOverlaySeparateFromSavedImage,
+            phases: loopCase.phases,
             scrub: loopCase.scrub,
           },
           onceCase: {
@@ -529,6 +576,7 @@ describe(`packaged animated GIF export (${MODE})`, () => {
             previewBytesFetched: onceCase.previewBytesFetched,
             guideOverlaySeparateFromSavedImage:
               onceCase.guideOverlaySeparateFromSavedImage,
+            phases: onceCase.phases,
             scrub: onceCase.scrub,
           },
           partCountBefore: opened.partCount,

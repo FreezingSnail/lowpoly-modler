@@ -12,12 +12,19 @@ camera frames the clip:
   does not recenter the model.
 - **Saved camera** resolves the named camera record from the open project by
   id. It uses the record's position, target and up vector (including rolled
-  poses), keeps the perspective vertical FOV or orthographic height, and
-  derives clip planes from the scene bounds with the same rule as fixed
-  single-frame renders. Missing ids fail before GPU allocation with a message
-  naming the camera. A record without `projection` resolves as perspective
-  when only `fovDegrees`/nothing is present, and as orthographic when
-  `orthoHeight` is present; inactive lens fields are discarded.
+  poses), keeps the perspective vertical FOV or orthographic height, applies
+  the optional normalized framing shift (full frame widths/heights, positive
+  moving the subject right/up), and honors manual finite `0 < near < far`
+  clip planes before deriving them from the scene bounds with the same rule
+  as fixed single-frame renders. Missing ids fail before GPU allocation with a
+  message naming the camera. A record without `projection` resolves as
+  perspective when only `fovDegrees`/nothing is present, and as orthographic
+  when `orthoHeight` is present; inactive lens fields are discarded. Saved
+  camera records are inspectable scene objects in the editor's saved-camera
+  manage panel (capture/replace/remove, startup, explicit output and lock);
+  when `presentation.outputCameraId` names an existing camera, the View
+  selector defaults to that output camera, otherwise it keeps offering the
+  current view first.
 - **Fit whole animation (legacy)** keeps the previous behavior: one fixed
   orthographic camera fitted to the union of visible posed bounds across every
   sampled frame, rotated through the export pivot using the editor heading and
@@ -186,10 +193,12 @@ or request token no longer match are discarded and never displayed.
 
 ## Current limits
 
-- Normalized framing offsets and cropping/revealed-area labels follow in
-  separate work.
-- Named cameras are static records; keyed camera motion and camera light
-  binding follow in later increments.
+- Normalized framing shifts apply to saved cameras serving GIF output; the
+  current frozen viewport and legacy Fit remain unshifted, and cropping /
+  revealed-area labels for shifted output follow in separate work.
+- Named cameras are static records with optional lock, framing shift, manual
+  depth planes and independent startup/output selection; keyed camera motion
+  and camera light binding follow in later increments.
 - The scrub preview shows one planned source frame per request; smooth
   playback caps and larger interactive monitors are not part of this
   increment.
@@ -205,3 +214,38 @@ or request token no longer match are discarded and never displayed.
 - Packaged desktop save flows use the existing native file chooser; browser
   builds download the encoded GIF. The displayed preview bytes and saved bytes
   are the same encoded payload.
+
+## Responsive encoding, phase data and bounded handoff
+
+The streaming capture pipeline instruments five phases for every export and
+size estimate: palette sampling (capture of the bounded palette sample),
+capture (pose + render submission), readback (GPU readback + in-place row
+flip), encode (palette build + per-frame palette mapping/LZW) and finish
+(header + chunks + trailer concatenation). `exportAnimationGif` and
+`estimateAnimationGifBytes` accept `onPhaseMetrics`; fresh dialog encodes show
+the compact phase/queue summary in a status line and expose executor/queue
+data attributes for evidence. Phase hooks never alter output bytes.
+
+Encoding runs `StreamingGifEncoder` in a bundled module worker
+(`src/export/gifEncoder.worker.ts`) when the host supports Workers. Palette
+sample frames initialize the worker; each captured frame is transferred as an
+owned RGBA buffer with a monotonic sequence number, and the worker replies
+with strictly ordered acknowledgments. At most `maxOutstandingFrames`
+(default 2) frames are unacknowledged; the renderer waits for capacity before
+capturing the next frame so queue depth, queue bytes and peak pixel memory
+stay bounded independently of clip length beyond the encoded output itself.
+Hosts without Workers (and explicit `encoder: 'main'` callers) use the
+canonical main-thread encoder; a worker factory that cannot start falls back
+to the main path in `auto` mode before frames are dispatched. Exact bytes,
+frame order, timing, disposal, transparency, solid backgrounds, palette and
+dither results are identical on every path.
+
+Capture scheduling is also optimized when readback dominates: each frame
+reads into a fresh owned buffer and flips rows in place, removing the
+persistent bottom-up staging copy and the extra full-frame copy. Cancellation
+during palette sampling, queue waiting, encoding or finish rejects with
+`AbortError`, terminates the worker exactly once (when used), releases the
+private capture session and never publishes partial bytes. Opening a new run,
+changing settings, closing the dialog or replacing the project supersedes
+stale runs so late completions or phase metrics from an older request are
+discarded.

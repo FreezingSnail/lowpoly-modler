@@ -33,6 +33,8 @@ import {
   gifGuideGeometry,
   gifPlanSummary,
   gifPresetSelectionValue,
+  gifPhaseMetricsForPublish,
+  gifPhaseMetricsText,
   gifPreviewFrameLabel,
   gifPreviewSampleDelayMs,
   gifSettingsKey,
@@ -65,7 +67,10 @@ import {
   gifFpsForFrameStep,
   planGifExport,
 } from '../export/gifPlan'
-import type { GifSizeEstimate } from '../export/gifRenderer'
+import type {
+  GifExportPhaseMetrics,
+  GifSizeEstimate,
+} from '../export/gifRenderer'
 
 function loopingClip(): AnimationClip {
   return {
@@ -374,6 +379,71 @@ describe('gif dialog model', () => {
 })
 
 describe('gif palette, dither, alpha policy and size estimate model', () => {
+  it('formats phase and bounded-queue metrics for a fresh encoded run', () => {
+    const metrics: GifExportPhaseMetrics = {
+      paletteSamplingMs: 12.34,
+      paletteBuildMs: 1.2,
+      captureMs: 4.56,
+      readbackMs: 7.89,
+      frameEncodeMs: 30.5,
+      encodeMs: 31.7,
+      finishMs: 0.45,
+      totalMs: 56.34,
+      executor: 'worker',
+      dominantPhase: 'encode',
+      frameCount: 24,
+      encodedFrames: 24,
+      capturedFrames: 88,
+      paletteSamples: 64,
+      maxOutstandingFrames: 2,
+      maxQueueDepth: 2,
+      maxQueueBytes: 2 * 512 * 512 * 4,
+      frameBytes: 512 * 512 * 4,
+      transferredFrameBytes: 24 * 512 * 512 * 4,
+    }
+    const text = gifPhaseMetricsText(metrics)
+    expect(text).toContain('palette 12.3 ms')
+    expect(text).toContain('capture 4.6 ms')
+    expect(text).toContain('readback 7.9 ms')
+    expect(text).toContain('encode 31.7 ms')
+    expect(text).toContain('finish 0.5 ms')
+    expect(text).toContain('worker encoder')
+    expect(text).toContain('max queue 2/2 (2,097,152 bytes)')
+    expect(text).toContain('dominant encode')
+    const mainText = gifPhaseMetricsText({
+      ...metrics,
+      executor: 'main',
+      maxQueueDepth: 1,
+      maxOutstandingFrames: 1,
+    })
+    expect(mainText).toContain('main encoder')
+    expect(mainText).toContain('max queue 1/1')
+    // Stale or aborted runs never publish their phase metrics.
+    const current = { key: 'clip-walk|512|transparent|repeat|1' }
+    expect(
+      gifPhaseMetricsForPublish({
+        aborted: false,
+        tokenCurrent: true,
+        encodedKey: current.key,
+        settingsKey: current.key,
+        metrics,
+      }),
+    ).toEqual(metrics)
+    for (const stale of [
+      { aborted: true, tokenCurrent: true, encodedKey: current.key },
+      { aborted: false, tokenCurrent: false, encodedKey: current.key },
+      { aborted: false, tokenCurrent: true, encodedKey: 'old-key' },
+    ]) {
+      expect(
+        gifPhaseMetricsForPublish({
+          ...stale,
+          settingsKey: current.key,
+          metrics,
+        }),
+      ).toBeNull()
+    }
+  })
+
   it('includes palette budget, dithering and alpha policy in settings identity only when provided', () => {
     const base = {
       clipId: 'clip-walk',
@@ -599,6 +669,9 @@ describe('gif dialog source model', () => {
   it('defaults to the frozen current view when available, otherwise legacy Fit', () => {
     expect(initialGifSourceValue(true)).toBe('viewport')
     expect(initialGifSourceValue(false)).toBe('fit')
+    expect(initialGifSourceValue(true, 'camera-output')).toBe('camera:camera-output')
+    expect(initialGifSourceValue(false, 'camera-output')).toBe('camera:camera-output')
+    expect(initialGifSourceValue(true, null)).toBe('viewport')
     expect(parseGifSourceValue('viewport')).toEqual({ kind: 'viewport' })
     expect(parseGifSourceValue('fit')).toEqual({ kind: 'fit' })
     expect(parseGifSourceValue('camera:garden-view')).toEqual({

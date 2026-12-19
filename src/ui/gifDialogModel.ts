@@ -19,7 +19,10 @@ import {
   type GifExportPlan,
   type GifPaletteBudget,
 } from '../export/gifPlan'
-import type { GifSizeEstimate } from '../export/gifRenderer'
+import type {
+  GifExportPhaseMetrics,
+  GifSizeEstimate,
+} from '../export/gifRenderer'
 import {
   shotSourceKey,
   type ShotCameraPose,
@@ -121,8 +124,18 @@ export function parseGifSourceValue(value: string): GifSourceChoice | null {
   return null
 }
 
-/** Default selection: the frozen current view when available, else Fit. */
-export function initialGifSourceValue(viewportAvailable: boolean): string {
+/**
+ * Default selection: an explicit saved output camera (presentation
+ * .outputCameraId, FL8.4) when available, otherwise the frozen current view,
+ * else legacy Fit.
+ */
+export function initialGifSourceValue(
+  viewportAvailable: boolean,
+  outputCameraId?: string | null,
+): string {
+  if (outputCameraId !== undefined && outputCameraId !== null && outputCameraId.length > 0) {
+    return `camera:${outputCameraId}`
+  }
   return viewportAvailable ? 'viewport' : 'fit'
 }
 
@@ -469,6 +482,20 @@ export function gifEstimateSizeText(
   return `Approximate GIF size: ~${formatGifByteCount(estimate.bytes)} (estimated from ${estimate.sampledFrames} of ${estimate.totalFrames} compressed frames + ${formatGifByteCount(estimate.headerBytes + estimate.trailerBytes)} header/overhead) · raw working RGBA: ${formatGifByteCount(plan.estimatedRgbaBytes)}`
 }
 
+
+function formatGifMillis(value: number): string {
+  if (!Number.isFinite(value) || value < 0) {
+    return '0'
+  }
+  return String(Math.round(value * 10) / 10)
+}
+
+/** Compact phase/queue summary for a fresh encoded preview. */
+export function gifPhaseMetricsText(metrics: GifExportPhaseMetrics): string {
+  const queue = `${metrics.maxQueueDepth}/${metrics.maxOutstandingFrames}`
+  return `Encode phases: palette ${formatGifMillis(metrics.paletteSamplingMs)} ms · capture ${formatGifMillis(metrics.captureMs)} ms · readback ${formatGifMillis(metrics.readbackMs)} ms · encode ${formatGifMillis(metrics.encodeMs)} ms · finish ${formatGifMillis(metrics.finishMs)} ms · ${metrics.executor} encoder · max queue ${queue} (${formatGifByteCount(metrics.maxQueueBytes)}) · dominant ${metrics.dominantPhase}`
+}
+
 /** Exact encoded byte count; always preferred over an estimate when fresh. */
 export function gifExactSizeText(
   bytes: number,
@@ -712,6 +739,20 @@ export function toggleGifGuide(
   return guide === 'thirds'
     ? { ...guides, thirds: next }
     : { ...guides, safe: next }
+}
+
+/**
+ * Publish gate for phase/queue metrics from one encode run: only fresh,
+ * aborted-free work for the current settings key may update the dialog.
+ */
+export function gifPhaseMetricsForPublish(input: {
+  readonly aborted: boolean
+  readonly tokenCurrent: boolean
+  readonly encodedKey: string
+  readonly settingsKey: string
+  readonly metrics: GifExportPhaseMetrics | null
+}): GifExportPhaseMetrics | null {
+  return gifEncodeCanPublish(input) ? input.metrics : null
 }
 
 /** Encoded previews are invalid for any other settings key (never draft). */

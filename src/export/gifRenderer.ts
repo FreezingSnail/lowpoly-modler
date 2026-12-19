@@ -34,11 +34,16 @@ import {
   visiblePosedBounds,
   type TurntableFraming,
 } from './turntableFraming'
-import { flipRgbaRowsTopLeft } from './turntableRenderer'
 import type {
   GifExportPlan,
 } from './gifPlan'
-import { StreamingGifEncoder, type GifRgbaFrame } from './gifEncoder'
+import type { GifRgbaFrame } from './gifEncoder'
+import {
+  openGifEncoderSession,
+  type GifEncoderExecutor,
+  type GifEncoderSession,
+  type GifEncoderWorkerLike,
+} from './gifEncoderWorker'
 import {
   resolveShotSourceCamera,
   type ResolvedShotCamera,
@@ -84,10 +89,59 @@ export type GifExportProgress =
   | { readonly stage: 'capture'; readonly completed: number; readonly total: number }
   | { readonly stage: 'encode'; readonly completed: number; readonly total: number }
 
+export type GifExportExecutor = GifEncoderExecutor
+
+export type GifDominantPhase =
+  | 'palette'
+  | 'capture'
+  | 'readback'
+  | 'encode'
+  | 'finish'
+
+/**
+ * Phase timings and bounded-handoff statistics for one GIF export pass.
+ *
+ * `paletteSamplingMs` is the synchronous capture cost of the sampled palette
+ * frames; `captureMs` (pose + render submission) and `readbackMs`
+ * (`readRenderTargetPixels` + row flip) total every captured frame, including
+ * palette samples. `encodeMs` includes palette construction plus every frame
+ * encode, split out as `paletteBuildMs`/`frameEncodeMs`. `finishMs` is the
+ * final header/chunk concatenation. `totalMs` is end-to-end wall time.
+ */
+export interface GifExportPhaseMetrics {
+  readonly paletteSamplingMs: number
+  readonly paletteBuildMs: number
+  readonly captureMs: number
+  readonly readbackMs: number
+  readonly frameEncodeMs: number
+  readonly encodeMs: number
+  readonly finishMs: number
+  readonly totalMs: number
+  readonly executor: GifExportExecutor
+  readonly dominantPhase: GifDominantPhase
+  readonly frameCount: number
+  readonly encodedFrames: number
+  readonly capturedFrames: number
+  readonly paletteSamples: number
+  readonly maxOutstandingFrames: number
+  readonly maxQueueDepth: number
+  readonly maxQueueBytes: number
+  readonly frameBytes: number
+  readonly transferredFrameBytes: number
+}
+
 export interface GifRenderOptions {
-  /** Cancel between frames. Resources are always released. */
+  /** Cancel between frames and during palette/encoding work. */
   readonly signal?: AbortSignal
   readonly onProgress?: (progress: GifExportProgress) => void
+  /** Optional phase/queue measurements for evidence and tests. */
+  readonly onPhaseMetrics?: (metrics: GifExportPhaseMetrics) => void
+  /** Encoder executor; `auto` prefers a worker when the host supports it. */
+  readonly encoder?: GifEncoderExecutor | 'auto'
+  /** Test seam for the bundled GIF encoder worker. */
+  readonly workerFactory?: () => GifEncoderWorkerLike
+  /** Bound on unacknowledged frames handed to a worker (default 2). */
+  readonly maxOutstandingFrames?: number
   /** Test seam, mirroring the turntable capture's renderer factory. */
   readonly rendererFactory?: (
     canvas: HTMLCanvasElement,
@@ -98,6 +152,16 @@ function abortError(): Error {
   const error = new Error('GIF capture cancelled.')
   error.name = 'AbortError'
   return error
+}
+
+function nowMs(): number {
+  if (
+    typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+  ) {
+    return performance.now()
+  }
+  return Date.now()
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -224,16 +288,25 @@ function planEncodeOptions(
   }
 }
 
+interface GifPaletteSamplingResult {
+  readonly frames: GifRgbaFrame[]
+  readonly paletteSamplingMs: number
+}
+
 async function capturePaletteSamples(
   session: GifCaptureSession,
   plan: GifExportPlan,
   signal: AbortSignal | undefined,
-): Promise<GifRgbaFrame[]> {
-  const paletteSamples: GifRgbaFrame[] = []
+): Promise<GifPaletteSamplingResult> {
+  const frames: GifRgbaFrame[] = []
+  let paletteSamplingMs = 0
   for (const sampleIndex of paletteSampleIndices(plan)) {
     throwIfAborted(signal)
-    paletteSamples.push({
-      rgba: session.captureFrame(scheduleSourceFrame(plan, sampleIndex)),
+    const started = nowMs()
+    const rgba = session.captureFrame(scheduleSourceFrame(plan, sampleIndex))
+    paletteSamplingMs += nowMs() - started
+    frames.push({
+      rgba,
       width: plan.width,
       height: plan.height,
       delayCs: plan.delaysCs[sampleIndex],
@@ -241,7 +314,162 @@ async function capturePaletteSamples(
     await nextTask()
   }
   throwIfAborted(signal)
-  return paletteSamples
+  return { frames, paletteSamplingMs }
+}
+
+function dominantPhaseOf(fields: {
+  paletteSamplingMs: number
+  captureMs: number
+  readbackMs: number
+  encodeMs: number
+  finishMs: number
+}): GifDominantPhase {
+  const entries: Array<[GifDominantPhase, number]> = [
+    ['palette', fields.paletteSamplingMs],
+    ['capture', fields.captureMs],
+    ['readback', fields.readbackMs],
+    ['encode', fields.encodeMs],
+    ['finish', fields.finishMs],
+  ]
+  let best: GifDominantPhase = 'encode'
+  let bestValue = Number.NEGATIVE_INFINITY
+  for (const [phase, value] of entries) {
+    if (value > bestValue) {
+      best = phase
+      bestValue = value
+    }
+  }
+  return best
+}
+
+function reportPhaseMetrics(
+  options: GifRenderOptions,
+  metrics: GifExportPhaseMetrics,
+): void {
+  if (options.onPhaseMetrics === undefined) {
+    return
+  }
+  try {
+    options.onPhaseMetrics(metrics)
+  } catch {
+    // Measurement hooks must never change the export outcome.
+  }
+}
+
+function encoderTransportOptions(
+  options: GifRenderOptions,
+  totalFrames: number,
+  onFrameAcknowledged?: (completed: number, total: number) => void,
+) {
+  return {
+    ...(options.workerFactory === undefined
+      ? {}
+      : { workerFactory: options.workerFactory }),
+    ...(options.encoder === undefined ? {} : { executor: options.encoder }),
+    ...(options.maxOutstandingFrames === undefined
+      ? {}
+      : { maxOutstandingFrames: options.maxOutstandingFrames }),
+    ...(onFrameAcknowledged === undefined ? {} : { onFrameAcknowledged }),
+    totalFrames,
+  }
+}
+
+function buildExportMetrics(input: {
+  session: GifCaptureSession
+  encoder: GifEncoderSession
+  paletteSamplingMs: number
+  paletteSamples: number
+  frameCount: number
+  totalMs: number
+}): GifExportPhaseMetrics {
+  const encoderMetrics = input.encoder.metrics()
+  const paletteBuildMs = encoderMetrics.paletteBuildMs
+  const frameEncodeMs = Math.max(
+    0,
+    encoderMetrics.encodeMs - encoderMetrics.paletteBuildMs,
+  )
+  const encodeMs = paletteBuildMs + frameEncodeMs
+  const captureMs = input.session.captureTimings.captureMs
+  const readbackMs = input.session.captureTimings.readbackMs
+  const finishMs = encoderMetrics.finishMs
+  return {
+    paletteSamplingMs: input.paletteSamplingMs,
+    paletteBuildMs,
+    captureMs,
+    readbackMs,
+    frameEncodeMs,
+    encodeMs,
+    finishMs,
+    totalMs: input.totalMs,
+    executor: encoderMetrics.executor,
+    dominantPhase: dominantPhaseOf({
+      paletteSamplingMs: input.paletteSamplingMs,
+      captureMs,
+      readbackMs,
+      encodeMs,
+      finishMs,
+    }),
+    frameCount: input.frameCount,
+    encodedFrames: encoderMetrics.acknowledgedFrames,
+    capturedFrames: input.session.captureTimings.capturedFrames,
+    paletteSamples: input.paletteSamples,
+    maxOutstandingFrames: encoderMetrics.maxOutstandingFrames,
+    maxQueueDepth: encoderMetrics.maxQueueDepth,
+    maxQueueBytes: encoderMetrics.maxQueueBytes,
+    frameBytes: encoderMetrics.frameBytes,
+    transferredFrameBytes: encoderMetrics.transferredFrameBytes,
+  }
+}
+
+/**
+ * Flip bottom-up readback rows into top-left order in place, swapping row
+ * pairs. Used on a freshly allocated readback buffer so streaming capture
+ * needs no second full-frame copy when readback dominates.
+ */
+export function flipRgbaRowsInPlace(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+): void {
+  const rowBytes = width * 4
+  if (pixels.length !== rowBytes * height) {
+    throw new RangeError(
+      `RGBA buffer length ${pixels.length} does not match ${width} x ${height}.`,
+    )
+  }
+  const swaps = Math.floor(height / 2)
+  if (swaps === 0) {
+    return
+  }
+  if (
+    pixels.byteOffset % 4 === 0 &&
+    pixels.byteLength % 4 === 0 &&
+    pixels.buffer instanceof ArrayBuffer
+  ) {
+    const words = new Uint32Array(
+      pixels.buffer,
+      pixels.byteOffset,
+      (rowBytes * height) / 4,
+    )
+    const rowWords = rowBytes / 4
+    const temp = new Uint32Array(rowWords)
+    for (let row = 0; row < swaps; row += 1) {
+      const topStart = row * rowWords
+      const bottomStart = (height - 1 - row) * rowWords
+      temp.set(words.subarray(topStart, topStart + rowWords))
+      words.copyWithin(topStart, bottomStart, bottomStart + rowWords)
+      words.set(temp, bottomStart)
+    }
+    return
+  }
+  const temp = new Uint8Array(rowBytes)
+  for (let row = 0; row < swaps; row += 1) {
+    const topStart = row * rowBytes
+    const bottomStart = (height - 1 - row) * rowBytes
+    temp.set(pixels.subarray(topStart, topStart + rowBytes))
+    pixels.copyWithin(topStart, bottomStart, bottomStart + rowBytes)
+    pixels.set(temp, bottomStart)
+  }
 }
 
 /** Source frame of one schedule sample shared by palette and encode passes. */
@@ -255,6 +483,13 @@ function scheduleSourceFrame(plan: GifExportPlan, sampleIndex: number): number {
   return sample.sourceFrame
 }
 
+/** Accumulated capture/readback phase timings for rendered frames. */
+export interface GifCaptureTimings {
+  captureMs: number
+  readbackMs: number
+  capturedFrames: number
+}
+
 /** Reusable private capture session with on-demand single-frame access. */
 export interface GifCaptureSession {
   readonly framing: TurntableFraming
@@ -263,6 +498,8 @@ export interface GifCaptureSession {
   readonly width: number
   /** Output gate height in pixels. */
   readonly height: number
+  /** Accumulated capture/readback phase timings for all captured frames. */
+  readonly captureTimings: GifCaptureTimings
   /** Render one authored source frame into top-left RGBA pixels. */
   captureFrame(frame: number): Uint8Array
   /** Render one planned sample index (from the frozen plan's sample schedule). */
@@ -558,7 +795,12 @@ export async function openGifCaptureSession(
       camera = explicitShot.camera
     }
 
-    const bottomUp = new Uint8Array(plan.width * plan.height * 4)
+    const captureTimings: GifCaptureTimings = {
+      captureMs: 0,
+      readbackMs: 0,
+      capturedFrames: 0,
+    }
+    const frameBytes = plan.width * plan.height * 4
     const activeDocumentScene = documentScene
     const activeRenderTarget = renderTarget
     const activeScene = scene
@@ -570,6 +812,7 @@ export async function openGifCaptureSession(
         throw new Error('GIF capture session has been disposed.')
       }
       throwIfAborted(options.signal)
+      const captureStarted = nowMs()
       activeDocumentScene.applyPose(
         snapshot.document,
         sampleClipPose(tracks, frame),
@@ -588,16 +831,25 @@ export async function openGifCaptureSession(
       renderer.setRenderTarget(activeRenderTarget)
       renderer.clear(true, true, true)
       renderer.render(activeScene, activeCamera)
+      const captureEnded = nowMs()
+      // Fresh owned buffer per frame: the streaming worker can transfer it
+      // without retaining a second full-frame copy, and in-place row flipping
+      // removes the separate bottom-up staging allocation.
+      const pixels = new Uint8Array(frameBytes)
       renderer.readRenderTargetPixels(
         activeRenderTarget,
         0,
         0,
         plan.width,
         plan.height,
-        bottomUp,
+        pixels,
       )
-
-      return flipRgbaRowsTopLeft(bottomUp, plan.width, plan.height)
+      flipRgbaRowsInPlace(pixels, plan.width, plan.height)
+      const readbackEnded = nowMs()
+      captureTimings.captureMs += captureEnded - captureStarted
+      captureTimings.readbackMs += readbackEnded - captureEnded
+      captureTimings.capturedFrames += 1
+      return pixels
     }
 
     return {
@@ -605,6 +857,7 @@ export async function openGifCaptureSession(
       shot: explicitShot,
       width: plan.width,
       height: plan.height,
+      captureTimings,
       captureFrame,
       captureSample(sampleIndex: number): Uint8Array {
         if (
@@ -701,53 +954,87 @@ export async function captureAnimationGifFrames(
 /**
  * Streaming capture + encode in one cancellable pipeline. The palette is
  * sampled from evenly spaced frames, then every frame is captured, encoded
- * and discarded in turn, so resident pixel memory stays near one frame plus
- * the bounded palette sample. The encoded bytes are the exact preview/save
- * payload; nothing is published if the signal fires or the document changed
- * (the caller owns staleness guards).
+ * and discarded in turn. Encoding runs in a bounded-handoff worker when the
+ * host supports Workers (falling back to the canonical main-thread encoder
+ * otherwise); at most `maxOutstandingFrames` unacknowledged RGBA frames are
+ * live, so resident pixel memory stays bounded independently of clip length.
+ * The encoded bytes are the exact preview/save payload; nothing is published
+ * if the signal fires or the document changed (the caller owns staleness
+ * guards).
  */
 export async function exportAnimationGif(
   snapshot: GifCaptureSnapshot,
   options: GifRenderOptions = {},
 ): Promise<Uint8Array> {
+  const exportStarted = nowMs()
   return withGifCaptureSession(snapshot, options, async (session) => {
     const { plan } = snapshot
     const total = plan.schedule.samples.length
 
-    const paletteSamples = await capturePaletteSamples(
+    const palettePass = await capturePaletteSamples(
       session,
       plan,
       options.signal,
     )
-    const encoder = new StreamingGifEncoder(
-      paletteSamples,
-      planEncodeOptions(plan, options.signal),
-    )
-    // The palette is built; release the sampled RGBA frames before the full
-    // capture pass so only one live frame is held at a time.
-    paletteSamples.length = 0
+    const paletteSamples = palettePass.frames
+    const paletteSamplesCount = paletteSamples.length
+    let encoder: GifEncoderSession | null = null
+    try {
+      encoder = await openGifEncoderSession(
+        paletteSamples,
+        planEncodeOptions(plan, options.signal),
+        encoderTransportOptions(options, total, (completed, totalFrames) => {
+          options.onProgress?.({
+            stage: 'encode',
+            completed,
+            total: totalFrames,
+          })
+        }),
+      )
+      // The palette is built; release the main-thread sample references
+      // before the capture pass so only the bounded worker queue is live.
+      paletteSamples.length = 0
+      const activeEncoder = encoder
 
-    for (let index = 0; index < total; index += 1) {
+      for (let index = 0; index < total; index += 1) {
+        throwIfAborted(options.signal)
+        await activeEncoder.waitForCapacity()
+        throwIfAborted(options.signal)
+
+        const rgba = session.captureFrame(scheduleSourceFrame(plan, index))
+        options.onProgress?.({ stage: 'capture', completed: index + 1, total })
+
+        throwIfAborted(options.signal)
+        await activeEncoder.submitFrame({
+          rgba,
+          width: plan.width,
+          height: plan.height,
+          delayCs: plan.delaysCs[index],
+        })
+
+        // Yield between frames so cancellation and UI updates stay responsive.
+        await nextTask()
+      }
+
       throwIfAborted(options.signal)
-
-      const rgba = session.captureFrame(scheduleSourceFrame(plan, index))
-      options.onProgress?.({ stage: 'capture', completed: index + 1, total })
-
+      await activeEncoder.drain()
       throwIfAborted(options.signal)
-      encoder.encodeFrame({
-        rgba,
-        width: plan.width,
-        height: plan.height,
-        delayCs: plan.delaysCs[index],
-      })
-      options.onProgress?.({ stage: 'encode', completed: index + 1, total })
-
-      // Yield between frames so cancellation and UI updates stay responsive.
-      await nextTask()
+      const bytes = await activeEncoder.finish()
+      reportPhaseMetrics(
+        options,
+        buildExportMetrics({
+          session,
+          encoder: activeEncoder,
+          paletteSamplingMs: palettePass.paletteSamplingMs,
+          paletteSamples: paletteSamplesCount,
+          frameCount: total,
+          totalMs: nowMs() - exportStarted,
+        }),
+      )
+      return bytes
+    } finally {
+      encoder?.close()
     }
-
-    throwIfAborted(options.signal)
-    return encoder.finish()
   })
 }
 
@@ -763,56 +1050,81 @@ export async function estimateAnimationGifBytes(
   snapshot: GifCaptureSnapshot,
   options: GifRenderOptions = {},
 ): Promise<GifSizeEstimate> {
+  const estimateStarted = nowMs()
   return withGifCaptureSession(snapshot, options, async (session) => {
     const { plan } = snapshot
     const totalFrames = plan.schedule.samples.length
-    const paletteSamples = await capturePaletteSamples(
+    const palettePass = await capturePaletteSamples(
       session,
       plan,
       options.signal,
     )
-    const encoder = new StreamingGifEncoder(
-      paletteSamples,
-      planEncodeOptions(plan, options.signal),
-    )
-    paletteSamples.length = 0
-
+    const paletteSamples = palettePass.frames
+    const paletteSamplesCount = paletteSamples.length
     const sampleIndices = estimateSampleIndices(plan)
-    for (let position = 0; position < sampleIndices.length; position += 1) {
-      throwIfAborted(options.signal)
-      const frameIndex = sampleIndices[position]
-      const rgba = session.captureFrame(scheduleSourceFrame(plan, frameIndex))
-      options.onProgress?.({
-        stage: 'capture',
-        completed: position + 1,
-        total: sampleIndices.length,
-      })
-      throwIfAborted(options.signal)
-      encoder.encodeFrame({
-        rgba,
-        width: plan.width,
-        height: plan.height,
-        delayCs: plan.delaysCs[frameIndex],
-      })
-      await nextTask()
-    }
-    throwIfAborted(options.signal)
+    let encoder: GifEncoderSession | null = null
+    try {
+      encoder = await openGifEncoderSession(
+        paletteSamples,
+        planEncodeOptions(plan, options.signal),
+        encoderTransportOptions(options, sampleIndices.length),
+      )
+      paletteSamples.length = 0
+      const activeEncoder = encoder
 
-    const sampledFrames = sampleIndices.length
-    const sampledFrameBytes = encoder.encodedFrameByteLength
-    const headerBytes = encoder.headerByteLength
-    const trailerBytes = 1
-    const estimatedFrameBytes = Math.round(
-      (sampledFrameBytes / sampledFrames) * totalFrames,
-    )
-    return {
-      bytes: headerBytes + trailerBytes + estimatedFrameBytes,
-      headerBytes,
-      trailerBytes,
-      sampledFrameBytes,
-      sampledFrames,
-      totalFrames,
-      approximate: true,
+      for (let position = 0; position < sampleIndices.length; position += 1) {
+        throwIfAborted(options.signal)
+        await activeEncoder.waitForCapacity()
+        throwIfAborted(options.signal)
+        const frameIndex = sampleIndices[position]
+        const rgba = session.captureFrame(scheduleSourceFrame(plan, frameIndex))
+        options.onProgress?.({
+          stage: 'capture',
+          completed: position + 1,
+          total: sampleIndices.length,
+        })
+        throwIfAborted(options.signal)
+        await activeEncoder.submitFrame({
+          rgba,
+          width: plan.width,
+          height: plan.height,
+          delayCs: plan.delaysCs[frameIndex],
+        })
+        await nextTask()
+      }
+      throwIfAborted(options.signal)
+      await activeEncoder.drain()
+      throwIfAborted(options.signal)
+
+      const sampledFrames = sampleIndices.length
+      const sampledFrameBytes = activeEncoder.encodedFrameByteLength
+      const headerBytes = activeEncoder.headerByteLength
+      const trailerBytes = 1
+      const estimatedFrameBytes = Math.round(
+        (sampledFrameBytes / sampledFrames) * totalFrames,
+      )
+      reportPhaseMetrics(
+        options,
+        buildExportMetrics({
+          session,
+          encoder: activeEncoder,
+          paletteSamplingMs: palettePass.paletteSamplingMs,
+          paletteSamples: paletteSamplesCount,
+          frameCount: totalFrames,
+          totalMs: nowMs() - estimateStarted,
+        }),
+      )
+      return {
+        bytes: headerBytes + trailerBytes + estimatedFrameBytes,
+        headerBytes,
+        trailerBytes,
+        sampledFrameBytes,
+        sampledFrames,
+        totalFrames,
+        approximate: true,
+      }
+    } finally {
+      encoder?.close()
     }
   })
 }

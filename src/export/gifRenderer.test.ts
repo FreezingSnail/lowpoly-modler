@@ -22,9 +22,13 @@ import {
   captureGifPreviewFrame,
   estimateAnimationGifBytes,
   exportAnimationGif,
+  flipRgbaRowsInPlace,
   openGifCaptureSession,
   type GifCaptureSnapshot,
+  type GifExportPhaseMetrics,
 } from './gifRenderer'
+import { InProcessGifEncoderWorker } from './gifEncoderWorker.testSupport'
+import { flipRgbaRowsTopLeft } from './turntableRenderer'
 import {
   planTurntableFraming,
   visiblePosedBounds,
@@ -1747,5 +1751,382 @@ describe('GIF palette budget, dithering and bounded size estimate', () => {
     expect(cancelled.partIdsByFrame.length).toBeLessThan(64 + 8)
     expect(cancelled.disposed).toBe(true)
     expect(cancelled.contextLost).toBe(true)
+  })
+})
+
+
+describe('GIF phase instrumentation and bounded worker handoff', () => {
+  function smallPlanSnapshot(
+    document: ProjectDocument,
+    clip: AnimationClip,
+    overrides: {
+      width?: number
+      height?: number
+      endFrame?: number
+      hidden?: ReadonlySet<string>
+    } = {},
+  ): { snapshot: GifCaptureSnapshot; clip: AnimationClip; document: ProjectDocument } {
+    const hidden = overrides.hidden ?? new Set(['part-hidden'])
+    const activeClip =
+      overrides.endFrame === undefined
+        ? clip
+        : { ...clip, id: `${clip.id}-long`, name: 'Long', endFrame: overrides.endFrame }
+    const activeDocument =
+      overrides.endFrame === undefined
+        ? document
+        : createProject({
+            name: document.name,
+            groups: document.groups,
+            parts: document.parts,
+            clips: [activeClip],
+          })
+    const plan = planGifExport(
+      activeDocument,
+      activeClip.id,
+      {
+        width: overrides.width ?? 32,
+        height: overrides.height ?? 32,
+      },
+      hidden,
+    )
+    return {
+      snapshot: {
+        ...snapshotFor(activeDocument, activeClip, hidden),
+        plan,
+      },
+      clip: activeClip,
+      document: activeDocument,
+    }
+  }
+
+  it('flips bottom-up RGBA rows in place with byte parity for odd and rectangular gates', () => {
+    for (const [width, height] of [
+      [1, 1],
+      [3, 2],
+      [7, 3],
+      [16, 9],
+      [5, 8],
+    ] as const) {
+      const source = new Uint8Array(width * height * 4)
+      for (let index = 0; index < source.length; index += 1) {
+        source[index] = (index * 37 + width * 11 + height) & 0xff
+      }
+      const expected = flipRgbaRowsTopLeft(source, width, height)
+      const inPlace = source.slice()
+      flipRgbaRowsInPlace(inPlace, width, height)
+      expect([...inPlace]).toEqual([...expected])
+    }
+    expect(() => flipRgbaRowsInPlace(new Uint8Array(5), 2, 1)).toThrow(
+      /does not match/,
+    )
+  })
+
+  it('reports palette, capture, readback, encode and finish phases with main fallback', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const { snapshot } = smallPlanSnapshot(document, clip)
+    const fake = new FakeRenderer()
+    useGlowGradientPixels(fake)
+    const metrics: GifExportPhaseMetrics[] = []
+
+    const bytes = await exportAnimationGif(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+      onPhaseMetrics: (value) => metrics.push(value),
+    })
+
+    expect(metrics).toHaveLength(1)
+    const phase = metrics[0]
+    expect(phase.executor).toBe('main')
+    expect(phase.frameCount).toBe(8)
+    expect(phase.paletteSamples).toBe(8)
+    expect(phase.encodedFrames).toBe(8)
+    expect(phase.capturedFrames).toBe(16)
+    expect(phase.maxOutstandingFrames).toBe(1)
+    expect(phase.maxQueueDepth).toBe(1)
+    expect(phase.maxQueueBytes).toBe(32 * 32 * 4)
+    expect(phase.frameBytes).toBe(32 * 32 * 4)
+    expect(phase.transferredFrameBytes).toBe(0)
+    for (const value of [
+      phase.paletteSamplingMs,
+      phase.paletteBuildMs,
+      phase.captureMs,
+      phase.readbackMs,
+      phase.frameEncodeMs,
+      phase.encodeMs,
+      phase.finishMs,
+      phase.totalMs,
+    ]) {
+      expect(Number.isFinite(value)).toBe(true)
+      expect(value).toBeGreaterThanOrEqual(0)
+    }
+    expect(phase.encodeMs).toBeCloseTo(
+      phase.paletteBuildMs + phase.frameEncodeMs,
+      9,
+    )
+    expect([
+      'palette',
+      'capture',
+      'readback',
+      'encode',
+      'finish',
+    ]).toContain(phase.dominantPhase)
+    expect(bytes[bytes.length - 1]).toBe(0x3b)
+
+    // Explicit main executor is byte-identical to the default fallback.
+    const explicitFake = new FakeRenderer()
+    useGlowGradientPixels(explicitFake)
+    const explicit = await exportAnimationGif(snapshot, {
+      rendererFactory: () => explicitFake as unknown as THREE.WebGLRenderer,
+      encoder: 'main',
+    })
+    expect(explicit).toEqual(bytes)
+  })
+
+  it('keeps exact bytes and bounded queue depth through the worker with ordered acks', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const { snapshot } = smallPlanSnapshot(document, clip)
+    const mainFake = new FakeRenderer()
+    useGlowGradientPixels(mainFake)
+    const expected = await exportAnimationGif(snapshot, {
+      rendererFactory: () => mainFake as unknown as THREE.WebGLRenderer,
+      encoder: 'main',
+    })
+
+    const worker = new InProcessGifEncoderWorker({ delayMs: 8 })
+    const fake = new FakeRenderer()
+    useGlowGradientPixels(fake)
+    const encodeProgress: number[] = []
+    const metrics: GifExportPhaseMetrics[] = []
+    const bytes = await exportAnimationGif(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+      encoder: 'worker',
+      workerFactory: () => worker,
+      maxOutstandingFrames: 2,
+      onProgress: (progress) => {
+        if (progress.stage === 'encode') {
+          encodeProgress.push(progress.completed)
+        }
+      },
+      onPhaseMetrics: (value) => metrics.push(value),
+    })
+
+    expect(bytes).toEqual(expected)
+    expect(encodeProgress).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(metrics).toHaveLength(1)
+    const phase = metrics[0]
+    expect(phase.executor).toBe('worker')
+    expect(phase.frameCount).toBe(8)
+    expect(phase.encodedFrames).toBe(8)
+    expect(phase.capturedFrames).toBe(16)
+    expect(phase.maxOutstandingFrames).toBe(2)
+    expect(phase.maxQueueDepth).toBeLessThanOrEqual(2)
+    expect(phase.maxQueueDepth).toBe(2)
+    expect(phase.maxQueueBytes).toBeLessThanOrEqual(2 * phase.frameBytes)
+    expect(phase.maxQueueBytes).toBe(phase.maxQueueDepth * phase.frameBytes)
+    expect(phase.transferredFrameBytes).toBe(8 * phase.frameBytes)
+    expect(worker.maxPendingFrames).toBeLessThanOrEqual(2)
+    const framePosts = worker.posted.filter(
+      (entry) => entry.type === 'gif-encoder-frame',
+    )
+    expect(framePosts.map((entry) => entry.seq)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(framePosts.every((entry) => entry.transfer.length === 1)).toBe(true)
+    const initPost = worker.posted.find((entry) => entry.type === 'gif-encoder-init')
+    expect(initPost?.transfer.length).toBe(8)
+    expect(worker.terminateCalls).toBe(1)
+    expect(fake.disposed).toBe(true)
+    expect(fake.contextLost).toBe(true)
+  })
+
+  it('bounds queue depth and queue bytes independently of long clip frame count', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const { snapshot } = smallPlanSnapshot(document, clip, {
+      width: 16,
+      height: 16,
+      endFrame: 40,
+    })
+    const worker = new InProcessGifEncoderWorker({ delayMs: 5 })
+    const fake = new FakeRenderer()
+    const metrics: GifExportPhaseMetrics[] = []
+    const bytes = await exportAnimationGif(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+      encoder: 'worker',
+      workerFactory: () => worker,
+      maxOutstandingFrames: 3,
+      onPhaseMetrics: (value) => metrics.push(value),
+    })
+
+    expect(snapshot.plan.frameCount).toBe(40)
+    expect(String.fromCharCode(...bytes.subarray(0, 6))).toBe('GIF89a')
+    expect(bytes[bytes.length - 1]).toBe(0x3b)
+    const phase = metrics[0]
+    expect(phase.frameCount).toBe(40)
+    expect(phase.encodedFrames).toBe(40)
+    expect(phase.maxOutstandingFrames).toBe(3)
+    expect(phase.maxQueueDepth).toBeLessThanOrEqual(3)
+    expect(phase.maxQueueBytes).toBeLessThanOrEqual(3 * 16 * 16 * 4)
+    expect(phase.maxQueueBytes).toBe(phase.maxQueueDepth * 16 * 16 * 4)
+    expect(worker.maxPendingFrames).toBeLessThanOrEqual(3)
+    expect(worker.posted.filter((entry) => entry.type === 'gif-encoder-frame')).toHaveLength(40)
+    expect(worker.terminateCalls).toBe(1)
+  })
+
+  it('cancels during palette sampling and during worker encoding, then retries cleanly', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const { snapshot } = smallPlanSnapshot(document, clip)
+
+    // Cancel during palette sampling: no encoder worker is created.
+    const paletteController = new AbortController()
+    const paletteFake = new FakeRenderer()
+    let paletteRenders = 0
+    paletteFake.onRender = () => {
+      paletteRenders += 1
+      if (paletteRenders === 3) {
+        paletteController.abort()
+      }
+    }
+    let paletteWorkerCalls = 0
+    const paletteMetrics: GifExportPhaseMetrics[] = []
+    await expect(
+      exportAnimationGif(snapshot, {
+        signal: paletteController.signal,
+        rendererFactory: () => paletteFake as unknown as THREE.WebGLRenderer,
+        encoder: 'worker',
+        workerFactory: () => {
+          paletteWorkerCalls += 1
+          return new InProcessGifEncoderWorker()
+        },
+        onPhaseMetrics: (value) => paletteMetrics.push(value),
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(paletteWorkerCalls).toBe(0)
+    expect(paletteMetrics).toEqual([])
+    expect(paletteFake.partIdsByFrame.length).toBeLessThan(8)
+    expect(paletteFake.disposed).toBe(true)
+    expect(paletteFake.contextLost).toBe(true)
+
+    // Cancel after two ordered encode acknowledgments.
+    const encodeController = new AbortController()
+    const cancelledWorker = new InProcessGifEncoderWorker({ delayMs: 8 })
+    const cancelledFake = new FakeRenderer()
+    useGlowGradientPixels(cancelledFake)
+    const encodeMetrics: GifExportPhaseMetrics[] = []
+    await expect(
+      exportAnimationGif(snapshot, {
+        signal: encodeController.signal,
+        rendererFactory: () => cancelledFake as unknown as THREE.WebGLRenderer,
+        encoder: 'worker',
+        workerFactory: () => cancelledWorker,
+        maxOutstandingFrames: 2,
+        onProgress: (progress) => {
+          if (progress.stage === 'encode' && progress.completed >= 2) {
+            encodeController.abort()
+          }
+        },
+        onPhaseMetrics: (value) => encodeMetrics.push(value),
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(encodeMetrics).toEqual([])
+    expect(cancelledWorker.terminated).toBe(true)
+    expect(cancelledWorker.terminateCalls).toBe(1)
+    expect(cancelledFake.disposed).toBe(true)
+    expect(cancelledFake.contextLost).toBe(true)
+
+    // Retry with fresh resources produces the full canonical bytes.
+    const retryWorker = new InProcessGifEncoderWorker({ delayMs: 2 })
+    const retryFake = new FakeRenderer()
+    useGlowGradientPixels(retryFake)
+    const retry = await exportAnimationGif(snapshot, {
+      rendererFactory: () => retryFake as unknown as THREE.WebGLRenderer,
+      encoder: 'worker',
+      workerFactory: () => retryWorker,
+      maxOutstandingFrames: 2,
+    })
+    const referenceFake = new FakeRenderer()
+    useGlowGradientPixels(referenceFake)
+    const reference = await exportAnimationGif(snapshot, {
+      rendererFactory: () => referenceFake as unknown as THREE.WebGLRenderer,
+      encoder: 'main',
+    })
+    expect(retry).toEqual(reference)
+    expect(retryWorker.terminateCalls).toBe(1)
+  })
+
+  it('rejects and terminates immediately when cancellation lands while waiting for queue capacity', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const { snapshot } = smallPlanSnapshot(document, clip)
+    const controller = new AbortController()
+    const worker = new InProcessGifEncoderWorker({ delayMs: 80 })
+    const fake = new FakeRenderer()
+    const started = Date.now()
+    const run = exportAnimationGif(snapshot, {
+      signal: controller.signal,
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+      encoder: 'worker',
+      workerFactory: () => worker,
+      maxOutstandingFrames: 1,
+      onProgress: (progress) => {
+        if (progress.stage === 'capture' && progress.completed === 1) {
+          // Frame 0 is queued; frame 1 will be waiting for capacity.
+          setTimeout(() => controller.abort(), 15)
+        }
+      },
+    })
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' })
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(worker.terminated).toBe(true)
+    expect(worker.terminateCalls).toBe(1)
+    expect(fake.disposed).toBe(true)
+    expect(fake.contextLost).toBe(true)
+  })
+
+  it('falls back to the main encoder when a worker factory cannot start in auto mode', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const { snapshot } = smallPlanSnapshot(document, clip)
+    const fake = new FakeRenderer()
+    useGlowGradientPixels(fake)
+    const metrics: GifExportPhaseMetrics[] = []
+    const bytes = await exportAnimationGif(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+      workerFactory: () => {
+        throw new Error('worker unavailable')
+      },
+      onPhaseMetrics: (value) => metrics.push(value),
+    })
+    expect(String.fromCharCode(...bytes.subarray(0, 6))).toBe('GIF89a')
+    expect(metrics[0].executor).toBe('main')
+    expect(fake.disposed).toBe(true)
+  })
+
+  it('emits phase metrics for the bounded estimate and uses the worker without finishing', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const { snapshot } = smallPlanSnapshot(document, clip, { width: 16, height: 16, endFrame: 20 })
+    const worker = new InProcessGifEncoderWorker({ delayMs: 2 })
+    const fake = new FakeRenderer()
+    const metrics: GifExportPhaseMetrics[] = []
+    const estimate = await estimateAnimationGifBytes(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+      encoder: 'worker',
+      workerFactory: () => worker,
+      maxOutstandingFrames: 2,
+      onPhaseMetrics: (value) => metrics.push(value),
+    })
+    expect(estimate.sampledFrames).toBe(MAX_GIF_ESTIMATE_SAMPLE_FRAMES)
+    expect(metrics).toHaveLength(1)
+    expect(metrics[0].executor).toBe('worker')
+    expect(metrics[0].frameCount).toBe(20)
+    expect(metrics[0].encodedFrames).toBe(MAX_GIF_ESTIMATE_SAMPLE_FRAMES)
+    expect(metrics[0].finishMs).toBe(0)
+    expect(metrics[0].maxQueueDepth).toBeLessThanOrEqual(2)
+    expect(worker.maxPendingFrames).toBeLessThanOrEqual(2)
+    // Estimate closes the session without a finish request.
+    expect(worker.posted.some((entry) => entry.type === 'gif-encoder-finish')).toBe(false)
+    expect(worker.terminateCalls).toBe(1)
+    expect(fake.disposed).toBe(true)
   })
 })

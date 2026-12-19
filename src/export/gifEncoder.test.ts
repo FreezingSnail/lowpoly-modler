@@ -10,6 +10,11 @@ import {
 import { createProject } from '../editor/document'
 import { createPrimitivePart } from '../editor/primitives'
 import { gifDelaySchedule, planGifExport } from './gifPlan'
+import {
+  GifEncoderWorkerCore,
+  handleGifEncoderRequest,
+  type GifEncoderWorkerRequest,
+} from './gifEncoder.worker'
 
 /**
  * Independent GIF89a decoder for these tests. It parses the container,
@@ -928,5 +933,230 @@ describe('global palette budget, dithering, alpha policy and frame combining', (
       false,
     ])
     expect(encoder.finish()).toEqual(combinedBytes)
+  })
+})
+
+
+describe('GIF encoder worker core parity and protocol', () => {
+  function runCore(
+    paletteFrames: readonly GifRgbaFrame[],
+    frames: readonly GifRgbaFrame[],
+    options: Parameters<typeof encodeGifSync>[1],
+  ): {
+    bytes: Uint8Array
+    acks: Array<{ seq: number; chunkBytes: number; encodeMs: number }>
+    ready: { headerByteLength: number; paletteBuildMs: number }
+    finish: { finishMs: number; encodeMs: number }
+  } {
+    const core = new GifEncoderWorkerCore()
+    const readyMessage = core.handle({
+      type: 'gif-encoder-init',
+      requestId: 11,
+      paletteFrames,
+      options: options ?? {},
+    })
+    expect(readyMessage.response.type).toBe('gif-encoder-ready')
+    const ready = readyMessage.response as {
+      type: 'gif-encoder-ready'
+      headerByteLength: number
+      paletteBuildMs: number
+    }
+    const acks: Array<{ seq: number; chunkBytes: number; encodeMs: number }> = []
+    frames.forEach((frame, seq) => {
+      const message = core.handle({
+        type: 'gif-encoder-frame',
+        seq,
+        frame,
+      })
+      expect(message.response.type).toBe('gif-encoder-ack')
+      const ack = message.response as {
+        type: 'gif-encoder-ack'
+        seq: number
+        chunkBytes: number
+        encodeMs: number
+      }
+      expect(ack.seq).toBe(seq)
+      acks.push(ack)
+    })
+    const finishMessage = core.handle({
+      type: 'gif-encoder-finish',
+      requestId: 12,
+    })
+    expect(finishMessage.response.type).toBe('gif-encoder-finished')
+    const finished = finishMessage.response as {
+      type: 'gif-encoder-finished'
+      bytes: Uint8Array
+      finishMs: number
+      encodeMs: number
+    }
+    expect(
+      finishMessage.transfer.includes(finished.bytes.buffer as ArrayBuffer),
+    ).toBe(true)
+    return {
+      bytes: finished.bytes,
+      acks,
+      ready,
+      finish: { finishMs: finished.finishMs, encodeMs: finished.encodeMs },
+    }
+  }
+
+  it('matches StreamingGifEncoder and decodes timing/disposal/transparency through the worker', () => {
+    const delays = [4, 4, 4, 3]
+    const frames = delays.map((delayCs, index) =>
+      solidFrame(12, 8, [0, 0, 0, 255], delayCs, (x) =>
+        x < 3 + index * 2
+          ? [index * 40, 80, 200, 255]
+          : [0, 0, 0, 0],
+      ),
+    )
+    const paletteFrames = frames
+    const options = { repeat: true, transparent: true }
+    const expectedEncoder = new StreamingGifEncoder(paletteFrames, options)
+    frames.forEach((frame) => expectedEncoder.encodeFrame(frame))
+    const expected = expectedEncoder.finish()
+    const result = runCore(paletteFrames, frames, options)
+
+    expect(result.bytes).toEqual(expected)
+    expect(result.ready.headerByteLength).toBeGreaterThan(0)
+    expect(result.ready.paletteBuildMs).toBeGreaterThanOrEqual(0)
+    expect(result.finish.finishMs).toBeGreaterThanOrEqual(0)
+    expect(result.finish.encodeMs).toBeGreaterThanOrEqual(0)
+    expect(result.acks.map((ack) => ack.seq)).toEqual([0, 1, 2, 3])
+    expect(
+      result.acks.reduce((sum, ack) => sum + ack.chunkBytes, 0),
+    ).toBe(result.bytes.length - result.ready.headerByteLength - 1)
+
+    const decoded = decodeGif(result.bytes)
+    expect(decoded.width).toBe(12)
+    expect(decoded.height).toBe(8)
+    expect(decoded.hasLoopExtension).toBe(true)
+    expect(decoded.frames.map((frame) => frame.delayCs)).toEqual(delays)
+    expect(decoded.frames.every((frame) => frame.disposal === GIF_DISPOSAL_METHOD)).toBe(
+      true,
+    )
+    expect(decoded.frames.every((frame) => frame.transparentIndex === 0)).toBe(true)
+    expect(pixelAt(decoded.frames[0], 1, 1, 12)).toEqual([0, 80, 200, 255])
+    expect(pixelAt(decoded.frames[0], 10, 1, 12)).toEqual([0, 0, 0, 0])
+    expect(pixelAt(decoded.frames[2], 6, 1, 12)).toEqual([80, 80, 200, 255])
+  })
+
+  it('matches solid-background composition, palette budgets, dithering and identical-frame combining', () => {
+    const paletteFrames = [glowGradientFrame(24, 16, 5)]
+    const frames = [
+      glowGradientFrame(24, 16, 5),
+      glowGradientFrame(24, 16, 5),
+      solidFrame(24, 16, [255, 0, 0, 128], 6, () => [255, 0, 0, 128]),
+      solidFrame(24, 16, [0, 255, 0, 255], 6),
+    ]
+    const variants: Array<Parameters<typeof encodeGifSync>[1]> = [
+      { transparent: false, background: [15, 25, 35], repeat: false },
+      { transparent: true, paletteColors: 32, dither: true, repeat: true },
+      {
+        transparent: true,
+        paletteColors: 32,
+        dither: false,
+        combineIdenticalFrames: true,
+        repeat: true,
+      },
+      {
+        alphaPolicy: 'composite',
+        background: [20, 20, 20],
+        paletteColors: 256,
+        repeat: false,
+      },
+    ]
+    for (const options of variants) {
+      const expectedEncoder = new StreamingGifEncoder(paletteFrames, options)
+      frames.forEach((frame) => expectedEncoder.encodeFrame(frame))
+      const expected = expectedEncoder.finish()
+      const result = runCore(paletteFrames, frames, options)
+      expect(result.bytes).toEqual(expected)
+      const decoded = decodeGif(result.bytes)
+      expect(decoded.frames.every((frame) => frame.disposal === 2)).toBe(true)
+      if (options?.transparent === true) {
+        expect(decoded.frames[0].transparentIndex).toBe(0)
+      } else {
+        expect(decoded.frames[0].transparentIndex).toBeNull()
+      }
+      if (options?.paletteColors === 32) {
+        expect(decoded.globalTableSize).toBe(32)
+      }
+      if (options?.combineIdenticalFrames === true) {
+        expect(decoded.frames).toHaveLength(3)
+        expect(decoded.frames[0].delayCs).toBe(10)
+      } else {
+        expect(decoded.frames).toHaveLength(4)
+      }
+    }
+  })
+
+  it('rejects out-of-order sequences, malformed requests and duplicate lifecycle calls', () => {
+    const palette = [solidFrame(4, 4, [10, 20, 30, 255], 5)]
+    const frame = solidFrame(4, 4, [10, 20, 30, 255], 5)
+    const beforeInit = handleGifEncoderRequest({
+      type: 'gif-encoder-frame',
+      seq: 0,
+      frame,
+    })
+    expect(beforeInit.response.type).toBe('gif-encoder-error')
+    expect(beforeInit.response.type === 'gif-encoder-error' && beforeInit.response.error.message).toMatch(/before init/)
+
+    const core = new GifEncoderWorkerCore()
+    const init = core.handle({
+      type: 'gif-encoder-init',
+      requestId: 1,
+      paletteFrames: palette,
+      options: { transparent: true },
+    })
+    expect(init.response.type).toBe('gif-encoder-ready')
+    const duplicateInit = core.handle({
+      type: 'gif-encoder-init',
+      requestId: 2,
+      paletteFrames: palette,
+      options: { transparent: true },
+    })
+    expect(duplicateInit.response.type).toBe('gif-encoder-error')
+    const outOfOrder = core.handle({
+      type: 'gif-encoder-frame',
+      seq: 1,
+      frame,
+    })
+    expect(outOfOrder.response.type).toBe('gif-encoder-error')
+    expect(outOfOrder.response.type === 'gif-encoder-error' && outOfOrder.response.seq).toBe(1)
+
+    const wrongSize = core.handle({
+      type: 'gif-encoder-frame',
+      seq: 0,
+      frame: solidFrame(2, 2, [10, 20, 30, 255], 5),
+    })
+    expect(wrongSize.response.type).toBe('gif-encoder-error')
+    expect(wrongSize.response.type === 'gif-encoder-error' && wrongSize.response.error.message).toMatch(/same dimensions/)
+
+    expect(core.handle({ type: 'gif-encoder-frame', seq: 0, frame } as GifEncoderWorkerRequest).response.type).toBe('gif-encoder-ack')
+    const finished = core.handle({ type: 'gif-encoder-finish', requestId: 3 })
+    expect(finished.response.type).toBe('gif-encoder-finished')
+    const afterFinish = core.handle({ type: 'gif-encoder-frame', seq: 1, frame })
+    expect(afterFinish.response.type).toBe('gif-encoder-error')
+    const duplicateFinish = core.handle({ type: 'gif-encoder-finish', requestId: 4 })
+    expect(duplicateFinish.response.type).toBe('gif-encoder-error')
+
+    const malformedPalette = handleGifEncoderRequest({
+      type: 'gif-encoder-init',
+      requestId: 5,
+      paletteFrames: [],
+      options: {},
+    })
+    expect(malformedPalette.response.type).toBe('gif-encoder-error')
+    const missingBackground = handleGifEncoderRequest({
+      type: 'gif-encoder-init',
+      requestId: 6,
+      paletteFrames: palette,
+      options: { transparent: false },
+    })
+    expect(missingBackground.response.type).toBe('gif-encoder-error')
+    expect(
+      missingBackground.response.type === 'gif-encoder-error' &&
+        missingBackground.response.error.message,
+    ).toMatch(/background/)
   })
 })
