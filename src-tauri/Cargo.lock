@@ -2159,6 +2159,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "modler-normal-bake"
+version = "0.1.0"
+
+[[package]]
+name = "modler-normal-bake-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "modler-normal-bake",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "modler-scene-ipc"
 version = "0.1.0"
 dependencies = [

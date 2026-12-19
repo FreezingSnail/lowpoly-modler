@@ -8,7 +8,12 @@ rust-version = "1.77.2"
 
 [workspace]
 resolver = "2"
-members = ["crates/modler-scene-ipc", "crates/modler-mcp"]
+members = [
+  "crates/modler-scene-ipc",
+  "crates/modler-mcp",
+  "crates/modler-normal-bake",
+  "crates/modler-normal-bake-wasm",
+]
 
 [features]
 default = []

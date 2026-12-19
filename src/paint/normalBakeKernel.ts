@@ -85,9 +85,18 @@ export interface NormalBakePageRequest {
   triangles: Float32Array
 }
 
+export type NormalBakeExecutor = 'typescript' | 'wasm'
+
 export interface NormalBakeKernelRequest {
   type: 'geometry-normal-bake'
   requestId: number
+  /**
+   * Opt-in executor comparison switch (lowpoly-modler-a8h.11). Omitted or
+   * `typescript` keeps the production kernel; `wasm` asks the worker to run
+   * the portable Rust bake crate and fall back to TypeScript when the local
+   * Wasm assets are unavailable. Ignored by the pure kernel.
+   */
+  executor?: NormalBakeExecutor
   /** World-space projection search radius; finite and > 0. */
   projectionDistance: number
   /** Sub-samples per axis per texel (1..4); shallow bevels average cleanly. */
@@ -1071,9 +1080,34 @@ type NormalBakeKERNELPage = {
   stats: NormalBakePageStats
 }
 
+/** Optional comparison-build diagnostics; never part of result parity. */
+export interface NormalBakeWorkerDiagnostics {
+  executor: NormalBakeExecutor
+  fallback?: string
+  initMs?: number
+  packMs?: number
+  copyInBytes?: number
+  bakeMs?: number
+  copyOutBytes?: number
+  unpackMs?: number
+  kernelMs?: number
+  wasmMemoryBytes?: number
+  totalMs: number
+}
+
 export type NormalBakeWorkerResponse =
-  | { type: 'geometry-normal-bake-result'; requestId: number; result: NormalBakeKernelResult }
-  | { type: 'geometry-normal-bake-result'; requestId: number; result: { ok: false; code: 'worker-error'; message: string } }
+  | {
+      type: 'geometry-normal-bake-result'
+      requestId: number
+      result: NormalBakeKernelResult
+      diagnostics?: NormalBakeWorkerDiagnostics
+    }
+  | {
+      type: 'geometry-normal-bake-result'
+      requestId: number
+      result: { ok: false; code: 'worker-error'; message: string }
+      diagnostics?: NormalBakeWorkerDiagnostics
+    }
 
 export interface NormalBakeWorkerLike {
   postMessage(message: unknown, transfer?: readonly Transferable[]): void
@@ -1093,6 +1127,13 @@ export interface RunNormalBakeOptions {
   signal?: AbortSignal
   timeoutMs?: number
   limits?: NormalBakeLimits
+  /**
+   * Opt-in executor comparison (lowpoly-modler-a8h.11); defaults to the
+   * production TypeScript kernel.
+   */
+  executor?: NormalBakeExecutor
+  /** Optional comparison-build observer for worker diagnostics. */
+  onDiagnostics?: (diagnostics: NormalBakeWorkerDiagnostics) => void
 }
 
 export interface NormalBakeHandle {
@@ -1176,6 +1217,13 @@ export function runNormalBake(
       settle(failure('worker-error', 'Normal bake worker returned a malformed response'))
       return
     }
+    if (data.diagnostics !== undefined) {
+      try {
+        options.onDiagnostics?.(data.diagnostics)
+      } catch {
+        // Comparison diagnostics are observational; never fail the bake.
+      }
+    }
     settle(data.result)
   }
   const onError = (event: { message?: string }): void => {
@@ -1215,8 +1263,10 @@ export function runNormalBake(
   for (const page of request.pages) {
     transfer.push(page.triangles.buffer)
   }
+  const dispatchedRequest =
+    options.executor === undefined ? request : { ...request, executor: options.executor }
   try {
-    worker.postMessage(request, transfer)
+    worker.postMessage(dispatchedRequest, transfer)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     settle(failure('worker-error', `Could not dispatch the Normal bake: ${message}`))

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>Normal bake executor comparison</title>
+  </head>
+  <body>
+    <h1>Normal bake executor comparison</h1>
+    <p>
+      <label>
+        Executor
+        <select id="executor">
+          <option value="typescript">TypeScript</option>
+          <option value="wasm">Rust / Wasm</option>
+        </select>
+      </label>
+      <label>
+        Workload
+        <select id="workload">
+          <option value="ridge-256">ridge 256</option>
+          <option value="stud-source-usage">proud stud (source usage)</option>
+          <option value="overlap-equivalent">equivalent overlap</option>
+          <option value="overlap-conflict">incompatible overlap</option>
+        </select>
+      </label>
+      <button id="bake" type="button">Bake</button>
+      <button id="cancel" type="button">Cancel another job</button>
+    </p>
+    <p id="status">Loading comparison build...</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Workload</th>
+          <th>Executor</th>
+          <th>Digest</th>
+          <th>End-to-end</th>
+          <th>Phase timings</th>
+          <th>Wasm memory</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <pre id="result" data-status="pending">Harness did not finish.</pre>
+    <script type="module" src="./normal-bake-compare.ts"></script>
+  </body>
+</html>

@@ -1,13 +1,49 @@
 /// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react'
+import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url))
 
+// a8h.11 opt-in comparison build: generate the pinned local Rust/Wasm normal
+// bake assets into an ignored staging tree before Vite starts, and expose that
+// tree as Vite's publicDir only for the opt-in build. Ordinary dev and
+// production builds leave the flag unset, set publicDir=false, and therefore
+// never emit normal-bake-wasm assets even if a previous opt-in run left the
+// staging tree behind. Default production stays the TypeScript path.
+const normalBakeWasmEnabled = process.env.LOWPOLY_NORMAL_BAKE_WASM === '1'
+const normalBakeWasmPublicRoot = path.join(
+  rootDir,
+  'src-tauri',
+  'target',
+  'normal-bake-wasm-assets',
+)
+
+function ensureNormalBakeWasmAssets(): void {
+  if (!normalBakeWasmEnabled || process.env.LOWPOLY_NORMAL_BAKE_WASM_PREBUILT === '1') return
+  const script = path.join(rootDir, 'scripts', 'build-normal-bake-wasm.mjs')
+  const result = spawnSync(process.execPath, [script], {
+    cwd: rootDir,
+    stdio: 'inherit',
+    env: process.env,
+  })
+  if (result.error !== undefined) {
+    throw new Error(`normal bake Wasm asset build failed to start: ${result.error.message}`)
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `normal bake Wasm asset build exited with status ${result.status ?? 'unknown'}`,
+    )
+  }
+}
+
+ensureNormalBakeWasmAssets()
+
 export default defineConfig({
   plugins: [react()],
+  publicDir: normalBakeWasmEnabled ? normalBakeWasmPublicRoot : false,
   // su8: prebundle the Weld worker's only bare dependency up front. The
   // worker is imported lazily at the first weld, so without this a cold
   // dev cache discovers `manifold-3d/manifold` only during that first

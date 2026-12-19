@@ -1,0 +1,8 @@
+[package]
+name = "modler-normal-bake"
+version = "0.1.0"
+edition = "2021"
+description = "Portable deterministic geometry-to-normal bake kernel (no Tauri dependencies)"
+publish = false
+
+[dependencies]

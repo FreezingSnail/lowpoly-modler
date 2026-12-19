@@ -20,11 +20,11 @@ import {
 
 const THIS_FILE = fileURLToPath(import.meta.url)
 
-function runNode(rootDir, args, label) {
+function runNode(rootDir, args, label, env = process.env) {
   const result = spawnSync(process.execPath, args, {
     cwd: rootDir,
     stdio: 'inherit',
-    env: process.env,
+    env,
   })
   if (result.error !== undefined) {
     throw new Error(`${label} failed to start: ${result.error.message}`)
@@ -52,6 +52,17 @@ export function buildPages({
   rmSync(distDir, { recursive: true, force: true })
   mkdirSync(distDir, { recursive: true })
 
+  // a8h.11 opt-in comparison build: generate local Wasm bake assets into the
+  // ignored staging tree before Vite so the opt-in publicDir copies them under
+  // dist/app/normal-bake-wasm/ with the Pages base. Ordinary builds skip this.
+  const normalBakeWasmEnabled = process.env.LOWPOLY_NORMAL_BAKE_WASM === '1'
+  if (normalBakeWasmEnabled) {
+    run(
+      resolvedRoot,
+      [path.join(resolvedRoot, 'scripts', 'build-normal-bake-wasm.mjs')],
+      'normal bake wasm build',
+    )
+  }
   run(resolvedRoot, [tscBin, '--noEmit'], 'typecheck')
   run(
     resolvedRoot,
@@ -64,6 +75,9 @@ export function buildPages({
       '--emptyOutDir',
     ],
     'vite build',
+    normalBakeWasmEnabled
+      ? { ...process.env, LOWPOLY_NORMAL_BAKE_WASM_PREBUILT: '1' }
+      : process.env,
   )
   if (!appDir.startsWith(`${distDir}${path.sep}`)) {
     throw new Error(`App output escaped dist: ${appDir}`)
