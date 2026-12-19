@@ -1601,6 +1601,48 @@ An unknown isolate id fails with `unknown-node` before anything renders.
 Renders never change the revision, Undo history, selection or part
 visibility.
 
+## ID-mask composition evidence
+
+`renderScene` with `visiblePixelMasks: true` (and optional
+`visiblePixelTargets`) returns `visiblePixels.composition` alongside the
+bit-packed masks and `baselineMetrics`. Evidence is computed in
+`src/scripting/sceneRender.ts` from the same sampled ID buffers and rendered
+frame RGBA:
+
+- `sampleWidth`/`sampleHeight` are the native capped sample dimensions
+  (longest side at most 256); coordinates are normalized 0..1 frame edges with
+  origin top-left (`x` right, `y` down). `occupiedBounds` spans
+  `[minPixel/width, (maxPixel+1)/width]` over each target's isolated
+  silhouette; `edgeMargins` are normalized distances from those bounds to each
+  frame edge plus `min`.
+- `visibleFraction` is `visiblePixels/silhouettePixels` (null for zero
+  silhouette); `occupiedFrameFraction` and `visibleFrameFraction` are ratios
+  of total sample pixels.
+- Contrast is a documented local measurement, not an artistic score:
+  `L = (0.2126*R + 0.7152*G + 0.0722*B)/255`, and
+  `meanAbsoluteDelta` is the mean `|L(inside) - L(outside)|` over
+  4-neighbour pixel pairs crossing from a visible silhouette pixel to a
+  non-silhouette pixel inside the frame at the sample resolution (with min,
+  max, edge sample count and unknown-background edge count). Transparent or
+  missing frame pixels outside the silhouette mark contrast
+  `unmeasured` with reason `unknown-background` instead of guessing.
+- Flags are separate: `unmeasurable` (zero silhouette), `occluded` (zero
+  visible with positive silhouette), `clipped` (silhouette touches a frame
+  edge, with `clipping.edges`), `transparent` (alpha/masked material),
+  `subpixel-mask` (1–3 silhouette pixels) and `unknown-background`.
+  `silhouetteMaskDigest`/`visibleMaskDigest` are FNV-1a 64-bit lowercase hex
+  over decoded mask bytes.
+- `compareSceneCompositionEvidence(base, current, context)` compares two
+  sampled frames only when `cameraMatched`, `resolutionMatched` and
+  `poseMatched` are true; otherwise it returns `status: "skipped"` with null
+  deltas. `lightingChanged`/`lightingUnmeasured` set contrast status
+  `confounded-lighting`/`lighting-unmeasured` and null contrast delta rather
+  than claiming a contrast change. Unmatched/unsampled poses are never
+  inferred. The compact `review_model` helper applies the same rules to
+  multi-frame visibility checks and fixed-framing baseline comparisons
+  (`worstSampledFrames` lists weakest measured margins/contrast with sample
+  ids and digests).
+
 ## Native save and snapshot
 
 Two methods persist the pinned committed document without ever exposing a

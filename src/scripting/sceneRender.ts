@@ -695,6 +695,137 @@ export interface SceneAppearanceSummary {
   caveats: string[]
 }
 
+/**
+ * ID-mask composition evidence (lowpoly-modler-4m0.16): normalized occupied
+ * bounds, edge margins, visible fraction and local silhouette-edge luminance
+ * contrast derived from the same native ID-mask pass as `masks`. Measurements
+ * are descriptive facts for one sampled frame, not an artistic score and not
+ * evidence for unsampled poses.
+ */
+export interface SceneCompositionContrast {
+  status: 'measured' | 'unmeasured'
+  /** Documented local measure: mean absolute relative-luminance delta at silhouette edges. */
+  measure: 'mean-absolute-relative-luminance-delta'
+  /**
+   * L = (0.2126*R + 0.7152*G + 0.0722*B) / 255 over RGBA frame samples; each
+   * sample is one 4-neighbour transition from a visible silhouette pixel to a
+   * non-silhouette pixel inside the frame at the reported sample resolution.
+   */
+  formula: 'mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs'
+  edgeSamples: number
+  unknownBackgroundEdges: number
+  meanAbsoluteDelta: number | null
+  minAbsoluteDelta: number | null
+  maxAbsoluteDelta: number | null
+  reason?:
+    | 'zero-silhouette'
+    | 'no-visible-silhouette-edge'
+    | 'unknown-background'
+    | 'frame-unavailable'
+}
+
+export interface SceneCompositionTarget {
+  /** Separate descriptive status for the sampled frame (no combined quality score). */
+  status: 'measured' | 'clipped' | 'occluded' | 'unmeasurable'
+  /** Normalized frame-edge bounds [0,1] spanning occupied silhouette pixels. */
+  occupiedBounds: {
+    minX: number
+    minY: number
+    maxX: number
+    maxY: number
+    width: number
+    height: number
+  } | null
+  /** Normalized distance from occupied silhouette bounds to each frame edge. */
+  edgeMargins: {
+    left: number
+    right: number
+    top: number
+    bottom: number
+    min: number
+  } | null
+  /** Visible pixels / isolated silhouette pixels at the sample size. */
+  visibleFraction: number | null
+  /** Visible pixels / total sample pixels. */
+  visibleFrameFraction: number
+  /** Silhouette pixels / total sample pixels. */
+  occupiedFrameFraction: number
+  silhouettePixels: number
+  visiblePixels: number
+  clipping: {
+    clipped: boolean
+    edges: Array<'left' | 'right' | 'top' | 'bottom'>
+  }
+  /** Separate flags: occluded, clipped, transparent, subpixel-mask, unknown-background, unmeasurable. */
+  flags: string[]
+  /** FNV-1a 64-bit lowercase hex over decoded mask bytes. */
+  silhouetteMaskDigest: string | null
+  visibleMaskDigest: string | null
+  contrast: SceneCompositionContrast
+}
+
+export interface SceneCompositionEvidence {
+  unit: 'normalized-frame'
+  coordinateSystem: 'normalized 0..1 frame edges, origin top-left (x right, y down); occupiedBounds span [minPixel/width, (maxPixel+1)/width] at the sampled resolution'
+  visibleFractionNote: 'visibleFraction is visiblePixels/silhouettePixels; occupiedFrameFraction is silhouettePixels/(sampleWidth*sampleHeight)'
+  contrastNote: 'local luminance contrast is a descriptive per-frame measurement at silhouette edges; it is not a universal artistic score, transparent/unrendered background pixels yield unknown-background, and evidence covers only sampled frames and poses'
+  sampleWidth: number
+  sampleHeight: number
+  targets: Record<string, SceneCompositionTarget>
+  caveats: string[]
+}
+
+export interface SceneCompositionMatchContext {
+  /** Camera matrices and framing matched between the two sampled frames. */
+  cameraMatched: boolean
+  /** Render resolution and ID-mask sample dimensions matched. */
+  resolutionMatched: boolean
+  /** Clip/frame pose matched (false skips deltas rather than guessing). */
+  poseMatched: boolean
+  /** Lighting inputs differ; contrast deltas are confounded. */
+  lightingChanged: boolean
+  /** Lighting inputs were unavailable for one side. */
+  lightingUnmeasured: boolean
+}
+
+export interface SceneCompositionTargetComparison {
+  status: 'compared' | 'partial' | 'skipped'
+  reason?: string
+  baseline: SceneCompositionTarget | null
+  current: SceneCompositionTarget | null
+  delta: {
+    minEdgeMargin: number | null
+    visibleFraction: number | null
+    occupiedFrameFraction: number | null
+    minX: number | null
+    minY: number | null
+    maxX: number | null
+    maxY: number | null
+  }
+  contrast: {
+    status: 'measured' | 'confounded-lighting' | 'lighting-unmeasured' | 'unmeasured'
+    baselineMeanAbsoluteDelta: number | null
+    currentMeanAbsoluteDelta: number | null
+    delta: number | null
+    caveat: string | null
+  }
+  /** Separate flags from both frames (current flags marked, lighting changes added). */
+  flags: string[]
+  caveats: string[]
+}
+
+export interface SceneCompositionComparison {
+  status: 'compared' | 'partial' | 'skipped'
+  reason?: string
+  context: SceneCompositionMatchContext
+  targets: Record<string, SceneCompositionTargetComparison>
+  flags: string[]
+  caveats: string[]
+  /** Descriptive weak samples for this matched pair; no combined artistic score. */
+  worstByMargin: Array<{ targetId: string; minEdgeMargin: number; flags: string[] }>
+  worstByContrast: Array<{ targetId: string; meanAbsoluteDelta: number; flags: string[] }>
+}
+
 /** Explicit fixed-camera request fields (R04); lens rules in the parser. */
 export interface SceneRenderFixedCameraRequest {
   position: Vec3
@@ -960,6 +1091,8 @@ export interface SceneRenderSuccess {
       /** Isolated silhouette pixels per requested target. */
       silhouette: Record<string, string>
     }
+    /** Normalized framing/contrast evidence, present only when `visiblePixelMasks: true`. */
+    composition?: SceneCompositionEvidence
   }
   /**
    * Native baseline measurements (additive), present only when
@@ -5052,6 +5185,7 @@ export function countVisiblePixels(
     visible: Record<string, string>
     silhouette: Record<string, string>
   }
+  composition?: SceneCompositionEvidence
   appearance?: SceneAppearanceSummary
 } {
   const targetParts = targetIds.length === 0
@@ -5078,10 +5212,10 @@ export function countVisiblePixels(
     }
     return result
   }
-  const maskOwners = (
+  const maskBytesFor = (
     owners: Int32Array,
     partSet: ReadonlySet<string> | null,
-  ): string => {
+  ): Uint8Array => {
     const bytes = new Uint8Array(Math.ceil((sampleWidth * sampleHeight) / 8))
     for (let index = 0; index < owners.length; index += 1) {
       const owner = owners[index]
@@ -5094,7 +5228,21 @@ export function countVisiblePixels(
       if (!covered) continue
       bytes[index >> 3] |= 1 << (7 - (index & 7))
     }
-    return bytesToBase64(bytes)
+    return bytes
+  }
+  const maskOwners = (
+    owners: Int32Array,
+    partSet: ReadonlySet<string> | null,
+  ): string => bytesToBase64(maskBytesFor(owners, partSet))
+  const fnv1a64Hex = (bytes: Uint8Array): string => {
+    let hash = 0xcbf29ce484222325n
+    const prime = 0x100000001b3n
+    const mask = 0xffffffffffffffffn
+    for (const byte of bytes) {
+      hash ^= BigInt(byte)
+      hash = (hash * prime) & mask
+    }
+    return hash.toString(16).padStart(16, '0')
   }
 
   const allOwners = rasterizeOwnersV09(
@@ -5115,6 +5263,7 @@ export function countVisiblePixels(
   // drawn, so fellow targets cannot occlude each other either.
   const silhouettes: Record<string, number> = {}
   const silhouetteMasks: Record<string, string> = {}
+  const isolatedOwnersByTarget = new Map<string, Int32Array>()
   for (const id of targetIds) {
     const isolatedOwners = rasterizeOwnersV09(
       document,
@@ -5124,6 +5273,7 @@ export function countVisiblePixels(
       sampleHeight,
       targetParts.get(id) ?? new Set<string>(),
     )
+    isolatedOwnersByTarget.set(id, isolatedOwners)
     const isolated = countOwners(isolatedOwners)
     silhouettes[id] = isolated[id]
     if (includeMasks) {
@@ -5164,6 +5314,258 @@ export function countVisiblePixels(
   const caveats: string[] = []
   if (alphaApproximated) caveats.push('alpha-approximated')
   if (subpixel) caveats.push('subpixel-target')
+  const roundComposition = (value: number): number => {
+    const rounded = Math.round(value * 1_000_000) / 1_000_000
+    return rounded === 0 ? 0 : rounded
+  }
+  let composition: SceneCompositionEvidence | undefined
+  if (includeMasks) {
+    const frame = appearanceContext?.frame
+    const frameWidth = frame?.width ?? 0
+    const frameHeight = frame?.height ?? 0
+    const frameAvailable =
+      frame !== undefined
+      && frameWidth > 0
+      && frameHeight > 0
+      && frame.rgba.length >= frameWidth * frameHeight * 4
+    const rgbaAt = (
+      sampleX: number,
+      sampleY: number,
+    ): [number, number, number, number] => {
+      if (!frameAvailable || frame === undefined) return [0, 0, 0, 0]
+      const fx = Math.min(
+        frameWidth - 1,
+        Math.max(0, Math.floor(((sampleX + 0.5) * frameWidth) / sampleWidth)),
+      )
+      const fy = Math.min(
+        frameHeight - 1,
+        Math.max(0, Math.floor(((sampleY + 0.5) * frameHeight) / sampleHeight)),
+      )
+      const offset = (fy * frameWidth + fx) * 4
+      return [
+        frame.rgba[offset] ?? 0,
+        frame.rgba[offset + 1] ?? 0,
+        frame.rgba[offset + 2] ?? 0,
+        frame.rgba[offset + 3] ?? 0,
+      ]
+    }
+    const luminance = (r: number, g: number, b: number): number =>
+      (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+    const totalSamplePixels = sampleWidth * sampleHeight
+    const compositionTargets: Record<string, SceneCompositionTarget> = {}
+    const compositionCaveats: string[] = []
+    for (const id of targetIds) {
+      const partSet = targetParts.get(id) ?? new Set<string>()
+      const silhouetteOwners = isolatedOwnersByTarget.get(id) ?? allOwners
+      const silhouetteMask = new Uint8Array(totalSamplePixels)
+      const visibleMask = new Uint8Array(totalSamplePixels)
+      for (let index = 0; index < totalSamplePixels; index += 1) {
+        const silOwner = silhouetteOwners[index]
+        const silPart = silOwner === 0 ? undefined : partIdByIndex.get(silOwner)
+        if (silPart !== undefined && partSet.has(silPart)) {
+          silhouetteMask[index] = 1
+        }
+        const visOwner = allOwners[index]
+        const visPart = visOwner === 0 ? undefined : partIdByIndex.get(visOwner)
+        if (visPart !== undefined && partSet.has(visPart)) {
+          visibleMask[index] = 1
+        }
+      }
+      let minPx = sampleWidth
+      let minPy = sampleHeight
+      let maxPx = -1
+      let maxPy = -1
+      let silhouetteCount = 0
+      let visibleCount = 0
+      for (let py = 0; py < sampleHeight; py += 1) {
+        for (let px = 0; px < sampleWidth; px += 1) {
+          const index = py * sampleWidth + px
+          if (silhouetteMask[index] === 1) {
+            silhouetteCount += 1
+            if (px < minPx) minPx = px
+            if (px > maxPx) maxPx = px
+            if (py < minPy) minPy = py
+            if (py > maxPy) maxPy = py
+          }
+          if (visibleMask[index] === 1) visibleCount += 1
+        }
+      }
+      const silhouettePixels = silhouettes[id] ?? silhouetteCount
+      const visiblePixels = counts[id] ?? visibleCount
+      const alpha = [...partSet].some((partId) =>
+        partHasAlphaApproximation(document, partId),
+      )
+      const hasSilhouette = silhouettePixels > 0 && maxPx >= 0 && maxPy >= 0
+      const clippingEdges: Array<'left' | 'right' | 'top' | 'bottom'> = []
+      if (hasSilhouette) {
+        if (minPx === 0) clippingEdges.push('left')
+        if (maxPx === sampleWidth - 1) clippingEdges.push('right')
+        if (minPy === 0) clippingEdges.push('top')
+        if (maxPy === sampleHeight - 1) clippingEdges.push('bottom')
+      }
+      const clipping = {
+        clipped: clippingEdges.length > 0,
+        edges: clippingEdges,
+      }
+      const occupiedBounds = hasSilhouette
+        ? {
+            minX: roundComposition(minPx / sampleWidth),
+            minY: roundComposition(minPy / sampleHeight),
+            maxX: roundComposition((maxPx + 1) / sampleWidth),
+            maxY: roundComposition((maxPy + 1) / sampleHeight),
+            width: roundComposition((maxPx - minPx + 1) / sampleWidth),
+            height: roundComposition((maxPy - minPy + 1) / sampleHeight),
+          }
+        : null
+      const edgeMargins = hasSilhouette
+        ? {
+            left: roundComposition(minPx / sampleWidth),
+            right: roundComposition((sampleWidth - 1 - maxPx) / sampleWidth),
+            top: roundComposition(minPy / sampleHeight),
+            bottom: roundComposition((sampleHeight - 1 - maxPy) / sampleHeight),
+            min: roundComposition(
+              Math.min(
+                minPx / sampleWidth,
+                (sampleWidth - 1 - maxPx) / sampleWidth,
+                minPy / sampleHeight,
+                (sampleHeight - 1 - maxPy) / sampleHeight,
+              ),
+            ),
+          }
+        : null
+      const visibleFraction = hasSilhouette
+        ? roundComposition(visiblePixels / silhouettePixels)
+        : null
+      let edgeSamples = 0
+      let unknownBackgroundEdges = 0
+      let deltaSum = 0
+      let minDelta = Number.POSITIVE_INFINITY
+      let maxDelta = Number.NEGATIVE_INFINITY
+      let contrastReason: SceneCompositionContrast['reason'] | undefined
+      if (!frameAvailable) {
+        contrastReason = 'frame-unavailable'
+      } else if (!hasSilhouette) {
+        contrastReason = 'zero-silhouette'
+      } else {
+        for (let py = 0; py < sampleHeight; py += 1) {
+          for (let px = 0; px < sampleWidth; px += 1) {
+            const index = py * sampleWidth + px
+            if (visibleMask[index] !== 1) continue
+            const neighbors: Array<[number, number]> = []
+            if (px > 0) neighbors.push([px - 1, py])
+            if (px + 1 < sampleWidth) neighbors.push([px + 1, py])
+            if (py > 0) neighbors.push([px, py - 1])
+            if (py + 1 < sampleHeight) neighbors.push([px, py + 1])
+            for (const [nx, ny] of neighbors) {
+              const neighborIndex = ny * sampleWidth + nx
+              if (silhouetteMask[neighborIndex] === 1) continue
+              edgeSamples += 1
+              const inside = rgbaAt(px, py)
+              const outside = rgbaAt(nx, ny)
+              if (inside[3] < 255 || outside[3] < 255) {
+                unknownBackgroundEdges += 1
+                continue
+              }
+              const delta = Math.abs(
+                luminance(inside[0], inside[1], inside[2])
+                - luminance(outside[0], outside[1], outside[2]),
+              )
+              deltaSum += delta
+              if (delta < minDelta) minDelta = delta
+              if (delta > maxDelta) maxDelta = delta
+            }
+          }
+        }
+        if (edgeSamples === 0) {
+          contrastReason = 'no-visible-silhouette-edge'
+        } else if (unknownBackgroundEdges === edgeSamples) {
+          contrastReason = 'unknown-background'
+        }
+      }
+      const measuredEdges = edgeSamples - unknownBackgroundEdges
+      const contrastMeasured =
+        frameAvailable
+        && hasSilhouette
+        && measuredEdges > 0
+        && minDelta !== Number.POSITIVE_INFINITY
+      const contrast: SceneCompositionContrast = {
+        status: contrastMeasured ? 'measured' : 'unmeasured',
+        measure: 'mean-absolute-relative-luminance-delta',
+        formula:
+          'mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs',
+        edgeSamples,
+        unknownBackgroundEdges,
+        meanAbsoluteDelta: contrastMeasured
+          ? roundComposition(deltaSum / measuredEdges)
+          : null,
+        minAbsoluteDelta: contrastMeasured
+          ? roundComposition(minDelta)
+          : null,
+        maxAbsoluteDelta: contrastMeasured
+          ? roundComposition(maxDelta)
+          : null,
+        ...(contrastReason === undefined ? {} : { reason: contrastReason }),
+      }
+      const flags: string[] = []
+      if (!hasSilhouette) {
+        flags.push('unmeasurable')
+      } else if (visiblePixels === 0) {
+        flags.push('occluded')
+      }
+      if (clipping.clipped) flags.push('clipped')
+      if (alpha) flags.push('transparent')
+      if (hasSilhouette && silhouettePixels > 0 && silhouettePixels < 4) {
+        flags.push('subpixel-mask')
+      }
+      if (contrast.reason === 'unknown-background') {
+        flags.push('unknown-background')
+      }
+      for (const flag of flags) {
+        if (!compositionCaveats.includes(flag)) compositionCaveats.push(flag)
+      }
+      let status: SceneCompositionTarget['status']
+      if (!hasSilhouette) status = 'unmeasurable'
+      else if (visiblePixels === 0) status = 'occluded'
+      else if (clipping.clipped) status = 'clipped'
+      else status = 'measured'
+      const silhouetteBytes = maskBytesFor(silhouetteOwners, partSet)
+      const visibleBytes = maskBytesFor(allOwners, partSet)
+      compositionTargets[id] = {
+        status,
+        occupiedBounds,
+        edgeMargins,
+        visibleFraction,
+        visibleFrameFraction: roundComposition(
+          visiblePixels / totalSamplePixels,
+        ),
+        occupiedFrameFraction: roundComposition(
+          silhouettePixels / totalSamplePixels,
+        ),
+        silhouettePixels,
+        visiblePixels,
+        clipping,
+        flags,
+        silhouetteMaskDigest: hasSilhouette
+          ? fnv1a64Hex(silhouetteBytes)
+          : null,
+        visibleMaskDigest: visiblePixels > 0 ? fnv1a64Hex(visibleBytes) : null,
+        contrast,
+      }
+    }
+    composition = {
+      unit: 'normalized-frame',
+      coordinateSystem:
+        'normalized 0..1 frame edges, origin top-left (x right, y down); occupiedBounds span [minPixel/width, (maxPixel+1)/width] at the sampled resolution',
+      visibleFractionNote:
+        'visibleFraction is visiblePixels/silhouettePixels; occupiedFrameFraction is silhouettePixels/(sampleWidth*sampleHeight)',
+      contrastNote:
+        'local luminance contrast is a descriptive per-frame measurement at silhouette edges; it is not a universal artistic score, transparent/unrendered background pixels yield unknown-background, and evidence covers only sampled frames and poses',
+      sampleWidth,
+      sampleHeight,
+      targets: compositionTargets,
+      caveats: compositionCaveats,
+    }
+  }
   let appearance: SceneAppearanceSummary | undefined
   if (appearanceContext !== undefined) {
     const frame = appearanceContext.frame
@@ -5245,8 +5647,262 @@ export function countVisiblePixels(
             visible: visibleMasks,
             silhouette: silhouetteMasks,
           },
+          ...(composition === undefined ? {} : { composition }),
         }
       : {}),
     ...(appearance === undefined ? {} : { appearance }),
+  }
+}
+
+/**
+ * Compare composition evidence from two sampled frames only when their
+ * camera matrices/framing, resolution and pose are matched. Skips numeric
+ * deltas otherwise, reports lighting changes as contrast confounders and
+ * imposes no universal artistic score. Unsampled poses are never inferred.
+ */
+export function compareSceneCompositionEvidence(
+  baseline: SceneCompositionEvidence | undefined,
+  current: SceneCompositionEvidence | undefined,
+  context: SceneCompositionMatchContext,
+): SceneCompositionComparison {
+  const round = (value: number): number => {
+    const rounded = Math.round(value * 1_000_000) / 1_000_000
+    return rounded === 0 ? 0 : rounded
+  }
+  const emptyDelta = {
+    minEdgeMargin: null,
+    visibleFraction: null,
+    occupiedFrameFraction: null,
+    minX: null,
+    minY: null,
+    maxX: null,
+    maxY: null,
+  }
+  const baseFlags: string[] = []
+  if (context.lightingChanged) baseFlags.push('lighting-changed')
+  if (context.lightingUnmeasured) baseFlags.push('lighting-unmeasured')
+  let skipReason: string | undefined
+  if (!context.cameraMatched) skipReason = 'camera-changed'
+  else if (!context.resolutionMatched) skipReason = 'resolution-changed'
+  else if (!context.poseMatched) skipReason = 'pose-unmatched'
+  else if (baseline === undefined || current === undefined) {
+    skipReason = 'composition-unavailable'
+  }
+  const targets: Record<string, SceneCompositionTargetComparison> = {}
+  const flags: string[] = [...baseFlags]
+  const addFlag = (flag: string): void => {
+    if (!flags.includes(flag)) flags.push(flag)
+  }
+  if (skipReason !== undefined) {
+    for (const id of Object.keys(baseline?.targets ?? current?.targets ?? {})) {
+      targets[id] = {
+        status: 'skipped',
+        reason: skipReason,
+        baseline: baseline?.targets[id] ?? null,
+        current: current?.targets[id] ?? null,
+        delta: { ...emptyDelta },
+        contrast: {
+          status:
+            context.lightingChanged
+              ? 'confounded-lighting'
+              : context.lightingUnmeasured
+                ? 'lighting-unmeasured'
+                : 'unmeasured',
+          baselineMeanAbsoluteDelta: null,
+          currentMeanAbsoluteDelta: null,
+          delta: null,
+          caveat: skipReason,
+        },
+        flags: [...baseFlags],
+        caveats: [skipReason],
+      }
+    }
+    return {
+      status: 'skipped',
+      reason: skipReason,
+      context,
+      targets,
+      flags,
+      caveats: [
+        `Composition deltas skipped (${skipReason}); evidence covers only matched sampled frames and never infers unsampled poses.`,
+      ],
+      worstByMargin: [],
+      worstByContrast: [],
+    }
+  }
+  const baseEvidence = baseline as SceneCompositionEvidence
+  const currentEvidence = current as SceneCompositionEvidence
+  const ids: string[] = []
+  for (const id of [
+    ...Object.keys(baseEvidence.targets),
+    ...Object.keys(currentEvidence.targets),
+  ]) {
+    if (!ids.includes(id)) ids.push(id)
+  }
+  let partial = false
+  const marginRows: Array<{
+    targetId: string
+    minEdgeMargin: number
+    flags: string[]
+  }> = []
+  const contrastRows: Array<{
+    targetId: string
+    meanAbsoluteDelta: number
+    flags: string[]
+  }> = []
+  for (const id of ids) {
+    const baseTarget = baseEvidence.targets[id]
+    const currentTarget = currentEvidence.targets[id]
+    if (baseTarget === undefined || currentTarget === undefined) {
+      partial = true
+      targets[id] = {
+        status: 'partial',
+        reason:
+          baseTarget === undefined
+            ? 'baseline-target-unmeasured'
+            : 'current-target-unmeasured',
+        baseline: baseTarget ?? null,
+        current: currentTarget ?? null,
+        delta: { ...emptyDelta },
+        contrast: {
+          status:
+            context.lightingChanged
+              ? 'confounded-lighting'
+              : context.lightingUnmeasured
+                ? 'lighting-unmeasured'
+                : 'unmeasured',
+          baselineMeanAbsoluteDelta:
+            baseTarget?.contrast.meanAbsoluteDelta ?? null,
+          currentMeanAbsoluteDelta:
+            currentTarget?.contrast.meanAbsoluteDelta ?? null,
+          delta: null,
+          caveat: baseTarget === undefined || currentTarget === undefined
+            ? 'target-not-measured-in-both-frames'
+            : null,
+        },
+        flags: [
+          ...new Set([
+            ...(baseTarget?.flags ?? []),
+            ...(currentTarget?.flags ?? []),
+            ...baseFlags,
+          ]),
+        ],
+        caveats: ['Target composition evidence was not measured in both frames; deltas were skipped.'],
+      }
+      for (const flag of targets[id].flags) addFlag(flag)
+      continue
+    }
+    const targetFlags = [
+      ...new Set([...baseTarget.flags, ...currentTarget.flags, ...baseFlags]),
+    ]
+    for (const flag of targetFlags) addFlag(flag)
+    const contrastMeasured =
+      !context.lightingChanged
+      && !context.lightingUnmeasured
+      && baseTarget.contrast.status === 'measured'
+      && currentTarget.contrast.status === 'measured'
+      && baseTarget.contrast.meanAbsoluteDelta !== null
+      && currentTarget.contrast.meanAbsoluteDelta !== null
+    const contrastStatus: SceneCompositionTargetComparison['contrast']['status'] =
+      context.lightingChanged
+        ? 'confounded-lighting'
+        : context.lightingUnmeasured
+          ? 'lighting-unmeasured'
+          : contrastMeasured
+            ? 'measured'
+            : 'unmeasured'
+    const contrastCaveat = context.lightingChanged
+      ? 'Lighting inputs changed between sampled frames; edge-contrast deltas are confounded and were not computed.'
+      : context.lightingUnmeasured
+        ? 'Lighting inputs were unavailable for one sampled frame; edge-contrast deltas are unverified.'
+        : contrastMeasured
+          ? null
+          : currentTarget.contrast.reason
+            ?? baseTarget.contrast.reason
+            ?? 'contrast-unmeasured'
+    const baselineMean = baseTarget.contrast.meanAbsoluteDelta
+    const currentMean = currentTarget.contrast.meanAbsoluteDelta
+    const deltaMinMargin =
+      baseTarget.edgeMargins !== null && currentTarget.edgeMargins !== null
+        ? round(currentTarget.edgeMargins.min - baseTarget.edgeMargins.min)
+        : null
+    const deltaVisible =
+      baseTarget.visibleFraction !== null && currentTarget.visibleFraction !== null
+        ? round(currentTarget.visibleFraction - baseTarget.visibleFraction)
+        : null
+    const deltaFrame =
+      round(currentTarget.occupiedFrameFraction - baseTarget.occupiedFrameFraction)
+    const deltaBounds = (
+      field: 'minX' | 'minY' | 'maxX' | 'maxY',
+    ): number | null =>
+      baseTarget.occupiedBounds !== null && currentTarget.occupiedBounds !== null
+        ? round(currentTarget.occupiedBounds[field] - baseTarget.occupiedBounds[field])
+        : null
+    const contrastDelta = contrastMeasured
+      ? round((currentMean as number) - (baselineMean as number))
+      : null
+    const caveats: string[] = []
+    if (context.lightingChanged) caveats.push('lighting-changed')
+    if (context.lightingUnmeasured) caveats.push('lighting-unmeasured')
+    for (const flag of targetFlags) {
+      if (flag === 'occluded' || flag === 'clipped' || flag === 'transparent'
+        || flag === 'subpixel-mask' || flag === 'unknown-background') {
+        caveats.push(flag)
+      }
+    }
+    targets[id] = {
+      status: 'compared',
+      baseline: baseTarget,
+      current: currentTarget,
+      delta: {
+        minEdgeMargin: deltaMinMargin,
+        visibleFraction: deltaVisible,
+        occupiedFrameFraction: deltaFrame,
+        minX: deltaBounds('minX'),
+        minY: deltaBounds('minY'),
+        maxX: deltaBounds('maxX'),
+        maxY: deltaBounds('maxY'),
+      },
+      contrast: {
+        status: contrastStatus,
+        baselineMeanAbsoluteDelta: baselineMean,
+        currentMeanAbsoluteDelta: currentMean,
+        delta: contrastDelta,
+        caveat: contrastCaveat,
+      },
+      flags: targetFlags,
+      caveats: [...new Set(caveats)],
+    }
+    if (currentTarget.edgeMargins !== null) {
+      marginRows.push({
+        targetId: id,
+        minEdgeMargin: currentTarget.edgeMargins.min,
+        flags: targetFlags,
+      })
+    }
+    if (contrastMeasured && currentMean !== null) {
+      contrastRows.push({
+        targetId: id,
+        meanAbsoluteDelta: round(currentMean),
+        flags: targetFlags,
+      })
+    }
+  }
+  marginRows.sort((left, right) =>
+    left.minEdgeMargin - right.minEdgeMargin
+    || left.targetId.localeCompare(right.targetId))
+  contrastRows.sort((left, right) =>
+    left.meanAbsoluteDelta - right.meanAbsoluteDelta
+    || left.targetId.localeCompare(right.targetId))
+  return {
+    status: partial ? 'partial' : 'compared',
+    context,
+    targets,
+    flags,
+    caveats: [
+      'Composition comparison reuses matched sampled frames only (same camera matrices/framing, resolution and pose); numeric framing/contrast measurements are descriptive and never prove visual improvement; unsampled poses are never inferred.',
+    ],
+    worstByMargin: marginRows,
+    worstByContrast: contrastRows,
   }
 }

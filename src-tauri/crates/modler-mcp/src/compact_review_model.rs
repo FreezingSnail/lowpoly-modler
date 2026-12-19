@@ -38,6 +38,7 @@ const MAX_SUMMARY_FINDING_NEXT_CALLS: usize = 2;
 const MAX_VISIBILITY_CHECKS: usize = 16;
 const MAX_VISIBILITY_VIEWS: usize = 3;
 const MAX_VISIBILITY_TARGETS_PER_VIEW: usize = 16;
+const MAX_WORST_SAMPLED_FRAMES: usize = 5;
 const MAX_FOCUS_IDS: usize = 16;
 const MAX_DETAIL_PAIRS: usize = 16;
 const VISIBILITY_SAMPLE_SIZE: u64 = 256;
@@ -147,6 +148,7 @@ struct TargetVisibility {
     silhouette_pixels: u64,
     visibility_ratio: Option<f64>,
     approximate: bool,
+    composition: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -1643,11 +1645,39 @@ fn project_visibility_measurement(
             ))
         }
     };
+    let composition_targets = match visible_pixels.get("composition") {
+        None | Some(Value::Null) => None,
+        Some(composition) => {
+            let object = composition.as_object().ok_or_else(|| {
+                incompatible("The Modler app returned an unexpected composition evidence record.")
+            })?;
+            match object.get("targets") {
+                None | Some(Value::Null) => None,
+                Some(targets) if targets.is_object() => Some(targets),
+                Some(_) => {
+                    return Err(incompatible(
+                        "The Modler app returned incomplete composition evidence targets.",
+                    ))
+                }
+            }
+        }
+    };
     let mut targets = HashMap::new();
     for id in target_ids {
         let row = entries.get(id).and_then(Value::as_object).ok_or_else(|| {
             incompatible("The Modler app returned no visibility row for a requested target.")
         })?;
+        let composition = composition_targets
+            .and_then(|targets| targets.get(id))
+            .map(|target| {
+                if !target.is_object() {
+                    return Err(incompatible(
+                        "The Modler app returned an unexpected composition target row.",
+                    ));
+                }
+                Ok(target.clone())
+            })
+            .transpose()?;
         let visible = row
             .get("visiblePixels")
             .and_then(Value::as_u64)
@@ -1701,6 +1731,7 @@ fn project_visibility_measurement(
                 silhouette_pixels: silhouette,
                 visibility_ratio: ratio,
                 approximate,
+                composition,
             },
         );
     }
@@ -1710,6 +1741,182 @@ fn project_visibility_measurement(
         caveats,
         targets,
     })
+}
+
+fn composition_margin_min(composition: &Value) -> Option<f64> {
+    composition
+        .pointer("/edgeMargins/min")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+}
+
+fn composition_contrast_mean(composition: &Value) -> Option<f64> {
+    if composition
+        .pointer("/contrast/status")
+        .and_then(Value::as_str)
+        != Some("measured")
+    {
+        return None;
+    }
+    composition
+        .pointer("/contrast/meanAbsoluteDelta")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+}
+
+fn composition_flags(composition: &Value) -> Vec<String> {
+    composition
+        .get("flags")
+        .and_then(Value::as_array)
+        .map(|flags| {
+            let mut result: Vec<String> = Vec::new();
+            for flag in flags.iter().filter_map(Value::as_str) {
+                if !result.iter().any(|existing| existing == flag) {
+                    result.push(flag.to_owned());
+                }
+            }
+            result
+        })
+        .unwrap_or_default()
+}
+
+fn composition_digest(composition: &Value) -> Value {
+    composition
+        .get("silhouetteMaskDigest")
+        .or_else(|| composition.get("visibleMaskDigest"))
+        .and_then(Value::as_str)
+        .map(|digest| json!(digest))
+        .unwrap_or(Value::Null)
+}
+
+fn composition_sampled_frame_rows(
+    check_rows: &[Value],
+) -> (Vec<Value>, Vec<Value>, Value) {
+    let mut frame_rows: Vec<(Option<f64>, Option<f64>, String, Value)> = Vec::new();
+    for check in check_rows {
+        let Some(targets) = check.get("targets").and_then(Value::as_array) else {
+            continue;
+        };
+        let source = if let Some(id) = check.get("cameraId").and_then(Value::as_str) {
+            format!("camera:{id}")
+        } else if let Some(view) = check.get("view").and_then(Value::as_str) {
+            format!("view:{view}")
+        } else {
+            "view:unknown".to_owned()
+        };
+        let clip = check
+            .get("clipId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let frame = check
+            .get("frame")
+            .and_then(Value::as_u64)
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        for target in targets {
+            let (Some(id), Some(composition)) = (
+                target.get("id").and_then(Value::as_str),
+                target.get("composition").filter(|value| value.is_object()),
+            ) else {
+                continue;
+            };
+            let sample_id = format!("{source}|clip:{clip}|frame:{frame}|target:{id}");
+            let margin = composition_margin_min(composition);
+            let contrast = composition_contrast_mean(composition);
+            let flags = composition_flags(composition);
+            let mut row = Map::new();
+            row.insert("id".to_owned(), json!(sample_id));
+            row.insert("digest".to_owned(), composition_digest(composition));
+            row.insert("targetId".to_owned(), json!(id));
+            if let Some(value) = check.get("cameraId") {
+                row.insert("cameraId".to_owned(), value.clone());
+            } else if let Some(value) = check.get("view") {
+                row.insert("view".to_owned(), value.clone());
+            }
+            if let Some(value) = check.get("clipId").filter(|value| !value.is_null()) {
+                row.insert("clipId".to_owned(), value.clone());
+            }
+            if let Some(value) = check.get("frame").filter(|value| !value.is_null()) {
+                row.insert("frame".to_owned(), value.clone());
+            }
+            if let Some(value) = margin {
+                row.insert(
+                    "minEdgeMargin".to_owned(),
+                    json!(round_ratio(value)),
+                );
+            }
+            row.insert(
+                "contrastStatus".to_owned(),
+                composition
+                    .pointer("/contrast/status")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            if let Some(value) = contrast {
+                row.insert(
+                    "meanAbsoluteDelta".to_owned(),
+                    json!(round_ratio(value)),
+                );
+            }
+            if !flags.is_empty() {
+                row.insert("flags".to_owned(), json!(flags));
+            }
+            frame_rows.push((margin, contrast, sample_id, Value::Object(row)));
+        }
+    }
+    let sampled = frame_rows.len();
+    let measured_margin = frame_rows
+        .iter()
+        .filter(|(margin, _, _, _)| margin.is_some())
+        .count();
+    let measured_contrast = frame_rows
+        .iter()
+        .filter(|(_, contrast, _, _)| contrast.is_some())
+        .count();
+    let mut margin_rows: Vec<(f64, String, Value)> = frame_rows
+        .iter()
+        .filter_map(|(margin, _, id, row)| {
+            margin.map(|value| (value, id.clone(), row.clone()))
+        })
+        .collect();
+    margin_rows.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    let mut contrast_rows: Vec<(f64, String, Value)> = frame_rows
+        .iter()
+        .filter_map(|(_, contrast, id, row)| {
+            contrast.map(|value| (value, id.clone(), row.clone()))
+        })
+        .collect();
+    contrast_rows.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    let by_weakest_margin: Vec<Value> = margin_rows
+        .into_iter()
+        .take(MAX_WORST_SAMPLED_FRAMES)
+        .map(|(_, _, row)| row)
+        .collect();
+    let by_weakest_contrast: Vec<Value> = contrast_rows
+        .into_iter()
+        .take(MAX_WORST_SAMPLED_FRAMES)
+        .map(|(_, _, row)| row)
+        .collect();
+    (
+        by_weakest_margin,
+        by_weakest_contrast,
+        json!({
+            "compositionAvailable": sampled > 0,
+            "sampledFrames": sampled,
+            "measuredMarginCount": measured_margin,
+            "measuredContrastCount": measured_contrast,
+        }),
+    )
 }
 
 fn visibility_target_caveats(target: &TargetVisibility) -> Vec<&'static str> {
@@ -1778,6 +1985,7 @@ async fn execute_visibility_checks(
             "visiblePixelTargets".to_owned(),
             json!(group.target_ids),
         );
+        render_request.insert("visiblePixelMasks".to_owned(), json!(true));
         let render_value = match transport.render(Value::Object(render_request)).await {
             Ok(value) => value,
             Err(error) => return Err(transport_error_result(error)),
@@ -1894,6 +2102,9 @@ async fn execute_visibility_checks(
             if !caveats.is_empty() {
                 target_row.insert("caveats".to_owned(), json!(caveats));
             }
+            if let Some(composition) = &target.composition {
+                target_row.insert("composition".to_owned(), composition.clone());
+            }
             if status != "visible" {
                 target_row.insert(
                     "next".to_owned(),
@@ -1913,14 +2124,55 @@ async fn execute_visibility_checks(
     visibility.insert("unit".to_owned(), json!("pixels"));
     visibility.insert(
         "sampleNote".to_owned(),
-        json!("visible and silhouette counts are pixel-center samples at the native capped sample size (longest side at most 256); approximate flags mark alpha/masked targets and subpixel targets (1-3 silhouette pixels); zero silhouette is unmeasurable in framing while zero visible with positive silhouette is occluded in that view"),
+        json!("visible and silhouette counts are pixel-center samples at the native capped sample size (longest side at most 256); approximate flags mark alpha/masked targets and subpixel targets (1-3 silhouette pixels); zero silhouette is unmeasurable in framing while zero visible with positive silhouette is occluded in that view; composition evidence reports normalized occupied bounds, edge margins, visible fraction and local silhouette-edge luminance contrast for sampled ID-mask frames only"),
     );
     visibility.insert("distinctViews".to_owned(), json!(view_keys.len()));
     visibility.insert("posePasses".to_owned(), json!(groups.len()));
     if !aggregate_caveats.is_empty() {
         visibility.insert("caveats".to_owned(), json!(aggregate_caveats));
     }
+    let (by_weakest_margin, by_weakest_contrast, composition_counts) =
+        composition_sampled_frame_rows(&check_rows);
     visibility.insert("checks".to_owned(), Value::Array(check_rows));
+    if composition_counts["compositionAvailable"].as_bool() == Some(true) {
+        let mut frame_evidence = Map::new();
+        frame_evidence.insert(
+            "sampledFrames".to_owned(),
+            composition_counts["sampledFrames"].clone(),
+        );
+        frame_evidence.insert(
+            "measuredMarginCount".to_owned(),
+            composition_counts["measuredMarginCount"].clone(),
+        );
+        frame_evidence.insert(
+            "measuredContrastCount".to_owned(),
+            composition_counts["measuredContrastCount"].clone(),
+        );
+        frame_evidence.insert("byWeakestMargin".to_owned(), Value::Array(by_weakest_margin));
+        frame_evidence.insert(
+            "byWeakestContrast".to_owned(),
+            Value::Array(by_weakest_contrast),
+        );
+        frame_evidence.insert(
+            "limits".to_owned(),
+            json!({
+                "maxChecks": MAX_VISIBILITY_CHECKS,
+                "maxDistinctViews": MAX_VISIBILITY_VIEWS,
+                "maxTargetIdsPerView": MAX_VISIBILITY_TARGETS_PER_VIEW,
+                "sampleLongestSide": VISIBILITY_SAMPLE_SIZE,
+                "worstRowsPerMeasure": MAX_WORST_SAMPLED_FRAMES,
+            }),
+        );
+        frame_evidence.insert(
+            "paging".to_owned(),
+            json!("Samples only the listed checks and poses at this baseRevision and framing; to sample more frames or views, repeat review_model with the next visibilityChecks slice keeping baseRevision and framing selectors fixed. Unsampled poses are never inferred."),
+        );
+        frame_evidence.insert(
+            "flagsNote".to_owned(),
+            json!("Occlusion, clipping, transparency, tiny/subpixel masks, unknown background and lighting changes are reported as separate flags/caveats; weakest margin and edge contrast are separate descriptive measurements, never a combined or universal artistic score."),
+        );
+        visibility.insert("frameEvidence".to_owned(), Value::Object(frame_evidence));
+    }
     Ok(Value::Object(visibility))
 }
 
@@ -2685,6 +2937,9 @@ fn project_capture_view(
                 "silhouette": silhouette_mask,
             }),
         );
+        if let Some(composition) = &target.composition {
+            row.insert("composition".to_owned(), composition.clone());
+        }
         let metrics_target = &metrics["targets"][id];
         row.insert("kind".to_owned(), metrics_target["kind"].clone());
         row.insert(
@@ -3604,6 +3859,211 @@ fn skipped_compare_view(
     })
 }
 
+fn composition_bounds_field(composition: &Value, field: &str) -> Option<f64> {
+    composition
+        .get("occupiedBounds")
+        .and_then(|bounds| bounds.get(field))
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+}
+
+fn composition_fraction(composition: &Value, field: &str) -> Option<f64> {
+    composition
+        .get(field)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+}
+
+fn composition_contrast_reason(composition: &Value) -> Option<String> {
+    composition
+        .pointer("/contrast/reason")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn compare_composition_targets(
+    baseline: Option<&Value>,
+    current: Option<&Value>,
+    lighting_changed: bool,
+    lighting_unmeasured: bool,
+    resolution_matched: bool,
+) -> Option<Value> {
+    if baseline.is_none() && current.is_none() {
+        return None;
+    }
+    let mut flags: Vec<String> = Vec::new();
+    for composition in [baseline, current].into_iter().flatten() {
+        for flag in composition_flags(composition) {
+            push_unique_string(&mut flags, &flag);
+        }
+    }
+    if lighting_changed {
+        push_unique_string(&mut flags, "lighting-changed");
+    }
+    if lighting_unmeasured {
+        push_unique_string(&mut flags, "lighting-unmeasured");
+    }
+    if !resolution_matched {
+        push_unique_string(&mut flags, "resolution-changed");
+    }
+    let mut caveats: Vec<String> = Vec::new();
+    if lighting_changed {
+        push_unique_string(&mut caveats, "lighting-changed");
+    }
+    if lighting_unmeasured {
+        push_unique_string(&mut caveats, "lighting-unmeasured");
+    }
+    if !resolution_matched {
+        push_unique_string(&mut caveats, "resolution-changed");
+    }
+    for flag in &flags {
+        if matches!(
+            flag.as_str(),
+            "occluded"
+                | "clipped"
+                | "transparent"
+                | "subpixel-mask"
+                | "unknown-background"
+                | "unmeasurable"
+        ) {
+            push_unique_string(&mut caveats, flag);
+        }
+    }
+    let base_margin = baseline.and_then(composition_margin_min);
+    let current_margin = current.and_then(composition_margin_min);
+    let base_visible = baseline.and_then(|value| composition_fraction(value, "visibleFraction"));
+    let current_visible = current.and_then(|value| composition_fraction(value, "visibleFraction"));
+    let base_frame = baseline.and_then(|value| composition_fraction(value, "occupiedFrameFraction"));
+    let current_frame =
+        current.and_then(|value| composition_fraction(value, "occupiedFrameFraction"));
+    let delta = |left: Option<f64>, right: Option<f64>| -> Value {
+        match (left, right) {
+            (Some(base), Some(current)) if resolution_matched => {
+                json!(round_delta(current - base))
+            }
+            _ => Value::Null,
+        }
+    };
+    let bound_delta = |field: &str| -> Value {
+        match (
+            baseline.and_then(|value| composition_bounds_field(value, field)),
+            current.and_then(|value| composition_bounds_field(value, field)),
+        ) {
+            (Some(base), Some(current)) if resolution_matched => {
+                json!(round_delta(current - base))
+            }
+            _ => Value::Null,
+        }
+    };
+    let base_contrast = baseline.and_then(composition_contrast_mean);
+    let current_contrast = current.and_then(composition_contrast_mean);
+    let contrast_status = if !resolution_matched {
+        "unmeasured"
+    } else if lighting_changed {
+        "confounded-lighting"
+    } else if lighting_unmeasured {
+        "lighting-unmeasured"
+    } else if base_contrast.is_some() && current_contrast.is_some() {
+        "measured"
+    } else {
+        "unmeasured"
+    };
+    let contrast_delta = if contrast_status == "measured" {
+        match (base_contrast, current_contrast) {
+            (Some(base), Some(current)) => json!(round_delta(current - base)),
+            _ => Value::Null,
+        }
+    } else {
+        Value::Null
+    };
+    let contrast_caveat = match contrast_status {
+        "confounded-lighting" => Some(
+            "Lighting inputs changed between baseline and comparison; edge-contrast deltas are confounded and were not computed.",
+        ),
+        "lighting-unmeasured" => Some(
+            "Lighting inputs were unavailable for one side; edge-contrast deltas are unverified.",
+        ),
+        "unmeasured" => {
+            if !resolution_matched {
+                Some("Resolution or sample dimensions changed; edge-contrast deltas were skipped.")
+            } else {
+                current
+                    .and_then(composition_contrast_reason)
+                    .or_else(|| baseline.and_then(composition_contrast_reason))
+                    .map(|reason| match reason.as_str() {
+                        "unknown-background" => {
+                            "Transparent/unrendered background pixels make edge contrast unmeasured (unknown-background)."
+                        }
+                        "no-visible-silhouette-edge" => {
+                            "No visible silhouette-to-background edge was sampled; edge contrast is unmeasured."
+                        }
+                        "zero-silhouette" => {
+                            "Zero silhouette in framing; edge contrast is unmeasured."
+                        }
+                        "frame-unavailable" => {
+                            "Rendered frame pixels were unavailable; edge contrast is unmeasured."
+                        }
+                        _ => "Edge contrast was unmeasured for at least one sampled frame.",
+                    })
+            }
+        }
+        _ => None,
+    };
+    let status = match (baseline.is_some(), current.is_some(), resolution_matched) {
+        (true, true, true) => "compared",
+        _ => "partial",
+    };
+    let reason = match (baseline.is_some(), current.is_some(), resolution_matched) {
+        (_, _, false) => Some("resolution-changed"),
+        (false, _, _) => Some("baseline-composition-unmeasured"),
+        (_, false, _) => Some("current-composition-unmeasured"),
+        _ => None,
+    };
+    let mut comparison = Map::new();
+    comparison.insert("status".to_owned(), json!(status));
+    if let Some(reason) = reason {
+        comparison.insert("reason".to_owned(), json!(reason));
+    }
+    comparison.insert(
+        "baseline".to_owned(),
+        baseline.cloned().unwrap_or(Value::Null),
+    );
+    comparison.insert(
+        "current".to_owned(),
+        current.cloned().unwrap_or(Value::Null),
+    );
+    comparison.insert(
+        "delta".to_owned(),
+        json!({
+            "status": if resolution_matched && baseline.is_some() && current.is_some() {
+                "measured"
+            } else {
+                "skipped"
+            },
+            "minEdgeMargin": delta(base_margin, current_margin),
+            "visibleFraction": delta(base_visible, current_visible),
+            "occupiedFrameFraction": delta(base_frame, current_frame),
+            "minX": bound_delta("minX"),
+            "minY": bound_delta("minY"),
+            "maxX": bound_delta("maxX"),
+            "maxY": bound_delta("maxY"),
+        }),
+    );
+    comparison.insert(
+        "contrast".to_owned(),
+        json!({
+            "status": contrast_status,
+            "baselineMeanAbsoluteDelta": base_contrast.map(round_ratio),
+            "currentMeanAbsoluteDelta": current_contrast.map(round_ratio),
+            "delta": contrast_delta,
+            "caveat": contrast_caveat,
+        }),
+    );
+    comparison.insert("flags".to_owned(), json!(flags));
+    comparison.insert("caveats".to_owned(), json!(caveats));
+    Some(Value::Object(comparison))
+}
+
 async fn compare_baseline_view(
     transport: &dyn SceneTransport,
     pinned: u64,
@@ -3805,6 +4265,21 @@ async fn compare_baseline_view(
     let lighting_changed = match (&base_lighting, &current_lighting) {
         (Some(base), Some(current)) => base != current,
         _ => false,
+    };
+    let resolution_matched = match (
+        view.pointer("/viewport/sampleWidth").and_then(Value::as_u64),
+        view.pointer("/viewport/sampleHeight").and_then(Value::as_u64),
+        render_value
+            .pointer("/visiblePixels/sampleWidth")
+            .and_then(Value::as_u64),
+        render_value
+            .pointer("/visiblePixels/sampleHeight")
+            .and_then(Value::as_u64),
+    ) {
+        (Some(base_width), Some(base_height), Some(current_width), Some(current_height)) => {
+            base_width == current_width && base_height == current_height
+        }
+        _ => true,
     };
     let base_masks = view.get("masks");
     let current_masks = render_value
@@ -4018,6 +4493,71 @@ async fn compare_baseline_view(
             "approximate": base_row.get("approximate").cloned().unwrap_or(Value::Null),
         });
         let current_visibility = current_target_visibility(&render_value, target_id);
+        let base_composition = base_row
+            .get("composition")
+            .filter(|value| value.is_object());
+        let current_composition = render_value
+            .pointer("/visiblePixels/composition/targets")
+            .and_then(Value::as_object)
+            .and_then(|targets| targets.get(target_id))
+            .filter(|value| value.is_object());
+        let composition_comparison = compare_composition_targets(
+            base_composition,
+            current_composition,
+            lighting_changed,
+            lighting_unmeasured,
+            resolution_matched,
+        );
+        if let Some(composition) = &composition_comparison {
+            if let Some(composition_flags) = composition.get("flags").and_then(Value::as_array) {
+                for flag in composition_flags.iter().filter_map(Value::as_str) {
+                    let flag_name = match flag {
+                        "occluded" => "composition-occluded",
+                        "clipped" => "composition-clipped",
+                        "transparent" => "composition-transparent",
+                        "subpixel-mask" => "composition-subpixel-mask",
+                        "unknown-background" => "composition-unknown-background",
+                        "unmeasurable" => "composition-unmeasured",
+                        "lighting-changed" => "composition-lighting-confounded",
+                        "resolution-changed" => "composition-resolution-changed",
+                        other => other,
+                    };
+                    push_unique_string(&mut flags, flag_name);
+                }
+            }
+            let has_flags = composition
+                .get("flags")
+                .and_then(Value::as_array)
+                .is_some_and(|flags| !flags.is_empty());
+            let delta = &composition["delta"];
+            let has_delta = [
+                "minEdgeMargin",
+                "visibleFraction",
+                "occupiedFrameFraction",
+                "minX",
+                "minY",
+                "maxX",
+                "maxY",
+            ]
+            .iter()
+            .any(|field| {
+                delta
+                    .get(*field)
+                    .and_then(Value::as_f64)
+                    .is_some_and(|value| value.abs() > 0.000_001)
+            });
+            if has_flags || has_delta {
+                findings.push(json!({
+                    "code": "compare-composition-evidence",
+                    "evidence": "measured",
+                    "view": key,
+                    "nodeId": target_id,
+                    "affectedIds": [target_id],
+                    "composition": composition.clone(),
+                    "note": "Measured framing and local edge-contrast evidence for one matched sampled frame; flags are separate descriptive caveats and numeric delta never proves visual improvement or an artistic score.",
+                }));
+            }
+        }
         let base_visible = base_row
             .get("visiblePixels")
             .and_then(Value::as_u64);
@@ -4232,6 +4772,12 @@ async fn compare_baseline_view(
                 },
                 "silhouetteIoU": target_silhouette_iou,
                 "appearance": target_appearance,
+                "composition": composition_comparison
+                    .clone()
+                    .unwrap_or_else(|| json!({
+                        "status": "unmeasured",
+                        "reason": "composition-unavailable",
+                    })),
             }),
         );
     }
@@ -4352,6 +4898,115 @@ async fn compare_baseline_view(
     }))
 }
 
+fn aggregate_worst_sampled_frames(views: &[Value]) -> Value {
+    let mut rows: Vec<(Option<f64>, Option<f64>, String, Value)> = Vec::new();
+    let mut confounded_contrast = 0u64;
+    for view in views {
+        let view_key = view.get("key").and_then(Value::as_str).unwrap_or("view");
+        let Some(targets) = view.get("targets").and_then(Value::as_object) else {
+            continue;
+        };
+        for (target_id, target) in targets {
+            let Some(composition) = target.get("composition").filter(|value| value.is_object())
+            else {
+                continue;
+            };
+            let status = composition.get("status").and_then(Value::as_str);
+            if status != Some("compared") && status != Some("partial") {
+                continue;
+            }
+            let Some(current) = composition.get("current").filter(|value| value.is_object())
+            else {
+                continue;
+            };
+            let contrast_status = composition
+                .pointer("/contrast/status")
+                .and_then(Value::as_str)
+                .unwrap_or("unmeasured");
+            let margin = composition_margin_min(current);
+            let contrast = if contrast_status == "measured" {
+                composition_contrast_mean(current)
+            } else {
+                if matches!(contrast_status, "confounded-lighting" | "lighting-unmeasured") {
+                    confounded_contrast += 1;
+                }
+                None
+            };
+            let flags = composition_flags(current);
+            let sample_id = format!("{view_key}|target:{target_id}");
+            let mut row = Map::new();
+            row.insert("id".to_owned(), json!(sample_id));
+            row.insert("targetId".to_owned(), json!(target_id));
+            row.insert("view".to_owned(), json!(view_key));
+            if let Some(camera) = view.get("camera") {
+                row.insert("camera".to_owned(), camera.clone());
+            }
+            if let Some(pose) = view.get("pose") {
+                row.insert("pose".to_owned(), pose.clone());
+            }
+            row.insert("digest".to_owned(), composition_digest(current));
+            if let Some(value) = margin {
+                row.insert("minEdgeMargin".to_owned(), json!(round_ratio(value)));
+            }
+            row.insert("contrastStatus".to_owned(), json!(contrast_status));
+            if let Some(value) = contrast {
+                row.insert("meanAbsoluteDelta".to_owned(), json!(round_ratio(value)));
+            }
+            if !flags.is_empty() {
+                row.insert("flags".to_owned(), json!(flags));
+            }
+            rows.push((margin, contrast, sample_id, Value::Object(row)));
+        }
+    }
+    let sampled_frames = rows.len();
+    let measured_margin = rows.iter().filter(|(margin, _, _, _)| margin.is_some()).count();
+    let measured_contrast = rows
+        .iter()
+        .filter(|(_, contrast, _, _)| contrast.is_some())
+        .count();
+    let mut margin_rows: Vec<(f64, String, Value)> = rows
+        .iter()
+        .filter_map(|(margin, _, id, row)| {
+            margin.map(|value| (value, id.clone(), row.clone()))
+        })
+        .collect();
+    margin_rows.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    let mut contrast_rows: Vec<(f64, String, Value)> = rows
+        .iter()
+        .filter_map(|(_, contrast, id, row)| {
+            contrast.map(|value| (value, id.clone(), row.clone()))
+        })
+        .collect();
+    contrast_rows.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    json!({
+        "sampledFrames": sampled_frames,
+        "measuredMarginCount": measured_margin,
+        "measuredContrastCount": measured_contrast,
+        "confoundedContrastFrames": confounded_contrast,
+        "byWeakestMargin": margin_rows
+            .into_iter()
+            .take(MAX_WORST_SAMPLED_FRAMES)
+            .map(|(_, _, row)| row)
+            .collect::<Vec<_>>(),
+        "byWeakestContrast": contrast_rows
+            .into_iter()
+            .take(MAX_WORST_SAMPLED_FRAMES)
+            .map(|(_, _, row)| row)
+            .collect::<Vec<_>>(),
+        "note": "Worst sampled matched frames only; unsampled poses are never inferred; weak margin and edge contrast are separate descriptive measurements, not a combined or universal artistic score.",
+    })
+}
+
 fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views: Vec<Value>) -> Value {
     let baseline_id = snapshot
         .get("baselineId")
@@ -4371,6 +5026,7 @@ fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views:
     let mut silhouette_values: Vec<f64> = Vec::new();
     let mut scene_comparison: Option<Value> = None;
     let mut scope_comparison: Option<Value> = None;
+    let mut composition_flag_count = 0u64;
     for view in &views {
         let status = view.get("status").and_then(Value::as_str).unwrap_or("");
         if status == "skipped" {
@@ -4422,6 +5078,9 @@ fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views:
         }
         if let Some(view_flags) = view.get("flags").and_then(Value::as_array) {
             for flag in view_flags.iter().filter_map(Value::as_str) {
+                if flag.starts_with("composition-") {
+                    composition_flag_count += 1;
+                }
                 push_unique_string(&mut flags, flag);
             }
         }
@@ -4453,6 +5112,7 @@ fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views:
         json!("Mapped world surface area fractions are area ratios only; a higher UV fraction cannot prove markings survived."),
         json!("Appearance compares fixed-view mean visible RGB at constant coverage; lighting changes are reported as confounders."),
         json!("Numeric deltas (silhouette, visibility, counts, area, color) never prove visual improvement; inspect paired images or render previews."),
+        json!("Composition evidence compares matched sampled frames only (stored fixed camera matrices, resolution and pose); occlusion, clipping, transparency, subpixel masks, unknown background and lighting changes are separate flags; unsampled poses are never inferred and weak margins/contrast are not a universal artistic score."),
     ];
     if appearance_confounded {
         caveats.push(json!("Lighting changed between capture and comparison, so color differences are confounded."));
@@ -4469,7 +5129,9 @@ fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views:
     summary.insert("appearanceChangedCount".to_owned(), json!(appearance_changed_count));
     summary.insert("lightingConfounded".to_owned(), json!(appearance_confounded));
     summary.insert("skippedDeltas".to_owned(), json!(skipped_deltas.len()));
+    summary.insert("compositionFlagCount".to_owned(), json!(composition_flag_count));
     summary.insert("flags".to_owned(), json!(flags));
+    let worst_sampled_frames = aggregate_worst_sampled_frames(&views);
     json!({
         "kind": "model-baseline-comparison",
         "requested": true,
@@ -4492,6 +5154,7 @@ fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views:
         })),
         "scope": scope_comparison.unwrap_or(Value::Null),
         "views": Value::Array(views),
+        "worstSampledFrames": worst_sampled_frames,
         "flags": flags,
         "skippedDeltas": skipped_deltas,
         "findings": findings,
@@ -4893,13 +5556,13 @@ fn summarize_limitations(
     }
     if coverage.visibility_requested {
         limitations.push(
-            "visibility counts are pixel-center samples at the reported sample size; alpha/masked and subpixel (1-3 px) targets are approximated; zero silhouette means unmeasurable in framing, zero visible with positive silhouette means occluded in that view; evidence covers only the measured targets, views and poses"
+            "visibility counts are pixel-center samples at the reported sample size; alpha/masked and subpixel (1-3 px) targets are approximated; zero silhouette means unmeasurable in framing, zero visible with positive silhouette means occluded in that view; composition evidence reports occupied bounds, normalized edge margins, visible fraction and local silhouette-edge luminance contrast with separate occlusion, clipping, transparency, subpixel-mask, unknown-background and lighting-change flags; sampled frames only and unsampled poses are never inferred; repeat calls at the same baseRevision and framing to page more frames or views within existing visibility limits"
                 .to_owned(),
         );
     }
     if coverage.comparison_requested {
         limitations.push(
-            "baseline comparison reuses stored fixed camera matrices without auto-fitting; skipped deltas where cameras, poses, targets or membership are uncertain; silhouette IoU uses bit-packed masks at the captured sample size; mapped and normal-mapped area fractions are ratios only and a higher UV fraction cannot prove markings survived; fixed-view mean color is confounded by lighting changes; numeric deltas never prove visual improvement"
+            "baseline comparison reuses stored fixed camera matrices without auto-fitting; skipped deltas where cameras, poses, targets or membership are uncertain; silhouette IoU uses bit-packed masks at the captured sample size; mapped and normal-mapped area fractions are ratios only and a higher UV fraction cannot prove markings survived; fixed-view mean color is confounded by lighting changes; composition compares matched sampled frames only and reports occlusion, clipping, transparency, subpixel masks, unknown background and lighting changes separately; unsampled poses are never inferred and numeric deltas never prove visual improvement"
                 .to_owned(),
         );
     }
@@ -5820,11 +6483,78 @@ fn summarize_visibility_rows(review: &Value) -> Vec<Value> {
                 ) {
                     row.insert("sample".to_owned(), json!([width, height]));
                 }
+                if let Some(composition) = target
+                    .get("composition")
+                    .filter(|value| value.is_object())
+                {
+                    if let Some(margin) = composition_margin_min(composition) {
+                        row.insert("margin".to_owned(), json!(round_ratio(margin)));
+                    }
+                    if let Some(contrast) = composition_contrast_mean(composition) {
+                        row.insert("contrast".to_owned(), json!(round_ratio(contrast)));
+                    }
+                    let flags = composition_flags(composition);
+                    if !flags.is_empty() {
+                        row.insert("compositionFlags".to_owned(), json!(flags));
+                    }
+                    let digest = composition_digest(composition);
+                    if digest.is_string() {
+                        row.insert("digest".to_owned(), digest);
+                    }
+                }
                 rows.push(Value::Object(row));
             }
         }
     }
     rows
+}
+
+fn summarize_visibility_frame_evidence(review: &Value) -> Option<Value> {
+    let evidence = review["facts"]["visibility"]
+        .get("frameEvidence")
+        .filter(|value| value.is_object())?;
+    let compact_rows = |field: &str| -> Vec<Value> {
+        evidence
+            .get(field)
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .take(2)
+                    .map(|row| {
+                        let mut compact = Map::new();
+                        for key in [
+                            "id",
+                            "digest",
+                            "targetId",
+                            "cameraId",
+                            "view",
+                            "clipId",
+                            "frame",
+                            "minEdgeMargin",
+                            "meanAbsoluteDelta",
+                            "contrastStatus",
+                        ] {
+                            if let Some(value) = row.get(key).filter(|value| !value.is_null()) {
+                                compact.insert(key.to_owned(), value.clone());
+                            }
+                        }
+                        if let Some(flags) = row.get("flags") {
+                            compact.insert("flags".to_owned(), flags.clone());
+                        }
+                        Value::Object(compact)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some(json!({
+        "sampledFrames": evidence["sampledFrames"],
+        "measuredMarginCount": evidence["measuredMarginCount"],
+        "measuredContrastCount": evidence["measuredContrastCount"],
+        "byWeakestMargin": compact_rows("byWeakestMargin"),
+        "byWeakestContrast": compact_rows("byWeakestContrast"),
+        "note": "sampled frames only; unsampled poses are not inferred; weak margin and edge contrast are separate descriptive measurements, not an artistic score",
+    }))
 }
 
 fn summarize_focus_rows(review: &Value) -> Vec<Value> {
@@ -5940,7 +6670,51 @@ fn summarize_comparison(review: &Value) -> Option<Value> {
     ] {
         surface.insert(field.to_owned(), surface_delta[field].clone());
     }
-    Some(json!({
+    let worst_rows = |field: &str| -> Vec<Value> {
+        comparison["worstSampledFrames"][field]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .take(2)
+                    .map(|row| {
+                        let mut compact = Map::new();
+                        for key in [
+                            "id",
+                            "digest",
+                            "targetId",
+                            "view",
+                            "minEdgeMargin",
+                            "meanAbsoluteDelta",
+                            "contrastStatus",
+                        ] {
+                            if let Some(value) = row.get(key).filter(|value| !value.is_null()) {
+                                compact.insert(key.to_owned(), value.clone());
+                            }
+                        }
+                        if let Some(flags) = row.get("flags") {
+                            compact.insert("flags".to_owned(), flags.clone());
+                        }
+                        Value::Object(compact)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let frame_comparison = comparison
+        .get("worstSampledFrames")
+        .filter(|value| value.is_object())
+        .map(|worst| {
+            json!({
+                "sampledFrames": worst["sampledFrames"],
+                "measuredMarginCount": worst["measuredMarginCount"],
+                "measuredContrastCount": worst["measuredContrastCount"],
+                "confoundedContrastFrames": worst["confoundedContrastFrames"],
+                "byWeakestMargin": worst_rows("byWeakestMargin"),
+                "byWeakestContrast": worst_rows("byWeakestContrast"),
+                "note": "matched sampled frames only; unsampled poses are not inferred; separate descriptive measurements, no universal artistic score",
+            })
+        });
+    let mut result = json!({
         "baselineId": comparison["baselineId"],
         "status": comparison["status"],
         "views": {
@@ -5963,8 +6737,13 @@ fn summarize_comparison(review: &Value) -> Option<Value> {
         "targetsSkipped": summary["targetsSkipped"],
         "skippedDeltas": summary["skippedDeltas"],
         "flags": comparison["flags"],
+        "compositionFlags": summary["compositionFlagCount"],
         "note": "Numeric deltas never prove visual improvement; inspect paired views or render a preview.",
-    }))
+    });
+    if let Some(frame_comparison) = frame_comparison {
+        result["frameComparison"] = frame_comparison;
+    }
+    Some(result)
 }
 
 fn summarize_handoff(review: &Value) -> Option<Value> {
@@ -6076,6 +6855,7 @@ fn build_summary_value(
     handoff: Option<&Value>,
     scoped_review: Option<&Value>,
     candidates: Option<&Value>,
+    frame_evidence: Option<&Value>,
 ) -> Value {
     let mut map = Map::new();
     map.insert("revision".to_owned(), json!(revision));
@@ -6125,6 +6905,9 @@ fn build_summary_value(
     if let Some(scoped_review) = scoped_review {
         map.insert("scopedReview".to_owned(), scoped_review.clone());
     }
+    if let Some(frame_evidence) = frame_evidence {
+        map.insert("frameEvidence".to_owned(), frame_evidence.clone());
+    }
     map.insert("next".to_owned(), Value::Array(next_calls.to_vec()));
     Value::Object(map)
 }
@@ -6150,6 +6933,7 @@ fn bounded_review_text(
     let candidates_summary = summarize_candidate_comparison(review);
     let handoff_summary = summarize_handoff(review);
     let scoped_summary = summarize_scoped_review(review);
+    let frame_evidence_summary = summarize_visibility_frame_evidence(review);
     let total_findings = findings.len();
     let total_focus = focus_rows.len();
     let total_visibility = visibility_rows.len();
@@ -6183,6 +6967,7 @@ fn bounded_review_text(
             handoff_summary.as_ref(),
             scoped_summary.as_ref(),
             candidates_summary.as_ref(),
+            frame_evidence_summary.as_ref(),
         );
         let text = compact_json(&summary);
         if text.len() <= MAX_REVIEW_TEXT_BYTES {
@@ -6221,6 +7006,9 @@ fn bounded_review_text(
             }
             if let Some(handoff) = &handoff_summary {
                 fallback["handoff"] = handoff.clone();
+            }
+            if let Some(frame_evidence) = &frame_evidence_summary {
+                fallback["frameEvidence"] = frame_evidence.clone();
             }
             let fallback_text = compact_json(&fallback);
             best = Some(if fallback_text.len() <= MAX_REVIEW_TEXT_BYTES {
@@ -9589,7 +10377,8 @@ mod tests {
             "cameraId": "front-camera",
             "clipId": "idle",
             "frame": 0,
-            "visiblePixelTargets": ["window"]
+            "visiblePixelTargets": ["window"],
+            "visiblePixelMasks": true
         });
 
         let mut hidden = MockTransport::with_script(base_script(
@@ -9821,6 +10610,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn visibility_composition_evidence_reports_margins_contrast_flags_and_worst_sampled_frames() {
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_reply =
+            Mutex::new(Some(fixture("review-model-visibility-composition.json")));
+        let (result, transport) = run_review(
+            Arc::new(transport),
+            json!({
+                "baseRevision": 7,
+                "visibilityChecks": [{
+                    "view": "front",
+                    "targetIds": ["bow", "stern", "tiny", "glass", "offscreen"]
+                }]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false));
+        assert!(image_blocks(&result).is_empty());
+        let render_request = transport.renders.lock().unwrap()[0].clone();
+        assert_eq!(render_request["visiblePixelMasks"], true);
+        let value = structured(&result);
+        let visibility = &value["facts"]["visibility"];
+        let check = &visibility["checks"][0];
+        let target = |id: &str| {
+            check["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("missing composition target {id}"))
+        };
+        let bow = target("bow");
+        assert_eq!(bow["composition"]["status"], "measured");
+        assert_eq!(bow["composition"]["occupiedBounds"]["minX"], 0.35);
+        assert_eq!(bow["composition"]["edgeMargins"]["min"], 0.25);
+        assert_eq!(bow["composition"]["visibleFraction"], 0.75);
+        assert_eq!(
+            bow["composition"]["contrast"]["status"],
+            "measured"
+        );
+        assert_eq!(bow["composition"]["silhouetteMaskDigest"], "aaaaaaaaaaaaaaaa");
+        let stern = target("stern");
+        assert_eq!(stern["composition"]["edgeMargins"]["min"], 0.02);
+        assert_eq!(stern["composition"]["contrast"]["meanAbsoluteDelta"], 0.03);
+        let tiny = target("tiny");
+        assert_eq!(tiny["composition"]["flags"], json!(["subpixel-mask"]));
+        let glass = target("glass");
+        assert_eq!(glass["composition"]["flags"], json!(["transparent"]));
+        let offscreen = target("offscreen");
+        assert_eq!(offscreen["composition"]["flags"], json!(["unmeasurable"]));
+        assert_eq!(offscreen["composition"]["occupiedBounds"], Value::Null);
+
+        let frame_evidence = &visibility["frameEvidence"];
+        assert_eq!(frame_evidence["sampledFrames"], 5);
+        assert_eq!(frame_evidence["measuredMarginCount"], 4);
+        assert_eq!(frame_evidence["measuredContrastCount"], 4);
+        let worst_margin = &frame_evidence["byWeakestMargin"][0];
+        assert_eq!(worst_margin["targetId"], "stern");
+        assert_eq!(worst_margin["id"], "view:front|clip:|frame:|target:stern");
+        assert_eq!(worst_margin["digest"], "bbbbbbbbbbbbbbbb");
+        assert_eq!(worst_margin["minEdgeMargin"], 0.02);
+        let worst_contrast = &frame_evidence["byWeakestContrast"][0];
+        assert_eq!(worst_contrast["targetId"], "stern");
+        assert_eq!(worst_contrast["digest"], "bbbbbbbbbbbbbbbb");
+        assert_eq!(worst_contrast["meanAbsoluteDelta"], 0.03);
+        assert!(frame_evidence["paging"]
+            .as_str()
+            .unwrap()
+            .contains("keeping baseRevision and framing selectors fixed"));
+        assert!(frame_evidence["flagsNote"]
+            .as_str()
+            .unwrap()
+            .contains("never a combined or universal artistic score"));
+        assert_eq!(
+            frame_evidence["limits"]["maxChecks"],
+            MAX_VISIBILITY_CHECKS
+        );
+
+        let texts = text_blocks(&result);
+        assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
+        let summary: Value = serde_json::from_str(&texts[0]).unwrap();
+        let retained_visibility = summary["visibility"].as_array().unwrap();
+        assert!(!retained_visibility.is_empty());
+        assert!(retained_visibility
+            .iter()
+            .all(|row| row["sample"] == json!([256, 256])));
+        assert!(summary["omittedVisibility"].is_u64());
+        assert!(retained_visibility
+            .iter()
+            .any(|row| row.get("margin").is_some() && row.get("contrast").is_some()));
+        for row in retained_visibility {
+            if row["id"] != "offscreen" {
+                assert!(row.get("margin").is_some());
+                assert!(row.get("contrast").is_some());
+                assert_eq!(row["digest"].as_str().unwrap().len(), 16);
+            }
+        }
+        assert_eq!(
+            summary["frameEvidence"]["byWeakestMargin"][0]["id"],
+            "view:front|clip:|frame:|target:stern"
+        );
+        assert_eq!(
+            summary["frameEvidence"]["byWeakestContrast"][0]["digest"],
+            "bbbbbbbbbbbbbbbb"
+        );
+        let limitations = summary["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(limitations.contains("unsampled poses are never inferred"));
+        assert!(limitations.contains("repeat calls at the same baseRevision and framing"));
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
     async fn visibility_groups_once_per_distinct_view_pose_and_keeps_requests_pinned() {
         let view_reply = |entries: &[(&str, u64, u64, Option<f64>, bool)]| {
             visibility_reply(7, entries, &[])
@@ -9863,7 +10775,8 @@ mod tests {
                 "width": 256,
                 "height": 256,
                 "view": "front",
-                "visiblePixelTargets": ["window", "cover"]
+                "visiblePixelTargets": ["window", "cover"],
+                "visiblePixelMasks": true
             })
         );
         assert_eq!(
@@ -9875,7 +10788,8 @@ mod tests {
                 "view": "front",
                 "clipId": "idle",
                 "frame": 0,
-                "visiblePixelTargets": ["window"]
+                "visiblePixelTargets": ["window"],
+                "visiblePixelMasks": true
             })
         );
         assert_eq!(
@@ -9887,7 +10801,8 @@ mod tests {
                 "view": "front",
                 "clipId": "idle",
                 "frame": 1,
-                "visiblePixelTargets": ["window"]
+                "visiblePixelTargets": ["window"],
+                "visiblePixelMasks": true
             })
         );
         drop(renders);
@@ -10408,6 +11323,82 @@ mod tests {
         compare_capture_reply_for(&[("window", 100, 120, Some(0.833333), false)])
     }
 
+    fn test_composition_target(
+        margin: f64,
+        contrast: Option<f64>,
+        flags: &[&str],
+        digest: &str,
+    ) -> Value {
+        let measured = contrast.is_some();
+        json!({
+            "status": if flags.contains(&"occluded") {
+                "occluded"
+            } else if flags.contains(&"clipped") {
+                "clipped"
+            } else {
+                "measured"
+            },
+            "occupiedBounds": {
+                "minX": margin,
+                "minY": margin,
+                "maxX": 1.0 - margin,
+                "maxY": 1.0 - margin,
+                "width": 1.0 - 2.0 * margin,
+                "height": 1.0 - 2.0 * margin,
+            },
+            "edgeMargins": {
+                "left": margin,
+                "right": margin,
+                "top": margin,
+                "bottom": margin,
+                "min": margin,
+            },
+            "visibleFraction": if flags.contains(&"occluded") { 0.0 } else { 0.75 },
+            "visibleFrameFraction": 0.02,
+            "occupiedFrameFraction": 0.03,
+            "silhouettePixels": 120,
+            "visiblePixels": if flags.contains(&"occluded") { 0 } else { 90 },
+            "clipping": {
+                "clipped": flags.contains(&"clipped"),
+                "edges": if flags.contains(&"clipped") { json!(["left"]) } else { json!([]) },
+            },
+            "flags": flags,
+            "silhouetteMaskDigest": digest,
+            "visibleMaskDigest": digest,
+            "contrast": {
+                "status": if measured { "measured" } else { "unmeasured" },
+                "measure": "mean-absolute-relative-luminance-delta",
+                "formula": "mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs",
+                "edgeSamples": if measured { 48 } else { 0 },
+                "unknownBackgroundEdges": if flags.contains(&"unknown-background") { 48 } else { 0 },
+                "meanAbsoluteDelta": contrast,
+                "minAbsoluteDelta": contrast,
+                "maxAbsoluteDelta": contrast,
+                "reason": if measured {
+                    Value::Null
+                } else if flags.contains(&"unknown-background") {
+                    json!("unknown-background")
+                } else {
+                    json!("no-visible-silhouette-edge")
+                },
+            },
+        })
+    }
+
+    fn with_composition(mut reply: Value, composition: Value) -> Value {
+        reply["visiblePixels"]["composition"] = json!({
+            "unit": "normalized-frame",
+            "coordinateSystem": "normalized 0..1 frame edges",
+            "sampleWidth": 128,
+            "sampleHeight": 128,
+            "targets": {
+                "window": composition,
+            },
+            "caveats": [],
+        });
+        reply
+    }
+
     fn two_base_scripts() -> Vec<(Value, Value)> {
         let mut script = base_script(
             "review-model-intersections-empty.json",
@@ -10656,7 +11647,10 @@ mod tests {
         let renders = transport.renders.lock().unwrap();
         let capture_renders: Vec<&Value> = renders
             .iter()
-            .filter(|render| render.get("visiblePixelMasks") == Some(&json!(true)))
+            .filter(|render| {
+                render.get("visiblePixelMasks") == Some(&json!(true))
+                    && render.get("width") == Some(&json!(128))
+            })
             .collect();
         assert_eq!(capture_renders.len(), 2);
         for render in capture_renders {
@@ -11592,6 +12586,165 @@ mod tests {
         assert_eq!(stored["tolerateMissingTargets"], true);
         drop(renders);
         assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn compare_composition_evidence_reports_matched_frame_margins_contrast_flags_and_lighting_confounding() {
+        let baseline = with_composition(
+            compare_capture_reply(),
+            test_composition_target(0.25, Some(0.4), &[], "aaaaaaaaaaaaaaaa"),
+        );
+        let adjusted = with_composition(
+            compare_capture_reply(),
+            test_composition_target(0.10, Some(0.08), &["clipped"], "bbbbbbbbbbbbbbbb"),
+        );
+        let (result, transport) = capture_and_compare(
+            baseline.clone(),
+            vec![adjusted.clone()],
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+        let comparison = &structured(&result)["baselineComparison"];
+        let target = &comparison["views"][0]["targets"]["window"];
+        let composition = &target["composition"];
+        assert_eq!(composition["status"], "compared");
+        assert_eq!(composition["baseline"]["edgeMargins"]["min"], 0.25);
+        assert_eq!(composition["current"]["edgeMargins"]["min"], 0.1);
+        assert_eq!(composition["delta"]["minEdgeMargin"], -0.15);
+        assert_eq!(composition["delta"]["status"], "measured");
+        assert_eq!(composition["contrast"]["status"], "measured");
+        assert_eq!(composition["contrast"]["baselineMeanAbsoluteDelta"], 0.4);
+        assert_eq!(composition["contrast"]["currentMeanAbsoluteDelta"], 0.08);
+        assert_eq!(composition["contrast"]["delta"], -0.32);
+        assert_eq!(composition["flags"], json!(["clipped"]));
+        assert!(comparison["views"][0]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "composition-clipped"));
+        let worst = &comparison["worstSampledFrames"];
+        assert_eq!(worst["sampledFrames"], 1);
+        assert_eq!(worst["byWeakestMargin"][0]["targetId"], "window");
+        assert_eq!(worst["byWeakestMargin"][0]["digest"], "bbbbbbbbbbbbbbbb");
+        assert_eq!(
+            worst["byWeakestMargin"][0]["id"],
+            "camera:front-camera|clip:|frame:|target:window"
+        );
+        assert_eq!(worst["byWeakestMargin"][0]["minEdgeMargin"], 0.1);
+        assert_eq!(
+            worst["byWeakestContrast"][0]["meanAbsoluteDelta"],
+            0.08
+        );
+        assert_eq!(
+            worst["byWeakestContrast"][0]["digest"],
+            "bbbbbbbbbbbbbbbb"
+        );
+        let summary = parse_summary(&result);
+        assert_eq!(
+            summary["comparison"]["frameComparison"]["byWeakestMargin"][0]["digest"],
+            "bbbbbbbbbbbbbbbb"
+        );
+        assert_eq!(
+            summary["comparison"]["frameComparison"]["byWeakestContrast"][0]["meanAbsoluteDelta"],
+            0.08
+        );
+        assert!(summary["comparison"]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "composition-clipped"));
+        let limitations = summary["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(limitations.contains("unsampled poses are never inferred"));
+        let text = &text_blocks(&result)[0];
+        assert!(text.len() <= MAX_REVIEW_TEXT_BYTES);
+        assert_no_apply(&transport);
+
+        // Moving light confounds edge-contrast deltas while margin remains measured.
+        let mut moved = adjusted.clone();
+        moved["appearance"]["lighting"]["pointLights"] = json!([{
+            "id": "lamp",
+            "color": [255.0, 245.0, 230.0],
+            "position": {"x": 3.0, "y": 2.0, "z": 4.0},
+            "intensity": 1.0,
+            "range": 12.0
+        }]);
+        let (result, _) = capture_and_compare(baseline.clone(), vec![moved]).await;
+        assert_eq!(result.is_error, Some(false));
+        let comparison = &structured(&result)["baselineComparison"];
+        let composition = &comparison["views"][0]["targets"]["window"]["composition"];
+        assert_eq!(composition["contrast"]["status"], "confounded-lighting");
+        assert_eq!(composition["contrast"]["delta"], Value::Null);
+        assert!(composition["contrast"]["caveat"]
+            .as_str()
+            .unwrap()
+            .contains("confounded"));
+        assert!(composition["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "lighting-changed"));
+        assert!(comparison["views"][0]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "composition-lighting-confounded"));
+        assert_eq!(
+            comparison["worstSampledFrames"]["confoundedContrastFrames"],
+            1
+        );
+        assert_eq!(
+            comparison["worstSampledFrames"]["byWeakestContrast"],
+            json!([])
+        );
+        assert_eq!(
+            comparison["worstSampledFrames"]["byWeakestMargin"][0]["minEdgeMargin"],
+            0.1
+        );
+        let summary = parse_summary(&result);
+        assert_eq!(
+            summary["comparison"]["frameComparison"]["confoundedContrastFrames"],
+            1
+        );
+        let text = &text_blocks(&result)[0];
+        assert!(text.len() <= MAX_REVIEW_TEXT_BYTES);
+
+        // Unknown background keeps contrast unmeasured and flags it separately.
+        let unknown = with_composition(
+            compare_capture_reply(),
+            test_composition_target(
+                0.1,
+                None,
+                &["unknown-background"],
+                "cccccccccccccccc",
+            ),
+        );
+        let (result, _) = capture_and_compare(baseline, vec![unknown]).await;
+        assert_eq!(result.is_error, Some(false));
+        let comparison = &structured(&result)["baselineComparison"];
+        let composition = &comparison["views"][0]["targets"]["window"]["composition"];
+        assert_eq!(composition["contrast"]["status"], "unmeasured");
+        assert_eq!(composition["contrast"]["delta"], Value::Null);
+        assert!(composition["contrast"]["caveat"]
+            .as_str()
+            .unwrap()
+            .contains("unknown-background"));
+        assert!(comparison["views"][0]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "composition-unknown-background"));
+        assert_eq!(
+            comparison["worstSampledFrames"]["measuredContrastCount"],
+            0
+        );
+        let text = &text_blocks(&result)[0];
+        assert!(text.len() <= MAX_REVIEW_TEXT_BYTES);
     }
 
     #[tokio::test]

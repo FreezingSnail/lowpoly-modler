@@ -23,10 +23,24 @@ import { createBoxMesh } from '../editor/primitives'
 import type { AnimationClip } from '../editor/animationTypes'
 import { EditorSession } from '../editor/session'
 import { createLiveEditorApi } from './liveEditorApi'
-import { parseSceneRenderRequest, renderScenePng } from './sceneRender'
+import {
+  compareSceneCompositionEvidence,
+  parseSceneRenderRequest,
+  renderScenePng,
+} from './sceneRender'
+
+type PixelColor = [number, number, number, number]
 
 class FrameRenderer {
   outputColorSpace = ''
+  constructor(
+    private readonly pixel?: (
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+    ) => PixelColor,
+  ) {}
   setPixelRatio(): void {}
   setSize(): void {}
   setClearColor(): void {}
@@ -41,12 +55,15 @@ class FrameRenderer {
     height: number,
     out: Uint8Array,
   ): void {
-    for (let pixel = 0; pixel < width * height; pixel += 1) {
-      const offset = pixel * 4
-      out[offset] = 40
-      out[offset + 1] = 80
-      out[offset + 2] = 120
-      out[offset + 3] = 255
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const offset = (y * width + x) * 4
+        const color = this.pixel?.(x, y, width, height) ?? [40, 80, 120, 255]
+        out[offset] = color[0]
+        out[offset + 1] = color[1]
+        out[offset + 2] = color[2]
+        out[offset + 3] = color[3]
+      }
     }
   }
   dispose(): void {}
@@ -145,10 +162,62 @@ function kioskDocument(): ProjectDocument {
   })
 }
 
-function renderOptions() {
+function renderOptions(
+  pixel?: (
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+  ) => PixelColor,
+) {
   return {
-    rendererFactory: () => new FrameRenderer() as unknown as THREE.WebGLRenderer,
+    rendererFactory: () => new FrameRenderer(pixel) as unknown as THREE.WebGLRenderer,
   }
+}
+
+function singleTargetDocument(
+  position: Vec3,
+  scale: Vec3,
+  options: {
+    pointLightX?: number
+    material?: MaterialRecord
+  } = {},
+): ProjectDocument {
+  return createProject({
+    id: 'project-composition-evidence',
+    name: 'Composition evidence fixture',
+    cameras: [{
+      id: 'front-camera',
+      name: 'Front',
+      position: { x: 0, y: 0, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      up: { x: 0, y: 1, z: 0 },
+      projection: 'orthographic',
+      orthoHeight: 4,
+    }],
+    ...(options.material === undefined ? {} : { materials: [options.material] }),
+    ...(options.pointLightX === undefined
+      ? {}
+      : {
+          presentation: {
+            pointLights: [{
+              id: 'lamp',
+              color: [255, 255, 255],
+              position: { x: options.pointLightX, y: 2, z: 4 },
+              intensity: 1,
+              range: 12,
+            }],
+          },
+        }),
+    parts: [
+      boxPart(
+        'subject',
+        position,
+        scale,
+        options.material?.id,
+      ),
+    ],
+  })
 }
 
 describe('native visibility pass for review checks', () => {
@@ -324,5 +393,271 @@ describe('native visibility pass for review checks', () => {
       api.renderScene({ ...base, clipId: 'idle', frame: 6 }),
     ).resolves.toMatchObject({ ok: false, code: 'invalid-arguments' })
     expect(session.revision).toBe(0)
+  })
+
+  it('reports ID-mask composition evidence and separate occlusion, transparency and subpixel flags', async () => {
+    stubCanvas()
+    const session = new EditorSession(kioskDocument())
+    const api = createLiveEditorApi({
+      session,
+      renderOptions: renderOptions(),
+    })
+    const result = await api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      cameraId: 'front-camera',
+      clipId: 'idle',
+      frame: 0,
+      background: [10, 20, 30],
+      visiblePixelTargets: ['windshield', 'cover', 'glass', 'tiny', 'offscreen'],
+      visiblePixelMasks: true,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error(result.message)
+    const composition = result.visiblePixels!.composition!
+    expect(composition.unit).toBe('normalized-frame')
+    expect(composition.sampleWidth).toBe(64)
+    expect(composition.sampleHeight).toBe(64)
+    expect(composition.contrastNote).toContain('not a universal artistic score')
+    expect(composition.contrastNote).toContain('sampled frames and poses')
+
+    const windshield = composition.targets.windshield
+    expect(windshield.status).toBe('occluded')
+    expect(windshield.flags).toContain('occluded')
+    expect(windshield.visibleFraction).toBe(0)
+    expect(windshield.occupiedBounds).not.toBeNull()
+    expect(windshield.edgeMargins).not.toBeNull()
+    expect(windshield.contrast.status).toBe('unmeasured')
+    expect(windshield.contrast.reason).toBe('no-visible-silhouette-edge')
+
+    const cover = composition.targets.cover
+    expect(cover.status).toBe('measured')
+    expect(cover.flags).not.toContain('occluded')
+    expect(cover.visibleFraction).toBe(1)
+    expect(cover.occupiedFrameFraction).toBeGreaterThan(0)
+    expect(cover.edgeMargins!.min).toBeGreaterThan(0)
+    expect(cover.clipping.clipped).toBe(false)
+    expect(cover.silhouetteMaskDigest).toMatch(/^[0-9a-f]{16}$/)
+    expect(cover.visibleMaskDigest).toMatch(/^[0-9a-f]{16}$/)
+    expect(cover.contrast.status).toBe('measured')
+    expect(cover.contrast.edgeSamples).toBeGreaterThan(0)
+
+    const glass = composition.targets.glass
+    expect(glass.flags).toContain('transparent')
+    expect(glass.status).toBe('measured')
+
+    const tiny = composition.targets.tiny
+    expect(tiny.flags).toContain('subpixel-mask')
+    expect(tiny.silhouettePixels).toBeLessThan(4)
+
+    const offscreen = composition.targets.offscreen
+    expect(offscreen.status).toBe('unmeasurable')
+    expect(offscreen.flags).toContain('unmeasurable')
+    expect(offscreen.occupiedBounds).toBeNull()
+    expect(offscreen.edgeMargins).toBeNull()
+    expect(offscreen.contrast.reason).toBe('zero-silhouette')
+    expect(offscreen.silhouetteMaskDigest).toBeNull()
+    expect(composition.caveats).toEqual(
+      expect.arrayContaining(['occluded', 'transparent', 'subpixel-mask', 'unmeasurable']),
+    )
+    expect(session.revision).toBe(0)
+    expect(session.canUndo).toBe(false)
+  })
+
+  it('measures a cropped bow, a dark stern and an unknown background contrast separately', async () => {
+    stubCanvas()
+    const render = async (
+      document: ProjectDocument,
+      background: [number, number, number],
+      pixel: (x: number, y: number, width: number, height: number) => PixelColor,
+    ) => {
+      const result = await renderScenePng(
+        document,
+        0,
+        parseSceneRenderRequest({
+          baseRevision: 0,
+          width: 64,
+          height: 64,
+          cameraId: 'front-camera',
+          background,
+          visiblePixelTargets: ['subject'],
+          visiblePixelMasks: true,
+        }),
+        renderOptions(pixel),
+      )
+      return result.visiblePixels!.composition!.targets.subject
+    }
+
+    // Cropped bow: the silhouette touches the left frame edge.
+    const cropped = await render(
+      singleTargetDocument(
+        { x: -1.75, y: 0, z: 0 },
+        { x: 1.2, y: 0.6, z: 0.2 },
+      ),
+      [200, 200, 200],
+      (x, y) => (x <= 13 && y >= 16 && y <= 48
+        ? [20, 20, 20, 255]
+        : [200, 200, 200, 255]),
+    )
+    expect(cropped.status).toBe('clipped')
+    expect(cropped.clipping.clipped).toBe(true)
+    expect(cropped.clipping.edges).toContain('left')
+    expect(cropped.flags).toContain('clipped')
+    expect(cropped.occupiedBounds!.minX).toBe(0)
+    expect(cropped.edgeMargins!.left).toBe(0)
+    expect(cropped.edgeMargins!.min).toBe(0)
+    expect(cropped.contrast.status).toBe('measured')
+    expect(cropped.contrast.meanAbsoluteDelta).toBeGreaterThan(0.1)
+    expect(cropped.flags).not.toContain('unknown-background')
+
+    // Dark stern: low local luminance separation from a dark cave background.
+    const darkStern = await render(
+      singleTargetDocument(
+        { x: 1.2, y: 0, z: 0 },
+        { x: 0.8, y: 0.8, z: 0.2 },
+      ),
+      [10, 10, 10],
+      (x, y) => (x >= 40 && x <= 60 && y >= 16 && y <= 48
+        ? [15, 15, 15, 255]
+        : [10, 10, 10, 255]),
+    )
+    expect(darkStern.status).toBe('measured')
+    expect(darkStern.edgeMargins!.min).toBeGreaterThan(0)
+    expect(darkStern.flags).not.toContain('unknown-background')
+    expect(darkStern.contrast.status).toBe('measured')
+    expect(darkStern.contrast.edgeSamples).toBeGreaterThan(0)
+    expect(darkStern.contrast.meanAbsoluteDelta).not.toBeNull()
+    expect(darkStern.contrast.meanAbsoluteDelta!).toBeLessThan(0.05)
+    expect(darkStern.contrast.meanAbsoluteDelta!).toBeGreaterThanOrEqual(0)
+
+    // Unknown background: transparent rendered pixels outside the silhouette.
+    const unknown = await render(
+      singleTargetDocument(
+        { x: 0, y: 0, z: 0 },
+        { x: 1, y: 1, z: 0.2 },
+      ),
+      [0, 0, 0],
+      (x, y) => (x >= 24 && x <= 39 && y >= 24 && y <= 39
+        ? [200, 200, 200, 255]
+        : [0, 0, 0, 0]),
+    )
+    expect(unknown.occupiedBounds).not.toBeNull()
+    expect(unknown.flags).toContain('unknown-background')
+    expect(unknown.contrast.status).toBe('unmeasured')
+    expect(unknown.contrast.reason).toBe('unknown-background')
+    expect(unknown.contrast.unknownBackgroundEdges).toBeGreaterThan(0)
+    expect(unknown.contrast.meanAbsoluteDelta).toBeNull()
+    expect(unknown.contrast.minAbsoluteDelta).toBeNull()
+  })
+
+  it('compares matched frames only and flags lighting, camera, pose and resolution changes separately', async () => {
+    stubCanvas()
+    const render = async (
+      document: ProjectDocument,
+      background: [number, number, number],
+    ) => {
+      const result = await renderScenePng(
+        document,
+        0,
+        parseSceneRenderRequest({
+          baseRevision: 0,
+          width: 64,
+          height: 64,
+          cameraId: 'front-camera',
+          background,
+          visiblePixelTargets: ['subject'],
+          visiblePixelMasks: true,
+        }),
+        renderOptions(),
+      )
+      return result
+    }
+    const darkPlace = singleTargetDocument(
+      { x: 0, y: 0, z: 0 },
+      { x: 1, y: 1, z: 0.2 },
+      { pointLightX: -2, material: undefined },
+    )
+    const movedLight = singleTargetDocument(
+      { x: 0, y: 0, z: 0 },
+      { x: 1, y: 1, z: 0.2 },
+      { pointLightX: 2, material: undefined },
+    )
+    const first = await render(darkPlace, [20, 30, 40])
+    const second = await render(movedLight, [20, 30, 40])
+    expect(first.ok && second.ok).toBe(true)
+    if (!first.ok || !second.ok) throw new Error('renders failed')
+    expect(first.appearance!.lighting.pointLights[0].position.x).toBe(-2)
+    expect(second.appearance!.lighting.pointLights[0].position.x).toBe(2)
+    const baseEvidence = first.visiblePixels!.composition!
+    const currentEvidence = second.visiblePixels!.composition!
+
+    const movedContext = {
+      cameraMatched: true,
+      resolutionMatched: true,
+      poseMatched: true,
+      lightingChanged: true,
+      lightingUnmeasured: false,
+    }
+    const moved = compareSceneCompositionEvidence(
+      baseEvidence,
+      currentEvidence,
+      movedContext,
+    )
+    expect(moved.status).toBe('compared')
+    expect(moved.flags).toContain('lighting-changed')
+    const movedSubject = moved.targets.subject
+    expect(movedSubject.contrast.status).toBe('confounded-lighting')
+    expect(movedSubject.contrast.delta).toBeNull()
+    expect(movedSubject.contrast.caveat).toContain('confounded')
+    expect(movedSubject.delta.minEdgeMargin).toBe(0)
+    expect(moved.worstByMargin[0].targetId).toBe('subject')
+    expect(moved.caveats.join(' ')).toContain('unsampled poses are never inferred')
+
+    const matched = compareSceneCompositionEvidence(
+      baseEvidence,
+      currentEvidence,
+      { ...movedContext, lightingChanged: false },
+    )
+    expect(matched.status).toBe('compared')
+    expect(matched.targets.subject.status).toBe('compared')
+    expect(matched.targets.subject.contrast.status).toBe('measured')
+    expect(matched.targets.subject.contrast.delta).toBe(0)
+    expect(matched.targets.subject.flags).not.toContain('lighting-changed')
+    expect(matched.worstByContrast[0].meanAbsoluteDelta).toBe(0)
+    expect(matched.caveats.join(' ')).toContain('never prove visual improvement')
+
+    const unmeasuredLighting = compareSceneCompositionEvidence(
+      baseEvidence,
+      currentEvidence,
+      {
+        ...movedContext,
+        lightingChanged: false,
+        lightingUnmeasured: true,
+      },
+    )
+    expect(unmeasuredLighting.targets.subject.contrast.status).toBe('lighting-unmeasured')
+    expect(unmeasuredLighting.targets.subject.contrast.delta).toBeNull()
+
+    for (const [context, reason] of [
+      [{ ...movedContext, lightingChanged: false, cameraMatched: false }, 'camera-changed'],
+      [{ ...movedContext, lightingChanged: false, resolutionMatched: false }, 'resolution-changed'],
+      [{ ...movedContext, lightingChanged: false, poseMatched: false }, 'pose-unmatched'],
+    ] as const) {
+      const skipped = compareSceneCompositionEvidence(
+        baseEvidence,
+        currentEvidence,
+        context,
+      )
+      expect(skipped.status).toBe('skipped')
+      expect(skipped.reason).toBe(reason)
+      expect(skipped.targets.subject.status).toBe('skipped')
+      expect(skipped.targets.subject.delta.minEdgeMargin).toBeNull()
+      expect(skipped.targets.subject.contrast.delta).toBeNull()
+      expect(skipped.worstByMargin).toEqual([])
+      expect(skipped.worstByContrast).toEqual([])
+      expect(skipped.caveats.join(' ')).toContain(reason)
+      expect(skipped.caveats.join(' ')).toContain('never infers unsampled poses')
+    }
   })
 })

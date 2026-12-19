@@ -191,11 +191,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 393_504;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 393_818;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 62_205;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 63_298;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -8156,15 +8156,16 @@ reacquire revision, inspect uncertain edits. Never replay prior ids.";
 const COMPACT_SERVER_INSTRUCTIONS: &str = "summary first: inspect_scene summary gives revision/identity/totals; \
 scoped parts/faces; summary selection has counts only; resolve selected ids via full read. \
 blockout->silhouette->paint->delivery. create_part->assemble, repeat, style_parts, \
-build_assembly, render_preview, inspect_object, review_model (text-only; visibilityChecks; \
-focusIds/detailPairs; includePreview:true; captureBaseline->baselineId; \
-compareTo->IoU/visibility/counts/area/appearance). apply_edits advanced fallback. \
+build_assembly, render_preview, inspect_object, review_model (text-only; visibilityChecks \
+composition; focusIds/detailPairs; includePreview:true; \
+captureBaseline->baselineId; compareTo->IoU/visibility/counts/area/appearance/composition). \
+apply_edits advanced fallback. \
 Identify important features; captureBaseline before major changes; inspect small view set; \
-correct one supported issue; remeasure; stop when targets met/evidence end; skip extras for simple edits. \
+correct one supported issue; remeasure; skip extras for simple edits. \
 Destructive: weld-preview first; separate explicit authorization to apply. \
 Pin edits/renders/exports to inspected revision; apply_edits never infers revision, never retries. \
 stale-revision/uncertain writes: reinspect/recompute; never replay/reuse prior ids. \
-Conventions: +Y up, +Z front, parent-local, XYZW quats. \
+Conventions: +Y up, +Z front, parent-local, XYZW. \
 get_modeling_reference topic=primitives, topic=query, topic=examples. \
 Render early two views; silhouette before surface detail; final contact/appearance checks. \
 Paint unmapped faces one undoable batch: make-face-paintable then fill-face. \

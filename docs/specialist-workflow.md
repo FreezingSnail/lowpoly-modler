@@ -615,6 +615,20 @@ current renderer, so fixed-framing baseline comparison remains the post-edit
 verification path, while candidate comparison holds shared fit controls and
 verifies the returned framing.
 
+Delivery framing/contrast evidence uses the same fixed sampled-frame rules:
+`render_scene.visiblePixelMasks` reports normalized occupied bounds, edge
+margins, visible fraction and documented local silhouette-edge luminance
+contrast with separate occlusion, clipping, transparency, subpixel-mask and
+unknown-background flags. `review_model.visibilityChecks` requests those masks
+and lists worst sampled frames (exact sample ids and mask digests) separately
+by weakest measured margin and edge contrast; more frames/views are paged
+across calls at the same pinned revision and fixed framing within existing
+visibility limits. `review_model.compareTo` compares matched frames only
+(same stored camera matrices, resolution and pose), flags lighting changes as
+contrast confounders, and runs the same worst-frame report. These are
+descriptive measurements for the brief and reviewer tradeoff discussion, not a
+universal artistic score, and unsampled poses are never inferred.
+
 `review_model` composition fields extend the shared decision point:
 `protectedIds` (1–16 stored ids), `acceptedViews` (1–9 view/camera ids),
 `finishIntent` (bounded text), `reviewLimits`

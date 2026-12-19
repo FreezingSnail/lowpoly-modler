@@ -1,0 +1,270 @@
+{
+  "ok": true,
+  "revision": 7,
+  "width": 256,
+  "height": 256,
+  "png": "iVBORw0KGgo=",
+  "visiblePixels": {
+    "sampleWidth": 256,
+    "sampleHeight": 256,
+    "counts": {
+      "bow": 1800,
+      "stern": 400,
+      "tiny": 1,
+      "glass": 120,
+      "offscreen": 0
+    },
+    "silhouettes": {
+      "bow": 2400,
+      "stern": 400,
+      "tiny": 2,
+      "glass": 150,
+      "offscreen": 0
+    },
+    "visibility": {
+      "bow": {
+        "visiblePixels": 1800,
+        "silhouettePixels": 2400,
+        "visibilityRatio": 0.75,
+        "approximate": false
+      },
+      "stern": {
+        "visiblePixels": 400,
+        "silhouettePixels": 400,
+        "visibilityRatio": 1,
+        "approximate": false
+      },
+      "tiny": {
+        "visiblePixels": 1,
+        "silhouettePixels": 2,
+        "visibilityRatio": 0.5,
+        "approximate": true
+      },
+      "glass": {
+        "visiblePixels": 120,
+        "silhouettePixels": 150,
+        "visibilityRatio": 0.8,
+        "approximate": true
+      },
+      "offscreen": {
+        "visiblePixels": 0,
+        "silhouettePixels": 0,
+        "visibilityRatio": null,
+        "approximate": false
+      }
+    },
+    "caveats": [
+      "alpha-approximated",
+      "subpixel-target"
+    ],
+    "composition": {
+      "unit": "normalized-frame",
+      "coordinateSystem": "normalized 0..1 frame edges, origin top-left (x right, y down); occupiedBounds span [minPixel/width, (maxPixel+1)/width] at the sampled resolution",
+      "visibleFractionNote": "visibleFraction is visiblePixels/silhouettePixels; occupiedFrameFraction is silhouettePixels/(sampleWidth*sampleHeight)",
+      "contrastNote": "local luminance contrast is a descriptive per-frame measurement at silhouette edges; it is not a universal artistic score, transparent/unrendered background pixels yield unknown-background, and evidence covers only sampled frames and poses",
+      "sampleWidth": 256,
+      "sampleHeight": 256,
+      "targets": {
+        "bow": {
+          "status": "measured",
+          "occupiedBounds": {
+            "minX": 0.35,
+            "minY": 0.25,
+            "maxX": 0.65,
+            "maxY": 0.75,
+            "width": 0.3,
+            "height": 0.5
+          },
+          "edgeMargins": {
+            "left": 0.35,
+            "right": 0.35,
+            "top": 0.25,
+            "bottom": 0.25,
+            "min": 0.25
+          },
+          "visibleFraction": 0.75,
+          "visibleFrameFraction": 0.027466,
+          "occupiedFrameFraction": 0.036621,
+          "silhouettePixels": 2400,
+          "visiblePixels": 1800,
+          "clipping": {
+            "clipped": false,
+            "edges": []
+          },
+          "flags": [],
+          "silhouetteMaskDigest": "aaaaaaaaaaaaaaaa",
+          "visibleMaskDigest": "aaaaaaaaaaaaaaab",
+          "contrast": {
+            "status": "measured",
+            "measure": "mean-absolute-relative-luminance-delta",
+            "formula": "mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs",
+            "edgeSamples": 120,
+            "unknownBackgroundEdges": 0,
+            "meanAbsoluteDelta": 0.42,
+            "minAbsoluteDelta": 0.31,
+            "maxAbsoluteDelta": 0.55
+          }
+        },
+        "stern": {
+          "status": "measured",
+          "occupiedBounds": {
+            "minX": 0.78,
+            "minY": 0.45,
+            "maxX": 0.96,
+            "maxY": 0.55,
+            "width": 0.18,
+            "height": 0.1
+          },
+          "edgeMargins": {
+            "left": 0.78,
+            "right": 0.04,
+            "top": 0.45,
+            "bottom": 0.45,
+            "min": 0.02
+          },
+          "visibleFraction": 1,
+          "visibleFrameFraction": 0.006104,
+          "occupiedFrameFraction": 0.006104,
+          "silhouettePixels": 400,
+          "visiblePixels": 400,
+          "clipping": {
+            "clipped": false,
+            "edges": []
+          },
+          "flags": [],
+          "silhouetteMaskDigest": "bbbbbbbbbbbbbbbb",
+          "visibleMaskDigest": "bbbbbbbbbbbbbbbb",
+          "contrast": {
+            "status": "measured",
+            "measure": "mean-absolute-relative-luminance-delta",
+            "formula": "mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs",
+            "edgeSamples": 48,
+            "unknownBackgroundEdges": 0,
+            "meanAbsoluteDelta": 0.03,
+            "minAbsoluteDelta": 0.02,
+            "maxAbsoluteDelta": 0.04
+          }
+        },
+        "tiny": {
+          "status": "measured",
+          "occupiedBounds": {
+            "minX": 0.5,
+            "minY": 0.5,
+            "maxX": 0.5078125,
+            "maxY": 0.5078125,
+            "width": 0.0078125,
+            "height": 0.0078125
+          },
+          "edgeMargins": {
+            "left": 0.5,
+            "right": 0.4921875,
+            "top": 0.5,
+            "bottom": 0.4921875,
+            "min": 0.4921875
+          },
+          "visibleFraction": 0.5,
+          "visibleFrameFraction": 0.000015,
+          "occupiedFrameFraction": 0.000031,
+          "silhouettePixels": 2,
+          "visiblePixels": 1,
+          "clipping": {
+            "clipped": false,
+            "edges": []
+          },
+          "flags": [
+            "subpixel-mask"
+          ],
+          "silhouetteMaskDigest": "cccccccccccccccc",
+          "visibleMaskDigest": "cccccccccccccccd",
+          "contrast": {
+            "status": "measured",
+            "measure": "mean-absolute-relative-luminance-delta",
+            "formula": "mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs",
+            "edgeSamples": 4,
+            "unknownBackgroundEdges": 0,
+            "meanAbsoluteDelta": 0.6,
+            "minAbsoluteDelta": 0.55,
+            "maxAbsoluteDelta": 0.65
+          }
+        },
+        "glass": {
+          "status": "measured",
+          "occupiedBounds": {
+            "minX": 0.1,
+            "minY": 0.1,
+            "maxX": 0.2,
+            "maxY": 0.2,
+            "width": 0.1,
+            "height": 0.1
+          },
+          "edgeMargins": {
+            "left": 0.1,
+            "right": 0.8,
+            "top": 0.1,
+            "bottom": 0.8,
+            "min": 0.1
+          },
+          "visibleFraction": 0.8,
+          "visibleFrameFraction": 0.001831,
+          "occupiedFrameFraction": 0.002289,
+          "silhouettePixels": 150,
+          "visiblePixels": 120,
+          "clipping": {
+            "clipped": false,
+            "edges": []
+          },
+          "flags": [
+            "transparent"
+          ],
+          "silhouetteMaskDigest": "dddddddddddddddd",
+          "visibleMaskDigest": "ddddddddddddddde",
+          "contrast": {
+            "status": "measured",
+            "measure": "mean-absolute-relative-luminance-delta",
+            "formula": "mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs",
+            "edgeSamples": 24,
+            "unknownBackgroundEdges": 0,
+            "meanAbsoluteDelta": 0.35,
+            "minAbsoluteDelta": 0.2,
+            "maxAbsoluteDelta": 0.5
+          }
+        },
+        "offscreen": {
+          "status": "unmeasurable",
+          "occupiedBounds": null,
+          "edgeMargins": null,
+          "visibleFraction": null,
+          "visibleFrameFraction": 0,
+          "occupiedFrameFraction": 0,
+          "silhouettePixels": 0,
+          "visiblePixels": 0,
+          "clipping": {
+            "clipped": false,
+            "edges": []
+          },
+          "flags": [
+            "unmeasurable"
+          ],
+          "silhouetteMaskDigest": null,
+          "visibleMaskDigest": null,
+          "contrast": {
+            "status": "unmeasured",
+            "measure": "mean-absolute-relative-luminance-delta",
+            "formula": "mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs",
+            "edgeSamples": 0,
+            "unknownBackgroundEdges": 0,
+            "meanAbsoluteDelta": null,
+            "minAbsoluteDelta": null,
+            "maxAbsoluteDelta": null,
+            "reason": "zero-silhouette"
+          }
+        }
+      },
+      "caveats": [
+        "subpixel-mask",
+        "transparent",
+        "unmeasurable"
+      ]
+    }
+  }
+}
