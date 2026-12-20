@@ -58,8 +58,8 @@
     },
     "issues": [],
     "probes": {
-      "capturedAt": "2026-12-16",
-      "note": "Direct stdio probes of the packaged release helper (sha256 47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c) serving both full and compact catalogs. One binary serves both profiles; both full and compact initialize identities match this checkout (compact expected catalog fingerprint c0f61ff4b261ab03). These are helper probes, not Terra or stronger-model runs.",
+      "capturedAt": "2026-12-20",
+      "note": "Direct stdio probes of the packaged release helper (sha256 9250051e3ef804ec7e190d15c5f5f66d027d1016fa30f096fb86409227d32309) serving full and compact catalogs. The helper initialize identities match the documented release catalog fingerprints for both profiles. These are helper probes, not Terra or stronger-model runs.",
       "probes": [
         {
           "label": "release-bundle-full",
@@ -70,15 +70,15 @@
           "serverVersion": "0.1.0",
           "protocolVersion": "2025-11-25",
           "helperBuildIdentity": {
-            "buildId": "59fa300ba9552b00",
+            "buildId": "3ef13f6f49d4665f",
             "profile": "release",
             "catalogProfile": "full",
-            "catalogFingerprint": "c310e25cc11baef0"
+            "catalogFingerprint": "4a0df70abaaeaa5e"
           },
-          "expectedCatalogFingerprint": "c310e25cc11baef0",
+          "expectedCatalogFingerprint": "4a0df70abaaeaa5e",
           "toolCount": 13,
-          "toolsListWireBytes": 359503,
-          "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c",
+          "toolsListWireBytes": 409977,
+          "binarySha256": "9250051e3ef804ec7e190d15c5f5f66d027d1016fa30f096fb86409227d32309",
           "diagnostic": "helper initialize identity matches target catalog profile"
         },
         {
@@ -90,15 +90,15 @@
           "serverVersion": "0.1.0",
           "protocolVersion": "2025-11-25",
           "helperBuildIdentity": {
-            "buildId": "4b5036d4d93b70e6",
+            "buildId": "d481a18341690ae2",
             "profile": "release",
             "catalogProfile": "compact",
-            "catalogFingerprint": "c0f61ff4b261ab03"
+            "catalogFingerprint": "fbd74137e733888e"
           },
-          "expectedCatalogFingerprint": "c0f61ff4b261ab03",
+          "expectedCatalogFingerprint": "fbd74137e733888e",
           "toolCount": 21,
-          "toolsListWireBytes": 52825,
-          "binarySha256": "47a894d68f0d2ff516c31b15b4d867d28eae3e1b84a3652cb570593aa2a6d83c",
+          "toolsListWireBytes": 65799,
+          "binarySha256": "9250051e3ef804ec7e190d15c5f5f66d027d1016fa30f096fb86409227d32309",
           "diagnostic": "helper initialize identity matches target catalog profile"
         }
       ]
