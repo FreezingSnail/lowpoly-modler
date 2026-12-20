@@ -979,10 +979,15 @@ async function runOpencodeTurn({
   args.push('--agent', agent, '--model', MODEL_REQUESTED, '--format', 'json', '--auto')
   if (title) args.push('--title', title)
   args.push(prompt)
+  const childEnv = env && typeof env === 'object' ? { ...process.env, ...env } : process.env
+  if (env?.OPENCODE_CONFIG) {
+    delete childEnv.OPENCODE_SESSION_ID
+    delete childEnv.OPENCODE_TERMINAL
+  }
   return new Promise((resolve) => {
     const child = spawn('opencode', args, {
       cwd,
-      env: env && typeof env === 'object' ? { ...process.env, ...env } : process.env,
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let buffer = ''
@@ -4353,32 +4358,46 @@ export async function evaluateHadalSceneWithClient({ client, scenario, baseline,
   }
 }
 
-function buildHadalHostBrief(scenario, freshSummary) {
+export function buildHadalHostBrief(scenario, loadedSummary) {
+  const stage = scenario.stages[0]
   return {
     version: 1,
-    scenarioId: scenario.id,
     userIntent: scenario.refinementBrief.prompt,
     units: { length: 'meters', up: '+Y', forward: '+Z' },
-    refinementBrief: {
-      prompt: scenario.refinementBrief.prompt,
-      goals: scenario.refinementBrief.goals,
-      visualReference: scenario.refinementBrief.visualReference,
-    },
-    stage: scenario.stages[0]?.id ?? 'director',
-    objective: scenario.stages[0]?.objective ?? 'Route the refinement stages.',
-    stageObjectives: scenario.stages.map((stage) => ({
-      id: stage.id,
-      role: stage.role,
-      objective: stage.objective,
+    palette: [],
+    stage: stage?.role ?? 'director',
+    objective: stage?.objective ?? 'Route the refinement stages.',
+    protectedLandmarks: scenario.protectedProperties.properties.map((property) => ({
+      id: property.id,
+      description: property.label,
     })),
-    protectedProperties: scenario.protectedProperties.properties,
-    approvedPoses: scenario.approvedPoses,
+    stableIds: [],
     approvedCheckpoints: [{ id: 'brief-approved', label: 'User brief approved' }],
+    viewReferences: [
+      {
+        id: scenario.approvedPoses.viewId,
+        view: scenario.approvedPoses.viewId,
+      },
+    ],
     baseline: {
-      projectName: freshSummary.projectName ?? null,
-      generation: freshSummary.generation ?? null,
-      revision: freshSummary.revision ?? 0,
+      projectName: loadedSummary.projectName ?? null,
+      generation: loadedSummary.generation ?? null,
+      revision: loadedSummary.revision ?? 0,
     },
+  }
+}
+
+function isolatedOpencodeEnv({ scratchDir, configPath }) {
+  const configHome = path.join(scratchDir, '.opencode-config')
+  mkdirSync(configHome, { recursive: true, mode: 0o700 })
+  return {
+    XDG_CONFIG_HOME: configHome,
+    OPENCODE_CONFIG: configPath,
+    OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+    OPENCODE_DISABLE_CLAUDE_CODE: '1',
+    OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: '1',
+    OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1',
+    OPENCODE_DISABLE_AUTOUPDATE: '1',
   }
 }
 
@@ -4908,9 +4927,11 @@ async function runHadalSingleContextArm({
       attemptedRealCalls: 0,
     })
   }
+  const armAgent = `hadal-${armId === 'A' ? 'ordinary' : 'guided'}-${runId.replace(/[^A-Za-z0-9._-]/g, '-')}`.slice(0, 80)
+  const opencodeConfigPath = path.join(scratchDir, 'opencode.json')
   writeJson(
-    path.join(scratchDir, 'opencode.json'),
-    opencodeAgentConfig({ helperPath, configPath: guidedConfigPath }),
+    opencodeConfigPath,
+    opencodeAgentConfig({ helperPath, configPath: guidedConfigPath, agentName: armAgent }),
   )
   const prompt = armId === 'A' ? scenario.refinementBrief.prompt : hadalGuidedPrompt(scenario)
   const promptSha256 = sha256Hex(prompt)
@@ -4923,7 +4944,7 @@ async function runHadalSingleContextArm({
       contextKind: 'single',
       role: armId === 'A' ? 'compact' : 'director',
       cwd: scratchDir,
-      agent: 'build',
+      agent: armAgent,
       prompt,
       title: `Specialist Hadal ${armId} ${runId}`,
       rawLogPath,
@@ -4931,7 +4952,10 @@ async function runHadalSingleContextArm({
       deadlineMs: runDeadline,
       maxCalls: scenario.budget.maxCalls ?? 120,
       priorCallCount: 0,
-      env: adapter.helperEnv?.() ?? null,
+      env: {
+        ...(adapter.helperEnv?.() ?? {}),
+        ...isolatedOpencodeEnv({ scratchDir, configPath: opencodeConfigPath }),
+      },
     },
   })
   const parsedLog = parseOpencodeLinesDetailed(turn.rawText)
@@ -5168,8 +5192,9 @@ async function runHadalIsolatedArm({
       delegation: { runId: delegationRunId, specialistId },
       brief: hostBrief,
     })
+    const opencodeConfigPath = path.join(scratchDir, 'opencode.json')
     writeJson(
-      path.join(scratchDir, 'opencode.json'),
+      opencodeConfigPath,
       opencodeAgentConfig({ helperPath, configPath: roleConfigPath, agentName: roleAgent }),
     )
     let probe
@@ -5226,7 +5251,10 @@ async function runHadalIsolatedArm({
         deadlineMs: runDeadline,
         maxCalls: scenario.budget.maxCalls ?? 120,
         priorCallCount: cumulativeCalls,
-        env: adapter.helperEnv?.() ?? null,
+        env: {
+          ...(adapter.helperEnv?.() ?? {}),
+          ...isolatedOpencodeEnv({ scratchDir, configPath: opencodeConfigPath }),
+        },
       },
     })
     const parsedLog = parseOpencodeLinesDetailed(turn.rawText)

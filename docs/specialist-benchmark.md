@@ -581,18 +581,31 @@ Hadal default evidence/report destinations.
   `runs/<runId>/run.json` and arm input as `baselineIdentity` and summarized in
   `baseline-identities.json` (`exactMatch`, per-run digest/identity, mismatch
   status).
-- **Matched arms and stages:** A ordinary compact uses one fresh `build`
+- **Matched arms and stages:** A ordinary compact uses one fresh primary
   context with the deliverable prompt only; B guided single context uses the
   trusted guided config (no top-level role) and guided stage prompt; C runs
   six fresh role-configured contexts sequentially (director → blockout →
   geometry → surface → animation → fresh read-only independent reviewer,
   one writer at a time, distinct stage sessions, reviewer sibling context).
-  Stage baselines start at the opened loaded baseline revision `1` (never
-  `0`), stay continuous through each stage and end at the final evaluator
-  revision; requested finish revision is `9` (eight increments above the loaded
-  baseline). Prompts keep Titanium as reference-only, preserve the 22 normal
-  maps, loop, hatch details, cave composition and rail mounts, and record
-  prompt hashes.
+  Each A/B context uses its own custom OpenCode primary agent limited by
+  `permissions` to `lowpoly_modler_*` (deny `*`), never the built-in `build`
+  agent, so host shell/read/edit tools are unavailable; every guided/role
+  helper config carries a strict version 1 `ModelingBrief` (`userIntent`,
+  `units`, `palette`, `stage`, `objective`, `protectedLandmarks` from the
+  protected properties, `stableIds`, `approvedCheckpoints`, `viewReferences`
+  for `garden-view` and the loaded baseline), validated at startup by the real
+  helper. Each OpenCode turn runs with an isolated config home
+  (`XDG_CONFIG_HOME` under the arm scratch), explicit `OPENCODE_CONFIG`,
+  project-config discovery disabled and Claude instruction discovery disabled,
+  while inheriting only the user's configured provider authentication and the
+  arm's isolated helper socket. The default scratch root is OS temp; pass an
+  isolated scratch root outside the checkout so repository `AGENTS.md`/
+  `opencode.json` files cannot be discovered. Stage baselines start at the
+  opened loaded baseline revision `1` (never `0`), stay continuous through each
+  stage and end at the final evaluator revision; requested finish revision is
+  `9` (eight increments above the loaded baseline). Prompts keep Titanium as
+  reference-only, preserve the 22 normal maps, loop, hatch details, cave
+  composition and rail mounts, and record prompt hashes.
 - **Native receipts:** after each arm the trusted evaluator reads
   `inspect_scene` summary/parts/groups/clips, paged `surface-analysis` with
   `includeSheetEvidence`, `motion-analysis` rail travel over frames `0–192`,
@@ -663,16 +676,21 @@ revision `1`, finish `9`), host cleanup hooks, interrupted-grant and failed-arm
 unavailable records, truncated-log telemetry (no fabricated tokens), agent
 side-channel disqualification, changed protected normal-map audit honesty,
 anonymized scoring with missing frames, and unavailable-archive report
-emission. When the fresh WDIO test build binaries exist at
+emission, strict Hadal `ModelingBrief` construction and per-turn custom agent
+permission/isolation assertions (no built-in `build` agent, `lowpoly_modler_*`
+only, isolated config environment). When the fresh WDIO test build binaries
+exist at
 `src-tauri/target/wdio/release/{lowpoly-modler,modler-mcp}`, a real isolated
 reset test also stages a disposable copy, provisions the isolated host, runs
 the real `open_project` route (fresh revision `0` blank → `project-replaced`
 reacquire → `opened` revision `1` generation change → expected baseline
 240/20/1 `Untitled project`), verifies source/copy immutability, cleans up the
 tracked host/socket, and confirms the user default socket and storage paths
-were not touched. The fake host never launches OpenCode, the desktop app or
-real provider calls, and its generated report is clearly marked
-`synthetic: false` because it tests the runner contract only—not model quality.
+were not touched; the real release helper also validates the generated guided
+and all six role host configurations at startup. The fake host never launches
+OpenCode, the desktop app or real provider calls, and its generated report is
+clearly marked `synthetic: false` because it tests the runner contract
+only—not model quality.
 
 ```sh
 npx vitest run scripts/benchmark/specialist-benchmark-live.test.mjs \

@@ -19,6 +19,7 @@ import { encode } from 'fast-png'
 import { describe, expect, it } from 'vitest'
 
 import {
+  buildHadalHostBrief,
   buildHadalInputDocument,
   createDefaultHadalAdapter,
   defaultHadalCapabilityGap,
@@ -482,6 +483,9 @@ function makeFakeHost(options = {}) {
         role: params.role,
         contextKind: params.contextKind,
         prompt: params.prompt,
+        cwd: params.cwd,
+        agent: params.agent,
+        env: params.env ?? null,
       })
       if (adapter.activeTurns !== 0) adapter.maxActiveTurns = Math.max(adapter.maxActiveTurns, adapter.activeTurns + 1)
       adapter.activeTurns += 1
@@ -789,6 +793,86 @@ function makeFakeHost(options = {}) {
 
 function readJson(filePath) {
   return JSON.parse(readFileSync(filePath, 'utf8'))
+}
+
+const HADAL_BRIEF_KEYS = [
+  'approvedCheckpoints',
+  'baseline',
+  'objective',
+  'palette',
+  'protectedLandmarks',
+  'stableIds',
+  'stage',
+  'units',
+  'userIntent',
+  'version',
+  'viewReferences',
+]
+
+function assertIsolatedHadalModelTurn(turn, { expectRoleConfig = false } = {}) {
+  const configPath = path.join(turn.cwd, 'opencode.json')
+  expect(turn.env).toMatchObject({
+    OPENCODE_CONFIG: configPath,
+    OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+    OPENCODE_DISABLE_CLAUDE_CODE: '1',
+    OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: '1',
+    OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1',
+    OPENCODE_DISABLE_AUTOUPDATE: '1',
+    XDG_CONFIG_HOME: path.join(turn.cwd, '.opencode-config'),
+  })
+  const config = readJson(configPath)
+  expect(turn.agent).not.toBe('build')
+  expect(config.agents?.[turn.agent]).toMatchObject({
+    mode: 'primary',
+    permissions: [
+      { action: '*', resource: '*', effect: 'deny' },
+      { action: 'lowpoly_modler_*', resource: '*', effect: 'allow' },
+    ],
+  })
+  const command = config.mcp?.servers?.lowpoly_modler?.command
+  expect(Array.isArray(command)).toBe(true)
+  const configIndex = command.indexOf('--specialist-config')
+  if (!expectRoleConfig) {
+    expect(configIndex).toBe(-1)
+    return
+  }
+  expect(configIndex).toBeGreaterThan(0)
+  const hostConfig = readJson(command[configIndex + 1])
+  if (hostConfig.role === undefined) {
+    expect(Object.keys(hostConfig).sort()).toEqual(['brief', 'version'])
+  } else {
+    expect(Object.keys(hostConfig).sort()).toEqual([
+      'brief',
+      'delegation',
+      'role',
+      'version',
+    ])
+    expect(hostConfig.delegation).toMatchObject({
+      runId: expect.stringMatching(/^run-/),
+      specialistId: expect.stringMatching(/^specialist-/),
+    })
+  }
+  expect(Object.keys(hostConfig.brief).sort()).toEqual(HADAL_BRIEF_KEYS)
+  expect(hostConfig.brief).toMatchObject({
+    version: 1,
+    userIntent: SCENARIO.refinementBrief.prompt,
+    units: { length: 'meters', up: '+Y', forward: '+Z' },
+    palette: [],
+    stage: 'director',
+    objective: SCENARIO.stages[0].objective,
+    protectedLandmarks: SCENARIO.protectedProperties.properties.map((property) => ({
+      id: property.id,
+      description: property.label,
+    })),
+    stableIds: [],
+    approvedCheckpoints: [{ id: 'brief-approved', label: 'User brief approved' }],
+    viewReferences: [{ id: 'garden-view', view: 'garden-view' }],
+    baseline: {
+      projectName: 'Untitled project',
+      generation: 'gen-hadal',
+      revision: 1,
+    },
+  })
 }
 
 function processesMatching(fragment) {
@@ -1181,6 +1265,19 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
       expect(prompts[1]).toContain('guided single-context staged work')
       expect(prompts.slice(2).join('\n')).toContain('garden-view')
       expect(prompts.slice(2).join('\n')).toContain('90 cm')
+      for (const turn of adapter.turns) {
+        assertIsolatedHadalModelTurn(turn, {
+          expectRoleConfig: turn.armId !== 'A',
+        })
+      }
+      const roleConfigs = adapter.turns
+        .filter((turn) => turn.armId === 'C')
+        .map((turn) => {
+          const config = readJson(path.join(turn.cwd, 'opencode.json'))
+          const command = config.mcp.servers.lowpoly_modler.command
+          return readJson(command[command.indexOf('--specialist-config') + 1])
+        })
+      expect(roleConfigs.map((config) => config.role)).toEqual(SCENARIO.stages.map((stage) => stage.role))
       expect(sha256Buffer(readFileSync(SOURCE_ARCHIVE))).toBe(sourceBefore)
       expect(readJson(path.join(evidenceDir, 'captured-hadal-input.json')).arms).toHaveLength(3)
       expect(JSON.stringify(report)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
@@ -1673,6 +1770,98 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
       rmSync(workspace, { recursive: true, force: true })
     }
   })
+
+  it('builds a strict valid Hadal modeling brief for guided and role configs', () => {
+    const brief = buildHadalHostBrief(SCENARIO, {
+      projectName: 'Untitled project',
+      generation: 'project#1.1.1.1',
+      revision: 1,
+    })
+    expect(Object.keys(brief).sort()).toEqual(HADAL_BRIEF_KEYS)
+    expect(brief).toMatchObject({
+      version: 1,
+      userIntent: SCENARIO.refinementBrief.prompt,
+      units: { length: 'meters', up: '+Y', forward: '+Z' },
+      palette: [],
+      stage: 'director',
+      objective: SCENARIO.stages[0].objective,
+      protectedLandmarks: SCENARIO.protectedProperties.properties.map((property) => ({
+        id: property.id,
+        description: property.label,
+      })),
+      stableIds: [],
+      approvedCheckpoints: [{ id: 'brief-approved', label: 'User brief approved' }],
+      viewReferences: [{ id: 'garden-view', view: 'garden-view' }],
+      baseline: {
+        projectName: 'Untitled project',
+        generation: 'project#1.1.1.1',
+        revision: 1,
+      },
+    })
+  })
+
+  it.skipIf(!ISOLATED_BUILD_READY)(
+    'release helper accepts the strict Hadal guided and role host configurations',
+    () => {
+      const workspace = makeWorkspace('host-config')
+      try {
+        const helperPath = path.join(WDIO_TEST_BUILD, 'modler-mcp')
+        const brief = buildHadalHostBrief(SCENARIO, {
+          projectName: 'Untitled project',
+          generation: 'project#1.1.1.1',
+          revision: 1,
+        })
+        const configs = [
+          { name: 'guided', doc: { version: 1, brief } },
+          ...SCENARIO.stages.map((stage) => ({
+            name: stage.role,
+            doc: {
+              version: 1,
+              role: stage.role,
+              delegation: {
+                runId: 'run-R-r1',
+                specialistId: `specialist-${stage.role}`,
+              },
+              brief,
+            },
+          })),
+        ]
+        const input = [
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-11-25',
+              capabilities: {},
+              clientInfo: { name: 'hadal-config-test', version: '1' },
+            },
+          }),
+          JSON.stringify({
+            jsonrpc: '2.0',
+            method: 'notifications/initialized',
+            params: {},
+          }),
+          JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+        ].join('\n') + '\n'
+        for (const entry of configs) {
+          const configPath = path.join(workspace, `${entry.name}.json`)
+          writeFileSync(configPath, `${JSON.stringify(entry.doc, null, 2)}\n`, 'utf8')
+          const result = spawnSync(
+            helperPath,
+            ['--profile', 'compact', '--specialist-config', configPath],
+            { input, encoding: 'utf8', timeout: 10000 },
+          )
+          expect(result.error).toBeUndefined()
+          expect(result.stderr).not.toContain('invalid-host-config')
+          expect(result.status).toBe(0)
+          expect(result.stdout).toContain('"modler/buildIdentity"')
+        }
+      } finally {
+        rmSync(workspace, { recursive: true, force: true })
+      }
+    },
+  )
 
   it.skipIf(!ISOLATED_BUILD_READY)(
     'runs a real isolated WDIO reset through the scripted open route and cleans up',
