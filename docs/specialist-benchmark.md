@@ -761,6 +761,45 @@ npx vitest run scripts/benchmark/specialist-benchmark-live.test.mjs \
 node scripts/benchmark/specialist-benchmark.mjs --check-fixtures
 ```
 
+### Hadal matched attempt 3 (2026-12-20)
+
+The three DeepSeek V4.1 Flash runs used the same starting scene, helper and
+budgets. Each reached revision 9 with zero recorded side-channel events.
+The archived report in `evidence/lowpoly-modler-4m0.18/attempt-3-2026-12-20/`
+passed the report validator. All three runs preserved the 22 normal maps,
+cave composition, hatch details, rail mounts and loop closure. All three
+recorded increased emissive material counts.
+
+| Mode | MCP calls | Failed calls | Agent time | Maximum sampled displacement |
+| --- | ---: | ---: | ---: | ---: |
+| A · ordinary compact | 61 | 6 | 600 s | 5.05 cm |
+| B · guided | 59 | 3 | 664 s | 4.04 cm |
+| C · isolated specialists | 70 | 4 | 621 s | 5.05 cm |
+
+The archived length check failed in every arm. It measured the longest
+world-axis extent of the rotated vessel at frame 0, from 0.900459 m to
+0.810413 m. The native edits applied a uniform 0.9 scale to `nereid` and
+all 13 vessel keys in every arm. Commit `73b63f1` changed the measurement
+to the parent frame. A separate retry of A measured 1.00 m before and
+0.90 m after. The retry stopped during B, so the original comparison
+retains its failed checks. B and C lack a direct corrected measurement.
+
+The deterministic pixel rubric gave all three runs full marks. The report
+has 23 missing telemetry fields covering model versions and B's per-role
+token, cost and time breakdowns. One run per mode supports descriptive
+comparisons only.
+
+An independent GPT-6 Luna review of the anonymized five-frame image sets was
+unblinded only after review by matching all five PNG SHA-256 digests. Unit
+`9ebdeac7f79f` (A) showed clear detail and more prominent motion, but sat
+higher and reduced portal separation. Unit `495ab219262d` (B) stayed close to
+the reference with a clear silhouette and separation, and restrained motion.
+Unit `34e75595f1f2` (C) had a distinct gold triangular fin, altered silhouette
+and placement, and visible motion. Cave appearance was visually preserved in
+the sampled frames for all three sets. These are qualitative observations,
+not an objective ranking; the motion receipt samples 13 poses at step 16 and
+does not exhaustively review the animation.
+
 ### Hadal live runner limitations
 
 - The default deterministic pixel rubric compares anonymized frames with the
