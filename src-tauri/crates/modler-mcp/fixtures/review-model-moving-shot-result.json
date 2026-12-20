@@ -1,0 +1,475 @@
+{
+  "ok": true,
+  "revision": 7,
+  "width": 256,
+  "height": 256,
+  "png": "iVBORw0KGgo=",
+  "cameraId": "escort-cam",
+  "animatedCamera": {
+    "mode": "animated",
+    "cameraId": "escort-cam",
+    "clipId": "abyss",
+    "frame": 12,
+    "source": "keys"
+  },
+  "viewMatrix": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+    1
+  ],
+  "projectionMatrix": [
+    2.1445,
+    0,
+    0,
+    0,
+    0,
+    2.1445,
+    0,
+    0,
+    0,
+    0,
+    -1.002,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "renderHeadingDegrees": 18.5,
+  "rasterProjection": "perspective",
+  "framing": {
+    "projection": "perspective",
+    "yawDegrees": -18.5,
+    "tiltDegrees": -8,
+    "padding": 0,
+    "zoom": 1,
+    "center": [
+      0,
+      0,
+      0
+    ],
+    "radius": 3,
+    "distance": 10,
+    "near": 0.1,
+    "far": 40,
+    "fovDegrees": 50
+  },
+  "fixedCamera": {
+    "mode": "explicit",
+    "projection": "perspective",
+    "position": {
+      "x": 1.2,
+      "y": 1.8,
+      "z": 7
+    },
+    "target": {
+      "x": 0,
+      "y": 0.4,
+      "z": 0
+    },
+    "up": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+    },
+    "aspect": 1,
+    "distance": 7.3,
+    "near": 0.1,
+    "far": 30,
+    "fovDegrees": 50,
+    "orthoHeight": null,
+    "shift": {
+      "x": 0,
+      "y": 0
+    }
+  },
+  "rasterPivot": {
+    "x": 0,
+    "y": 0,
+    "z": 0
+  },
+  "rasterAngleDegrees": 0,
+  "visiblePixels": {
+    "sampleWidth": 256,
+    "sampleHeight": 256,
+    "counts": {
+      "bow": 1500,
+      "canopy": 200
+    },
+    "silhouettes": {
+      "bow": 2400,
+      "canopy": 400
+    },
+    "visibility": {
+      "bow": {
+        "visiblePixels": 1500,
+        "silhouettePixels": 2400,
+        "visibilityRatio": 0.625,
+        "approximate": false
+      },
+      "canopy": {
+        "visiblePixels": 200,
+        "silhouettePixels": 400,
+        "visibilityRatio": 0.5,
+        "approximate": true
+      }
+    },
+    "caveats": [
+      "alpha-approximated"
+    ],
+    "masks": {
+      "encoding": "bits-base64",
+      "scene": "iVBORw0KGgo=",
+      "visible": {
+        "bow": "iVBORw0KGgo=",
+        "canopy": "iVBORw0KGgo="
+      },
+      "silhouette": {
+        "bow": "iVBORw0KGgo=",
+        "canopy": "iVBORw0KGgo="
+      }
+    },
+    "composition": {
+      "unit": "normalized-frame",
+      "coordinateSystem": "normalized 0..1 frame edges, origin top-left (x right, y down); occupiedBounds span [minPixel/width, (maxPixel+1)/width] at the sampled resolution",
+      "visibleFractionNote": "visibleFraction is visiblePixels/silhouettePixels; occupiedFrameFraction is silhouettePixels/(sampleWidth*sampleHeight)",
+      "contrastNote": "local luminance contrast is a descriptive per-frame measurement at silhouette edges; it is not a universal artistic score, transparent/unrendered background pixels yield unknown-background, and evidence covers only sampled frames and poses",
+      "sampleWidth": 256,
+      "sampleHeight": 256,
+      "targets": {
+        "bow": {
+          "status": "clipped",
+          "occupiedBounds": {
+            "minX": 0,
+            "minY": 0.25,
+            "maxX": 0.42,
+            "maxY": 0.75,
+            "width": 0.42,
+            "height": 0.5
+          },
+          "edgeMargins": {
+            "left": 0,
+            "right": 0.58,
+            "top": 0.25,
+            "bottom": 0.25,
+            "min": 0
+          },
+          "visibleFraction": 0.625,
+          "visibleFrameFraction": 0.022888,
+          "occupiedFrameFraction": 0.036621,
+          "silhouettePixels": 2400,
+          "visiblePixels": 1500,
+          "clipping": {
+            "clipped": true,
+            "edges": [
+              "left"
+            ],
+            "deliberateCrop": true
+          },
+          "transparentForegroundPixels": 0,
+          "flags": [
+            "clipped",
+            "deliberate-crop"
+          ],
+          "silhouetteMaskDigest": "a1b2c3d4e5f60718",
+          "visibleMaskDigest": "a1b2c3d4e5f60719",
+          "contrast": {
+            "status": "measured",
+            "measure": "mean-absolute-relative-luminance-delta",
+            "formula": "mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs",
+            "edgeSamples": 120,
+            "unknownBackgroundEdges": 0,
+            "meanAbsoluteDelta": 0.42,
+            "minAbsoluteDelta": 0.31,
+            "maxAbsoluteDelta": 0.55
+          }
+        },
+        "canopy": {
+          "status": "measured",
+          "occupiedBounds": {
+            "minX": 0.55,
+            "minY": 0.2,
+            "maxX": 0.85,
+            "maxY": 0.8,
+            "width": 0.3,
+            "height": 0.6
+          },
+          "edgeMargins": {
+            "left": 0.55,
+            "right": 0.15,
+            "top": 0.2,
+            "bottom": 0.2,
+            "min": 0.15
+          },
+          "visibleFraction": 0.5,
+          "visibleFrameFraction": 0.003052,
+          "occupiedFrameFraction": 0.006104,
+          "silhouettePixels": 400,
+          "visiblePixels": 200,
+          "clipping": {
+            "clipped": false,
+            "edges": [],
+            "deliberateCrop": false
+          },
+          "transparentForegroundPixels": 200,
+          "flags": [
+            "transparent-foreground"
+          ],
+          "silhouetteMaskDigest": "b1b2c3d4e5f60718",
+          "visibleMaskDigest": "b1b2c3d4e5f60719",
+          "contrast": {
+            "status": "measured",
+            "measure": "mean-absolute-relative-luminance-delta",
+            "formula": "mean |L(inside)-L(outside)| over 4-neighbour visible-silhouette to non-silhouette frame pairs",
+            "edgeSamples": 64,
+            "unknownBackgroundEdges": 0,
+            "meanAbsoluteDelta": 0.18,
+            "minAbsoluteDelta": 0.1,
+            "maxAbsoluteDelta": 0.24
+          }
+        }
+      },
+      "caveats": [
+        "clipped",
+        "deliberate-crop",
+        "transparent-foreground"
+      ]
+    }
+  },
+  "appearance": {
+    "lighting": {
+      "background": "transparent",
+      "ditheredLighting": true,
+      "antialias": false,
+      "outline": false,
+      "glow": false,
+      "grain": null,
+      "directionSpace": "world",
+      "ambient": null,
+      "directional": null,
+      "pointLights": []
+    },
+    "scene": {
+      "visiblePixels": 1700,
+      "meanRgb": [
+        120,
+        80,
+        40
+      ]
+    },
+    "targets": {
+      "bow": {
+        "visiblePixels": 1500,
+        "meanRgb": [
+          120,
+          80,
+          40
+        ]
+      },
+      "canopy": {
+        "visiblePixels": 200,
+        "meanRgb": [
+          40,
+          120,
+          90
+        ]
+      }
+    },
+    "caveats": []
+  },
+  "timing": {
+    "sourceTicksPerSecond": 24,
+    "speedNumerator": 1,
+    "speedDenominator": 1,
+    "speed": 1,
+    "ticksPerSecond": 24,
+    "totalTicks": 48,
+    "exactDurationSeconds": 2,
+    "durationSeconds": 2,
+    "totalDelayCs": 200,
+    "frameStep": 12,
+    "fps": 2,
+    "effectiveFps": 2,
+    "startFrame": 0,
+    "endFrame": 48,
+    "direction": "forward",
+    "repeat": true,
+    "sampleCount": 4,
+    "sampleFrames": [
+      0,
+      12,
+      24,
+      36
+    ],
+    "holdsTicks": [
+      12,
+      12,
+      12,
+      12
+    ],
+    "delaysCs": [
+      50,
+      50,
+      50,
+      50
+    ]
+  },
+  "coverage": {
+    "plannedSampleCount": 4,
+    "uniquePlannedFrameCount": 4,
+    "sampledCellCount": 1,
+    "matchedCellCount": 1,
+    "unmatchedCellIndices": [],
+    "mismatchedClipCellIndices": [],
+    "restCellIndices": [],
+    "coveredUniqueFrames": [
+      12
+    ],
+    "coveredSampleCount": 1,
+    "unsampledSampleCount": 3,
+    "unsampledUniqueFrames": [
+      0,
+      24,
+      36
+    ],
+    "unsampledUniqueFramesTruncated": false,
+    "complete": false,
+    "caveat": "Coverage compares rendered cell source frames and clip identity; it never infers unsampled frames or full coverage."
+  },
+  "seam": {
+    "available": true,
+    "reason": null,
+    "advisory": true,
+    "seamKind": "loop",
+    "sourceId": "camera:escort-cam:animated",
+    "clipId": "abyss",
+    "repeat": true,
+    "direction": "forward",
+    "authoredStartFrame": 0,
+    "authoredBoundaryFrame": 48,
+    "scheduleSampleCount": 4,
+    "boundaryDisplayed": false,
+    "boundaryOmitted": true,
+    "tolerances": {
+      "positionMeters": 0.0001,
+      "rotationDegrees": 0.05,
+      "lensFovDegrees": 0.01,
+      "lensOrthoHeight": 0.0001,
+      "framingShift": 0.0001,
+      "projectedTargetPixels": 1,
+      "velocityMetersPerSecond": 0.001,
+      "angularVelocityDegreesPerSecond": 0.1
+    },
+    "samples": {
+      "lastDisplayed": {
+        "role": "last-displayed",
+        "sourceFrame": 36,
+        "sampleId": "camera:escort-cam:animated@frame:36",
+        "displayed": true,
+        "sampleIndex": 3,
+        "cameraId": "escort-cam",
+        "projection": "perspective",
+        "projectedTarget": {
+          "state": "available",
+          "available": true,
+          "insideFrame": true,
+          "normalizedX": 0.48,
+          "normalizedY": 0.52,
+          "pixelX": 122,
+          "pixelY": 133
+        }
+      },
+      "boundary": {
+        "role": "boundary",
+        "sourceFrame": 48,
+        "sampleId": "camera:escort-cam:animated@frame:48",
+        "displayed": false,
+        "sampleIndex": null,
+        "cameraId": "escort-cam",
+        "projection": "perspective",
+        "projectedTarget": {
+          "state": "available",
+          "available": true,
+          "insideFrame": true,
+          "normalizedX": 0.5,
+          "normalizedY": 0.5,
+          "pixelX": 128,
+          "pixelY": 128
+        }
+      },
+      "firstDisplayed": {
+        "role": "first-displayed",
+        "sourceFrame": 0,
+        "sampleId": "camera:escort-cam:animated@frame:0",
+        "displayed": true,
+        "sampleIndex": 0,
+        "cameraId": "escort-cam",
+        "projection": "perspective",
+        "projectedTarget": {
+          "state": "available",
+          "available": true,
+          "insideFrame": true,
+          "normalizedX": 0.46,
+          "normalizedY": 0.51,
+          "pixelX": 117,
+          "pixelY": 130
+        }
+      },
+      "authoredStart": null,
+      "previousDisplayed": null,
+      "secondDisplayed": null
+    },
+    "startToBoundary": {
+      "eyeDistance": 1.2,
+      "targetDistance": 0.2,
+      "rotationDegrees": 4.5,
+      "lensChanged": false,
+      "projectedTargetPixels": 6.4,
+      "projectedTargetUnavailableReason": null
+    },
+    "displayedSeam": {
+      "eyeDistance": 0.15,
+      "targetDistance": 0.05,
+      "rotationDegrees": 1.2,
+      "lensChanged": false,
+      "projectedTargetPixels": 1.8,
+      "projectedTargetUnavailableReason": null
+    },
+    "motion": {
+      "eyeVelocityJump": 0.02,
+      "angularVelocityJump": 0.4,
+      "targetVelocityJumpPixelsPerSecond": 12.5
+    },
+    "issues": [
+      {
+        "code": "camera-position-jump",
+        "advisory": true,
+        "detail": "Authored boundary eye differs from loop start by 1.200000 m.",
+        "measured": 1.2,
+        "tolerance": 0.0001
+      },
+      {
+        "code": "projected-target-shift",
+        "advisory": true,
+        "detail": "Projected target shifts 6.400 px between loop start and authored boundary.",
+        "measured": 6.4,
+        "tolerance": 1
+      }
+    ],
+    "issuesOmitted": 0,
+    "caveat": "Advisory seam/boundary evidence from shared shot seam semantics over the reported output schedule and sampled frames only; unsampled frames are never inferred and no automatic repair is applied."
+  }
+}

@@ -362,19 +362,28 @@ suggested next actions, and never edits or repairs the scene. Each
 `visibilityChecks` entry names exactly one saved `cameraId` or preset `view`,
 1–16 distinct `targetIds` (parts or groups) and optional `clipId`/`frame`
 (`clipId` requires `frame`; a bare `frame` samples every clip; neither samples
-the rest pose). Validation bounds requests to 1–16 checks, at most 3 distinct
-cameras/preset views and 16 distinct target ids per view; unknown/ambiguous ids,
-unknown saved cameras, missing clips and out-of-range frames reject before a
-review is returned, and every underlying visibility render is pinned to
-`baseRevision` (a mid-call revision change aborts with `stale-revision`). The
-native ID visibility pass runs once per distinct view/pose with every occluder
-present and each target is reported with `visiblePixels`, `silhouettePixels`,
-`visibilityRatio`, `approximate`, `status`/`reason`, sample dimensions and
-caveats. Zero silhouette means unmeasurable in framing, not occlusion; zero
-visible pixels with a reliable positive silhouette means occluded in that view;
-alpha/masked materials and subpixel targets (1–3 silhouette pixels) are marked
-approximate; results never generalize beyond measured targets, views and
-poses. Visibility measurements cause no image block.
+the rest pose). Optional `animated: true` requires a saved `cameraId` plus
+`clipId` and `frame` and resolves that camera's clip lane through the shared
+shot resolver (the native render returns the same resolved matrices and
+`animatedCamera` metadata as `render_scene.animated`). Optional
+`deliberateCrop: true` declares edge clipping in that check intentional;
+matching clipped targets gain a separate `deliberate-crop` flag alongside
+`clipped`, distinct from `occluded`. Validation bounds requests to 1–16
+checks, at most 3 distinct cameras/preset views and 16 distinct target ids per
+view; unknown/ambiguous ids, unknown saved cameras, missing clips, out-of-range
+frames and invalid animated combinations reject before a review is returned,
+and every underlying visibility render is pinned to `baseRevision` (a
+mid-call revision change aborts with `stale-revision`). The native ID
+visibility pass runs once per distinct view/pose/animated-camera key with every
+occluder present and each target is reported with `visiblePixels`,
+`silhouettePixels`, `visibilityRatio`, `approximate`, `status`/`reason`,
+sample dimensions and caveats; check rows also carry resolved camera matrices
+when available and `maskEvidence` (`present`/`missing`). Zero silhouette means
+unmeasurable in framing, not occlusion; zero visible pixels with a reliable
+positive silhouette means occluded in that view; alpha/masked materials and
+subpixel targets (1–3 silhouette pixels) are marked approximate; results never
+generalize beyond measured targets, views and poses. Visibility measurements
+cause no image block.
 When the native render supplies `visiblePixels.composition` (the helper
 requests `visiblePixelMasks:true` with each visibility render), each target
 also carries normalized occupied silhouette bounds (0..1 frame edges, origin
@@ -384,14 +393,26 @@ FNV-1a 64-bit silhouette/visible mask digests and a documented local
 silhouette-edge luminance contrast (`mean |L(inside)-L(outside)|` with
 `L=(0.2126R+0.7152G+0.0722B)/255` over 4-neighbour visible-silhouette to
 non-silhouette frame pixel pairs, with min/max and edge sample counts).
-Occlusion, clipping at a frame edge, transparency (alpha/masked), tiny/subpixel
-masks (1–3 silhouette pixels), unknown/transparent background and lighting
-changes are reported as separate flags/caveats rather than a single score.
+Occlusion, clipping at a frame edge, declared `deliberate-crop` clipping,
+transparency (alpha/masked), `transparent-foreground` occluders (alpha/masked
+non-target parts covering silhouette pixels, with
+`transparentForegroundPixels`), tiny/subpixel masks (1–3 silhouette pixels),
+unknown/transparent background, missing masks/composition and lighting changes
+are reported as separate flags/caveats rather than a single score.
 `facts.visibility.frameEvidence` lists worst sampled frames separately by
-weakest measured margin and weakest measured contrast with stable sample ids
-(`camera:<id>` or `view:<id>` plus clip/frame/target) and mask digests; these
-are descriptive measurements over sampled frames only, never a universal
-artistic score, and unsampled poses are never inferred. Existing limits remain
+weakest measured margin and weakest measured contrast (local separation) with
+stable sample ids (`camera:<id>` or `camera:<id>:animated`, or `view:<id>`,
+plus clip/frame/target), mask digests and separate boolean flag fields; the
+structured `categories` block records exact clipped/occluded/deliberate-crop/
+transparent-foreground/missing-masks/missing-composition sample ids (bounded 16
+per category with `omittedCount`) and worst-list omission counts. Moving-camera
+checks include resolved clip-shot `seamEvidence` from the shared seam report
+(seam kind, boundary/last/first sample ids, issues and advisory caveat) and
+`coverage`: scheduled output-clock sample frames are compared with the listed
+check frames, incomplete/unavailable schedules are flagged and coverage is
+never claimed complete beyond the sampled checks. These are descriptive
+measurements over sampled frames only, never a universal artistic score, and
+unsampled poses/frames are never inferred. Existing limits remain
 (16 checks, 3 distinct views, 16 targets per view, 256-longest-side sample);
 to sample more frames/views, page across calls by repeating `review_model` with
 the next `visibilityChecks` slice at the same `baseRevision` and fixed framing
@@ -417,9 +438,13 @@ Later pass `compareTo:"<baselineId>"` with the current `baseRevision` (mutually
 exclusive with `captureBaseline`) to compare against that stored snapshot. The
 comparison re-renders each stored view through its stored fixed camera
 matrices and pivot without auto-fitting, so changed geometry cannot move the
-frame. Missing or changed saved cameras, incompatible clip/frame poses,
-deleted targets and altered group membership are flagged and their affected
-deltas are skipped rather than reported as zero. Reported measurements include
+frame. Matched matrices are required for every compared view (animated saved
+cameras store their resolved per-frame matrices and reuse them without
+re-checking the static camera record); a render that returns different matrices
+is skipped as `camera-matrices-mismatch`. Missing or changed saved cameras,
+incompatible clip/frame poses, missing masks, deleted targets and altered group
+membership are flagged and their affected deltas are skipped rather than
+reported as zero. Reported measurements include
 silhouette intersection over union from the stored and current binary masks,
 per-target visibility changes, geometry/triangle counts, mapped world surface
 area divided by measured surface area and independently tracked normal-mapped
@@ -427,11 +452,12 @@ area (empty denominators stay unmeasured), plus fixed-view mean color changes
 at constant visible coverage; lighting changes are reported as confounders and
 a higher UV fraction cannot prove markings survived. Matched sampled-frame
 composition evidence compares occupied bounds, edge margins, visible fraction
-and local edge contrast only when camera matrices, resolution and pose match;
-occlusion, clipping, transparency, subpixel masks, unknown background and
-lighting changes are flagged separately, and `worstSampledFrames` lists weakest
-measured margins and contrasts (with ids, digests and view/pose) without
-ranking unsampled poses or imposing an artistic score. Numeric deltas never
+and local edge contrast/separation only when camera matrices, resolution and
+pose match; occlusion, clipping, deliberate crops, transparency, transparent
+foreground, missing masks/composition, subpixel masks, unknown background and
+lighting/matrix changes are flagged separately, and `worstSampledFrames` lists
+weakest measured margins and contrasts (with ids, digests and view/pose)
+without ranking unsampled poses or imposing an artistic score. Numeric deltas never
 prove visual improvement. Unknown, stale, expired, evicted, replaced or revoked
 handles reject with fresh-capture guidance, and comparison is read-only (no
 selection, playhead, dirty, history or revision changes). The bounded text
@@ -522,10 +548,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 403,590 | baseline |
-| compact | 63,764 | −339,826 bytes (−84.20%) |
+| full | 405,097 | baseline |
+| compact | 65,507 | −339,590 bytes (−83.83%) |
 
-The compact catalog artifact itself is 114,684 bytes vs 605,970 bytes for the
+The compact catalog artifact itself is 116,782 bytes vs 607,628 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -583,7 +609,7 @@ recompute instead of replaying.
    spatial plus contact-graph bounds, +Y top/bottom, touching ids and gap/
    isolation evidence without mesh rows.
 9. `review_model({baseRevision, target?, gapTolerance?, nearGap?, visibilityChecks?, focusIds?, detailPairs?, captureBaseline?, compareTo?})` —
-   revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, bounded focus/visibility/comparison measurements, omitted counts and concrete next calls; no image block). `visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?}]` measures target visible/silhouette pixels and ratios through the native ID pass (up to 3 distinct views, 16 ids per view, one pass per distinct view/pose, all occluders present, optional clip/frame pose), distinguishing zero silhouette (unmeasurable in framing), zero visible with positive silhouette (occluded in that view), and alpha/subpixel approximations; with native mask composition evidence it also reports normalized occupied bounds, edge margins, visible fraction, documented local silhouette-edge luminance contrast, separate occlusion/clipping/transparency/subpixel-mask/unknown-background flags, mask digests and worst sampled frames (ids/digests by weakest margin and contrast separately; paging across calls keeps revision and framing fixed; unsampled poses are never inferred and no universal artistic score is imposed). `captureBaseline:true` with 1–3 fixed `visibilityChecks` views stores an immutable fixed-framing baseline in a generation-scoped in-memory cache (max 4, 30-minute TTL, 8 MiB, oldest eviction; expires on restart, revocation or project replacement) and returns an opaque `baselineId` plus a small scope receipt; it records camera matrices, viewport, pose, resolved membership, counts, mapped/normal-mapped world surface fractions, silhouette masks, per-target visibility and composition evidence, fixed-view appearance and optional thumbnails without changing selection, playhead, dirty state, history or revision. `compareTo:"<baselineId>"` (mutually exclusive with capture) re-renders stored views without auto-fitting and reports scene/target silhouette IoU from masks, per-target visibility loss/gain, geometry/triangle counts, mapped and normal-mapped world surface area fractions with unmeasured empty denominators, fixed-view mean color changes at constant coverage with lighting changes reported as confounders, matched sampled-frame composition deltas and worst sampled frames with separate flags, and skipped deltas when cameras are missing/changed, poses incompatible, targets deleted or membership altered; stale/unknown/expired/evicted/replaced/revoked handles reject with fresh-capture guidance and numeric deltas never prove visual improvement. `focusIds` prioritize up to 16 stored part ids before general sampling with coverage or explicit incomplete reasons (a truncated search never labels unchecked or candidate parts isolated or defect-free; relevant focus beyond part 32 is still measured or reasoned). `detailPairs:[{detailId,supportId}]` measure projected spans and overhang in the support face plane with tolerance (overhang/gap are measurements, near-coplanar pairs are candidate warnings requiring overlapping projected faces, nearly parallel normals and small plane distance; bounds alone never prove a defect and intentional contact/overlap alone warrants no defect claim). Full measured facts, pass/partial/fail target comparisons, heuristic flags, focus coverage, surface evidence, baseline receipt, baselineComparison drill-down, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
+   revision-pinned text-only bounded summary (at most 4,096 UTF-8 bytes: revision, coverage, incomplete checks/budgets, limitations, ranked findings with affected ids, bounded focus/visibility/comparison measurements, omitted counts and concrete next calls; no image block). `visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?, animated?, deliberateCrop?}]` measures target visible/silhouette pixels and ratios through the native ID pass (up to 3 distinct views, 16 ids per view, one pass per distinct view/pose, all occluders present, optional clip/frame pose, optional animated saved-camera lane resolution with resolved matrices and shared seam evidence), distinguishing zero silhouette (unmeasurable in framing), zero visible with positive silhouette (occluded in that view), and alpha/subpixel approximations; with native mask composition evidence it also reports normalized occupied bounds, edge margins, visible fraction, documented local silhouette-edge luminance contrast/separation, separate occlusion/clipping/deliberate-crop/transparency/transparent-foreground/missing-masks/missing-composition/unknown-background flags, mask digests, exact category ids with omitted counts, incomplete/unavailable coverage flags and worst sampled frames (ids/digests by weakest margin and contrast separately; paging across calls keeps revision and framing fixed; unsampled poses/frames are never inferred, coverage is never claimed complete beyond sampled checks, and no universal artistic score is imposed). `captureBaseline:true` with 1–3 fixed `visibilityChecks` views stores an immutable fixed-framing baseline in a generation-scoped in-memory cache (max 4, 30-minute TTL, 8 MiB, oldest eviction; expires on restart, revocation or project replacement) and returns an opaque `baselineId` plus a small scope receipt; it records camera matrices, viewport, pose, resolved membership, counts, mapped/normal-mapped world surface fractions, silhouette masks, per-target visibility and composition evidence, fixed-view appearance and optional thumbnails without changing selection, playhead, dirty state, history or revision. `compareTo:"<baselineId>"` (mutually exclusive with capture) re-renders stored views without auto-fitting and reports scene/target silhouette IoU from masks, per-target visibility loss/gain, geometry/triangle counts, mapped and normal-mapped world surface area fractions with unmeasured empty denominators, fixed-view mean color changes at constant coverage with lighting changes reported as confounders, matched sampled-frame composition deltas and worst sampled frames with separate flags, and skipped deltas when cameras are missing/changed, matrices differ, masks are missing, poses incompatible, targets deleted or membership altered; stale/unknown/expired/evicted/replaced/revoked handles reject with fresh-capture guidance and numeric deltas never prove visual improvement. `focusIds` prioritize up to 16 stored part ids before general sampling with coverage or explicit incomplete reasons (a truncated search never labels unchecked or candidate parts isolated or defect-free; relevant focus beyond part 32 is still measured or reasoned). `detailPairs:[{detailId,supportId}]` measure projected spans and overhang in the support face plane with tolerance (overhang/gap are measurements, near-coplanar pairs are candidate warnings requiring overlapping projected faces, nearly parallel normals and small plane distance; bounds alone never prove a defect and intentional contact/overlap alone warrants no defect claim). Full measured facts, pass/partial/fail target comparisons, heuristic flags, focus coverage, surface evidence, baseline receipt, baselineComparison drill-down, incomplete checks and suggested actions remain in `structuredContent`. Pass `includePreview:true` and optional `views` to receive that text summary first, then one same-revision preview image plus the same structured review. It never edits or repairs.
 10. Correct findings with `assemble` (for example re-`placement` with the right
     `gap`/face) or `apply_edits` for any command outside the wrappers, then
     verify with the targeted `inspect_object`/`review_model` checks and a fresh

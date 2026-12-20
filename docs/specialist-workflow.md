@@ -360,8 +360,8 @@ role-filtered compact session separately keeps its filtered catalog and
 escalation attempts without permission or approval changes.
 
 Measured guided compact bytes (debug helper stdio UTF-8 JSON-RPC response line
-without trailing newline; unconfigured compact `tools/list` stays 62,205 bytes
-and full stays 393,504 bytes): guided compact `tools/list` 71,517 bytes
+without trailing newline; unconfigured compact `tools/list` stays 65,507 bytes
+and full stays 405,097 bytes): guided compact `tools/list` 74,819 bytes
 (21 base + 4 specialist tools, identical across stages), initial guided
 `specialist_brief` line 24,004 bytes, prompt `textBytes` 2,630, prompt JSON
 10,560 bytes and prompt `sections` JSON 5,424 bytes. Guided stage prompt text
@@ -615,19 +615,26 @@ current renderer, so fixed-framing baseline comparison remains the post-edit
 verification path, while candidate comparison holds shared fit controls and
 verifies the returned framing.
 
-Delivery framing/contrast evidence uses the same fixed sampled-frame rules:
+Delivery framing/contrast evidence uses the same sampled-frame rules:
 `render_scene.visiblePixelMasks` reports normalized occupied bounds, edge
 margins, visible fraction and documented local silhouette-edge luminance
-contrast with separate occlusion, clipping, transparency, subpixel-mask and
-unknown-background flags. `review_model.visibilityChecks` requests those masks
-and lists worst sampled frames (exact sample ids and mask digests) separately
-by weakest measured margin and edge contrast; more frames/views are paged
-across calls at the same pinned revision and fixed framing within existing
-visibility limits. `review_model.compareTo` compares matched frames only
-(same stored camera matrices, resolution and pose), flags lighting changes as
-contrast confounders, and runs the same worst-frame report. These are
-descriptive measurements for the brief and reviewer tradeoff discussion, not a
-universal artistic score, and unsampled poses are never inferred.
+contrast/separation with separate occlusion, clipping, declared
+deliberate-crop, transparency, transparent-foreground, missing-mask and
+unknown-background flags; `render_scene.animated` with a saved camera plus
+`clipId`/`frame` supplies resolved matrices, `animatedCamera` and shared seam
+evidence. `review_model.visibilityChecks` requests those masks (including
+`animated` moving camera lanes and `deliberateCrop` declarations) and lists
+worst sampled frames (exact sample ids and mask digests) separately by weakest
+measured margin and edge contrast/separation, with exact category ids and
+omitted counts, incomplete/unavailable schedule coverage, and shared seam
+evidence; more frames/views are paged across calls at the same pinned revision
+and fixed framing within existing visibility limits. `review_model.compareTo`
+requires matched matrices and compares matched frames only (same stored
+fixed/animated camera matrices, resolution and pose), flags missing masks and
+lighting changes as contrast confounders, and runs the same worst-frame report.
+These are descriptive measurements for the brief and reviewer tradeoff
+discussion, not a universal artistic score, and unsampled poses or full
+coverage are never inferred.
 
 `review_model` composition fields extend the shared decision point:
 `protectedIds` (1–16 stored ids), `acceptedViews` (1–9 view/camera ids),
@@ -1652,16 +1659,16 @@ the existing 13/21 base expectations and `extraTools` behavior.
 
 UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 (debug helper, detached transport; unconfigured compact `tools/list` stays
-62,205 bytes and full stays 393,504 bytes):
+65,507 bytes and full stays 405,097 bytes):
 
 | Role | `tools/list` wire bytes | `index` | `query` summary | `examples` list | `intent` "paint a face" | allowed `command` | denied `command` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `director` | 31,405 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
-| `blockout` | 47,896 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
-| `geometry` | 58,630 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
-| `surface` | 41,350 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
-| `animation` | 33,378 | 4,520 | 5,608 | 3,102 | 4,226 | 6,234 | 1,157 |
-| `reviewer` | 29,658 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
+| `director` | 34,600 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
+| `blockout` | 51,091 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
+| `geometry` | 61,825 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
+| `surface` | 44,545 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
+| `animation` | 36,573 | 4,520 | 5,608 | 3,102 | 4,226 | 6,234 | 1,157 |
+| `reviewer` | 32,853 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
 
 Reference payloads stay bounded at 16 KiB of structured JSON per page/list
 (JSON-RPC wire bytes include the duplicated text/content envelope). The stdio
@@ -1679,10 +1686,10 @@ prompt byte snapshots (compact stdio, motion fixture
 (`stageSequence` adds `animation`). Guided single-context compact measurements
 are recorded in
 [Deterministic guided single-context demonstration](#deterministic-guided-single-context-demonstration):
-`tools/list` 71,517 bytes, initial `specialist_brief` line 24,004 bytes and
+`tools/list` 74,819 bytes, initial `specialist_brief` line 24,004 bytes and
 guided prompt text bytes 2,630/3,996/4,019/2,068 for
-blockout/geometry/surface/reviewer. Unconfigured full (393,504) and compact
-(62,205) tool-list wire bytes, role tool-list bytes and role reference bytes
+blockout/geometry/surface/reviewer. Unconfigured full (405,097) and compact
+(65,507) tool-list wire bytes, role tool-list bytes and role reference bytes
 above are the measured configured snapshots; only the animation role guidance
 changed for `ej2.9`.
 

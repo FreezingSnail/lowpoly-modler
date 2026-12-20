@@ -1551,7 +1551,11 @@ object. Detail replies never echo the raw query or an internal exception.
 
 `renderScene` is the revision-pinned PNG render described in
 [desktop-mcp.md](./desktop-mcp.md) (targets, padding, zoom, named views and
-frame sampling included). It also accepts an optional execution binding
+frame sampling included). `animated: true` with a saved `cameraId`, `clipId`
+and `frame` resolves the clip camera lane through the shared shot resolver and
+returns `animatedCamera`, resolved matrices and bounded `seam` evidence;
+`deliberateCropTargets` declares clipped targets intentional (subset of
+`visiblePixelTargets`). It also accepts an optional execution binding
 (`signal`, `deadlineAt`, `isCurrent`) that bounds and cancels async
 `previewBatch` `weld-parts` worker candidates; ordinary renders ignore it.
 Its structured `framing` block and the separate
@@ -1715,10 +1719,22 @@ frame RGBA:
   `unmeasured` with reason `unknown-background` instead of guessing.
 - Flags are separate: `unmeasurable` (zero silhouette), `occluded` (zero
   visible with positive silhouette), `clipped` (silhouette touches a frame
-  edge, with `clipping.edges`), `transparent` (alpha/masked material),
-  `subpixel-mask` (1–3 silhouette pixels) and `unknown-background`.
+  edge, with `clipping.edges`), `deliberate-crop` (declared through
+  `deliberateCropTargets`/`visibilityChecks.deliberateCrop`; `clipping.deliberateCrop`
+  echoes the declaration), `transparent` (alpha/masked target material),
+  `transparent-foreground` (an alpha/masked non-target part covers silhouette
+  pixels, counted in `transparentForegroundPixels`), `subpixel-mask` (1–3
+  silhouette pixels) and `unknown-background`.
   `silhouetteMaskDigest`/`visibleMaskDigest` are FNV-1a 64-bit lowercase hex
   over decoded mask bytes.
+- `render_scene.animated: true` with a saved `cameraId`, `clipId` and `frame`
+  resolves that camera's clip camera lane through the shared shot resolver,
+  returns `animatedCamera` and the per-frame resolved matrices, and adds
+  bounded `seam` evidence from the shared `planShotSeamReport` semantics
+  (seam kind, boundary/displayed sample ids, issues, tolerances, advisory
+  caveat) plus coverage metadata; unsampled frames are never inferred. Stored
+  baseline comparisons reuse resolved animated-camera matrices and require
+  exact matrix match, skipping `camera-matrices-mismatch` otherwise.
 - `compareSceneCompositionEvidence(base, current, context)` compares two
   sampled frames only when `cameraMatched`, `resolutionMatched` and
   `poseMatched` are true; otherwise it returns `status: "skipped"` with null
@@ -1726,9 +1742,13 @@ frame RGBA:
   `confounded-lighting`/`lighting-unmeasured` and null contrast delta rather
   than claiming a contrast change. Unmatched/unsampled poses are never
   inferred. The compact `review_model` helper applies the same rules to
-  multi-frame visibility checks and fixed-framing baseline comparisons
-  (`worstSampledFrames` lists weakest measured margins/contrast with sample
-  ids and digests).
+  multi-frame/moving-camera visibility checks and fixed-framing baseline
+  comparisons (`worstSampledFrames` lists weakest measured margins/contrast
+  with sample ids and digests; visibility checks also aggregate
+  clipped/occluded/deliberate-crop/transparent-foreground/missing-masks/
+  missing-composition categories with exact ids and omitted counts, incomplete
+  schedule coverage, and shared seam evidence; unsampled frames and full
+  coverage are never inferred).
 
 ## Native save and snapshot
 

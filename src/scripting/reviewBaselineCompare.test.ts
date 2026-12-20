@@ -17,6 +17,8 @@ import {
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
+import type { AnimationClip } from '../editor/animationTypes'
+import { cameraPoseKeyFromRecord } from '../export/shotResolution'
 import { createLiveEditorApi } from './liveEditorApi'
 import { parseSceneRenderRequest, renderScenePng } from './sceneRender'
 
@@ -521,5 +523,109 @@ describe('native stored-matrix comparison renders', () => {
       visiblePixelMasks: true,
       views: [{ view: 'front' }],
     })).toThrow(/visiblePixelMasks/)
+  })
+
+  it('reuses stored animated-camera matrices for a moving-camera comparison pose', async () => {
+    stubCanvas()
+    const start = {
+      id: 'escort-cam',
+      name: 'Escort',
+      position: { x: -3, y: 0, z: 6 },
+      target: { x: 0, y: 0, z: 0 },
+      up: { x: 0, y: 1, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    }
+    const later = { ...start, position: { x: 3, y: 0, z: 6 } }
+    const clip: AnimationClip = {
+      id: 'escort',
+      name: 'Escort',
+      endFrame: 24,
+      loop: true,
+      tracks: [],
+      cameraTracks: [{
+        cameraId: 'escort-cam',
+        keys: [
+          cameraPoseKeyFromRecord(start, 0),
+          cameraPoseKeyFromRecord(later, 24),
+        ],
+      }],
+    }
+    const document = createProject({
+      id: 'project-compare-moving',
+      name: 'Compare moving fixture',
+      cameras: [start],
+      clips: [clip],
+      parts: [boxPart('box', { x: 0, y: 0, z: 0 })],
+    })
+    const baseline = await renderScenePng(
+      document,
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        width: 64,
+        height: 64,
+        cameraId: 'escort-cam',
+        clipId: 'escort',
+        frame: 12,
+        animated: true,
+        visiblePixelTargets: ['box'],
+        visiblePixelMasks: true,
+      }),
+      renderOptions(),
+    )
+    if (!baseline.ok) throw new Error('moving baseline render failed')
+    expect(baseline.animatedCamera?.frame).toBe(12)
+    expect(baseline.coverage?.complete).toBe(false)
+    expect(baseline.seam?.boundaryOmitted).toBe(true)
+    const storedCamera = {
+      viewMatrix: [...baseline.viewMatrix],
+      projectionMatrix: [...baseline.projectionMatrix],
+      pivot: { ...baseline.rasterPivot! },
+      angleDegrees: baseline.rasterAngleDegrees!,
+      renderHeadingDegrees: baseline.renderHeadingDegrees,
+      rasterProjection: baseline.rasterProjection,
+      framing: baseline.framing as unknown as Record<string, unknown>,
+      tolerateMissingTargets: true,
+    }
+    const comparedDocument: ProjectDocument = {
+      ...document,
+      parts: [boxPart('box', { x: 0.5, y: 0, z: 0 })],
+    }
+    const compared = await renderScenePng(
+      comparedDocument,
+      0,
+      parseSceneRenderRequest({
+        baseRevision: 0,
+        width: 64,
+        height: 64,
+        clipId: 'escort',
+        frame: 12,
+        visiblePixelTargets: ['box'],
+        visiblePixelMasks: true,
+        storedCamera,
+      }),
+      renderOptions(),
+    )
+    if (!compared.ok) throw new Error('moving comparison render failed')
+    expect(compared.viewMatrix).toEqual(baseline.viewMatrix)
+    expect(compared.projectionMatrix).toEqual(baseline.projectionMatrix)
+    expect(compared.animatedCamera).toBeUndefined()
+    expect(baseline.fixedCamera?.position).toEqual({ x: 0, y: 0, z: 6 })
+    expect(compared.visiblePixels!.masks!.scene).not.toBe(
+      baseline.visiblePixels!.masks!.scene,
+    )
+    expect(compared.coverage?.complete).toBe(false)
+    expect(compared.coverage?.unsampledUniqueFrames.length).toBeGreaterThan(0)
+    expect(compared.coverage?.caveat).toContain('never infer')
+    // Stored moving-camera matrices reject an incompatible animation flag.
+    expect(() => parseSceneRenderRequest({
+      baseRevision: 0,
+      storedCamera,
+      cameraId: 'escort-cam',
+      clipId: 'escort',
+      frame: 12,
+      animated: true,
+    })).toThrow(/animated is incompatible with render_scene\.storedCamera/)
   })
 })

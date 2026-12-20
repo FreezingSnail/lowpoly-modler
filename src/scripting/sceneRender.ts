@@ -39,6 +39,11 @@ import {
   shotCameraPoseFromSample,
   type ShotCameraPose,
 } from '../export/shotResolution'
+import {
+  planShotSeamReport,
+  type ShotSeamReport,
+  type ShotSeamSample,
+} from '../export/shotSeam'
 import { encodeSpriteSheetPng } from '../export/turntableSpriteSheet'
 import {
   deriveSceneClipRange,
@@ -611,6 +616,18 @@ export interface SceneRenderRequest {
   dither?: boolean
   alphaPolicy?: GifAlphaPolicy
   /**
+   * Resolve a saved `cameraId` through the shared shot resolver using the
+   * selected clip's camera lane at `frame` (FL8.17). Requires `cameraId`,
+   * `clipId` and `frame`; incompatible with stored/fit/sheet cameras.
+   */
+  animated?: boolean
+  /**
+   * Targets whose frame-edge clipping is declared intentional (FL8.17):
+   * 1-16 distinct ids that must be a subset of `visiblePixelTargets`.
+   * Matching clipped compositions gain the `deliberate-crop` flag.
+   */
+  deliberateCropTargets?: string[]
+  /**
    * Internal cell-only flag (FL8.16): resolve `cameraId` through the shared
    * shot resolver with the selected clip's camera lane at the cell frame.
    * Produced only by contact-sheet cell preparation; not accepted as a
@@ -755,8 +772,12 @@ export interface SceneCompositionTarget {
   clipping: {
     clipped: boolean
     edges: Array<'left' | 'right' | 'top' | 'bottom'>
+    /** True when the caller declared this target's edge clipping intentional. */
+    deliberateCrop: boolean
   }
-  /** Separate flags: occluded, clipped, transparent, subpixel-mask, unknown-background, unmeasurable. */
+  /** Visible target pixels hidden by an alpha/masked non-target foreground part. */
+  transparentForegroundPixels: number
+  /** Separate flags: occluded, clipped, deliberate-crop, transparent, transparent-foreground, subpixel-mask, unknown-background, unmeasurable. */
   flags: string[]
   /** FNV-1a 64-bit lowercase hex over decoded mask bytes. */
   silhouetteMaskDigest: string | null
@@ -953,6 +974,164 @@ export type ScenePreviewCommandImpact =
       lockedPartCount: number
     }
 
+/** Effective animated named-camera resolution for one single-frame render (FL8.17). */
+export interface SceneAnimatedCamera {
+  mode: 'animated'
+  cameraId: string
+  clipId: string
+  frame: number
+  source: 'keys'
+}
+
+/**
+ * Bounded seam summary derived from the shared shot seam semantics
+ * (`planShotSeamReport`, FL8.14): advisory boundary evidence for one sampled
+ * shot and output schedule only. Unsampled frames and automatic repairs are
+ * never implied.
+ */
+export interface SceneSeamEvidence {
+  available: boolean
+  reason: string | null
+  advisory: true
+  seamKind: ShotSeamReport['seamKind']
+  sourceId: string
+  clipId: string
+  repeat: boolean
+  direction: GifDirection
+  authoredStartFrame: number
+  authoredBoundaryFrame: number
+  scheduleSampleCount: number
+  boundaryDisplayed: boolean
+  boundaryOmitted: boolean
+  tolerances: ShotSeamReport['tolerances']
+  samples: Record<string, {
+    role: string
+    sourceFrame: number
+    sampleId: string
+    displayed: boolean
+    sampleIndex: number | null
+    cameraId: string | null
+    projection: string
+    projectedTarget: {
+      state: string
+      available: boolean
+      insideFrame: boolean
+      normalizedX: number | null
+      normalizedY: number | null
+      pixelX: number | null
+      pixelY: number | null
+    }
+  } | null>
+  startToBoundary: {
+    eyeDistance: number
+    targetDistance: number
+    rotationDegrees: number
+    lensChanged: boolean
+    projectedTargetPixels: number | null
+    projectedTargetUnavailableReason: string | null
+  } | null
+  displayedSeam: SceneSeamEvidence['startToBoundary']
+  motion: {
+    eyeVelocityJump: number | null
+    angularVelocityJump: number | null
+    targetVelocityJumpPixelsPerSecond: number | null
+  } | null
+  issues: Array<{
+    code: string
+    advisory: true
+    detail: string
+    measured: number | null
+    tolerance: number | null
+  }>
+  issuesOmitted: number
+  caveat: string
+}
+
+function summarizeShotSeamSample(sample: ShotSeamSample | null): SceneSeamEvidence['samples'][string] | null {
+  if (sample === null) return null
+  return {
+    role: sample.role,
+    sourceFrame: sample.sourceFrame,
+    sampleId: sample.sampleId,
+    displayed: sample.displayed,
+    sampleIndex: sample.sampleIndex,
+    cameraId: sample.cameraId,
+    projection: sample.projection,
+    projectedTarget: {
+      state: sample.projectedTarget.state,
+      available: sample.projectedTarget.available,
+      insideFrame: sample.projectedTarget.insideFrame,
+      normalizedX: sample.projectedTarget.normalizedX,
+      normalizedY: sample.projectedTarget.normalizedY,
+      pixelX: sample.projectedTarget.pixelX,
+      pixelY: sample.projectedTarget.pixelY,
+    },
+  }
+}
+
+function summarizeShotSeamDelta(
+  delta: ShotSeamReport['startToBoundary'],
+): SceneSeamEvidence['startToBoundary'] {
+  if (delta === null || delta === undefined) return null
+  return {
+    eyeDistance: delta.eyeDistance,
+    targetDistance: delta.targetDistance,
+    rotationDegrees: delta.rotationDegrees,
+    lensChanged: delta.lens.changed,
+    projectedTargetPixels: delta.projectedTarget.pixels,
+    projectedTargetUnavailableReason: delta.projectedTarget.unavailableReason,
+  }
+}
+
+function summarizeShotSeamReport(report: ShotSeamReport): SceneSeamEvidence {
+  const MAX_ISSUES = 8
+  const issues = report.issues.slice(0, MAX_ISSUES).map((issue) => ({
+    code: issue.code,
+    advisory: true as const,
+    detail: issue.detail,
+    measured: issue.measured,
+    tolerance: issue.tolerance,
+  }))
+  return {
+    available: report.available,
+    reason: report.reason,
+    advisory: true,
+    seamKind: report.seamKind,
+    sourceId: report.sourceId,
+    clipId: report.clipId,
+    repeat: report.repeat,
+    direction: report.direction,
+    authoredStartFrame: report.authoredStartFrame,
+    authoredBoundaryFrame: report.authoredBoundaryFrame,
+    scheduleSampleCount: report.scheduleSampleCount,
+    boundaryDisplayed: report.boundaryDisplayed,
+    boundaryOmitted: report.boundaryOmitted,
+    tolerances: { ...report.tolerances },
+    samples: {
+      lastDisplayed: summarizeShotSeamSample(report.samples.lastDisplayed),
+      boundary: summarizeShotSeamSample(report.samples.boundary),
+      firstDisplayed: summarizeShotSeamSample(report.samples.firstDisplayed),
+      authoredStart: summarizeShotSeamSample(report.samples.authoredStart),
+      previousDisplayed: summarizeShotSeamSample(report.samples.previousDisplayed),
+      secondDisplayed: summarizeShotSeamSample(report.samples.secondDisplayed),
+    },
+    startToBoundary: summarizeShotSeamDelta(report.startToBoundary),
+    displayedSeam: summarizeShotSeamDelta(report.displayedSeam),
+    motion: report.motion === null
+      ? null
+      : {
+          eyeVelocityJump: report.motion.eyeVelocityJump,
+          angularVelocityJump: report.motion.angularVelocityJump,
+          targetVelocityJumpPixelsPerSecond:
+            report.motion.targetVelocityJumpPixelsPerSecond,
+        },
+    issues,
+    issuesOmitted: Math.max(0, report.issues.length - MAX_ISSUES),
+    caveat:
+      'Advisory seam/boundary evidence from shared shot seam semantics over the reported output schedule and sampled frames only; unsampled frames are never inferred and no automatic repair is applied.',
+  }
+}
+
 /** Successful render result carried over the scene IPC and MCP boundary. */
 export interface SceneRenderSuccess {
   ok: true
@@ -1018,6 +1197,10 @@ export interface SceneRenderSuccess {
    * the request supplied `camera` (and no internal camera override did).
    */
   fixedCamera?: SceneRenderFixedCamera
+  /** Animated saved-camera resolution metadata, when `animated:true` sampled the clip lane (FL8.17). */
+  animatedCamera?: SceneAnimatedCamera
+  /** Bounded advisory seam evidence for a clip shot camera render (FL8.17). */
+  seam?: SceneSeamEvidence
   /** Saved camera id resolved for this render (R07), when `cameraId` was supplied. */
   cameraId?: string
   /** Isolated node ids actually applied (V05), when `isolateNodeIds` was supplied. */
@@ -1346,6 +1529,8 @@ const REQUEST_FIELDS = new Set([
   'paletteBudget',
   'dither',
   'alphaPolicy',
+  'animated',
+  'deliberateCropTargets',
 ])
 
 const VIEW_NAMES = new Set<string>(Object.keys(SCENE_RENDER_VIEW_PRESETS))
@@ -2818,8 +3003,90 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     alphaPolicy = value.alphaPolicy
   }
 
+  let animated: boolean | undefined
+  if (value.animated !== undefined) {
+    if (typeof value.animated !== 'boolean') {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.animated must be a boolean.',
+      )
+    }
+    animated = value.animated
+    if (animated) {
+      if (cameraId === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          'render_scene.animated requires render_scene.cameraId.',
+        )
+      }
+      if (clipId === undefined || frame === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          'render_scene.animated requires render_scene.clipId and render_scene.frame.',
+        )
+      }
+      const animatedConflicts: Array<[boolean, string]> = [
+        [storedCamera !== undefined, 'render_scene.storedCamera'],
+        [contactViews !== undefined, 'render_scene.views'],
+        [contactFrames !== undefined, 'render_scene.frames'],
+        [camera !== undefined, 'render_scene.camera'],
+      ]
+      for (const [present, field] of animatedConflicts) {
+        if (present) {
+          throw new SceneRenderError(
+            'invalid-arguments',
+            `render_scene.animated is incompatible with ${field}.`,
+          )
+        }
+      }
+    }
+  }
+
+  let deliberateCropTargets: string[] | undefined
+  if (value.deliberateCropTargets !== undefined) {
+    if (!Array.isArray(value.deliberateCropTargets)
+      || value.deliberateCropTargets.length < 1
+      || value.deliberateCropTargets.length > 16) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.deliberateCropTargets must contain 1 to 16 distinct target ids.',
+      )
+    }
+    const ids: string[] = []
+    for (const entry of value.deliberateCropTargets) {
+      if (typeof entry !== 'string' || entry.trim().length === 0) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          'render_scene.deliberateCropTargets entries must be non-empty id strings.',
+        )
+      }
+      if (ids.includes(entry)) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          'render_scene.deliberateCropTargets must name distinct ids.',
+        )
+      }
+      ids.push(entry)
+    }
+    if (visiblePixelTargets === undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.deliberateCropTargets requires render_scene.visiblePixelTargets.',
+      )
+    }
+    for (const id of ids) {
+      if (!visiblePixelTargets.includes(id)) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.deliberateCropTargets id "${id}" is not in render_scene.visiblePixelTargets.`,
+        )
+      }
+    }
+    deliberateCropTargets = ids
+  }
   if (storedCamera !== undefined) {
     const storedConflicts: Array<[boolean, string]> = [
+      [animated === true, 'render_scene.animated'],
       [cameraMode !== undefined, 'render_scene.cameraMode'],
       [camera !== undefined, 'render_scene.camera'],
       [cameraId !== undefined, 'render_scene.cameraId'],
@@ -3021,6 +3288,8 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(paletteBudget === undefined ? {} : { paletteBudget }),
     ...(dither === undefined ? {} : { dither }),
     ...(alphaPolicy === undefined ? {} : { alphaPolicy }),
+    ...(animated === undefined ? {} : { animated }),
+    ...(deliberateCropTargets === undefined ? {} : { deliberateCropTargets }),
   }
 }
 
@@ -3445,7 +3714,7 @@ function shotCoverageFromPlan(
     unsampledUniqueFramesTruncated: unsampledUniqueAll.length > unsampledUniqueFrames.length,
     complete,
     caveat:
-      'Coverage compares rendered cell source frames and clip identity with the top-level clip and its output sample schedule; mismatched-clip cells are unmatched and never cover scheduled samples. It makes no visibility, appearance or motion conclusion for unsampled frames.',
+      'Coverage compares rendered cell source frames and clip identity with the top-level clip and its output sample schedule; mismatched-clip cells are unmatched and never cover scheduled samples. It never infers unsampled frames or full coverage and makes no visibility, appearance or motion conclusion for unsampled frames.',
   }
 }
 
@@ -3962,6 +4231,7 @@ export async function renderScenePng(
   // the equivalent explicit fixed camera; unknown ids fail by name.
   let explicitCamera = storedCamera === undefined ? request.camera : undefined
   let resolvedCameraId: string | undefined
+  let animatedCamera: SceneAnimatedCamera | undefined
   if (storedCamera === undefined && explicitCamera === undefined && request.cameraId !== undefined) {
     const record = namedCameras(document).find(
       (candidate) => candidate.id === request.cameraId,
@@ -3972,18 +4242,61 @@ export async function renderScenePng(
         `unknown camera "${request.cameraId}"`,
       )
     }
-    explicitCamera = {
-      position: { ...record.position },
-      target: { ...record.target },
-      ...(record.up === undefined ? {} : { up: { ...record.up } }),
-      ...(record.projection === undefined ? {} : { projection: record.projection }),
-      ...(record.fovDegrees === undefined ? {} : { fovDegrees: record.fovDegrees }),
-      ...(record.orthoHeight === undefined ? {} : { orthoHeight: record.orthoHeight }),
-      ...(record.shift === undefined ? {} : { shift: { x: record.shift.x, y: record.shift.y } }),
-      ...(record.near === undefined ? {} : { near: record.near }),
-      ...(record.far === undefined ? {} : { far: record.far }),
+    if (request.animated === true) {
+      const clip = document.clips.find(
+        (candidate) => candidate.id === request.clipId,
+      )
+      if (clip === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          'render_scene.clipId does not name a committed clip.',
+        )
+      }
+      const frame = request.frame
+      if (frame === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          'render_scene.animated requires render_scene.clipId and render_scene.frame.',
+        )
+      }
+      if (frame > clip.endFrame) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
+        )
+      }
+      const sample = sampleClipCamera(document, clip, record.id, frame)
+      if (sample === null) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.cameraId "${record.id}" has no camera animation track in clip "${clip.id}" at frame ${frame}.`,
+        )
+      }
+      explicitCamera = fixedCameraRequestFromPose(
+        shotCameraPoseFromSample(record, sample),
+      )
+      resolvedCameraId = record.id
+      animatedCamera = {
+        mode: 'animated',
+        cameraId: record.id,
+        clipId: clip.id,
+        frame,
+        source: 'keys',
+      }
+    } else {
+      explicitCamera = {
+        position: { ...record.position },
+        target: { ...record.target },
+        ...(record.up === undefined ? {} : { up: { ...record.up } }),
+        ...(record.projection === undefined ? {} : { projection: record.projection }),
+        ...(record.fovDegrees === undefined ? {} : { fovDegrees: record.fovDegrees }),
+        ...(record.orthoHeight === undefined ? {} : { orthoHeight: record.orthoHeight }),
+        ...(record.shift === undefined ? {} : { shift: { x: record.shift.x, y: record.shift.y } }),
+        ...(record.near === undefined ? {} : { near: record.near }),
+        ...(record.far === undefined ? {} : { far: record.far }),
+      }
+      resolvedCameraId = record.id
     }
-    resolvedCameraId = record.id
   }
   if (
     explicitCamera !== undefined
@@ -4261,6 +4574,9 @@ export async function renderScenePng(
         appearanceLighting === undefined
           ? undefined
           : { frame, lighting: appearanceLighting },
+        request.deliberateCropTargets === undefined
+          ? undefined
+          : new Set(request.deliberateCropTargets),
       )
   const appearanceSummary = visiblePixelsResult?.appearance
   const visiblePixelsData = visiblePixelsResult === undefined
@@ -4284,6 +4600,76 @@ export async function renderScenePng(
         [{ frame: request.frame ?? null }],
         singleSheet,
       )
+  let seam: SceneSeamEvidence | undefined
+  if (singleGifPlan !== undefined && request.cameraId !== undefined) {
+    const clip = document.clips.find((candidate) => candidate.id === request.clipId)
+    if (clip !== undefined) {
+      try {
+        seam = summarizeShotSeamReport(planShotSeamReport({
+          document,
+          clip,
+          source: {
+            kind: 'camera',
+            cameraId: request.cameraId,
+            animated: request.animated === true,
+          },
+          schedule: singleGifPlan.schedule,
+          width: request.width,
+          height: request.height,
+          hiddenPartIds: snapshotHiddenPartIds,
+        }))
+      } catch (error) {
+        seam = {
+          available: false,
+          reason: error instanceof Error ? error.message : 'seam evidence failed',
+          advisory: true,
+          seamKind: 'missing-coverage',
+          sourceId: request.animated === true
+            ? `camera:${request.cameraId}:animated`
+            : `camera:${request.cameraId}`,
+          clipId: singleGifPlan.clipId,
+          repeat: singleGifPlan.repeat,
+          direction: singleGifPlan.direction,
+          authoredStartFrame: singleGifPlan.startFrame,
+          authoredBoundaryFrame: singleGifPlan.endFrame,
+          scheduleSampleCount: singleGifPlan.frameCount,
+          boundaryDisplayed: false,
+          boundaryOmitted: singleGifPlan.repeat,
+          tolerances: {
+            positionMeters: 1e-4,
+            rotationDegrees: 0.05,
+            lensFovDegrees: 0.01,
+            lensOrthoHeight: 1e-4,
+            framingShift: 1e-4,
+            projectedTargetPixels: 1,
+            velocityMetersPerSecond: 1e-3,
+            angularVelocityDegreesPerSecond: 0.1,
+          },
+          samples: {
+            lastDisplayed: null,
+            boundary: null,
+            firstDisplayed: null,
+            authoredStart: null,
+            previousDisplayed: null,
+            secondDisplayed: null,
+          },
+          startToBoundary: null,
+          displayedSeam: null,
+          motion: null,
+          issues: [{
+            code: 'missing-coverage',
+            advisory: true,
+            detail: error instanceof Error ? error.message : 'seam evidence failed',
+            measured: null,
+            tolerance: null,
+          }],
+          issuesOmitted: 0,
+          caveat:
+            'Advisory seam evidence was unavailable for this shot request; unsampled frames are never inferred.',
+        }
+      }
+    }
+  }
   return {
     ok: true,
     revision,
@@ -4299,6 +4685,8 @@ export async function renderScenePng(
       ? { camera: physicalCamera }
       : {}),
     ...(fixedCamera !== undefined ? { fixedCamera } : {}),
+    ...(animatedCamera !== undefined ? { animatedCamera } : {}),
+    ...(seam === undefined ? {} : { seam }),
     ...(isolatedNodeIds === undefined ? {} : { isolatedNodeIds }),
     ...(fixedCamera !== undefined && resolvedCameraId !== undefined
       ? { cameraId: resolvedCameraId }
@@ -5164,6 +5552,7 @@ export function countVisiblePixels(
     frame: TurntableFrame
     lighting: SceneAppearanceLighting
   },
+  deliberateCropTargets?: ReadonlySet<string>,
 ): {
   sampleWidth: number
   sampleHeight: number
@@ -5403,9 +5792,11 @@ export function countVisiblePixels(
         if (minPy === 0) clippingEdges.push('top')
         if (maxPy === sampleHeight - 1) clippingEdges.push('bottom')
       }
+      const deliberateCrop = deliberateCropTargets?.has(id) === true
       const clipping = {
         clipped: clippingEdges.length > 0,
         edges: clippingEdges,
+        deliberateCrop,
       }
       const occupiedBounds = hasSilhouette
         ? {
@@ -5506,6 +5897,17 @@ export function countVisiblePixels(
           : null,
         ...(contrastReason === undefined ? {} : { reason: contrastReason }),
       }
+      let transparentForegroundPixels = 0
+      for (let index = 0; index < totalSamplePixels; index += 1) {
+        if (silhouetteMask[index] !== 1 || visibleMask[index] === 1) continue
+        const owner = allOwners[index]
+        if (owner === 0) continue
+        const ownerPart = partIdByIndex.get(owner)
+        if (ownerPart === undefined || partSet.has(ownerPart)) continue
+        if (partHasAlphaApproximation(document, ownerPart)) {
+          transparentForegroundPixels += 1
+        }
+      }
       const flags: string[] = []
       if (!hasSilhouette) {
         flags.push('unmeasurable')
@@ -5513,7 +5915,9 @@ export function countVisiblePixels(
         flags.push('occluded')
       }
       if (clipping.clipped) flags.push('clipped')
+      if (clipping.clipped && deliberateCrop) flags.push('deliberate-crop')
       if (alpha) flags.push('transparent')
+      if (transparentForegroundPixels > 0) flags.push('transparent-foreground')
       if (hasSilhouette && silhouettePixels > 0 && silhouettePixels < 4) {
         flags.push('subpixel-mask')
       }
@@ -5544,6 +5948,7 @@ export function countVisiblePixels(
         silhouettePixels,
         visiblePixels,
         clipping,
+        transparentForegroundPixels,
         flags,
         silhouetteMaskDigest: hasSilhouette
           ? fnv1a64Hex(silhouetteBytes)
@@ -5846,6 +6251,8 @@ export function compareSceneCompositionEvidence(
     if (context.lightingUnmeasured) caveats.push('lighting-unmeasured')
     for (const flag of targetFlags) {
       if (flag === 'occluded' || flag === 'clipped' || flag === 'transparent'
+        || flag === 'transparent-foreground' || flag === 'deliberate-crop'
+        || flag === 'missing-masks' || flag === 'missing-composition'
         || flag === 'subpixel-mask' || flag === 'unknown-background') {
         caveats.push(flag)
       }

@@ -485,6 +485,8 @@ describe('MCP scene tool schema', () => {
       'isolateNodeIds',
       'visiblePixelTargets',
       'visiblePixelMasks',
+      'animated',
+      'deliberateCropTargets',
       'views',
       'columns',
       'frames',

@@ -178,7 +178,11 @@ timestamps and durations instead of raw sample indices.
   sample rows with their source IDs (marking the intentionally omitted loop
   endpoint), the measured deltas, any findings and the advisory tolerances.
   The panel is read-only: it never captures an extra frame, triggers an
-  encode, edits the project, or closes a seam automatically.
+  encode, edits the project, or closes a seam automatically. The MCP read-only
+  paths reuse these exact semantics: `render_scene.seam` (including animated
+  saved-camera renders) and `review_model.visibilityChecks` seam evidence report
+  the same sample IDs, classifications, issues and advisory caveats with
+  honest coverage over sampled frames only.
 
 ## Clean scrub preview and framing guides
 
@@ -333,7 +337,13 @@ Agents can configure and compare intended output without saving media or moving
 the editor camera. `render_scene` (full) and `render_preview` (compact) accept
 explicit view/cameraId + frame cell pairs within the existing 1–9 cell / 1024
 px sheet limits; `animated:true` on a saved `cameraId` samples that camera's
-clip lane at the cell frame. When a `clipId` drives the output clock, the
+clip lane at the cell frame. A single-frame `render_scene` call can sample that
+same animated camera lane with `animated:true` plus `clipId`/`frame` and
+receives resolved matrices, `animatedCamera` metadata and bounded `seam`
+evidence from the shared seam semantics; `review_model.visibilityChecks` can
+aggregate moving-camera composition/seam evidence over sampled frames with
+exact ids, omitted counts and honest schedule coverage (never inferring
+unsampled frames or full coverage). When a `clipId` drives the output clock, the
 result adds the revision, per-cell source frames and matrices, effective cell
 gate/sheet layout, output-clock timing and centisecond delays, honest coverage
 (of only the rendered cells against the schedule) and normalized settings

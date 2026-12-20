@@ -28,6 +28,7 @@ import {
   parseSceneRenderRequest,
   renderScenePng,
 } from './sceneRender'
+import { cameraPoseKeyFromRecord } from '../export/shotResolution'
 
 type PixelColor = [number, number, number, number]
 
@@ -659,5 +660,220 @@ describe('native visibility pass for review checks', () => {
       expect(skipped.caveats.join(' ')).toContain(reason)
       expect(skipped.caveats.join(' ')).toContain('never infers unsampled poses')
     }
+  })
+
+  it('samples moving animated cameras with resolved matrices, incomplete coverage and advisory seam evidence', async () => {
+    stubCanvas()
+    const start = {
+      id: 'passing',
+      name: 'Passing',
+      position: { x: -4, y: 0, z: 6 },
+      target: { x: 0, y: 0, z: 0 },
+      up: { x: 0, y: 1, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    }
+    const end = {
+      ...start,
+      position: { x: 4, y: 0, z: 6 },
+    }
+    const clip: AnimationClip = {
+      id: 'shot',
+      name: 'Passing shot',
+      endFrame: 4,
+      loop: false,
+      tracks: [],
+      cameraTracks: [{
+        cameraId: 'passing',
+        keys: [
+          cameraPoseKeyFromRecord(start, 0),
+          cameraPoseKeyFromRecord(end, 4),
+        ],
+      }],
+    }
+    const document = createProject({
+      id: 'project-moving-shot',
+      name: 'Moving shot',
+      cameras: [start],
+      clips: [clip],
+      parts: [boxPart('subject', { x: 0, y: 0, z: 0 }, { x: 1, y: 1, z: 0.2 })],
+    })
+    const session = new EditorSession(document)
+    const api = createLiveEditorApi({ session, renderOptions: renderOptions() })
+    const first = await api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      cameraId: 'passing',
+      clipId: 'shot',
+      frame: 0,
+      animated: true,
+      repeat: true,
+      visiblePixelTargets: ['subject'],
+      visiblePixelMasks: true,
+    })
+    expect(first.ok).toBe(true)
+    if (!first.ok) throw new Error(first.message)
+    expect(first.animatedCamera).toEqual({
+      mode: 'animated',
+      cameraId: 'passing',
+      clipId: 'shot',
+      frame: 0,
+      source: 'keys',
+    })
+    expect(first.fixedCamera?.position.x).toBeCloseTo(-4, 6)
+    expect(first.coverage?.complete).toBe(false)
+    expect(first.coverage?.unsampledUniqueFrames).toEqual([1, 2, 3])
+    expect(first.coverage?.caveat).toContain('never infer')
+    expect(first.seam).toBeDefined()
+    expect(first.seam!.available).toBe(true)
+    expect(first.seam!.sourceId).toBe('camera:passing:animated')
+    expect(first.seam!.seamKind).toBe('loop')
+    expect(first.seam!.boundaryDisplayed).toBe(false)
+    expect(first.seam!.boundaryOmitted).toBe(true)
+    expect(first.seam!.samples.boundary?.sampleId).toBe(
+      'camera:passing:animated@frame:4',
+    )
+    expect(first.seam!.samples.lastDisplayed?.sampleId).toBe(
+      'camera:passing:animated@frame:3',
+    )
+    expect(first.seam!.samples.firstDisplayed?.sampleId).toBe(
+      'camera:passing:animated@frame:0',
+    )
+    expect(first.seam!.issues.map((issue) => issue.code)).toContain(
+      'camera-position-jump',
+    )
+    expect(first.seam!.caveat).toContain('unsampled frames are never inferred')
+    const second = await api.renderScene({
+      baseRevision: 0,
+      width: 64,
+      height: 64,
+      cameraId: 'passing',
+      clipId: 'shot',
+      frame: 4,
+      animated: true,
+      visiblePixelTargets: ['subject'],
+      visiblePixelMasks: true,
+    })
+    expect(second.ok).toBe(true)
+    if (!second.ok) throw new Error(second.message)
+    expect(second.viewMatrix).not.toEqual(first.viewMatrix)
+    expect(second.fixedCamera?.position.x).toBeCloseTo(4, 6)
+    // Spliced poses cannot silently compare as matched moving-camera frames.
+    const skipped = compareSceneCompositionEvidence(
+      first.visiblePixels!.composition,
+      second.visiblePixels!.composition,
+      {
+        cameraMatched: false,
+        resolutionMatched: true,
+        poseMatched: false,
+        lightingChanged: false,
+        lightingUnmeasured: false,
+      },
+    )
+    expect(skipped.status).toBe('skipped')
+    expect(skipped.reason).toBe('camera-changed')
+    expect(skipped.targets.subject.delta.minEdgeMargin).toBeNull()
+    expect(skipped.caveats.join(' ')).toContain('never infers unsampled poses')
+    expect(() => parseSceneRenderRequest({
+      baseRevision: 0,
+      cameraId: 'passing',
+      frame: 0,
+      animated: true,
+    })).toThrow(/animated requires render_scene\.clipId and render_scene\.frame/)
+    expect(() => parseSceneRenderRequest({
+      baseRevision: 0,
+      cameraId: 'passing',
+      visiblePixelTargets: ['subject'],
+      deliberateCropTargets: ['missing'],
+    })).toThrow(/not in render_scene\.visiblePixelTargets/)
+  })
+
+  it('flags deliberate crops and transparent foreground occluders separately from occlusion', async () => {
+    stubCanvas()
+    const render = async (
+      document: ProjectDocument,
+      extra: Record<string, unknown> = {},
+      pixel?: (x: number, y: number, width: number, height: number) => PixelColor,
+    ) => {
+      const result = await renderScenePng(
+        document,
+        0,
+        parseSceneRenderRequest({
+          baseRevision: 0,
+          width: 64,
+          height: 64,
+          cameraId: 'front-camera',
+          background: [200, 200, 200],
+          visiblePixelTargets: ['subject'],
+          visiblePixelMasks: true,
+          ...extra,
+        }),
+        renderOptions(pixel),
+      )
+      if (!result.ok) throw new Error('render failed')
+      return result.visiblePixels!.composition!.targets.subject
+    }
+    const croppedDocument = singleTargetDocument(
+      { x: -1.75, y: 0, z: 0 },
+      { x: 1.2, y: 0.6, z: 0.2 },
+    )
+    const undeclared = await render(croppedDocument)
+    expect(undeclared.status).toBe('clipped')
+    expect(undeclared.flags).toContain('clipped')
+    expect(undeclared.flags).not.toContain('deliberate-crop')
+    expect(undeclared.clipping.deliberateCrop).toBe(false)
+    const declared = await render(croppedDocument, {
+      deliberateCropTargets: ['subject'],
+    })
+    expect(declared.status).toBe('clipped')
+    expect(declared.flags).toEqual(
+      expect.arrayContaining(['clipped', 'deliberate-crop']),
+    )
+    expect(declared.clipping.deliberateCrop).toBe(true)
+    expect(declared.clipping.edges).toContain('left')
+    expect(declared.edgeMargins!.min).toBe(0)
+    expect(declared.contrast.status).toBe('measured')
+
+    const glassMaterial: MaterialRecord = {
+      id: 'mat-flora-glass',
+      name: 'Flora glass',
+      color: [30, 120, 90, 255],
+      alphaMode: 'BLEND',
+    }
+    const foreground = createProject({
+      id: 'project-transparent-foreground',
+      name: 'Transparent foreground',
+      cameras: [{
+        id: 'front-camera',
+        name: 'Front',
+        position: { x: 0, y: 0, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        up: { x: 0, y: 1, z: 0 },
+        projection: 'orthographic',
+        orthoHeight: 4,
+      }],
+      materials: [glassMaterial],
+      parts: [
+        boxPart('subject', { x: 0, y: 0, z: 0 }, { x: 1.4, y: 1.4, z: 0.2 }),
+        boxPart(
+          'flora',
+          { x: 0.2, y: 0.2, z: 2 },
+          { x: 0.7, y: 0.7, z: 0.1 },
+          'mat-flora-glass',
+        ),
+      ],
+    })
+    const hiddenByAlpha = await render(foreground, {}, (x, y) => (
+      x >= 24 && x <= 39 && y >= 24 && y <= 39
+        ? [20, 20, 20, 255]
+        : [200, 200, 200, 255]
+    ))
+    expect(hiddenByAlpha.flags).toContain('transparent-foreground')
+    expect(hiddenByAlpha.flags).not.toContain('transparent')
+    expect(hiddenByAlpha.flags).not.toContain('occluded')
+    expect(hiddenByAlpha.transparentForegroundPixels).toBeGreaterThan(0)
+    expect(hiddenByAlpha.visibleFraction).toBeLessThan(1)
+    expect(hiddenByAlpha.status).toBe('measured')
   })
 })

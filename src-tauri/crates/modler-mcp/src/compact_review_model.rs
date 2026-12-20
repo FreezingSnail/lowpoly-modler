@@ -39,6 +39,7 @@ const MAX_VISIBILITY_CHECKS: usize = 16;
 const MAX_VISIBILITY_VIEWS: usize = 3;
 const MAX_VISIBILITY_TARGETS_PER_VIEW: usize = 16;
 const MAX_WORST_SAMPLED_FRAMES: usize = 5;
+const MAX_LISTED_ISSUE_IDS: usize = 16;
 const MAX_FOCUS_IDS: usize = 16;
 const MAX_DETAIL_PAIRS: usize = 16;
 const VISIBILITY_SAMPLE_SIZE: u64 = 256;
@@ -70,7 +71,7 @@ const VISIBILITY_PRESETS: [&str; 6] = [
     "three-quarter",
     "top",
 ];
-const VISIBILITY_GUIDANCE: &str = "Supply visibilityChecks as 1-16 entries of {cameraId|view, targetIds:[...], clipId?, frame?}; at most 3 distinct cameras/preset views and 16 distinct targetIds per view; clipId requires frame.";
+const VISIBILITY_GUIDANCE: &str = "Supply visibilityChecks as 1-16 entries of {cameraId|view, targetIds:[...], clipId?, frame?, animated?, deliberateCrop?}; at most 3 distinct cameras/preset views and 16 distinct targetIds per view; clipId requires frame; animated requires cameraId plus clipId and frame; deliberateCrop flags clipped targets in that check as intentional.";
 
 const ALLOWED_FIELDS: [&str; 17] = [
     "baseRevision",
@@ -132,6 +133,8 @@ struct VisibilityCheck {
     target_ids: Vec<String>,
     clip_id: Option<String>,
     frame: Option<u64>,
+    animated: bool,
+    deliberate_crop: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,7 +142,9 @@ struct VisibilityGroup {
     camera: VisibilityCamera,
     clip_id: Option<String>,
     frame: Option<u64>,
+    animated: bool,
     target_ids: Vec<String>,
+    deliberate_crop_targets: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +162,12 @@ struct GroupVisibility {
     sample_height: u64,
     caveats: Vec<String>,
     targets: HashMap<String, TargetVisibility>,
+    camera_matrices: Option<Value>,
+    timing: Option<Value>,
+    seam: Option<Value>,
+    masks_present: bool,
+    composition_available: bool,
+    appearance_lighting: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -394,11 +405,11 @@ fn parse_visibility_checks(
         if let Some(key) = object.keys().find(|key| {
             !matches!(
                 key.as_str(),
-                "cameraId" | "view" | "targetIds" | "clipId" | "frame"
+                "cameraId" | "view" | "targetIds" | "clipId" | "frame" | "animated" | "deliberateCrop"
             )
         }) {
             return Err(visibility_error(format!(
-                "review_model.visibilityChecks[{index}] does not accept unknown field \"{key}\" (offending path: visibilityChecks[{index}]). Allowed fields: cameraId, view, targetIds, clipId, frame."
+                "review_model.visibilityChecks[{index}] does not accept unknown field \"{key}\" (offending path: visibilityChecks[{index}]). Allowed fields: cameraId, view, targetIds, clipId, frame, animated, deliberateCrop."
             )));
         }
         let camera = match (object.get("cameraId"), object.get("view")) {
@@ -492,6 +503,37 @@ fn parse_visibility_checks(
                 "review_model.visibilityChecks[{index}].clipId requires frame (offending path: visibilityChecks[{index}].clipId)."
             )));
         }
+        let animated = match object.get("animated") {
+            None => false,
+            Some(value) => {
+                let Some(flag) = value.as_bool() else {
+                    return Err(visibility_error(format!(
+                        "review_model.visibilityChecks[{index}].animated must be a boolean (offending path: visibilityChecks[{index}].animated)."
+                    )));
+                };
+                if flag
+                    && (matches!(camera, VisibilityCamera::View(_))
+                        || clip_id.is_none()
+                        || frame.is_none())
+                {
+                    return Err(visibility_error(format!(
+                        "review_model.visibilityChecks[{index}].animated requires a saved cameraId plus clipId and frame (offending path: visibilityChecks[{index}].animated)."
+                    )));
+                }
+                flag
+            }
+        };
+        let deliberate_crop = match object.get("deliberateCrop") {
+            None => false,
+            Some(value) => {
+                let Some(flag) = value.as_bool() else {
+                    return Err(visibility_error(format!(
+                        "review_model.visibilityChecks[{index}].deliberateCrop must be a boolean (offending path: visibilityChecks[{index}].deliberateCrop)."
+                    )));
+                };
+                flag
+            }
+        };
         if !view_identities.contains(&camera) {
             if view_identities.len() >= MAX_VISIBILITY_VIEWS {
                 return Err(visibility_error(format!(
@@ -521,6 +563,8 @@ fn parse_visibility_checks(
             target_ids,
             clip_id,
             frame,
+            animated,
+            deliberate_crop,
         });
     }
     Ok(Some(checks))
@@ -1593,6 +1637,47 @@ fn ids_text(ids: &Value) -> String {
     }
 }
 
+fn render_camera_matrices(render_value: &Value) -> Option<Value> {
+    let matrix = |field: &str| -> Option<Vec<Value>> {
+        let entries = render_value.get(field)?.as_array()?;
+        if entries.len() != 16
+            || !entries
+                .iter()
+                .all(|entry| entry.as_f64().is_some_and(f64::is_finite))
+        {
+            return None;
+        }
+        Some(entries.clone())
+    };
+    let view_matrix = matrix("viewMatrix")?;
+    let projection_matrix = matrix("projectionMatrix")?;
+    let mut matrices = Map::new();
+    matrices.insert("viewMatrix".to_owned(), Value::Array(view_matrix));
+    matrices.insert("projectionMatrix".to_owned(), Value::Array(projection_matrix));
+    for field in ["renderHeadingDegrees", "rasterProjection", "framing", "fixedCamera", "camera"] {
+        if let Some(value) = render_value.get(field).filter(|value| !value.is_null()) {
+            matrices.insert(field.to_owned(), value.clone());
+        }
+    }
+    if let Some(camera_id) = render_value.get("cameraId").and_then(Value::as_str) {
+        matrices.insert("cameraId".to_owned(), json!(camera_id));
+    }
+    if let Some(pivot) = render_value.get("rasterPivot").filter(|value| value.is_object()) {
+        matrices.insert("pivot".to_owned(), pivot.clone());
+    }
+    if let Some(angle) = render_value
+        .get("rasterAngleDegrees")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+    {
+        matrices.insert("angleDegrees".to_owned(), json!(angle));
+    }
+    if let Some(animated) = render_value.get("animatedCamera").filter(|value| value.is_object()) {
+        matrices.insert("animatedCamera".to_owned(), animated.clone());
+    }
+    Some(Value::Object(matrices))
+}
+
 fn project_visibility_measurement(
     render_value: &Value,
     target_ids: &[String],
@@ -1662,6 +1747,18 @@ fn project_visibility_measurement(
             }
         }
     };
+    let masks_present = visible_pixels
+        .get("masks")
+        .and_then(Value::as_object)
+        .is_some_and(|masks| {
+            masks.get("encoding").and_then(Value::as_str) == Some("bits-base64")
+                && masks
+                    .get("scene")
+                    .and_then(Value::as_str)
+                    .is_some_and(|scene| !scene.is_empty())
+        });
+    let composition_available = composition_targets.is_some();
+    let camera_matrices = render_camera_matrices(render_value);
     let mut targets = HashMap::new();
     for id in target_ids {
         let row = entries.get(id).and_then(Value::as_object).ok_or_else(|| {
@@ -1740,6 +1837,16 @@ fn project_visibility_measurement(
         sample_height,
         caveats,
         targets,
+        camera_matrices,
+        timing: render_value.get("timing").filter(|value| value.is_object()).cloned(),
+        seam: render_value.get("seam").filter(|value| value.is_object()).cloned(),
+        masks_present,
+        composition_available,
+        appearance_lighting: render_value
+            .get("appearance")
+            .and_then(|appearance| appearance.get("lighting"))
+            .filter(|value| value.is_object())
+            .cloned(),
     })
 }
 
@@ -1789,16 +1896,36 @@ fn composition_digest(composition: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
+fn bounded_issue_list(ids: &[String]) -> (Vec<Value>, usize) {
+    let listed: Vec<Value> = ids
+        .iter()
+        .take(MAX_LISTED_ISSUE_IDS)
+        .map(|id| json!(id))
+        .collect();
+    let omitted = ids.len().saturating_sub(listed.len());
+    (listed, omitted)
+}
+
 fn composition_sampled_frame_rows(
     check_rows: &[Value],
 ) -> (Vec<Value>, Vec<Value>, Value) {
-    let mut frame_rows: Vec<(Option<f64>, Option<f64>, String, Value)> = Vec::new();
+    let mut frame_rows: Vec<(
+        Option<f64>,
+        Option<f64>,
+        Vec<String>,
+        String,
+        Value,
+    )> = Vec::new();
     for check in check_rows {
         let Some(targets) = check.get("targets").and_then(Value::as_array) else {
             continue;
         };
         let source = if let Some(id) = check.get("cameraId").and_then(Value::as_str) {
-            format!("camera:{id}")
+            if check.get("animated").and_then(Value::as_bool) == Some(true) {
+                format!("camera:{id}:animated")
+            } else {
+                format!("camera:{id}")
+            }
         } else if let Some(view) = check.get("view").and_then(Value::as_str) {
             format!("view:{view}")
         } else {
@@ -1813,20 +1940,60 @@ fn composition_sampled_frame_rows(
             .and_then(Value::as_u64)
             .map(|value| value.to_string())
             .unwrap_or_default();
+        let masks_missing = check
+            .get("maskEvidence")
+            .and_then(Value::as_str)
+            == Some("missing");
+        let check_deliberate = check
+            .get("deliberateCrop")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let check_composition_missing = check
+            .get("compositionAvailable")
+            .and_then(Value::as_bool)
+            == Some(false);
         for target in targets {
-            let (Some(id), Some(composition)) = (
-                target.get("id").and_then(Value::as_str),
-                target.get("composition").filter(|value| value.is_object()),
-            ) else {
+            let Some(id) = target.get("id").and_then(Value::as_str) else {
                 continue;
             };
+            let composition = target.get("composition").filter(|value| value.is_object());
             let sample_id = format!("{source}|clip:{clip}|frame:{frame}|target:{id}");
-            let margin = composition_margin_min(composition);
-            let contrast = composition_contrast_mean(composition);
-            let flags = composition_flags(composition);
+            let margin = composition.and_then(composition_margin_min);
+            let contrast = composition.and_then(composition_contrast_mean);
+            let contrast_status = composition
+                .and_then(|value| value.pointer("/contrast/status"))
+                .and_then(Value::as_str)
+                .unwrap_or(if composition.is_some() { "unmeasured" } else { "missing" });
+            let mut flags: Vec<String> = composition.map(composition_flags).unwrap_or_default();
+            if masks_missing {
+                push_unique_string(&mut flags, "missing-masks");
+            }
+            if composition.is_none() || check_composition_missing {
+                push_unique_string(&mut flags, "missing-composition");
+            }
+            let clipping = composition.and_then(|value| value.get("clipping"));
+            let clipped = clipping
+                .and_then(|value| value.get("clipped"))
+                .and_then(Value::as_bool)
+                == Some(true)
+                || flags.iter().any(|flag| flag == "clipped");
+            if check_deliberate && clipped {
+                push_unique_string(&mut flags, "deliberate-crop");
+            }
+            let deliberate_crop = flags.iter().any(|flag| flag == "deliberate-crop");
+            let occluded = flags.iter().any(|flag| flag == "occluded");
+            let transparent_foreground = flags
+                .iter()
+                .any(|flag| flag == "transparent-foreground");
+            let missing_masks = masks_missing || flags.iter().any(|flag| flag == "missing-masks");
+            let missing_composition =
+                composition.is_none() || flags.iter().any(|flag| flag == "missing-composition");
             let mut row = Map::new();
             row.insert("id".to_owned(), json!(sample_id));
-            row.insert("digest".to_owned(), composition_digest(composition));
+            row.insert(
+                "digest".to_owned(),
+                composition.map(composition_digest).unwrap_or(Value::Null),
+            );
             row.insert("targetId".to_owned(), json!(id));
             if let Some(value) = check.get("cameraId") {
                 row.insert("cameraId".to_owned(), value.clone());
@@ -1839,43 +2006,75 @@ fn composition_sampled_frame_rows(
             if let Some(value) = check.get("frame").filter(|value| !value.is_null()) {
                 row.insert("frame".to_owned(), value.clone());
             }
-            if let Some(value) = margin {
-                row.insert(
-                    "minEdgeMargin".to_owned(),
-                    json!(round_ratio(value)),
-                );
+            if check.get("animated").and_then(Value::as_bool) == Some(true) {
+                row.insert("animated".to_owned(), json!(true));
             }
-            row.insert(
-                "contrastStatus".to_owned(),
-                composition
-                    .pointer("/contrast/status")
-                    .cloned()
-                    .unwrap_or(Value::Null),
-            );
+            if check_deliberate {
+                row.insert("deliberateCropDeclared".to_owned(), json!(true));
+            }
+            if let Some(value) = composition.and_then(|value| value.get("status")) {
+                row.insert("compositionStatus".to_owned(), value.clone());
+            }
+            if let Some(value) = margin {
+                row.insert("minEdgeMargin".to_owned(), json!(round_ratio(value)));
+            }
+            row.insert("contrastStatus".to_owned(), json!(contrast_status));
             if let Some(value) = contrast {
-                row.insert(
-                    "meanAbsoluteDelta".to_owned(),
-                    json!(round_ratio(value)),
-                );
+                row.insert("meanAbsoluteDelta".to_owned(), json!(round_ratio(value)));
+                row.insert("separation".to_owned(), json!(round_ratio(value)));
+            }
+            if let Some(status) = check.get("sampleStatus").and_then(Value::as_str) {
+                row.insert("status".to_owned(), json!(status));
+            } else if let Some(status) = target.get("status") {
+                row.insert("status".to_owned(), status.clone());
+            }
+            if clipped {
+                row.insert("clipped".to_owned(), json!(true));
+            }
+            if occluded {
+                row.insert("occluded".to_owned(), json!(true));
+            }
+            if deliberate_crop {
+                row.insert("deliberateCrop".to_owned(), json!(true));
+            }
+            if transparent_foreground {
+                row.insert("transparentForeground".to_owned(), json!(true));
+            }
+            if missing_masks {
+                row.insert("missingMasks".to_owned(), json!(true));
+            }
+            if missing_composition {
+                row.insert("missingComposition".to_owned(), json!(true));
             }
             if !flags.is_empty() {
                 row.insert("flags".to_owned(), json!(flags));
             }
-            frame_rows.push((margin, contrast, sample_id, Value::Object(row)));
+            let categories: Vec<String> = [
+                ("clipped", clipped),
+                ("occluded", occluded),
+                ("deliberate-crop", deliberate_crop),
+                ("transparent-foreground", transparent_foreground),
+                ("missing-masks", missing_masks),
+                ("missing-composition", missing_composition),
+            ]
+            .into_iter()
+            .filter_map(|(name, hit)| if hit { Some(name.to_string()) } else { None })
+            .collect();
+            frame_rows.push((margin, contrast, categories, sample_id, Value::Object(row)));
         }
     }
     let sampled = frame_rows.len();
     let measured_margin = frame_rows
         .iter()
-        .filter(|(margin, _, _, _)| margin.is_some())
+        .filter(|(margin, _, _, _, _)| margin.is_some())
         .count();
     let measured_contrast = frame_rows
         .iter()
-        .filter(|(_, contrast, _, _)| contrast.is_some())
+        .filter(|(_, contrast, _, _, _)| contrast.is_some())
         .count();
     let mut margin_rows: Vec<(f64, String, Value)> = frame_rows
         .iter()
-        .filter_map(|(margin, _, id, row)| {
+        .filter_map(|(margin, _, _, id, row)| {
             margin.map(|value| (value, id.clone(), row.clone()))
         })
         .collect();
@@ -1887,7 +2086,7 @@ fn composition_sampled_frame_rows(
     });
     let mut contrast_rows: Vec<(f64, String, Value)> = frame_rows
         .iter()
-        .filter_map(|(_, contrast, id, row)| {
+        .filter_map(|(_, contrast, _, id, row)| {
             contrast.map(|value| (value, id.clone(), row.clone()))
         })
         .collect();
@@ -1897,6 +2096,8 @@ fn composition_sampled_frame_rows(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| left.1.cmp(&right.1))
     });
+    let omitted_margin = margin_rows.len().saturating_sub(MAX_WORST_SAMPLED_FRAMES);
+    let omitted_contrast = contrast_rows.len().saturating_sub(MAX_WORST_SAMPLED_FRAMES);
     let by_weakest_margin: Vec<Value> = margin_rows
         .into_iter()
         .take(MAX_WORST_SAMPLED_FRAMES)
@@ -1907,15 +2108,62 @@ fn composition_sampled_frame_rows(
         .take(MAX_WORST_SAMPLED_FRAMES)
         .map(|(_, _, row)| row)
         .collect();
+    let mut category_lists: HashMap<&'static str, Vec<String>> = HashMap::new();
+    for (_, _, categories, id, _) in &frame_rows {
+        for category in categories {
+            let key: &'static str = match category.as_str() {
+                "clipped" => "clipped",
+                "occluded" => "occluded",
+                "deliberate-crop" => "deliberate-crop",
+                "transparent-foreground" => "transparent-foreground",
+                "missing-masks" => "missing-masks",
+                "missing-composition" => "missing-composition",
+                _ => continue,
+            };
+            category_lists.entry(key).or_default().push(id.clone());
+        }
+    }
+    let mut category_json = Map::new();
+    for key in [
+        "clipped",
+        "occluded",
+        "deliberate-crop",
+        "transparent-foreground",
+        "missing-masks",
+        "missing-composition",
+    ] {
+        let ids = category_lists.remove(key).unwrap_or_default();
+        let (listed, omitted) = bounded_issue_list(&ids);
+        let field = key.replace('-', "_");
+        category_json.insert(
+            format!("{field}Count"),
+            json!(ids.len()),
+        );
+        category_json.insert(
+            field,
+            json!({
+                "count": ids.len(),
+                "ids": listed,
+                "omittedCount": omitted,
+            }),
+        );
+    }
+    let mut counts = Map::new();
+    counts.insert("compositionAvailable".to_owned(), json!(sampled > 0));
+    counts.insert("sampledFrames".to_owned(), json!(sampled));
+    counts.insert("measuredMarginCount".to_owned(), json!(measured_margin));
+    counts.insert("measuredContrastCount".to_owned(), json!(measured_contrast));
+    counts.insert("measuredSeparationCount".to_owned(), json!(measured_contrast));
+    counts.insert("byWeakestMarginOmitted".to_owned(), json!(omitted_margin));
+    counts.insert("byWeakestContrastOmitted".to_owned(), json!(omitted_contrast));
+    counts.insert("byWeakestMargin".to_owned(), Value::Array(by_weakest_margin.clone()));
+    counts.insert("byWeakestContrast".to_owned(), Value::Array(by_weakest_contrast.clone()));
+    counts.insert("byWeakestSeparation".to_owned(), Value::Array(by_weakest_contrast.clone()));
+    counts.insert("categories".to_owned(), Value::Object(category_json));
     (
         by_weakest_margin,
         by_weakest_contrast,
-        json!({
-            "compositionAvailable": sampled > 0,
-            "sampledFrames": sampled,
-            "measuredMarginCount": measured_margin,
-            "measuredContrastCount": measured_contrast,
-        }),
+        Value::Object(counts),
     )
 }
 
@@ -1942,10 +2190,18 @@ async fn execute_visibility_checks(
             group.camera == check.camera
                 && group.clip_id == check.clip_id
                 && group.frame == check.frame
+                && group.animated == check.animated
         }) {
             for id in &check.target_ids {
                 if !group.target_ids.iter().any(|existing| existing == id) {
                     group.target_ids.push(id.clone());
+                }
+            }
+            if check.deliberate_crop {
+                for id in &check.target_ids {
+                    if !group.deliberate_crop_targets.iter().any(|existing| existing == id) {
+                        group.deliberate_crop_targets.push(id.clone());
+                    }
                 }
             }
         } else {
@@ -1953,15 +2209,23 @@ async fn execute_visibility_checks(
                 camera: check.camera.clone(),
                 clip_id: check.clip_id.clone(),
                 frame: check.frame,
+                animated: check.animated,
                 target_ids: check.target_ids.clone(),
+                deliberate_crop_targets: if check.deliberate_crop {
+                    check.target_ids.clone()
+                } else {
+                    Vec::new()
+                },
             });
         }
     }
 
     let mut measurements: HashMap<
-        (VisibilityCamera, Option<String>, Option<u64>),
+        (VisibilityCamera, Option<String>, Option<u64>, bool),
         GroupVisibility,
     > = HashMap::new();
+    let mut measurement_order: Vec<(VisibilityCamera, Option<String>, Option<u64>, bool)> =
+        Vec::with_capacity(groups.len());
     for group in &groups {
         let mut render_request = Map::new();
         render_request.insert("baseRevision".to_owned(), json!(pinned));
@@ -1980,6 +2244,15 @@ async fn execute_visibility_checks(
         }
         if let Some(frame) = group.frame {
             render_request.insert("frame".to_owned(), json!(frame));
+        }
+        if group.animated {
+            render_request.insert("animated".to_owned(), json!(true));
+        }
+        if !group.deliberate_crop_targets.is_empty() {
+            render_request.insert(
+                "deliberateCropTargets".to_owned(),
+                json!(group.deliberate_crop_targets),
+            );
         }
         render_request.insert(
             "visiblePixelTargets".to_owned(),
@@ -2006,14 +2279,14 @@ async fn execute_visibility_checks(
             return Err(stale_revision(pinned, revision));
         }
         let measurement = project_visibility_measurement(&render_value, &group.target_ids)?;
-        measurements.insert(
-            (
-                group.camera.clone(),
-                group.clip_id.clone(),
-                group.frame,
-            ),
-            measurement,
+        let key = (
+            group.camera.clone(),
+            group.clip_id.clone(),
+            group.frame,
+            group.animated,
         );
+        measurements.insert(key.clone(), measurement);
+        measurement_order.push(key);
     }
 
     let mut view_keys: Vec<String> = Vec::new();
@@ -2026,12 +2299,14 @@ async fn execute_visibility_checks(
     let mut aggregate_caveats: Vec<String> = Vec::new();
     let mut check_rows: Vec<Value> = Vec::with_capacity(checks.len());
     for check in checks {
+        let key = (
+            check.camera.clone(),
+            check.clip_id.clone(),
+            check.frame,
+            check.animated,
+        );
         let measurement = measurements
-            .get(&(
-                check.camera.clone(),
-                check.clip_id.clone(),
-                check.frame,
-            ))
+            .get(&key)
             .expect("visibility group measured above");
         let mut row = Map::new();
         row.insert("index".to_owned(), json!(check.index));
@@ -2041,7 +2316,16 @@ async fn execute_visibility_checks(
             }
             VisibilityCamera::View(view) => {
                 row.insert("view".to_owned(), json!(view));
+                if check.animated {
+                    row.insert("animated".to_owned(), json!(true));
+                }
             }
+        }
+        if check.animated {
+            row.insert("animated".to_owned(), json!(true));
+        }
+        if check.deliberate_crop {
+            row.insert("deliberateCrop".to_owned(), json!(true));
         }
         if let Some(clip_id) = &check.clip_id {
             row.insert("clipId".to_owned(), json!(clip_id));
@@ -2051,6 +2335,20 @@ async fn execute_visibility_checks(
         }
         row.insert("sampleWidth".to_owned(), json!(measurement.sample_width));
         row.insert("sampleHeight".to_owned(), json!(measurement.sample_height));
+        row.insert(
+            "maskEvidence".to_owned(),
+            json!(if measurement.masks_present { "present" } else { "missing" }),
+        );
+        row.insert(
+            "compositionAvailable".to_owned(),
+            json!(measurement.composition_available),
+        );
+        if let Some(matrices) = &measurement.camera_matrices {
+            row.insert("cameraMatrices".to_owned(), matrices.clone());
+        }
+        if let Some(lighting) = &measurement.appearance_lighting {
+            row.insert("lighting".to_owned(), lighting.clone());
+        }
         if !measurement.caveats.is_empty() {
             row.insert("caveats".to_owned(), json!(measurement.caveats));
             for caveat in &measurement.caveats {
@@ -2104,6 +2402,16 @@ async fn execute_visibility_checks(
             }
             if let Some(composition) = &target.composition {
                 target_row.insert("composition".to_owned(), composition.clone());
+            } else {
+                let mut flags: Vec<String> = Vec::new();
+                if !measurement.masks_present {
+                    flags.push("missing-masks".to_owned());
+                }
+                flags.push("missing-composition".to_owned());
+                target_row.insert("flags".to_owned(), json!(flags));
+            }
+            if !measurement.masks_present {
+                target_row.insert("maskEvidence".to_owned(), json!("missing"));
             }
             if status != "visible" {
                 target_row.insert(
@@ -2133,7 +2441,61 @@ async fn execute_visibility_checks(
     }
     let (by_weakest_margin, by_weakest_contrast, composition_counts) =
         composition_sampled_frame_rows(&check_rows);
-    visibility.insert("checks".to_owned(), Value::Array(check_rows));
+    visibility.insert("checks".to_owned(), Value::Array(check_rows.clone()));
+    let any_animated = checks.iter().any(|check| check.animated);
+    let any_clip_camera = checks.iter().any(|check| {
+        check.clip_id.is_some() && matches!(check.camera, VisibilityCamera::CameraId(_))
+    });
+    let coverage_summary = visibility_coverage_summary(
+        &check_rows,
+        &groups,
+        &measurements,
+    );
+    let mut seam_rows: Vec<Value> = Vec::new();
+    let mut seen_seam_sources: Vec<String> = Vec::new();
+    for key in &measurement_order {
+        let Some(measurement) = measurements.get(key) else {
+            continue;
+        };
+        let Some(seam) = &measurement.seam else {
+            continue;
+        };
+        let identity = format!(
+            "{}|{}",
+            seam.get("sourceId").and_then(Value::as_str).unwrap_or("unknown"),
+            seam.get("clipId").and_then(Value::as_str).unwrap_or("")
+        );
+        if seen_seam_sources.iter().any(|existing| existing == &identity) {
+            continue;
+        }
+        seen_seam_sources.push(identity);
+        seam_rows.push(seam.clone());
+    }
+    if (any_animated || !seam_rows.is_empty()) && seam_rows.is_empty() {
+        seam_rows.push(json!({
+            "available": false,
+            "reason": "seam-evidence-unavailable",
+            "advisory": true,
+            "seamKind": "missing-coverage",
+            "issues": [{
+                "code": "missing-coverage",
+                "advisory": true,
+                "detail": "The native render returned no seam evidence for the animated camera shot.",
+                "measured": null,
+                "tolerance": null
+            }],
+            "caveat": "Seam coverage is unavailable for this shot; unsampled frames are never inferred and no automatic repair is applied."
+        }));
+    }
+    if !seam_rows.is_empty() {
+        visibility.insert("seamEvidence".to_owned(), Value::Array(seam_rows.clone()));
+    }
+    if any_clip_camera {
+        visibility.insert(
+            "coverageEvidence".to_owned(),
+            coverage_summary.clone(),
+        );
+    }
     if composition_counts["compositionAvailable"].as_bool() == Some(true) {
         let mut frame_evidence = Map::new();
         frame_evidence.insert(
@@ -2148,11 +2510,33 @@ async fn execute_visibility_checks(
             "measuredContrastCount".to_owned(),
             composition_counts["measuredContrastCount"].clone(),
         );
+        frame_evidence.insert(
+            "measuredSeparationCount".to_owned(),
+            composition_counts["measuredSeparationCount"].clone(),
+        );
+        frame_evidence.insert(
+            "byWeakestMarginOmitted".to_owned(),
+            composition_counts["byWeakestMarginOmitted"].clone(),
+        );
+        frame_evidence.insert(
+            "byWeakestContrastOmitted".to_owned(),
+            composition_counts["byWeakestContrastOmitted"].clone(),
+        );
         frame_evidence.insert("byWeakestMargin".to_owned(), Value::Array(by_weakest_margin));
         frame_evidence.insert(
             "byWeakestContrast".to_owned(),
+            Value::Array(by_weakest_contrast.clone()),
+        );
+        frame_evidence.insert(
+            "byWeakestSeparation".to_owned(),
             Value::Array(by_weakest_contrast),
         );
+        frame_evidence.insert(
+            "categories".to_owned(),
+            composition_counts["categories"].clone(),
+        );
+        frame_evidence.insert("coverage".to_owned(), coverage_summary.clone());
+        frame_evidence.insert("seam".to_owned(), Value::Array(seam_rows.clone()));
         frame_evidence.insert(
             "limits".to_owned(),
             json!({
@@ -2161,19 +2545,162 @@ async fn execute_visibility_checks(
                 "maxTargetIdsPerView": MAX_VISIBILITY_TARGETS_PER_VIEW,
                 "sampleLongestSide": VISIBILITY_SAMPLE_SIZE,
                 "worstRowsPerMeasure": MAX_WORST_SAMPLED_FRAMES,
+                "listedIssueIdsPerCategory": MAX_LISTED_ISSUE_IDS,
             }),
         );
         frame_evidence.insert(
             "paging".to_owned(),
-            json!("Samples only the listed checks and poses at this baseRevision and framing; to sample more frames or views, repeat review_model with the next visibilityChecks slice keeping baseRevision and framing selectors fixed. Unsampled poses are never inferred."),
+            json!("Samples only the listed checks and poses at this baseRevision and framing; to sample more frames or views, repeat review_model with the next visibilityChecks slice keeping baseRevision and framing selectors fixed. Unsampled poses and frames are never inferred and coverage is never claimed beyond the listed checks."),
         );
         frame_evidence.insert(
             "flagsNote".to_owned(),
-            json!("Occlusion, clipping, transparency, tiny/subpixel masks, unknown background and lighting changes are reported as separate flags/caveats; weakest margin and edge contrast are separate descriptive measurements, never a combined or universal artistic score."),
+            json!("Occlusion, clipping, deliberate/decorative crop, transparency, transparent foreground, tiny/subpixel masks, unknown background, missing masks/composition, incomplete coverage and lighting/matrix changes are reported as separate flags/caveats; weakest margin and edge contrast (local separation) are separate descriptive measurements, never a combined or universal artistic score."),
         );
         visibility.insert("frameEvidence".to_owned(), Value::Object(frame_evidence));
+    } else if !coverage_summary.is_null() {
+        visibility.insert("coverageEvidence".to_owned(), coverage_summary);
     }
     Ok(Value::Object(visibility))
+}
+
+fn visibility_coverage_summary(
+    check_rows: &[Value],
+    groups: &[VisibilityGroup],
+    measurements: &HashMap<
+        (VisibilityCamera, Option<String>, Option<u64>, bool),
+        GroupVisibility,
+    >,
+) -> Value {
+    let mut planned_by_clip: HashMap<String, Vec<u64>> = HashMap::new();
+    let mut sampled_by_clip: HashMap<String, Vec<u64>> = HashMap::new();
+    for group in groups {
+        let Some(clip_id) = &group.clip_id else {
+            continue;
+        };
+        let key = (
+            group.camera.clone(),
+            group.clip_id.clone(),
+            group.frame,
+            group.animated,
+        );
+        let measurement = measurements.get(&key);
+        let planned = measurement
+            .and_then(|item| item.timing.as_ref())
+            .and_then(|timing| timing.get("sampleFrames"))
+            .and_then(Value::as_array)
+            .map(|frames| {
+                frames
+                    .iter()
+                    .filter_map(Value::as_u64)
+                    .collect::<Vec<_>>()
+            });
+        if let Some(frames) = planned {
+            planned_by_clip.insert(clip_id.clone(), frames);
+        }
+    }
+    for row in check_rows {
+        let Some(clip_id) = row.get("clipId").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(frame) = row.get("frame").and_then(Value::as_u64) else {
+            continue;
+        };
+        let entry = sampled_by_clip.entry(clip_id.to_owned()).or_default();
+        if !entry.contains(&frame) {
+            entry.push(frame);
+        }
+    }
+    let mut clip_ids: Vec<String> = planned_by_clip.keys().cloned().collect();
+    clip_ids.sort();
+    for clip_id in sampled_by_clip.keys() {
+        if !clip_ids.iter().any(|existing| existing == clip_id) {
+            clip_ids.push(clip_id.clone());
+        }
+    }
+    if clip_ids.is_empty() {
+        let has_pose_frame = check_rows.iter().any(|row| {
+            row.get("frame").is_some() || row.get("clipId").is_some()
+        });
+        return json!({
+            "status": if has_pose_frame { "incomplete" } else { "not-applicable" },
+            "complete": false,
+            "reason": if has_pose_frame { "clip-schedule-unavailable" } else { "no-clip-schedule" },
+            "sampledUniqueFrames": [],
+            "unsampledUniqueFrames": [],
+            "unsampledUniqueFramesTruncated": false,
+            "unsampledSampleCount": null,
+            "caveat": "Only the listed visibilityChecks poses/frames are sampled; without a clip output schedule or complete frame coverage no full-coverage conclusion is made and unsampled frames are never inferred.",
+        });
+    }
+    let mut clip_rows: Vec<Value> = Vec::new();
+    let mut total_planned = 0u64;
+    let mut total_sampled = 0u64;
+    let mut all_complete = true;
+    let mut reasons: Vec<String> = Vec::new();
+    for clip_id in &clip_ids {
+        let planned = planned_by_clip.get(clip_id).cloned().unwrap_or_default();
+        let mut sampled = sampled_by_clip.get(clip_id).cloned().unwrap_or_default();
+        sampled.sort_unstable();
+        let mut unique_planned: Vec<u64> = Vec::new();
+        for frame in &planned {
+            if !unique_planned.contains(frame) {
+                unique_planned.push(*frame);
+            }
+        }
+        let unsampled_unique: Vec<u64> = unique_planned
+            .iter()
+            .copied()
+            .filter(|frame| !sampled.contains(frame))
+            .collect();
+        let unsampled_samples = planned
+            .iter()
+            .filter(|frame| !sampled.contains(frame))
+            .count() as u64;
+        let schedule_available = planned_by_clip.contains_key(clip_id);
+        let complete = schedule_available
+            && unsampled_unique.is_empty()
+            && !planned.is_empty()
+            && planned.iter().all(|frame| sampled.contains(frame));
+        if !complete {
+            all_complete = false;
+        }
+        if !schedule_available {
+            reasons.push("clip-schedule-unavailable".to_owned());
+        } else if !unsampled_unique.is_empty() {
+            reasons.push("unsampled-scheduled-frames".to_owned());
+        }
+        total_planned += planned.len() as u64;
+        total_sampled += planned
+            .iter()
+            .filter(|frame| sampled.contains(frame))
+            .count() as u64;
+        let listed: Vec<Value> = unsampled_unique
+            .iter()
+            .take(64)
+            .map(|frame| json!(frame))
+            .collect();
+        clip_rows.push(json!({
+            "clipId": clip_id,
+            "plannedSampleCount": planned.len(),
+            "plannedUniqueFrames": unique_planned,
+            "sampledUniqueFrames": sampled,
+            "unsampledUniqueFrames": listed,
+            "unsampledUniqueFramesTruncated": unsampled_unique.len() > listed.len(),
+            "unsampledUniqueFrameCount": unsampled_unique.len(),
+            "unsampledSampleCount": unsampled_samples,
+            "complete": complete,
+        }));
+    }
+    json!({
+        "status": if all_complete { "complete" } else { "incomplete" },
+        "complete": all_complete,
+        "plannedSampleCount": total_planned,
+        "coveredSampleCount": total_sampled,
+        "unsampledSampleCount": total_planned.saturating_sub(total_sampled),
+        "reasons": reasons,
+        "clips": clip_rows,
+        "caveat": "Coverage compares only listed visibilityChecks frames with the clip output clock schedule from the same pinned render; unsampled scheduled frames and other poses are never inferred or claimed complete.",
+    })
 }
 
 fn visibility_actions(visibility: &Value) -> Vec<String> {
@@ -2829,6 +3356,7 @@ fn project_capture_view(
             camera_matrices.insert(field.to_owned(), value.clone());
         }
     }
+    camera_matrices.insert("animated".to_owned(), json!(group.animated));
     if let Some(camera_id) = render_value.get("cameraId").and_then(Value::as_str) {
         camera_matrices.insert("cameraId".to_owned(), json!(camera_id));
     }
@@ -2967,8 +3495,9 @@ fn project_capture_view(
         camera.insert("frame".to_owned(), json!(frame));
     }
     let view_key = format!(
-        "{}|clip:{}|frame:{}",
+        "{}{}|clip:{}|frame:{}",
         group.camera.selector_key(),
+        if group.animated { ":animated" } else { "" },
         group.clip_id.as_deref().unwrap_or(""),
         group
             .frame
@@ -2978,14 +3507,17 @@ fn project_capture_view(
     let mut view = Map::new();
     view.insert("key".to_owned(), json!(view_key));
     view.insert("camera".to_owned(), Value::Object(camera));
-    view.insert(
-        "pose".to_owned(),
-        json!({
-            "clipId": group.clip_id,
-            "frame": group.frame,
-            "rest": group.clip_id.is_none() && group.frame.is_none(),
-        }),
+    let mut pose = Map::new();
+    pose.insert("clipId".to_owned(), json!(group.clip_id));
+    pose.insert("frame".to_owned(), json!(group.frame));
+    pose.insert(
+        "rest".to_owned(),
+        json!(group.clip_id.is_none() && group.frame.is_none()),
     );
+    if group.animated {
+        pose.insert("animated".to_owned(), json!(true));
+    }
+    view.insert("pose".to_owned(), Value::Object(pose));
     view.insert(
         "viewport".to_owned(),
         json!({
@@ -3116,10 +3648,18 @@ async fn capture_baseline_snapshot(
             group.camera == check.camera
                 && group.clip_id == check.clip_id
                 && group.frame == check.frame
+                && group.animated == check.animated
         }) {
             for id in &check.target_ids {
                 if !group.target_ids.iter().any(|existing| existing == id) {
                     group.target_ids.push(id.clone());
+                }
+            }
+            if check.deliberate_crop {
+                for id in &check.target_ids {
+                    if !group.deliberate_crop_targets.iter().any(|existing| existing == id) {
+                        group.deliberate_crop_targets.push(id.clone());
+                    }
                 }
             }
         } else {
@@ -3127,7 +3667,13 @@ async fn capture_baseline_snapshot(
                 camera: check.camera.clone(),
                 clip_id: check.clip_id.clone(),
                 frame: check.frame,
+                animated: check.animated,
                 target_ids: check.target_ids.clone(),
+                deliberate_crop_targets: if check.deliberate_crop {
+                    check.target_ids.clone()
+                } else {
+                    Vec::new()
+                },
             });
         }
     }
@@ -3160,6 +3706,15 @@ async fn capture_baseline_snapshot(
         }
         if let Some(frame) = group.frame {
             render_request.insert("frame".to_owned(), json!(frame));
+        }
+        if group.animated {
+            render_request.insert("animated".to_owned(), json!(true));
+        }
+        if !group.deliberate_crop_targets.is_empty() {
+            render_request.insert(
+                "deliberateCropTargets".to_owned(),
+                json!(group.deliberate_crop_targets),
+            );
         }
         render_request.insert(
             "visiblePixelTargets".to_owned(),
@@ -3906,6 +4461,9 @@ fn compare_composition_targets(
     if !resolution_matched {
         push_unique_string(&mut flags, "resolution-changed");
     }
+    if baseline.is_none() || current.is_none() {
+        push_unique_string(&mut flags, "missing-composition");
+    }
     let mut caveats: Vec<String> = Vec::new();
     if lighting_changed {
         push_unique_string(&mut caveats, "lighting-changed");
@@ -3921,7 +4479,11 @@ fn compare_composition_targets(
             flag.as_str(),
             "occluded"
                 | "clipped"
+                | "deliberate-crop"
                 | "transparent"
+                | "transparent-foreground"
+                | "missing-masks"
+                | "missing-composition"
                 | "subpixel-mask"
                 | "unknown-background"
                 | "unmeasurable"
@@ -4127,6 +4689,8 @@ async fn compare_baseline_view(
     let pose = view.get("pose").cloned().unwrap_or_else(|| json!({ "rest": true }));
     let pose_clip = pose.get("clipId").and_then(Value::as_str).map(str::to_owned);
     let pose_frame = pose.get("frame").and_then(Value::as_u64);
+    let animated = matrices.get("animated").and_then(Value::as_bool) == Some(true)
+        || pose.get("animated").and_then(Value::as_bool) == Some(true);
     if pose_clip.is_some() && pose_frame.is_none() {
         return Ok(skipped_compare_view(
             view,
@@ -4176,14 +4740,16 @@ async fn compare_baseline_view(
             stored_camera.insert(target_field.to_owned(), value.clone());
         }
     }
-    if let Some(camera_id) = matrices.get("cameraId").and_then(Value::as_str) {
-        stored_camera.insert("cameraId".to_owned(), json!(camera_id));
-    }
-    if let Some(fixed_camera) = matrices
-        .get("fixedCamera")
-        .filter(|value| value.is_object())
-    {
-        stored_camera.insert("expectedFixedCamera".to_owned(), fixed_camera.clone());
+    if !animated {
+        if let Some(camera_id) = matrices.get("cameraId").and_then(Value::as_str) {
+            stored_camera.insert("cameraId".to_owned(), json!(camera_id));
+        }
+        if let Some(fixed_camera) = matrices
+            .get("fixedCamera")
+            .filter(|value| value.is_object())
+        {
+            stored_camera.insert("expectedFixedCamera".to_owned(), fixed_camera.clone());
+        }
     }
     stored_camera.insert("tolerateMissingTargets".to_owned(), json!(true));
     let mut render_request = Map::new();
@@ -4285,6 +4851,15 @@ async fn compare_baseline_view(
     let current_masks = render_value
         .get("visiblePixels")
         .and_then(|value| value.get("masks"));
+    let base_scene_mask = base_masks
+        .and_then(|masks| masks.get("scene"))
+        .and_then(Value::as_str)
+        .filter(|mask| !mask.is_empty());
+    let current_scene_mask = current_masks
+        .and_then(|masks| masks.get("scene"))
+        .and_then(Value::as_str)
+        .filter(|mask| !mask.is_empty());
+    let missing_masks = base_scene_mask.is_none() || current_scene_mask.is_none();
     let scene_iou = mask_iou(
         base_masks.and_then(|masks| masks.get("scene")),
         current_masks.and_then(|masks| masks.get("scene")),
@@ -4308,6 +4883,21 @@ async fn compare_baseline_view(
     let mut flags: Vec<String> = Vec::new();
     let mut skipped_deltas: Vec<Value> = Vec::new();
     let mut findings: Vec<Value> = Vec::new();
+    if missing_masks {
+        push_unique_string(&mut flags, "missing-masks");
+        skipped_deltas.push(json!({
+            "view": key,
+            "scope": "scene",
+            "reason": "missing-masks",
+            "detail": "Baseline or current render omitted binary silhouette/visible masks; mask IoU cannot be measured.",
+        }));
+        findings.push(json!({
+            "code": "compare-missing-masks",
+            "evidence": "measured",
+            "view": key,
+            "note": "Baseline or current render omitted binary ID masks; silhouette IoU and mask-based coverage checks are unavailable rather than assumed identical.",
+        }));
+    }
     if lighting_changed {
         push_unique_string(&mut flags, "lighting-changed");
     }
@@ -4514,7 +5104,11 @@ async fn compare_baseline_view(
                     let flag_name = match flag {
                         "occluded" => "composition-occluded",
                         "clipped" => "composition-clipped",
+                        "deliberate-crop" => "composition-deliberate-crop",
                         "transparent" => "composition-transparent",
+                        "transparent-foreground" => "composition-transparent-foreground",
+                        "missing-masks" => "composition-missing-masks",
+                        "missing-composition" => "composition-missing-composition",
                         "subpixel-mask" => "composition-subpixel-mask",
                         "unknown-background" => "composition-unknown-background",
                         "unmeasurable" => "composition-unmeasured",
@@ -4870,6 +5464,7 @@ async fn compare_baseline_view(
         "camera": view.get("camera").cloned().unwrap_or(Value::Null),
         "pose": pose,
         "poseStatus": "same",
+        "animated": animated,
         "viewport": viewport,
         "status": status,
         "cameraMatricesReused": true,
@@ -4951,6 +5546,27 @@ fn aggregate_worst_sampled_frames(views: &[Value]) -> Value {
             row.insert("contrastStatus".to_owned(), json!(contrast_status));
             if let Some(value) = contrast {
                 row.insert("meanAbsoluteDelta".to_owned(), json!(round_ratio(value)));
+                row.insert("separation".to_owned(), json!(round_ratio(value)));
+            }
+            if let Some(status) = current.get("status") {
+                row.insert("compositionStatus".to_owned(), status.clone());
+            }
+            if flags.iter().any(|flag| flag == "clipped")
+                || current.pointer("/clipping/clipped").and_then(Value::as_bool) == Some(true)
+            {
+                row.insert("clipped".to_owned(), json!(true));
+            }
+            if flags.iter().any(|flag| flag == "occluded") {
+                row.insert("occluded".to_owned(), json!(true));
+            }
+            if flags.iter().any(|flag| flag == "deliberate-crop") {
+                row.insert("deliberateCrop".to_owned(), json!(true));
+            }
+            if flags.iter().any(|flag| flag == "transparent-foreground") {
+                row.insert("transparentForeground".to_owned(), json!(true));
+            }
+            if flags.iter().any(|flag| flag == "missing-masks") {
+                row.insert("missingMasks".to_owned(), json!(true));
             }
             if !flags.is_empty() {
                 row.insert("flags".to_owned(), json!(flags));
@@ -5112,7 +5728,7 @@ fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views:
         json!("Mapped world surface area fractions are area ratios only; a higher UV fraction cannot prove markings survived."),
         json!("Appearance compares fixed-view mean visible RGB at constant coverage; lighting changes are reported as confounders."),
         json!("Numeric deltas (silhouette, visibility, counts, area, color) never prove visual improvement; inspect paired images or render previews."),
-        json!("Composition evidence compares matched sampled frames only (stored fixed camera matrices, resolution and pose); occlusion, clipping, transparency, subpixel masks, unknown background and lighting changes are separate flags; unsampled poses are never inferred and weak margins/contrast are not a universal artistic score."),
+        json!("Composition evidence compares matched sampled frames only (stored fixed camera matrices, resolution and pose); occlusion, clipping, deliberate crops, transparency, transparent foreground, missing masks/composition, subpixel masks, unknown background and lighting/matrix changes are separate flags; unsampled poses are never inferred and weak margins/edge separation are not a universal artistic score."),
     ];
     if appearance_confounded {
         caveats.push(json!("Lighting changed between capture and comparison, so color differences are confounded."));
@@ -5556,13 +6172,13 @@ fn summarize_limitations(
     }
     if coverage.visibility_requested {
         limitations.push(
-            "visibility counts are pixel-center samples at the reported sample size; alpha/masked and subpixel (1-3 px) targets are approximated; zero silhouette means unmeasurable in framing, zero visible with positive silhouette means occluded in that view; composition evidence reports occupied bounds, normalized edge margins, visible fraction and local silhouette-edge luminance contrast with separate occlusion, clipping, transparency, subpixel-mask, unknown-background and lighting-change flags; sampled frames only and unsampled poses are never inferred; repeat calls at the same baseRevision and framing to page more frames or views within existing visibility limits"
+            "visibility counts are pixel-center samples at the reported sample size; alpha/masked and subpixel (1-3 px) targets are approximated; zero silhouette means unmeasurable in framing, zero visible with positive silhouette means occluded in that view; composition evidence reports occupied bounds, normalized edge margins, visible fraction and local silhouette-edge luminance contrast with separate occlusion, clipping, deliberate-crop, transparency, transparent-foreground, missing-masks, missing-composition, subpixel-mask, unknown-background and lighting-change flags; sampled frames only, unsampled poses are never inferred and coverage is never claimed complete beyond sampled frames; repeat calls at the same baseRevision and framing to page more frames or views within existing visibility limits"
                 .to_owned(),
         );
     }
     if coverage.comparison_requested {
         limitations.push(
-            "baseline comparison reuses stored fixed camera matrices without auto-fitting; skipped deltas where cameras, poses, targets or membership are uncertain; silhouette IoU uses bit-packed masks at the captured sample size; mapped and normal-mapped area fractions are ratios only and a higher UV fraction cannot prove markings survived; fixed-view mean color is confounded by lighting changes; composition compares matched sampled frames only and reports occlusion, clipping, transparency, subpixel masks, unknown background and lighting changes separately; unsampled poses are never inferred and numeric deltas never prove visual improvement"
+            "baseline comparison reuses stored fixed camera matrices without auto-fitting and requires matched matrices; skipped deltas where cameras, poses, targets, membership or masks are uncertain; silhouette IoU uses bit-packed masks at the captured sample size; mapped and normal-mapped area fractions are ratios only and a higher UV fraction cannot prove markings survived; fixed-view mean color is confounded by lighting changes; composition compares matched sampled frames only and reports occlusion, clipping, deliberate crops, transparency, foreground, missing masks/composition, subpixel masks, unknown background and lighting/matrix changes separately; unsampled poses are never inferred and numeric deltas never prove visual improvement"
                 .to_owned(),
         );
     }
@@ -6509,6 +7125,40 @@ fn summarize_visibility_rows(review: &Value) -> Vec<Value> {
     rows
 }
 
+fn summarize_compact_categories(evidence: &Value) -> Value {
+    let Some(categories) = evidence.get("categories").and_then(Value::as_object) else {
+        return json!({});
+    };
+    let mut compact = Map::new();
+    for (field, entry) in categories {
+        if !field.ends_with("Count") || entry.as_u64().unwrap_or(0) == 0 {
+            continue;
+        }
+        let base = field.trim_end_matches("Count");
+        if base == "missing_masks" {
+            // Structured evidence keeps exact missing-mask ids; the bounded
+            // text summary stays within its 4 KiB budget.
+            continue;
+        }
+        let mut row = Map::new();
+        row.insert("count".to_owned(), entry.clone());
+        if let Some(detail) = categories.get(base) {
+            if let Some(ids) = detail.get("ids").and_then(Value::as_array) {
+                let listed: Vec<Value> = ids.iter().take(2).cloned().collect();
+                let omitted = detail
+                    .get("omittedCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    + ids.len().saturating_sub(listed.len()) as u64;
+                row.insert("ids".to_owned(), Value::Array(listed));
+                row.insert("omittedCount".to_owned(), json!(omitted));
+            }
+        }
+        compact.insert(base.to_owned(), Value::Object(row));
+    }
+    Value::Object(compact)
+}
+
 fn summarize_visibility_frame_evidence(review: &Value) -> Option<Value> {
     let evidence = review["facts"]["visibility"]
         .get("frameEvidence")
@@ -6538,6 +7188,18 @@ fn summarize_visibility_frame_evidence(review: &Value) -> Option<Value> {
                                 compact.insert(key.to_owned(), value.clone());
                             }
                         }
+                        for key in [
+                            "clipped",
+                            "occluded",
+                            "deliberateCrop",
+                            "transparentForeground",
+                            "missingMasks",
+                            "missingComposition",
+                        ] {
+                            if row.get(key).and_then(Value::as_bool) == Some(true) {
+                                compact.insert(key.to_owned(), json!(true));
+                            }
+                        }
                         if let Some(flags) = row.get("flags") {
                             compact.insert("flags".to_owned(), flags.clone());
                         }
@@ -6547,13 +7209,119 @@ fn summarize_visibility_frame_evidence(review: &Value) -> Option<Value> {
             })
             .unwrap_or_default()
     };
+    let coverage = evidence
+        .get("coverage")
+        .filter(|value| value.is_object())
+        .filter(|value| value.get("status").and_then(Value::as_str) != Some("not-applicable"))
+        .map(|coverage| {
+            json!({
+                "status": coverage["status"],
+                "complete": coverage["complete"],
+                "plannedSampleCount": coverage["plannedSampleCount"],
+                "coveredSampleCount": coverage["coveredSampleCount"],
+                "unsampledSampleCount": coverage["unsampledSampleCount"],
+                "reasons": coverage["reasons"],
+                "clips": coverage["clips"].as_array().map(|rows| {
+                    rows.iter().take(2).map(|row| json!({
+                        "clipId": row["clipId"],
+                        "plannedSampleCount": row["plannedSampleCount"],
+                        "unsampledSampleCount": row["unsampledSampleCount"],
+                        "complete": row["complete"],
+                    })).collect::<Vec<_>>()
+                }).unwrap_or_default(),
+            })
+        });
+    let mut summary = Map::new();
+    summary.insert("sampledFrames".to_owned(), evidence["sampledFrames"].clone());
+    summary.insert(
+        "measuredMarginCount".to_owned(),
+        evidence["measuredMarginCount"].clone(),
+    );
+    summary.insert(
+        "measuredContrastCount".to_owned(),
+        evidence["measuredContrastCount"].clone(),
+    );
+    summary.insert(
+        "byWeakestMargin".to_owned(),
+        Value::Array(compact_rows("byWeakestMargin")),
+    );
+    summary.insert(
+        "byWeakestContrast".to_owned(),
+        Value::Array(compact_rows("byWeakestContrast")),
+    );
+    let categories = summarize_compact_categories(evidence);
+    if categories.as_object().is_some_and(|object| !object.is_empty()) {
+        summary.insert("categories".to_owned(), categories);
+    }
+    if let Some(coverage) = coverage {
+        summary.insert("coverage".to_owned(), coverage);
+    }
+    summary.insert(
+        "note".to_owned(),
+        json!("sampled frames only; unsampled poses are not inferred; weak margin and edge contrast/separation are separate descriptive measurements, not an artistic score"),
+    );
+    Some(Value::Object(summary))
+}
+
+fn summarize_visibility_seam_evidence(review: &Value) -> Option<Value> {
+    let rows = review["facts"]["visibility"]["seamEvidence"].as_array()?;
+    if rows.is_empty() {
+        return None;
+    }
+    let compact: Vec<Value> = rows
+        .iter()
+        .take(2)
+        .map(|row| {
+            let issues: Vec<Value> = row
+                .get("issues")
+                .and_then(Value::as_array)
+                .map(|issues| {
+                    issues
+                        .iter()
+                        .take(2)
+                        .map(|issue| {
+                            json!({
+                                "code": issue["code"],
+                                "advisory": issue["advisory"],
+                                "measured": issue["measured"],
+                                "tolerance": issue["tolerance"],
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let sample_id = |role: &str| -> Value {
+                row.pointer(&format!("/samples/{role}/sampleId"))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
+            json!({
+                "available": row["available"],
+                "reason": row["reason"],
+                "seamKind": row["seamKind"],
+                "sourceId": row["sourceId"],
+                "clipId": row["clipId"],
+                "authoredStartFrame": row["authoredStartFrame"],
+                "authoredBoundaryFrame": row["authoredBoundaryFrame"],
+                "scheduleSampleCount": row["scheduleSampleCount"],
+                "boundaryDisplayed": row["boundaryDisplayed"],
+                "boundaryOmitted": row["boundaryOmitted"],
+                "boundarySampleIds": {
+                    "lastDisplayed": sample_id("lastDisplayed"),
+                    "boundary": sample_id("boundary"),
+                    "firstDisplayed": sample_id("firstDisplayed"),
+                },
+                "issues": issues,
+                "issueCount": row["issues"].as_array().map(Vec::len).unwrap_or(0),
+                "issuesOmitted": row["issuesOmitted"],
+                "caveat": "advisory seam evidence; unsampled frames are never inferred",
+            })
+        })
+        .collect();
     Some(json!({
-        "sampledFrames": evidence["sampledFrames"],
-        "measuredMarginCount": evidence["measuredMarginCount"],
-        "measuredContrastCount": evidence["measuredContrastCount"],
-        "byWeakestMargin": compact_rows("byWeakestMargin"),
-        "byWeakestContrast": compact_rows("byWeakestContrast"),
-        "note": "sampled frames only; unsampled poses are not inferred; weak margin and edge contrast are separate descriptive measurements, not an artistic score",
+        "rows": compact,
+        "total": rows.len(),
+        "omitted": rows.len().saturating_sub(compact.len()),
     }))
 }
 
@@ -6856,6 +7624,7 @@ fn build_summary_value(
     scoped_review: Option<&Value>,
     candidates: Option<&Value>,
     frame_evidence: Option<&Value>,
+    seam_evidence: Option<&Value>,
 ) -> Value {
     let mut map = Map::new();
     map.insert("revision".to_owned(), json!(revision));
@@ -6908,6 +7677,9 @@ fn build_summary_value(
     if let Some(frame_evidence) = frame_evidence {
         map.insert("frameEvidence".to_owned(), frame_evidence.clone());
     }
+    if let Some(seam_evidence) = seam_evidence {
+        map.insert("seamEvidence".to_owned(), seam_evidence.clone());
+    }
     map.insert("next".to_owned(), Value::Array(next_calls.to_vec()));
     Value::Object(map)
 }
@@ -6934,6 +7706,7 @@ fn bounded_review_text(
     let handoff_summary = summarize_handoff(review);
     let scoped_summary = summarize_scoped_review(review);
     let frame_evidence_summary = summarize_visibility_frame_evidence(review);
+    let seam_evidence_summary = summarize_visibility_seam_evidence(review);
     let total_findings = findings.len();
     let total_focus = focus_rows.len();
     let total_visibility = visibility_rows.len();
@@ -6968,6 +7741,7 @@ fn bounded_review_text(
             scoped_summary.as_ref(),
             candidates_summary.as_ref(),
             frame_evidence_summary.as_ref(),
+            seam_evidence_summary.as_ref(),
         );
         let text = compact_json(&summary);
         if text.len() <= MAX_REVIEW_TEXT_BYTES {
@@ -6991,7 +7765,10 @@ fn bounded_review_text(
                 "revision": revision,
                 "coverage": coverage.value(&incomplete),
                 "incomplete": incomplete.clone(),
-                "limitations": ["bounded summary omitted optional detail; full evidence remains in structuredContent"],
+                "limitations": [
+                    "bounded summary omitted optional detail; full evidence remains in structuredContent",
+                    "sampled visibility and baseline evidence: unsampled poses are never inferred and coverage is never claimed complete beyond sampled frames"
+                ],
                 "findings": [],
                 "omittedFindings": total_findings,
                 "omittedFocus": total_focus,
@@ -7009,6 +7786,9 @@ fn bounded_review_text(
             }
             if let Some(frame_evidence) = &frame_evidence_summary {
                 fallback["frameEvidence"] = frame_evidence.clone();
+            }
+            if let Some(seam_evidence) = &seam_evidence_summary {
+                fallback["seamEvidence"] = seam_evidence.clone();
             }
             let fallback_text = compact_json(&fallback);
             best = Some(if fallback_text.len() <= MAX_REVIEW_TEXT_BYTES {
@@ -10729,6 +11509,341 @@ mod tests {
             .join(" ");
         assert!(limitations.contains("unsampled poses are never inferred"));
         assert!(limitations.contains("repeat calls at the same baseRevision and framing"));
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn visibility_moving_camera_shot_reports_seam_coverage_categories_and_omitted_counts() {
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_reply =
+            Mutex::new(Some(fixture("review-model-moving-shot-result.json")));
+        let (result, transport) = run_review(
+            Arc::new(transport),
+            json!({
+                "baseRevision": 7,
+                "visibilityChecks": [{
+                    "cameraId": "escort-cam",
+                    "clipId": "abyss",
+                    "frame": 12,
+                    "animated": true,
+                    "deliberateCrop": true,
+                    "targetIds": ["bow", "canopy"]
+                }]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+        let renders = transport.renders.lock().unwrap();
+        assert_eq!(renders.len(), 1);
+        assert_eq!(renders[0]["cameraId"], "escort-cam");
+        assert_eq!(renders[0]["clipId"], "abyss");
+        assert_eq!(renders[0]["frame"], 12);
+        assert_eq!(renders[0]["animated"], true);
+        assert_eq!(renders[0]["deliberateCropTargets"], json!(["bow", "canopy"]));
+        assert_eq!(renders[0]["visiblePixelMasks"], true);
+        drop(renders);
+        let value = structured(&result);
+        let visibility = &value["facts"]["visibility"];
+        let check = &visibility["checks"][0];
+        assert_eq!(check["animated"], true);
+        assert_eq!(check["deliberateCrop"], true);
+        assert_eq!(check["maskEvidence"], "present");
+        assert_eq!(check["compositionAvailable"], true);
+        assert_eq!(check["cameraMatrices"]["viewMatrix"].as_array().unwrap().len(), 16);
+        assert_eq!(check["cameraMatrices"]["projectionMatrix"].as_array().unwrap().len(), 16);
+        assert_eq!(check["cameraMatrices"]["animatedCamera"]["clipId"], "abyss");
+        let bow = check["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "bow")
+            .unwrap();
+        assert_eq!(bow["composition"]["flags"], json!(["clipped", "deliberate-crop"]));
+        assert_eq!(bow["composition"]["clipping"]["deliberateCrop"], true);
+        let canopy = check["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "canopy")
+            .unwrap();
+        assert_eq!(
+            canopy["composition"]["flags"],
+            json!(["transparent-foreground"])
+        );
+        assert!(canopy["composition"]["transparentForegroundPixels"]
+            .as_u64()
+            .unwrap()
+            > 0);
+
+        let evidence = &visibility["frameEvidence"];
+        assert_eq!(evidence["sampledFrames"], 2);
+        assert_eq!(evidence["measuredMarginCount"], 2);
+        assert_eq!(evidence["measuredContrastCount"], 2);
+        assert_eq!(evidence["measuredSeparationCount"], 2);
+        let clipped_ids = &evidence["categories"]["clipped"];
+        assert_eq!(clipped_ids["count"], 1);
+        assert_eq!(
+            clipped_ids["ids"][0],
+            "camera:escort-cam:animated|clip:abyss|frame:12|target:bow"
+        );
+        assert_eq!(clipped_ids["omittedCount"], 0);
+        assert_eq!(
+            evidence["categories"]["deliberate_crop"]["ids"][0],
+            "camera:escort-cam:animated|clip:abyss|frame:12|target:bow"
+        );
+        assert_eq!(
+            evidence["categories"]["transparent_foreground"]["ids"][0],
+            "camera:escort-cam:animated|clip:abyss|frame:12|target:canopy"
+        );
+        assert_eq!(evidence["categories"]["missing_masksCount"], 0);
+        assert_eq!(evidence["categories"]["missing_compositionCount"], 0);
+        assert_eq!(evidence["coverage"]["complete"], false);
+        assert_eq!(evidence["coverage"]["status"], "incomplete");
+        assert_eq!(evidence["coverage"]["unsampledSampleCount"], 3);
+        assert_eq!(evidence["coverage"]["reasons"], json!(["unsampled-scheduled-frames"]));
+        assert_eq!(evidence["coverage"]["clips"][0]["clipId"], "abyss");
+        assert_eq!(
+            evidence["coverage"]["clips"][0]["unsampledUniqueFrames"],
+            json!([0, 24, 36])
+        );
+        assert!(evidence["coverage"]["caveat"]
+            .as_str()
+            .unwrap()
+            .contains("never inferred or claimed complete"));
+        let seam = &visibility["seamEvidence"][0];
+        assert_eq!(seam["available"], true);
+        assert_eq!(seam["seamKind"], "loop");
+        assert_eq!(seam["sourceId"], "camera:escort-cam:animated");
+        assert_eq!(seam["boundaryOmitted"], true);
+        assert_eq!(seam["samples"]["boundary"]["sampleId"], "camera:escort-cam:animated@frame:48");
+        assert_eq!(seam["samples"]["lastDisplayed"]["sampleId"], "camera:escort-cam:animated@frame:36");
+        assert_eq!(seam["issues"][0]["code"], "camera-position-jump");
+        let summary = parse_summary(&result);
+        assert_eq!(summary["frameEvidence"]["sampledFrames"], 2);
+        assert_eq!(summary["frameEvidence"]["coverage"]["complete"], false);
+        assert_eq!(summary["frameEvidence"]["coverage"]["unsampledSampleCount"], 3);
+        assert_eq!(
+            summary["frameEvidence"]["categories"]["clipped"]["ids"][0],
+            "camera:escort-cam:animated|clip:abyss|frame:12|target:bow"
+        );
+        assert_eq!(summary["seamEvidence"]["rows"][0]["seamKind"], "loop");
+        assert_eq!(summary["seamEvidence"]["rows"][0]["issueCount"], 2);
+        let limitations = summary["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(limitations.contains("unsampled poses are never inferred"));
+        assert!(limitations.contains("coverage is never claimed complete beyond sampled frames"));
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn visibility_missing_masks_composition_and_clip_coverage_are_flagged_without_full_claims() {
+        let mut transport = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        transport.render_reply = Mutex::new(Some(visibility_reply(
+            7,
+            &[("window", 100, 120, Some(0.833333), false)],
+            &[],
+        )));
+        let (result, transport) = run_review(
+            Arc::new(transport),
+            json!({
+                "baseRevision": 7,
+                "visibilityChecks": [{
+                    "cameraId": "front-camera",
+                    "clipId": "idle",
+                    "frame": 0,
+                    "targetIds": ["window"]
+                }]
+            }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+        let value = structured(&result);
+        let visibility = &value["facts"]["visibility"];
+        let check = &visibility["checks"][0];
+        assert_eq!(check["maskEvidence"], "missing");
+        assert_eq!(check["compositionAvailable"], false);
+        assert_eq!(check["targets"][0]["flags"], json!(["missing-masks", "missing-composition"]));
+        assert_eq!(check["targets"][0]["maskEvidence"], "missing");
+        let evidence = &visibility["frameEvidence"];
+        assert_eq!(evidence["measuredMarginCount"], 0);
+        assert_eq!(evidence["measuredContrastCount"], 0);
+        assert_eq!(evidence["categories"]["missing_masks"]["count"], 1);
+        assert_eq!(
+            evidence["categories"]["missing_masks"]["ids"][0],
+            "camera:front-camera|clip:idle|frame:0|target:window"
+        );
+        assert_eq!(evidence["categories"]["missing_composition"]["count"], 1);
+        assert_eq!(evidence["coverage"]["complete"], false);
+        assert_eq!(evidence["coverage"]["status"], "incomplete");
+        assert_eq!(evidence["coverage"]["reasons"], json!(["clip-schedule-unavailable"]));
+        assert!(evidence["coverage"]["caveat"]
+            .as_str()
+            .unwrap()
+            .contains("never inferred"));
+        let summary = parse_summary(&result);
+        assert_eq!(summary["frameEvidence"]["sampledFrames"], 1);
+        assert_eq!(summary["frameEvidence"]["coverage"]["complete"], false);
+        let limitations = summary["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(limitations.contains("missing-masks"));
+        assert!(limitations.contains("unsampled poses are never inferred"));
+        assert_no_apply(&transport);
+
+        // Rest-pose checks have no output schedule and never claim coverage.
+        let mut rest = MockTransport::with_script(base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        ));
+        rest.render_reply = Mutex::new(Some(visibility_reply(
+            7,
+            &[("window", 100, 120, Some(0.833333), false)],
+            &[],
+        )));
+        let (result, _) = run_review(
+            Arc::new(rest),
+            json!({
+                "baseRevision": 7,
+                "visibilityChecks": [{"view": "front", "targetIds": ["window"]}]
+            }),
+        )
+        .await;
+        let value = structured(&result);
+        let coverage = &value["facts"]["visibility"]["frameEvidence"]["coverage"];
+        assert_eq!(coverage["status"], "not-applicable");
+        assert_eq!(coverage["complete"], false);
+        assert_eq!(coverage["reason"], "no-clip-schedule");
+    }
+
+    #[tokio::test]
+    async fn visibility_animated_camera_baseline_requires_matched_matrices_and_flags_crop_foreground_lighting() {
+        let mut baseline_reply = with_composition(
+            compare_capture_reply(),
+            test_composition_target(
+                0.2,
+                Some(0.4),
+                &["clipped", "deliberate-crop", "transparent-foreground"],
+                "aaaaaaaaaaaaaaaa",
+            ),
+        );
+        baseline_reply["cameraId"] = json!("escort-cam");
+        baseline_reply["animatedCamera"] = json!({
+            "mode": "animated",
+            "cameraId": "escort-cam",
+            "clipId": "abyss",
+            "frame": 12,
+            "source": "keys"
+        });
+        baseline_reply["seam"] = fixture("review-model-moving-shot-result.json")["seam"].clone();
+        let mut transport = MockTransport::with_script(two_base_scripts());
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            baseline_reply.clone(),
+            baseline_reply.clone(),
+            baseline_reply.clone(),
+        ]));
+        let transport = Arc::new(transport);
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
+        let captured = review_model_value(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "captureBaseline": true,
+                "visibilityChecks": [{
+                    "cameraId": "escort-cam",
+                    "clipId": "abyss",
+                    "frame": 12,
+                    "animated": true,
+                    "deliberateCrop": true,
+                    "targetIds": ["window"]
+                }]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .await;
+        assert_eq!(captured.is_error, Some(false), "{:?}", structured(&captured));
+        let captures = transport.renders.lock().unwrap();
+        let capture_request = captures.last().unwrap().clone();
+        assert_eq!(capture_request["animated"], true);
+        assert_eq!(capture_request["deliberateCropTargets"], json!(["window"]));
+        drop(captures);
+        let captured_value = structured(&captured);
+        assert_eq!(
+            captured_value["baseline"]["views"][0]["cameraMatrices"]["animated"],
+            true
+        );
+        assert_eq!(
+            captured_value["baseline"]["views"][0]["pose"]["animated"],
+            true
+        );
+        let handle = captured_value["baseline"]["baselineId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let compared = review_model_value(
+            &server,
+            json!({"baseRevision": 7, "compareTo": handle})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .await;
+        assert_eq!(compared.is_error, Some(false), "{:?}", structured(&compared));
+        let capture_renders = transport.renders.lock().unwrap();
+        let compare_request = capture_renders.last().unwrap().clone();
+        assert_eq!(compare_request["visiblePixelMasks"], true);
+        assert!(compare_request["storedCamera"].get("cameraId").is_none());
+        assert!(compare_request["storedCamera"].get("expectedFixedCamera").is_none());
+        assert_eq!(compare_request["storedCamera"]["viewMatrix"].as_array().unwrap().len(), 16);
+        drop(capture_renders);
+        let comparison = &structured(&compared)["baselineComparison"];
+        assert_eq!(comparison["views"][0]["status"], "compared");
+        assert_eq!(comparison["views"][0]["cameraMatricesReused"], true);
+        assert_eq!(comparison["views"][0]["animated"], true);
+        assert!(comparison["views"][0]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "composition-deliberate-crop"));
+        assert!(comparison["views"][0]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "composition-transparent-foreground"));
+        let summary = parse_summary(&compared);
+        assert!(summary["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("requires matched matrices"));
         assert_no_apply(&transport);
     }
 

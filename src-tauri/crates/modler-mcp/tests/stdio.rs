@@ -3984,6 +3984,99 @@ fn compact_review_model_composition_evidence_lists_worst_sampled_frames_within_b
 }
 
 #[test]
+fn compact_review_model_moving_camera_shot_reports_visibility_seam_coverage_and_crop_flags() {
+    let mut client = McpClient::spawn_profile(
+        Some("transport-review-model-moving-shot.json"),
+        &["--profile", "compact"],
+        None,
+    );
+    client.initialize();
+    let result = client.call_tool(
+        "review_model",
+        json!({
+            "baseRevision": 7,
+            "visibilityChecks": [{
+                "cameraId": "escort-cam",
+                "clipId": "abyss",
+                "frame": 12,
+                "animated": true,
+                "deliberateCrop": true,
+                "targetIds": ["bow", "canopy"]
+            }]
+        }),
+    );
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.len() <= 4096);
+    let summary = bounded_review_summary(&result);
+    assert_eq!(summary["frameEvidence"]["sampledFrames"], 2);
+    assert_eq!(summary["frameEvidence"]["coverage"]["complete"], false);
+    assert_eq!(summary["frameEvidence"]["coverage"]["unsampledSampleCount"], 3);
+    assert_eq!(
+        summary["frameEvidence"]["categories"]["clipped"]["ids"][0],
+        "camera:escort-cam:animated|clip:abyss|frame:12|target:bow"
+    );
+    assert_eq!(
+        summary["frameEvidence"]["categories"]["transparent_foreground"]["ids"][0],
+        "camera:escort-cam:animated|clip:abyss|frame:12|target:canopy"
+    );
+    assert_eq!(summary["seamEvidence"]["rows"][0]["seamKind"], "loop");
+    assert_eq!(summary["seamEvidence"]["rows"][0]["sourceId"], "camera:escort-cam:animated");
+    assert_eq!(
+        summary["seamEvidence"]["rows"][0]["boundarySampleIds"]["boundary"],
+        "camera:escort-cam:animated@frame:48"
+    );
+    assert_eq!(summary["seamEvidence"]["rows"][0]["boundaryOmitted"], true);
+    let visibility = &result["structuredContent"]["facts"]["visibility"];
+    let check = &visibility["checks"][0];
+    assert_eq!(check["animated"], true);
+    assert_eq!(check["deliberateCrop"], true);
+    assert_eq!(check["maskEvidence"], "present");
+    assert_eq!(check["cameraMatrices"]["viewMatrix"].as_array().unwrap().len(), 16);
+    assert_eq!(check["cameraMatrices"]["fixedCamera"]["fovDegrees"], 50.0);
+    let bow = check["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "bow")
+        .unwrap();
+    assert_eq!(bow["composition"]["flags"], json!(["clipped", "deliberate-crop"]));
+    assert_eq!(bow["composition"]["clipping"]["edges"], json!(["left"]));
+    let canopy = check["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "canopy")
+        .unwrap();
+    assert_eq!(canopy["composition"]["flags"], json!(["transparent-foreground"]));
+    assert_eq!(canopy["composition"]["transparentForegroundPixels"], 200);
+    let evidence = &visibility["frameEvidence"];
+    assert_eq!(evidence["categories"]["clipped"]["count"], 1);
+    assert_eq!(evidence["categories"]["deliberate_crop"]["count"], 1);
+    assert_eq!(evidence["categories"]["clipped"]["omittedCount"], 0);
+    assert_eq!(evidence["coverage"]["clips"][0]["clipId"], "abyss");
+    assert_eq!(
+        evidence["coverage"]["clips"][0]["unsampledUniqueFrames"],
+        json!([0, 24, 36])
+    );
+    assert!(evidence["coverage"]["caveat"]
+        .as_str()
+        .unwrap()
+        .contains("never inferred or claimed complete"));
+    let seam = &visibility["seamEvidence"][0];
+    assert_eq!(seam["available"], true);
+    assert_eq!(seam["boundaryOmitted"], true);
+    assert_eq!(seam["samples"]["boundary"]["sampleId"], "camera:escort-cam:animated@frame:48");
+    assert_eq!(seam["issues"][0]["code"], "camera-position-jump");
+    assert!(seam["caveat"]
+        .as_str()
+        .unwrap()
+        .contains("unsampled frames are never inferred"));
+    client.finish();
+}
+
+#[test]
 fn compact_review_model_capture_baseline_returns_handle_and_scope_receipt_over_stdio() {
     let arguments = json!({
         "baseRevision": 7,
@@ -4831,12 +4924,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 32857);
-    assert_eq!(tools_bytes["blockout"], 49348);
-    assert_eq!(tools_bytes["geometry"], 60082);
-    assert_eq!(tools_bytes["surface"], 42802);
-    assert_eq!(tools_bytes["animation"], 34830);
-    assert_eq!(tools_bytes["reviewer"], 31110);
+    assert_eq!(tools_bytes["director"], 34600);
+    assert_eq!(tools_bytes["blockout"], 51091);
+    assert_eq!(tools_bytes["geometry"], 61825);
+    assert_eq!(tools_bytes["surface"], 44545);
+    assert_eq!(tools_bytes["animation"], 36573);
+    assert_eq!(tools_bytes["reviewer"], 32853);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -7741,7 +7834,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 73_076);
+    assert_eq!(initial_list_bytes, 74_819);
     assert_eq!(initial_brief_line_bytes, 24_004);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 10_560);

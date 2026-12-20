@@ -191,11 +191,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 403_590;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 405_097;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 63_764;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 65_507;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -8188,7 +8188,7 @@ const COMPACT_SERVER_INSTRUCTIONS: &str = "summary first: inspect_scene summary 
 scoped parts/faces; summary selection has counts only; resolve selected ids via full read. \
 blockout->silhouette->paint->delivery. create_part->assemble, repeat, style_parts, \
 build_assembly, render_preview, inspect_object, review_model (text-only; visibilityChecks \
-composition; focusIds/detailPairs; includePreview:true; \
+composition/moving-camera/seam; focusIds/detailPairs; includePreview:true; \
 captureBaseline->baselineId; compareTo->IoU/visibility/counts/area/appearance/composition). \
 apply_edits advanced fallback. \
 Identify important features; captureBaseline before major changes; inspect small view set; \

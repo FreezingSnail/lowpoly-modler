@@ -1053,7 +1053,20 @@ function renderSceneSchema() {
       visiblePixelMasks: {
         type: 'boolean',
         description:
-          'With visiblePixelTargets (or alone for the scene mask), return bit-packed scene/visible/silhouette ID masks plus composition evidence (normalized occupied bounds, edge margins, visible fraction, local silhouette-edge luminance contrast, separate occlusion/clipping/transparency/subpixel-mask/unknown-background flags and FNV-1a mask digests) and baseline metrics (membership, counts, mapped/normal-mapped world surface fractions) in visiblePixels/baselineMetrics. Sampled frames only; never infers unsampled poses or an artistic score. Incompatible with views/frames.',
+          'With visiblePixelTargets (or alone for the scene mask), return bit-packed scene/visible/silhouette ID masks plus composition evidence (normalized occupied bounds, edge margins, visible fraction, documented local silhouette-edge luminance contrast, separate occlusion/clipping/deliberate-crop/transparency/transparent-foreground/subpixel-mask/unknown-background/missing-mask flags and FNV-1a mask digests) and baseline metrics (membership, counts, mapped/normal-mapped world surface fractions) in visiblePixels/baselineMetrics. Sampled frames only; never infers unsampled poses or an artistic score. Incompatible with views/frames.',
+      },
+      animated: {
+        type: 'boolean',
+        description:
+          'With cameraId, clipId and frame: resolve that saved camera through the shared shot resolver using the clip camera lane at the frame; incompatible with storedCamera, views, frames, camera and fit controls. Returns animatedCamera metadata and resolved matrices; omitting stays static.',
+      },
+      deliberateCropTargets: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 16,
+        items: { type: 'string', minLength: 1, pattern: '\\S' },
+        description:
+          '1-16 distinct target ids (a subset of visiblePixelTargets) whose frame-edge clipping is declared intentional; matching clipped compositions gain clipping.deliberateCrop and the deliberate-crop flag.',
       },
       storedCamera: {
         type: 'object',
@@ -1412,12 +1425,12 @@ function reviewModelSchema() {
         type: 'boolean',
         default: false,
         description:
-          'Capture an immutable fixed-framing baseline (1-3 views from visibilityChecks, up to 16 targets per view) in a generation-scoped in-memory cache (max 4, 30 min TTL, 8 MiB, oldest eviction; expires on helper restart, revocation or project replacement) including composition margins/contrast/mask digests per target, and return an opaque baselineId plus scope receipt. Read-only: never edits or changes selection/playhead/history/revision.',
+          'Capture an immutable fixed-framing baseline (1-3 views from visibilityChecks, up to 16 targets per view) in a generation-scoped in-memory cache (max 4, 30 min TTL, 8 MiB, oldest eviction; expires on helper restart, revocation or project replacement) including animated moving-camera resolution, composition margins/contrast/mask digests per target, and return an opaque baselineId plus scope receipt. Read-only: never edits or changes selection/playhead/history/revision.',
       },
       compareTo: string({
         maxLength: 256,
         description:
-          'Opaque baselineId returned by captureBaseline:true to compare against at the current baseRevision. Mutually exclusive with captureBaseline. Reuses stored fixed camera matrices without auto-fitting; reports silhouette IoU, visibility/surface/count deltas, per-target visibility changes, fixed-view appearance (lighting changes confound color) and matched sampled-frame composition margins/contrast deltas with separate occlusion/clipping/transparency/subpixel-mask/unknown-background/lighting flags and worst sampled frame ids/digests; flags missing/changed cameras, deleted targets, altered membership and incompatible poses, skipping uncertain deltas. Unknown/expired/evicted/replaced/revoked handles reject with fresh-capture guidance. Read-only.',
+          'Opaque baselineId returned by captureBaseline:true to compare against at the current baseRevision. Mutually exclusive with captureBaseline. Reuses stored fixed/animated camera matrices without auto-fitting and requires matched matrices; reports silhouette IoU, visibility/surface/count deltas, per-target visibility changes, fixed-view appearance (lighting changes confound color) and matched sampled-frame composition margins/contrast deltas with separate occlusion/clipping/deliberate-crop/transparency/transparent-foreground/missing-masks/missing-composition/lighting/matrix flags and worst sampled frame ids/digests; flags missing/changed cameras, deleted targets, altered membership and incompatible poses, skipping uncertain deltas. Unknown/expired/evicted/replaced/revoked handles reject with fresh-capture guidance. Read-only.',
       }),
       includePreview: {
         type: 'boolean',
@@ -1487,13 +1500,13 @@ function reviewModelSchema() {
         minItems: 1,
         maxItems: 16,
         description:
-          'Optional visibility and composition measurements against saved cameras or preset views (at most 3 distinct views, 16 distinct ids per view). Each entry names exactly one of cameraId or view and 1-16 targetIds; optional clipId+frame or frame samples that pose; clipId requires frame. Uses all occluders, once per distinct view/pose; zero silhouette is unmeasurable in framing, zero visible with positive silhouette is occluded in that view; alpha/masked and subpixel targets are approximate. Composition evidence reports normalized occupied bounds, edge margins, visible fraction and documented local silhouette-edge luminance contrast plus separate occlusion/clipping/transparency/subpixel-mask/unknown-background flags and sampled-frame digests; worst sampled frames are listed separately by weak margin/contrast with paging across calls at the same baseRevision and fixed framing; unsampled poses are never inferred and no universal artistic score is imposed. Never includes an image.',
+          'Optional visibility and composition measurements against saved cameras or preset views (at most 3 distinct views, 16 distinct ids per view). Each entry names exactly one of cameraId or view and 1-16 targetIds; optional clipId+frame or frame samples that pose; clipId requires frame; animated requires saved cameraId plus clipId and frame (moving camera-lane resolution with matrices and seam evidence); deliberateCrop declares clipped target edges intentional. Uses all occluders, once per distinct view/pose; zero silhouette is unmeasurable in framing, zero visible with positive silhouette is occluded in that view; alpha/masked and subpixel targets are approximate. Composition evidence reports normalized occupied bounds, edge margins, visible fraction and documented local silhouette-edge luminance contrast plus separate occlusion/clipping/deliberate-crop/transparency/transparent-foreground/missing-masks/missing-composition/unknown-background flags and sampled-frame digests; worst sampled frames and category ids with omitted counts are listed separately by weak margin/contrast with paging across calls at the same baseRevision and fixed framing; seam and coverage evidence come from the shared shot semantics and never infer unsampled poses or full coverage, and no universal artistic score is imposed. Never includes an image.',
         items: {
           type: 'object',
           additionalProperties: false,
           required: ['targetIds'],
           description:
-            'One visibility check: exactly one of cameraId (saved camera) or view (preset), plus targetIds and optional clipId/frame.',
+            'One visibility check: exactly one of cameraId (saved camera) or view (preset), plus targetIds, optional clipId/frame, animated (cameraId+clipId+frame) and deliberateCrop.',
           properties: {
             cameraId: string({
               description: 'Saved camera id; mutually exclusive with view.',
@@ -1516,6 +1529,16 @@ function reviewModelSchema() {
               description:
                 'Optional non-negative safe-integer frame; clipId requires it, frame alone samples every clip, neither samples the rest pose.',
             }),
+            animated: {
+              type: 'boolean',
+              description:
+                'Requires saved cameraId plus clipId and frame: sample that camera camera-lane pose through the shared shot resolver, returning resolved matrices, seam evidence and moving-camera coverage.',
+            },
+            deliberateCrop: {
+              type: 'boolean',
+              description:
+                'Declare clipped target edges in this check intentional; matching clipped compositions gain the deliberate-crop flag separately from occlusion.',
+            },
           },
         },
       },
@@ -1584,7 +1607,7 @@ function reviewModelToolSchema() {
     review_model: {
       title: 'Review model measurements and findings',
       description:
-        'Read-only review of bounds/contact/intersections/geometry/materials/parts. Text-only; includePreview adds preview; captureBaseline stores fixed-framing baselineId; compareTo compares IoU, visibility, counts, area, appearance and matched-frame composition; visibilityChecks <=3 views/16 ids report bounds, margins, contrast, flags and worst frames; focusIds/detailPairs warn span/overhang/coplanar; never edits.',
+        'Read-only review of geometry/contact/materials/parts. Text-only; includePreview adds preview; captureBaseline stores fixed-framing baselineId; compareTo requires matched matrices and compares IoU, visibility, counts, area, appearance, composition; visibilityChecks <=3 views/16 ids cover moving cameras/seams, crops, transparency, missing masks, coverage; focusIds/detailPairs warn span/overhang/coplanar; never edits.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1610,7 +1633,7 @@ function compactToolSchemas(commandTypes) {
     },
     render_scene: {
       description:
-        'Read-only render of the committed project at a pinned baseRevision: one PNG image block plus structured {ok,revision,width,height}. Core camera, clip sampling, framing, preview and visiblePixelTargets/visiblePixelMasks (masks + composition evidence + baselineMetrics) fields are inline.',
+        'Read-only render of the committed project at a pinned baseRevision: one PNG image block plus structured {ok,revision,width,height}. Core camera, clip sampling, framing, preview, visiblePixelTargets/visiblePixelMasks (masks + composition evidence + baselineMetrics), animated saved-camera lanes and deliberateCropTargets fields are inline.',
       inputSchema: renderSceneSchema(),
     },
     export_scene: {
