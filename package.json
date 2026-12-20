@@ -67,7 +67,8 @@
     "desktop:test:point-light-placement": "node test/desktop/dom/point-light-placement-flow.mjs",
     "desktop:test:lighting-preview-exit": "node test/desktop/dom/lighting-preview-exit-flow.mjs",
     "desktop:test:operation-chrome": "node test/desktop/dom/operation-chrome-flow.mjs",
-    "desktop:test:lighting-preview-exit:packaged": "LOWPOLY_LIGHTING_PREVIEW_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/lighting-preview-exit.e2e.mjs"
+    "desktop:test:lighting-preview-exit:packaged": "LOWPOLY_LIGHTING_PREVIEW_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/lighting-preview-exit.e2e.mjs",
+    "evidence:fl8.14": "node scripts/evidence/fl8.14-loop-seam-demo.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

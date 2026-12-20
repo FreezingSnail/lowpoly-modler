@@ -731,3 +731,23 @@ private capture session and never publishes partial bytes. Opening a new run,
 changing settings, closing the dialog or replacing the project supersedes
 stale runs so late completions or phase metrics from an older request are
 discarded.
+
+## Reproducible loop-seam evidence (FL8.14)
+
+`npm run evidence:fl8.14` runs the tracked, Node-only demo source at
+`scripts/evidence/fl8.14-loop-seam-demo.mjs`. It opens the unchanged real
+`example/hadal-garden/Hadal-Garden-Titanium.lowpoly` and
+`Hadal-Garden.lowpoly` projects through Vite SSR and headless Chrome, checks
+the `abyss-drift` loop seam preview (frames 191 / 192 / 0, boundary 192
+omitted from the 192 scheduled samples), isolates lens-discontinuity and
+velocity-jump findings on disposable in-memory variants, encodes a 192-frame
+64x36 forward-repeat GIF (8 s at 800 cs) against the live app, and samples
+CPU usage during encoding. Default Chrome flags use hardware Metal WebGL
+(`--use-angle=metal --enable-gpu --ignore-gpu-blocklist`), the document must
+be visible, and `LOWPOLY_FL814_GPU_MODE=legacy-swiftshader` remains available
+for software rendering. Outputs (`measurements.json`, the GIF and a disposable
+Chrome profile) are regenerated only under the ignored
+`evidence/lowpoly-modler-fl8.14/` directory; the demo prints
+`FL814_DEMO_OK` and exits 0 when all checks pass. `CHROME_PATH`,
+`LOWPOLY_FL814_PORT`, `LOWPOLY_FL814_DEBUG_PORT`,
+`LOWPOLY_FL814_WIDTH` and `LOWPOLY_FL814_HEIGHT` allow local overrides.
