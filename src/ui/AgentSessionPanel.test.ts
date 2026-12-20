@@ -295,7 +295,7 @@ describe('agent session panel view', () => {
     expect(markup).toContain('Advertised tools (21)')
     expect(markup).toContain('review_model')
     expect(markup).toContain(
-      'absent roles: director, blockout, geometry, surface, animation, reviewer',
+      'absent roles: director, blockout, geometry, surface, animation, cinematographer, reviewer',
     )
     expect(markup).toContain('data-agent-session-capability-matrix')
     expect(markup).toContain('data-agent-session-role="director"')
@@ -360,6 +360,34 @@ describe('agent session panel view', () => {
     const start =
       markup.match(/<button[^>]*data-agent-session-start[^>]*>/)?.[0] ?? ''
     expect(start).not.toContain('disabled')
+  })
+
+  it('surfaces the optional cinematographer role and camera-only capability row', () => {
+    const { markup } = render({
+      capabilities: roleFilteredCapabilities('compact', 'cinematographer'),
+      consent: true,
+    })
+    expect(markup).toContain('data-session-capability-mode="role-filtered"')
+    expect(markup).toContain('data-session-capability-role="cinematographer"')
+    expect(markup).toContain('data-session-capability-enforcement="role-enforced"')
+    expect(markup).toContain('data-session-capability-writer="one-delegated-writer"')
+    expect(markup).toContain('Active role: cinematographer')
+    expect(markup).toContain('with the trusted cinematographer role config')
+    expect(markup).toContain('data-agent-session-role="cinematographer"')
+    const camera =
+      markup.match(
+        /<li[^>]*data-agent-session-role="cinematographer"[^>]*>/,
+      )?.[0] ?? ''
+    expect(camera).toContain('data-role-authoring="true"')
+    expect(camera).toContain('data-role-export-authorized="false"')
+    const advertisedSection =
+      markup.slice(
+        markup.indexOf('data-agent-session-advertised-tools'),
+        markup.indexOf('data-agent-session-absent-roles'),
+      )
+    expect(advertisedSection).toContain('apply_edits')
+    expect(advertisedSection).not.toContain('export_scene')
+    expect(advertisedSection).not.toContain('save_project')
   })
 
   it('explains isolated host orchestration safely and blocks a single-session launch', () => {

@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "revision": 11,
+  "textOnly": true,
+  "coverage": {
+    "status": "complete",
+    "reasons": []
+  },
+  "images": {
+    "required": [],
+    "present": []
+  },
+  "views": [
+    {
+      "id": "escort-start",
+      "camera": { "cameraId": "escort-cam", "clipId": "clip-escort", "frame": 0 },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    },
+    {
+      "id": "escort-end",
+      "camera": { "cameraId": "escort-cam", "clipId": "clip-escort", "frame": 24 },
+      "coverage": "complete",
+      "reasons": [],
+      "image": "not-requested",
+      "measured": true
+    }
+  ],
+  "observations": [
+    {
+      "code": "subject-cropped",
+      "evidence": "measured",
+      "status": "partial",
+      "affectedIds": ["part-window"],
+      "camera": { "cameraId": "escort-cam", "clipId": "clip-escort", "frame": 0 },
+      "summary": "The protected front window is cropped at the escort camera start frame; the model, paint and model keys are unchanged."
+    },
+    {
+      "code": "target-visible",
+      "evidence": "measured",
+      "status": "visible",
+      "affectedIds": ["part-window"],
+      "camera": { "cameraId": "escort-cam", "clipId": "clip-escort", "frame": 24 },
+      "summary": "The protected front window remains visible at the escort camera end frame."
+    }
+  ]
+}

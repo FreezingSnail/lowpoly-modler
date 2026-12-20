@@ -114,6 +114,25 @@ export interface AcpSnapshot {
   specialist?: AcpSpecialistStatus
 }
 
+export const ACP_SPECIALIST_ROLES = [
+  'director',
+  'blockout',
+  'geometry',
+  'surface',
+  'animation',
+  'cinematographer',
+  'reviewer',
+] as const
+
+export type AcpSpecialistRole = (typeof ACP_SPECIALIST_ROLES)[number]
+
+export function isAcpSpecialistRole(value: unknown): value is AcpSpecialistRole {
+  return (
+    typeof value === 'string' &&
+    (ACP_SPECIALIST_ROLES as readonly string[]).includes(value)
+  )
+}
+
 export interface AcpReviewFinding {
   code: string
   severity: 'info' | 'warning' | 'blocking'

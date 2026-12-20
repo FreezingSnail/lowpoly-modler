@@ -1,0 +1,83 @@
+{
+  "inspect": "specialist-kiosk-surface-summary.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-surface-summary.json"
+    },
+    {
+      "query": {
+        "kind": "camera-keys",
+        "cameraId": "escort-cam",
+        "clipId": "clip-escort",
+        "frame": 12
+      },
+      "result": {
+        "data": {
+          "kind": "camera-keys",
+          "revision": 11,
+          "cameraId": "escort-cam",
+          "clipId": "clip-escort",
+          "coordinateSpace": "world",
+          "binding": null,
+          "keySelection": {
+            "cameraId": "escort-cam",
+            "clipId": "clip-escort",
+            "frames": [0, 12, 24]
+          },
+          "items": [],
+          "sampled": {
+            "cameraId": "escort-cam",
+            "clipId": "clip-escort",
+            "frame": 12,
+            "coordinateSpace": "world",
+            "source": "keys",
+            "eye": { "x": 2, "y": 2.4, "z": 9 },
+            "rotation": { "x": 0, "y": 0.1, "z": 0, "w": 0.99498743710662 },
+            "target": { "x": 2, "y": 2.4, "z": 0 },
+            "up": { "x": 0, "y": 1, "z": 0 },
+            "focus": 10,
+            "projection": "perspective",
+            "fovDegrees": 50,
+            "orthoHeight": null,
+            "shift": { "x": 0, "y": 0 }
+          },
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "query": {
+        "kind": "spatial",
+        "nodeId": "part-window",
+        "clipId": "clip-escort",
+        "frame": 0
+      },
+      "result": {
+        "data": {
+          "kind": "spatial",
+          "revision": 11,
+          "nodeId": "part-window",
+          "clipId": "clip-escort",
+          "frame": 0,
+          "worldTrs": {
+            "position": { "x": 0, "y": 1, "z": 0 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "scale": { "x": 1, "y": 1, "z": 0.2 }
+          },
+          "bounds": null
+        }
+      }
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-animation-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-animation-summary.json"
+    }
+  ],
+  "apply": "specialist-cinematographer-apply-result.json",
+  "render": "specialist-cinematographer-preview.json"
+}

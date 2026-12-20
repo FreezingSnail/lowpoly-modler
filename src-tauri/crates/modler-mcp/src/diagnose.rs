@@ -2001,7 +2001,7 @@ mod tests {
         };
         assert_eq!(report.role, "geometry");
         assert!(report.catalog_filtered);
-        assert_eq!(report.capability_matrix.len(), 6);
+        assert_eq!(report.capability_matrix.len(), 7);
 
         let mut wrong_role = metadata.clone();
         wrong_role["role"] = json!("secret-role-value");

@@ -1,0 +1,15 @@
+{
+  "outcome": "revision-required",
+  "findings": [
+    {
+      "code": "subject-cropped",
+      "severity": "blocking",
+      "basis": "measured",
+      "affectedIds": ["part-window"],
+      "camera": { "cameraId": "escort-cam", "clipId": "clip-escort", "frame": 0 },
+      "summary": "The moving escort camera crops the protected front window at frame 0 while the model and paint remain unchanged.",
+      "suggestedOwnerRole": "cinematographer",
+      "verificationCriterion": "Adjust only the escort-cam camera keys so the protected part-window is fully visible at frames 0 and 24, preserve model track keys and paint, then recheck the same escort-start and escort-end views at the repaired revision."
+    }
+  ]
+}

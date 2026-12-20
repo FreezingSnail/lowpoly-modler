@@ -811,7 +811,10 @@ fn parse_review_limits(
 }
 
 impl ReviewRequest {
-    fn parse(arguments: &JsonObject) -> Result<Self, ToolArgumentError> {
+    fn parse(
+        arguments: &JsonObject,
+        role: Option<crate::specialist::SpecialistRole>,
+    ) -> Result<Self, ToolArgumentError> {
         if let Some(key) = arguments
             .keys()
             .find(|key| !ALLOWED_FIELDS.contains(&key.as_str()))
@@ -833,6 +836,7 @@ impl ReviewRequest {
         let candidates = compact_render_preview::parse_candidate_batches(
             arguments.get("candidates"),
             base_revision,
+            role,
         )?;
         let include_preview = match arguments.get("includePreview") {
             None => false,
@@ -9948,7 +9952,15 @@ pub(crate) async fn review_model_value(
             "review_model is only advertised by the compact catalog profile.",
         );
     }
-    let request = match ReviewRequest::parse(&arguments) {
+    let role = server.enforcement_role();
+    if let Some(role) = role {
+        if let Err(denial) =
+            crate::specialist::validate_role_render_arguments(role, &arguments)
+        {
+            return crate::specialist::role_denial_result(role, denial);
+        }
+    }
+    let request = match ReviewRequest::parse(&arguments, role) {
         Ok(request) => request,
         Err(error) => {
             return tool_argument_error(&error.message, error.path, &error.guidance);
@@ -10213,6 +10225,23 @@ mod tests {
         let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
         let result = review_model_value(&server, arguments.as_object().unwrap().clone()).await;
         (result, transport)
+    }
+
+    fn specialist_review_server(
+        transport: Arc<MockTransport>,
+        role: &str,
+    ) -> SceneServer {
+        let config = include_str!("../fixtures/specialist-config-role-director.json")
+            .replacen(
+                "\"role\": \"director\"",
+                &format!("\"role\": \"{role}\""),
+                1,
+            );
+        let host = Arc::new(
+            crate::specialist::SpecialistHost::from_json_str(&config)
+                .expect("role fixture config is valid"),
+        );
+        SceneServer::with_profile(transport, CatalogProfile::Compact).with_specialist(host)
     }
 
     fn visibility_reply(
@@ -14758,6 +14787,229 @@ mod tests {
         assert_eq!(renders[3]["previewBatch"]["commands"][0]["partId"], "bow-b");
         assert_eq!(renders[3]["visiblePixelMasks"], true);
         assert!(renders[3].get("views").is_none());
+        assert_no_apply(&transport);
+    }
+
+    #[tokio::test]
+    async fn role_denies_review_model_candidate_preview_batch_before_parse_review_or_render() {
+        for (label, commands, expected_path, forbidden) in [
+            (
+                "geometry-add-part",
+                json!([{
+                    "type": "add-part",
+                    "partId": "secret-part-id",
+                    "primitive": "box",
+                    "position": { "x": 0, "y": 1, "z": 0 }
+                }]),
+                "candidates[0].previewBatch.commands[0].type",
+                "secret-part-id",
+            ),
+            (
+                "model-key",
+                json!([{
+                    "type": "set-key",
+                    "clipId": "clip-escort",
+                    "nodeId": "secret-node-id",
+                    "frame": 0
+                }]),
+                "candidates[0].previewBatch.commands[0].type",
+                "secret-node-id",
+            ),
+            (
+                "nested-model-key",
+                json!([{
+                    "type": "set-camera-key",
+                    "cameraId": "escort-cam",
+                    "clipId": "clip-escort",
+                    "frame": 0,
+                    "eye": { "x": 0, "y": 2, "z": 10 },
+                    "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                    "focus": 10,
+                    "fovDegrees": 50,
+                    "commands": [{
+                        "type": "set-key",
+                        "clipId": "clip-escort",
+                        "nodeId": "secret-node-id",
+                        "frame": 0
+                    }]
+                }]),
+                "candidates[0].previewBatch.commands[0].commands[0].type",
+                "secret-node-id",
+            ),
+        ] {
+            let transport = Arc::new(MockTransport::default());
+            let server = specialist_review_server(
+                transport.clone(),
+                "cinematographer",
+            );
+            let denied = review_model_value(
+                &server,
+                json!({
+                    "baseRevision": 7,
+                    "candidates": [
+                        {
+                            "id": "candidate-a",
+                            "previewBatch": {
+                                "dslVersion": 1,
+                                "baseRevision": 7,
+                                "commands": commands
+                            }
+                        },
+                        {
+                            "id": "candidate-b",
+                            "previewBatch": {
+                                "dslVersion": 1,
+                                "baseRevision": 7,
+                                "commands": [{
+                                    "type": "set-camera-key",
+                                    "cameraId": "escort-cam",
+                                    "clipId": "clip-escort",
+                                    "frame": 0,
+                                    "eye": { "x": 1, "y": 2, "z": 10 },
+                                    "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                                    "focus": 10,
+                                    "fovDegrees": 50
+                                }]
+                            }
+                        }
+                    ]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await;
+            assert_eq!(denied.is_error, Some(true), "{label}");
+            let value = structured(&denied);
+            assert_eq!(
+                value["code"],
+                crate::specialist::ERR_ROLE_NOT_ALLOWED,
+                "{label}: {value}"
+            );
+            assert_eq!(value["path"], expected_path, "{label}");
+            assert_eq!(value["role"], "cinematographer", "{label}");
+            let rendered = format!("{value} {}", text_blocks(&denied).join(" "));
+            assert!(!rendered.contains(forbidden), "{label}: denial leaked caller id");
+            assert!(!rendered.contains("secret-"), "{label}: denial leaked caller id");
+            assert!(
+                transport.queries.lock().unwrap().is_empty(),
+                "{label}: role denial must precede review reads"
+            );
+            assert!(
+                transport.renders.lock().unwrap().is_empty(),
+                "{label}: role denial must precede candidate renders"
+            );
+            assert_no_apply(&transport);
+        }
+    }
+
+    #[tokio::test]
+    async fn cinematographer_camera_only_review_candidates_render_read_only_comparison() {
+        let script = base_script(
+            "review-model-intersections-empty.json",
+            "review-model-contact-correct.json",
+            "review-model-spatial-cap-correct.json",
+            0.0,
+            0.05,
+        );
+        let mut transport = MockTransport::with_script(script);
+        let mut first = fixture("render-preview-result.json");
+        first["previewDigest"] = json!(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        let lighting = json!({
+            "background": "transparent",
+            "ditheredLighting": true,
+            "antialias": false,
+            "outline": false,
+            "glow": false,
+            "grain": null,
+            "directionSpace": "world",
+            "ambient": null,
+            "directional": null,
+            "pointLights": []
+        });
+        let probe = json!({
+            "ok": true,
+            "revision": 7,
+            "width": 256,
+            "height": 256,
+            "png": "iVBORw0KGgo=",
+            "appearance": { "lighting": lighting }
+        });
+        let mut second = first.clone();
+        second["previewDigest"] = json!(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        );
+        transport.render_replies = Mutex::new(VecDeque::from(vec![
+            first,
+            probe.clone(),
+            second,
+            probe,
+        ]));
+        let transport = Arc::new(transport);
+        let server = specialist_review_server(transport.clone(), "cinematographer");
+        let result = review_model_value(
+            &server,
+            json!({
+                "baseRevision": 7,
+                "candidates": [
+                    {
+                        "id": "cam-a",
+                        "previewBatch": {
+                            "dslVersion": 1,
+                            "baseRevision": 7,
+                            "commands": [{
+                                "type": "set-camera-key",
+                                "cameraId": "escort-cam",
+                                "clipId": "clip-escort",
+                                "frame": 12,
+                                "eye": { "x": 1, "y": 2, "z": 10 },
+                                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                                "focus": 10,
+                                "fovDegrees": 50
+                            }]
+                        }
+                    },
+                    {
+                        "id": "cam-b",
+                        "previewBatch": {
+                            "dslVersion": 1,
+                            "baseRevision": 7,
+                            "commands": [{
+                                "type": "set-camera-key",
+                                "cameraId": "escort-cam",
+                                "clipId": "clip-escort",
+                                "frame": 12,
+                                "eye": { "x": 2, "y": 2.4, "z": 9 },
+                                "rotation": { "x": 0, "y": 0.1, "z": 0, "w": 0.99498743710662 },
+                                "focus": 10,
+                                "fovDegrees": 50
+                            }]
+                        }
+                    }
+                ]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
+        let value = structured(&result);
+        assert_eq!(value["readOnly"], true);
+        assert_eq!(value["candidateComparison"]["kind"], "render-preview-candidates");
+        assert_eq!(value["candidateComparison"]["status"], "compared");
+        assert_eq!(value["candidateComparison"]["candidates"][0]["id"], "cam-a");
+        assert_eq!(value["candidateComparison"]["candidates"][1]["id"], "cam-b");
+        let renders = transport.renders.lock().unwrap();
+        assert_eq!(renders.len(), 4);
+        for index in [0usize, 2] {
+            assert_eq!(
+                renders[index]["previewBatch"]["commands"][0]["type"],
+                "set-camera-key"
+            );
+        }
         assert_no_apply(&transport);
     }
 

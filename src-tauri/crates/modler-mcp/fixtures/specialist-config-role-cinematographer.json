@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "role": "cinematographer",
+  "brief": {
+    "version": 1,
+    "userIntent": "Keep the kiosk model, paint and model animation unchanged while authoring a camera move and previewing its shot.",
+    "units": {
+      "length": "meters",
+      "up": "+Y",
+      "forward": "+Z"
+    },
+    "palette": [
+      {
+        "id": "case",
+        "color": "#556070"
+      },
+      {
+        "id": "trim",
+        "color": "#c8963c"
+      }
+    ],
+    "stage": "cinematographer",
+    "objective": "Author scoped saved-camera keys for the escort shot and preview the composition without editing the model or model keys.",
+    "protectedLandmarks": [
+      {
+        "id": "part-window",
+        "description": "Front window opening"
+      }
+    ],
+    "stableIds": [
+      "part-window",
+      "part-indicator",
+      "group-kiosk"
+    ],
+    "approvedCheckpoints": [
+      {
+        "id": "brief-approved",
+        "label": "User brief approved"
+      }
+    ],
+    "viewReferences": [
+      {
+        "id": "escort-start",
+        "view": "front",
+        "clipId": "clip-escort",
+        "frame": 0
+      },
+      {
+        "id": "escort-end",
+        "view": "three-quarter",
+        "clipId": "clip-escort",
+        "frame": 24
+      }
+    ],
+    "baseline": {
+      "projectName": "Kiosk",
+      "generation": "project#1.1.session.0",
+      "revision": 10
+    }
+  }
+}

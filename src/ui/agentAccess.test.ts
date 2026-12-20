@@ -325,7 +325,7 @@ describe('helper capabilities and specialist setup guidance', () => {
     expect(markup).toContain('Standard (unconfigured default)')
     expect(markup).toContain('Advertised tools (13)')
     expect(markup).toContain('inspect_scene')
-    expect(markup).toContain('absent roles: director, blockout, geometry, surface, animation, reviewer')
+    expect(markup).toContain('absent roles: director, blockout, geometry, surface, animation, cinematographer, reviewer')
     expect(markup).toContain('data-agent-access-guided-startup')
     expect(markup).toContain('--specialist-config')
     expect(markup).toContain('data-agent-access-role-startup')
@@ -380,6 +380,50 @@ describe('helper capabilities and specialist setup guidance', () => {
     expect(markup).toContain('Active role: animation')
     expect(markup).toContain('data-agent-access-role="animation"')
     expect(markup).toContain('data-role-export-authorized="true"')
+  })
+
+  it('shows the optional cinematographer role with camera-only grants and no export', async () => {
+    const { controller } = setup({
+      capabilitiesValue: roleFilteredCapabilities('compact', 'cinematographer'),
+    })
+    await controller.refreshSetup()
+    const capabilities = controller.getState().capabilities
+    expect(capabilities.mode).toBe('role-filtered')
+    expect(capabilities.role).toBe('cinematographer')
+    expect(capabilities.roleConfigured).toBe(true)
+    expect(capabilities.readOnly).toBe(false)
+    expect(capabilities.enforcement).toBe('role-enforced')
+    expect(capabilities.writerOwnership).toBe('one-delegated-writer')
+    expect(capabilities.reviewAvailable).toBe(true)
+    expect(capabilities.advertisedTools).toContain('apply_edits')
+    expect(capabilities.advertisedTools).toContain('render_preview')
+    expect(capabilities.advertisedTools).not.toContain('export_scene')
+    expect(capabilities.advertisedTools).not.toContain('save_project')
+    expect(capabilities.absentRoles).toContain('animation')
+    expect(capabilities.absentRoles).not.toContain('cinematographer')
+    expect(capabilities.capabilityMatrix).toHaveLength(7)
+    const row = capabilities.capabilityMatrix.find(
+      (entry) => entry.role === 'cinematographer',
+    )
+    expect(row).toMatchObject({
+      readOnly: false,
+      authoring: true,
+      exportAuthorized: false,
+      allowedCommandCount: 7,
+    })
+    const markup = view(controller.getState())
+    expect(markup).toContain('data-capability-role="cinematographer"')
+    expect(markup).toContain('Role-filtered specialist (cinematographer)')
+    expect(markup).toContain('Active role: cinematographer')
+    expect(markup).toContain('data-agent-access-role="cinematographer"')
+    expect(markup).toContain('data-role-export-authorized="false"')
+    expect(markup).toContain('cinematographer or reviewer')
+    // Disabling/omitting the role still shows the standard default catalog.
+    const standard = setup({ capabilitiesValue: standardCapabilities('full') })
+    await standard.controller.refreshSetup()
+    expect(standard.controller.getState().capabilities.mode).toBe('standard')
+    expect(standard.controller.getState().capabilities.advertisedTools).toHaveLength(13)
+    expect(standard.controller.getState().capabilities.role).toBeUndefined()
   })
 
   it('shows isolated-capable configuration as host orchestrated and refuses a single launch', async () => {

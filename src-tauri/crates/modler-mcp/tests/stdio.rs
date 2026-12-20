@@ -4746,6 +4746,20 @@ fn role_expected_tools(role: &str) -> Vec<&'static str> {
             "specialist_resume",
             "specialist_review",
         ],
+        "cinematographer" => vec![
+            "inspect_scene",
+            "apply_edits",
+            "render_scene",
+            "snapshot_project",
+            "get_modeling_reference",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume",
+            "specialist_review",
+        ],
         "reviewer" => vec![
             "inspect_scene",
             "render_scene",
@@ -4766,7 +4780,15 @@ fn role_expected_tools(role: &str) -> Vec<&'static str> {
 #[test]
 fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     // Every role runs entirely offline (detached transport; no fixture).
-    let roles = ["director", "blockout", "geometry", "surface", "animation", "reviewer"];
+    let roles = [
+        "director",
+        "blockout",
+        "geometry",
+        "surface",
+        "animation",
+        "cinematographer",
+        "reviewer",
+    ];
     let mut tools_bytes = std::collections::BTreeMap::new();
     let mut reference_bytes = std::collections::BTreeMap::new();
     for role in roles {
@@ -4808,7 +4830,7 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         assert_eq!(meta["allowedCommands"], json!(expected_matrix_role.commands));
         assert_eq!(
             meta["capabilityMatrix"].as_array().unwrap().len(),
-            6,
+            7,
             "capability matrix advertised"
         );
         let instructions = init["result"]["instructions"].as_str().unwrap();
@@ -4891,6 +4913,7 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
             "blockout" | "geometry" => Some("add-part"),
             "surface" => Some("fill-face"),
             "animation" => Some("animate-rotation"),
+            "cinematographer" => Some("set-camera-key"),
             _ => None,
         };
         if let Some(command) = allowed_command {
@@ -4909,6 +4932,8 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
             "delete-part"
         } else if role == "animation" {
             "add-part"
+        } else if role == "cinematographer" {
+            "set-key"
         } else {
             "fill-face"
         };
@@ -4922,14 +4947,15 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         assert_eq!(denied["structuredContent"]["role"], role);
         client.finish();
     }
-    assert_eq!(tools_bytes.len(), 6);
+    assert_eq!(tools_bytes.len(), 7);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 34600);
-    assert_eq!(tools_bytes["blockout"], 51091);
-    assert_eq!(tools_bytes["geometry"], 61858);
-    assert_eq!(tools_bytes["surface"], 44545);
-    assert_eq!(tools_bytes["animation"], 36573);
-    assert_eq!(tools_bytes["reviewer"], 32853);
+    assert_eq!(tools_bytes["director"], 34618);
+    assert_eq!(tools_bytes["blockout"], 51109);
+    assert_eq!(tools_bytes["geometry"], 61876);
+    assert_eq!(tools_bytes["surface"], 44563);
+    assert_eq!(tools_bytes["animation"], 36591);
+    assert_eq!(tools_bytes["cinematographer"], 36474);
+    assert_eq!(tools_bytes["reviewer"], 32871);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -4961,6 +4987,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         ("animation:intent", 4_226),
         ("animation:command", 6_234),
         ("animation:denied", 1_157),
+        ("cinematographer:index", 3_388),
+        ("cinematographer:query", 5_556),
+        ("cinematographer:examples", 1_646),
+        ("cinematographer:intent", 4_174),
+        ("cinematographer:command", 7_524),
+        ("cinematographer:denied", 1_105),
         ("reviewer:index", 578),
         ("reviewer:query", 5_376),
         ("reviewer:examples", 1_466),
@@ -5440,7 +5472,14 @@ fn specialist_director_export_authorization_and_artist_exclusions() {
     director.finish();
 
     // Non-director roles neither advertise nor claim export authorization.
-    for role in ["blockout", "geometry", "surface", "animation", "reviewer"] {
+    for role in [
+        "blockout",
+        "geometry",
+        "surface",
+        "animation",
+        "cinematographer",
+        "reviewer",
+    ] {
         let mut client = McpClient::spawn_profile_with_specialist(
             None,
             &["--profile", "compact"],
@@ -5460,6 +5499,451 @@ fn specialist_director_export_authorization_and_artist_exclusions() {
         );
         client.finish();
     }
+}
+
+#[test]
+fn specialist_cinematographer_authors_camera_move_previews_hands_off_routes_fresh_review_and_disables_to_legacy() {
+    let mut camera = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-cinematographer.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-role-cinematographer.json",
+    );
+    let init = camera.initialize();
+    let meta = &init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(meta["role"], "cinematographer");
+    assert_eq!(meta["roleConfigured"], true);
+    assert_eq!(meta["catalogFiltered"], true);
+    assert_eq!(meta["readOnly"], false);
+    assert_eq!(meta["authoring"], true);
+    assert_eq!(meta["exportAuthorized"], false);
+    assert!(meta["exportAuthorization"].is_null());
+    assert_eq!(meta["capabilityMatrix"].as_array().unwrap().len(), 7);
+    assert_eq!(
+        meta["allowedCommands"],
+        json!([
+            "bind-camera",
+            "delete-camera-key",
+            "detach-camera",
+            "move-camera-key",
+            "replace-camera-keys",
+            "save-camera",
+            "set-camera-key"
+        ])
+    );
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("cinematographer"));
+    assert!(instructions.contains("reviewer is read-only"));
+    let listed = camera.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, role_expected_tools("cinematographer"));
+    assert!(!names.contains(&"export_scene"));
+    assert!(!names.contains(&"save_project"));
+    assert!(!names.contains(&"style_parts"));
+
+    let brief = camera.call_tool("specialist_brief", json!({}));
+    assert_eq!(brief["isError"], false, "{brief}");
+    let prompt = &brief["structuredContent"]["prompt"];
+    assert_eq!(prompt["role"], "cinematographer");
+    assert_eq!(prompt["roleConfigured"], true);
+    assert_eq!(prompt["exportAuthorized"], false);
+    assert_eq!(prompt["approvalChanged"], false);
+    assert!(prompt["text"]
+        .as_str()
+        .unwrap()
+        .contains("Cinematographer"));
+    assert_text_matches_structured(&brief);
+
+    // Read current revision, then apply the camera move fixture.
+    let before = camera.call_tool("inspect_scene", json!({ "query": { "kind": "summary" } }));
+    assert_eq!(before["isError"], false, "{before}");
+    assert_eq!(before["structuredContent"]["revision"], 10);
+    let mut batch = fixture("specialist-cinematographer-camera-batch.json");
+    batch["baseRevision"] = json!(10);
+    let applied = camera.call_tool("apply_edits", batch);
+    assert_eq!(applied["isError"], false, "{applied}");
+    assert_eq!(applied["structuredContent"]["revision"], 11);
+    assert_eq!(
+        applied["structuredContent"]["affected"]["cameraIds"],
+        json!(["escort-cam"])
+    );
+    assert_text_matches_structured(&applied);
+
+    // A model-key edit is denied atomically, including mixed and nested
+    // batches; no geometry, material, lighting or file/save/export grant exists.
+    let model_key = camera.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 11,
+            "commands": [{
+                "type": "set-key",
+                "clipId": "clip-escort",
+                "nodeId": "part-window",
+                "frame": 0,
+                "position": { "x": 0, "y": 0, "z": 0 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 }
+            }]
+        }),
+    );
+    assert_eq!(model_key["isError"], true, "{model_key}");
+    assert_eq!(model_key["structuredContent"]["code"], "role-not-allowed");
+    assert_eq!(model_key["structuredContent"]["path"], "commands[0].type");
+    assert!(!model_key.to_string().contains("set-key"));
+
+    let mixed = camera.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 11,
+            "commands": [
+                {
+                    "type": "set-camera-key",
+                    "cameraId": "escort-cam",
+                    "clipId": "clip-escort",
+                    "frame": 0,
+                    "eye": { "x": 0, "y": 2, "z": 10 },
+                    "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                    "focus": 10,
+                    "fovDegrees": 50
+                },
+                {
+                    "type": "set-key",
+                    "clipId": "clip-escort",
+                    "nodeId": "part-window",
+                    "frame": 0
+                }
+            ]
+        }),
+    );
+    assert_eq!(mixed["isError"], true, "{mixed}");
+    assert_eq!(mixed["structuredContent"]["code"], "role-not-allowed");
+    assert_eq!(mixed["structuredContent"]["path"], "commands[1].type");
+
+    let nested = camera.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 11,
+            "chunks": [{
+                "commands": [{
+                    "type": "save-camera",
+                    "cameraId": "escort-cam",
+                    "commands": [{ "type": "delete-part", "partId": "part-window" }]
+                }]
+            }]
+        }),
+    );
+    assert_eq!(nested["isError"], true, "{nested}");
+    assert_eq!(nested["structuredContent"]["code"], "role-not-allowed");
+    assert_eq!(
+        nested["structuredContent"]["path"],
+        "chunks[0].commands[0].commands[0].type"
+    );
+
+    let lighting = camera.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 11,
+            "commands": [{
+                "type": "set-presentation",
+                "directional": {
+                    "color": [255, 255, 255],
+                    "intensity": 2,
+                    "direction": { "x": 1, "y": 1, "z": 1 }
+                }
+            }]
+        }),
+    );
+    assert_eq!(lighting["isError"], true, "{lighting}");
+    assert_eq!(lighting["structuredContent"]["code"], "role-not-allowed");
+    assert_eq!(lighting["structuredContent"]["path"], "commands[0].type");
+
+    for (tool, arguments) in [
+        ("save_project", json!({ "baseRevision": 11 })),
+        ("export_scene", json!({ "baseRevision": 11 })),
+        ("new_project", json!({ "baseRevision": 11, "template": "blank" })),
+        ("open_project", json!({ "baseRevision": 11 })),
+        ("import_model", json!({ "baseRevision": 11 })),
+        ("insert_component", json!({ "baseRevision": 11 })),
+    ] {
+        let denied = camera.call_tool(tool, arguments);
+        assert_eq!(denied["isError"], true, "{tool}: {denied}");
+        assert_eq!(
+            denied["structuredContent"]["code"], "role-not-allowed",
+            "{tool}"
+        );
+        assert_eq!(denied["structuredContent"]["role"], "cinematographer");
+        assert_text_matches_structured(&denied);
+    }
+
+    // Scoped camera/subject reads and a bounded shot preview still work.
+    let camera_keys = camera.call_tool(
+        "inspect_scene",
+        json!({ "query": {
+            "kind": "camera-keys",
+            "cameraId": "escort-cam",
+            "clipId": "clip-escort",
+            "frame": 12
+        } }),
+    );
+    assert_eq!(camera_keys["isError"], false, "{camera_keys}");
+    let subjects = camera.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "spatial", "nodeId": "part-window", "clipId": "clip-escort", "frame": 0 } }),
+    );
+    assert_eq!(subjects["isError"], false, "{subjects}");
+    let preview = camera.call_tool(
+        "render_preview",
+        json!({
+            "baseRevision": 11,
+            "width": 256,
+            "height": 256,
+            "columns": 2,
+            "cells": [
+                { "cameraId": "garden-view", "frame": 0 },
+                { "cameraId": "escort-cam", "frame": 12, "animated": true }
+            ],
+            "clipId": "clip-escort",
+            "fps": 12,
+            "repeat": true
+        }),
+    );
+    assert_eq!(preview["isError"], false, "{preview}");
+    assert_eq!(preview["structuredContent"]["revision"], 11);
+    assert_eq!(preview["structuredContent"]["clipId"], "clip-escort");
+    assert_eq!(
+        preview["structuredContent"]["coverage"]["matchedCellCount"],
+        2
+    );
+    let preview_cells = preview["structuredContent"]["cells"]
+        .as_array()
+        .expect("shot plan cells are returned");
+    assert_eq!(preview_cells.len(), 2);
+    let identity = json!([
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+    ]);
+    assert_eq!(preview_cells[0]["viewMatrix"].as_array().unwrap().len(), 16);
+    assert_eq!(
+        preview_cells[1]["projectionMatrix"].as_array().unwrap().len(),
+        16
+    );
+    assert_ne!(preview_cells[0]["viewMatrix"], identity);
+    assert_ne!(preview_cells[1]["viewMatrix"], identity);
+    assert_ne!(preview_cells[0]["viewMatrix"], preview_cells[1]["viewMatrix"]);
+    assert_ne!(
+        preview_cells[0]["projectionMatrix"],
+        preview_cells[1]["projectionMatrix"]
+    );
+
+    // review_model enforces the same role matrix for candidate preview
+    // batches before parsing or rendering, with no scene side effects.
+    let review_candidate_denied = camera.call_tool(
+        "review_model",
+        json!({
+            "baseRevision": 11,
+            "candidates": [
+                {
+                    "id": "candidate-a",
+                    "previewBatch": {
+                        "dslVersion": 1,
+                        "baseRevision": 11,
+                        "commands": [{ "type": "add-part", "partId": "secret-part-id" }]
+                    }
+                },
+                {
+                    "id": "candidate-b",
+                    "previewBatch": {
+                        "dslVersion": 1,
+                        "baseRevision": 11,
+                        "commands": [{
+                            "type": "set-camera-key",
+                            "cameraId": "escort-cam",
+                            "clipId": "clip-escort",
+                            "frame": 0,
+                            "eye": { "x": 1, "y": 2, "z": 10 },
+                            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                            "focus": 10,
+                            "fovDegrees": 50
+                        }]
+                    }
+                }
+            ]
+        }),
+    );
+    assert_eq!(review_candidate_denied["isError"], true, "{review_candidate_denied}");
+    assert_eq!(
+        review_candidate_denied["structuredContent"]["code"],
+        "role-not-allowed"
+    );
+    assert_eq!(
+        review_candidate_denied["structuredContent"]["path"],
+        "candidates[0].previewBatch.commands[0].type"
+    );
+    assert!(!review_candidate_denied.to_string().contains("secret-part-id"));
+    assert_text_matches_structured(&review_candidate_denied);
+
+    // A stale handoff is rejected without advancing the active stage; the
+    // live-revision handoff then routes a fresh reviewer context.
+    let stale_handoff = camera.call_tool(
+        "specialist_handoff",
+        json!({
+            "version": 1,
+            "fromRole": "cinematographer",
+            "nextRole": "reviewer",
+            "baseline": {
+                "projectName": "Kiosk",
+                "generation": "project#1.1.session.0",
+                "revision": 10
+            },
+            "changes": [],
+            "outstandingFindings": []
+        }),
+    );
+    assert_eq!(stale_handoff["isError"], true, "{stale_handoff}");
+    assert_eq!(
+        stale_handoff["structuredContent"]["code"],
+        "stale-revision"
+    );
+    let after_stale = camera.call_tool("specialist_brief", json!({}));
+    assert_eq!(after_stale["structuredContent"]["prompt"]["activeRole"], "cinematographer");
+    let handoff = camera.call_tool(
+        "specialist_handoff",
+        json!({
+            "version": 1,
+            "fromRole": "cinematographer",
+            "nextRole": "reviewer",
+            "baseline": {
+                "projectName": "Kiosk",
+                "generation": "project#1.1.session.0",
+                "revision": 11
+            },
+            "changes": [{
+                "targetId": "escort-cam",
+                "kind": "updated",
+                "summary": "Authored the escort camera key lane; model, paint and model keys unchanged."
+            }],
+            "outstandingFindings": []
+        }),
+    );
+    assert_eq!(handoff["isError"], false, "{handoff}");
+    assert_eq!(handoff["structuredContent"]["fromRole"], "cinematographer");
+    assert_eq!(handoff["structuredContent"]["nextRole"], "reviewer");
+    assert_eq!(handoff["structuredContent"]["activeRole"], "reviewer");
+    assert_eq!(handoff["structuredContent"]["approvalChanged"], false);
+    assert_eq!(
+        handoff["structuredContent"]["baseline"]["revision"],
+        11
+    );
+    camera.finish();
+
+    // A fresh reviewer helper rechecks the camera views independently and
+    // routes the composition finding back to the cinematographer.
+    let mut reviewer = McpClient::spawn_profile_with_specialist(
+        Some("transport-specialist-cinematographer-review.json"),
+        &["--profile", "compact"],
+        None,
+        "specialist-config-cinematographer-reviewer.json",
+    );
+    let review_init = reviewer.initialize();
+    let review_meta =
+        &review_init["result"]["_meta"][modler_mcp::specialist::SPECIALIST_META_KEY];
+    assert_eq!(review_meta["role"], "reviewer");
+    assert_eq!(review_meta["readOnly"], true);
+    assert_eq!(review_meta["exportAuthorized"], false);
+    let review_tools = reviewer.request("tools/list", json!({}));
+    for tool in review_tools["result"]["tools"].as_array().unwrap() {
+        assert_eq!(
+            tool["annotations"]["readOnlyHint"], true,
+            "reviewer tool {} must stay read-only",
+            tool["name"]
+        );
+    }
+    let evidence = fixture("specialist-cinematographer-review-evidence.json");
+    let started = reviewer.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "start",
+            "baseline": {
+                "projectName": "Kiosk",
+                "generation": "project#1.1.session.0",
+                "revision": 11
+            },
+            "evidence": evidence
+        }),
+    );
+    assert_eq!(started["isError"], false, "{started}");
+    assert_text_only_result(&started);
+    let context = &started["structuredContent"];
+    assert_eq!(context["role"], "reviewer");
+    assert_eq!(context["readOnly"], true);
+    assert_eq!(context["freshContext"], true);
+    assert_eq!(context["evidenceStatus"]["status"], "complete");
+    assert_eq!(context["recheckViews"][0]["camera"]["cameraId"], "escort-cam");
+    assert_eq!(context["recheckViews"][0]["camera"]["clipId"], "clip-escort");
+    assert_eq!(context["recheckViews"][0]["camera"]["frame"], 0);
+    assert_eq!(context["recheckViews"][1]["camera"]["frame"], 24);
+    let context_id = context["contextId"].as_str().unwrap().to_owned();
+    let verdict = fixture("specialist-cinematographer-review-verdict.json");
+    let reviewed = reviewer.call_tool(
+        "specialist_review",
+        json!({
+            "version": 1,
+            "action": "verdict",
+            "contextId": context_id,
+            "verdict": verdict
+        }),
+    );
+    assert_eq!(reviewed["isError"], false, "{reviewed}");
+    assert_text_only_result(&reviewed);
+    let value = &reviewed["structuredContent"];
+    assert_eq!(value["outcome"], "revision-required");
+    assert_eq!(value["passed"], false);
+    assert_eq!(value["findings"][0]["suggestedOwnerRole"], "cinematographer");
+    assert_eq!(value["routing"][0]["action"], "revise");
+    assert_eq!(value["routing"][0]["ownerRole"], "cinematographer");
+    assert_eq!(value["routing"][0]["writesPerformed"], false);
+    assert_eq!(value["routing"][0]["approvalChanged"], false);
+    let denied = reviewer.call_tool("save_project", json!({ "baseRevision": 11 }));
+    assert_eq!(denied["isError"], true, "{denied}");
+    assert_eq!(denied["structuredContent"]["code"], "role-not-allowed");
+    reviewer.finish();
+
+    // Disabling the role (unconfigured helper) restores the exact legacy
+    // compact catalog, instructions and absence of specialist metadata/tools.
+    let mut legacy = McpClient::spawn_profile(None, &["--profile", "compact"], None);
+    let legacy_init = legacy.initialize();
+    let legacy_instructions = legacy_init["result"]["instructions"].as_str().unwrap();
+    assert!(!legacy_instructions.contains("specialist_brief"));
+    assert!(legacy_init["result"]["_meta"]
+        .get(modler_mcp::specialist::SPECIALIST_META_KEY)
+        .is_none());
+    let legacy_listed = legacy.request("tools/list", json!({}));
+    let legacy_names: Vec<&str> = legacy_listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(legacy_names, modler_mcp::COMPACT_TOOL_NAMES);
+    let unknown = legacy.request(
+        "tools/call",
+        json!({ "name": "specialist_brief", "arguments": {} }),
+    );
+    assert!(unknown["error"]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("unknown tool")));
+    legacy.finish();
 }
 
 #[test]
@@ -7834,7 +8318,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 74_852);
+    assert_eq!(initial_list_bytes, 74_870);
     assert_eq!(initial_brief_line_bytes, 24_004);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 10_560);

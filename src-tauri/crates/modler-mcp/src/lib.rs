@@ -6828,7 +6828,19 @@ impl SceneServer {
     }
 
     async fn render_preview_value(&self, arguments: JsonObject) -> CallToolResult {
-        compact_render_preview::render_preview(self.transport.as_ref(), arguments).await
+        if let Some(role) = self.enforcement_role() {
+            if let Err(denial) =
+                specialist::validate_role_render_arguments(role, &arguments)
+            {
+                return specialist::role_denial_result(role, denial);
+            }
+        }
+        compact_render_preview::render_preview(
+            self.transport.as_ref(),
+            arguments,
+            self.enforcement_role(),
+        )
+        .await
     }
 
     async fn export_value(&self, arguments: JsonObject) -> CallToolResult {
@@ -21334,7 +21346,7 @@ mod tests {
         assert!(transport.import_model.lock().unwrap().is_none());
         assert!(transport.bake.lock().unwrap().is_none());
 
-        for role in ["blockout", "geometry", "surface", "animation", "reviewer"] {
+        for role in ["blockout", "geometry", "surface", "animation", "cinematographer", "reviewer"] {
             let transport = Arc::new(RecordingTransport::default());
             let server = specialist_role_server(role, transport.clone());
             let denied = role_dispatch(&server, EXPORT_SCENE, json!({ "baseRevision": 7 })).await;
@@ -21409,6 +21421,400 @@ mod tests {
         .await;
         assert_role_denied(&denied, None, None);
         assert!(geometry_transport.bake.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn specialist_cinematographer_allows_camera_edits_and_previews_and_denies_model_keys_and_files() {
+        let transport = Arc::new(RecordingTransport::default());
+        let camera = specialist_role_server("cinematographer", transport.clone());
+        let camera_batch = json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "label": "Cinematographer escort move",
+            "commands": [
+                {
+                    "type": "save-camera",
+                    "cameraId": "escort-cam",
+                    "name": "Escort",
+                    "position": { "x": 0.0, "y": 2.0, "z": 10.0 },
+                    "target": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                    "projection": "perspective",
+                    "fovDegrees": 50
+                },
+                {
+                    "type": "set-camera-key",
+                    "cameraId": "escort-cam",
+                    "clipId": "clip-escort",
+                    "frame": 0,
+                    "eye": { "x": 0.0, "y": 2.0, "z": 10.0 },
+                    "rotation": { "x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0 },
+                    "focus": 10.0,
+                    "fovDegrees": 50
+                },
+                {
+                    "type": "bind-camera",
+                    "cameraId": "escort-cam",
+                    "attachmentNodeId": "part-window",
+                    "attachmentOffset": { "x": 0.0, "y": 0.0, "z": 2.0 }
+                },
+                {
+                    "type": "detach-camera",
+                    "cameraId": "escort-cam",
+                    "clipId": "clip-escort",
+                    "frame": 0
+                }
+            ]
+        });
+        let applied = role_dispatch(&camera, APPLY_EDITS, camera_batch.clone()).await;
+        assert_eq!(applied.is_error, Some(false), "{applied:?}");
+        assert_eq!(transport.batch.lock().unwrap().as_ref(), Some(&camera_batch));
+
+        // Shot preview and scoped subject reads remain available.
+        let preview = role_dispatch(
+            &camera,
+            RENDER_SCENE,
+            json!({
+                "baseRevision": 7,
+                "views": [
+                    { "cameraId": "escort-cam", "frame": 0, "animated": true },
+                    { "cameraId": "escort-cam", "frame": 12, "animated": true }
+                ],
+                "clipId": "clip-escort"
+            }),
+        )
+        .await;
+        assert_eq!(preview.is_error, Some(false), "{preview:?}");
+        assert!(transport.render.lock().unwrap().is_some());
+        let preview_batch = role_dispatch(
+            &camera,
+            RENDER_SCENE,
+            json!({
+                "baseRevision": 7,
+                "previewBatch": {
+                    "dslVersion": 1,
+                    "baseRevision": 7,
+                    "commands": [{
+                        "type": "set-camera-key",
+                        "cameraId": "escort-cam",
+                        "clipId": "clip-escort",
+                        "frame": 12,
+                        "eye": { "x": 1.0, "y": 2.0, "z": 10.0 },
+                        "rotation": { "x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0 },
+                        "focus": 10.0,
+                        "fovDegrees": 50
+                    }]
+                }
+            }),
+        )
+        .await;
+        assert_eq!(preview_batch.is_error, Some(false), "{preview_batch:?}");
+        let inspected = role_dispatch(
+            &camera,
+            INSPECT_SCENE,
+            json!({ "query": { "kind": "camera-keys", "cameraId": "escort-cam", "clipId": "clip-escort", "frame": 12 } }),
+        )
+        .await;
+        assert_eq!(inspected.is_error, Some(false), "{inspected:?}");
+        let shot_plan = role_dispatch(
+            &camera,
+            INSPECT_SCENE,
+            json!({ "query": {
+                "kind": "shot-plan",
+                "clipId": "clip-escort",
+                "views": [{ "cameraId": "escort-cam", "frame": 0 }]
+            } }),
+        )
+        .await;
+        assert_eq!(shot_plan.is_error, Some(false), "{shot_plan:?}");
+        *transport.batch.lock().unwrap() = None;
+
+        // Model-key edits are denied atomically, including mixed and nested
+        // batches and embedded preview batches.
+        let mixed = role_dispatch(
+            &camera,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [
+                    {
+                        "type": "set-camera-key",
+                        "cameraId": "escort-cam",
+                        "clipId": "clip-escort",
+                        "frame": 0,
+                        "eye": { "x": 0.0, "y": 2.0, "z": 10.0 },
+                        "rotation": { "x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0 },
+                        "focus": 10.0,
+                        "fovDegrees": 50
+                    },
+                    {
+                        "type": "set-key",
+                        "clipId": "clip-escort",
+                        "nodeId": "part-window",
+                        "frame": 0,
+                        "position": { "x": 0.0, "y": 0.0, "z": 0.0 },
+                        "rotation": { "x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0 }
+                    }
+                ]
+            }),
+        )
+        .await;
+        assert_role_denied(&mixed, Some("commands[1].type"), Some("set-key"));
+        assert!(transport.batch.lock().unwrap().is_none());
+
+        let nested = role_dispatch(
+            &camera,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "chunks": [{
+                    "commands": [{
+                        "type": "save-camera",
+                        "cameraId": "escort-cam",
+                        "commands": [{ "type": "delete-part", "partId": "secret-part-id" }]
+                    }]
+                }]
+            }),
+        )
+        .await;
+        assert_role_denied(
+            &nested,
+            Some("chunks[0].commands[0].commands[0].type"),
+            Some("secret-part-id"),
+        );
+        assert!(transport.batch.lock().unwrap().is_none());
+
+        let lighting = role_dispatch(
+            &camera,
+            APPLY_EDITS,
+            json!({
+                "dslVersion": 1,
+                "baseRevision": 7,
+                "commands": [{
+                    "type": "set-presentation",
+                    "directional": { "color": [255, 255, 255], "intensity": 2.0, "direction": { "x": 1.0, "y": 1.0, "z": 1.0 } }
+                }]
+            }),
+        )
+        .await;
+        assert_role_denied(&lighting, Some("commands[0].type"), Some("set-presentation"));
+
+        let preview_model_key = role_dispatch(
+            &camera,
+            RENDER_SCENE,
+            json!({
+                "baseRevision": 7,
+                "previewBatch": {
+                    "dslVersion": 1,
+                    "baseRevision": 7,
+                    "commands": [{ "type": "set-key", "clipId": "clip-escort", "nodeId": "secret-node", "frame": 0 }]
+                }
+            }),
+        )
+        .await;
+        assert_role_denied(
+            &preview_model_key,
+            Some("previewBatch.commands[0].type"),
+            Some("secret-node"),
+        );
+
+        let preflight_model_key = role_dispatch(
+            &camera,
+            INSPECT_SCENE,
+            json!({ "query": {
+                "kind": "edit-batch-preflight",
+                "baseRevision": 7,
+                "commands": [{ "type": "create-clip", "clipId": "secret-clip-id" }]
+            } }),
+        )
+        .await;
+        assert_role_denied(
+            &preflight_model_key,
+            Some("query.commands[0].type"),
+            Some("secret-clip-id"),
+        );
+
+        *transport.render.lock().unwrap() = None;
+        let preview_candidate_model_key = role_dispatch(
+            &camera,
+            RENDER_PREVIEW,
+            json!({
+                "baseRevision": 7,
+                "candidates": [
+                    {
+                        "id": "candidate-a",
+                        "previewBatch": {
+                            "dslVersion": 1,
+                            "baseRevision": 7,
+                            "commands": [{ "type": "add-part", "partId": "secret-part-id" }]
+                        }
+                    },
+                    {
+                        "id": "candidate-b",
+                        "previewBatch": {
+                            "dslVersion": 1,
+                            "baseRevision": 7,
+                            "commands": [{ "type": "set-camera-key", "cameraId": "secret-camera-id" }]
+                        }
+                    }
+                ]
+            }),
+        )
+        .await;
+        assert_role_denied(
+            &preview_candidate_model_key,
+            Some("candidates[0].previewBatch.commands[0].type"),
+            Some("secret-part-id"),
+        );
+        assert!(transport.render.lock().unwrap().is_none());
+
+        // review_model candidate batches are validated against the same role
+        // matrix before parsing, review reads or candidate renders.
+        *transport.render.lock().unwrap() = None;
+        *transport.query.lock().unwrap() = None;
+        let review_candidate_model_key = role_dispatch(
+            &camera,
+            REVIEW_MODEL,
+            json!({
+                "baseRevision": 7,
+                "candidates": [
+                    {
+                        "id": "candidate-a",
+                        "previewBatch": {
+                            "dslVersion": 1,
+                            "baseRevision": 7,
+                            "commands": [{ "type": "add-part", "partId": "secret-part-id" }]
+                        }
+                    },
+                    {
+                        "id": "candidate-b",
+                        "previewBatch": {
+                            "dslVersion": 1,
+                            "baseRevision": 7,
+                            "commands": [{
+                                "type": "set-camera-key",
+                                "cameraId": "escort-cam",
+                                "clipId": "clip-escort",
+                                "frame": 0,
+                                "eye": { "x": 1, "y": 2, "z": 10 },
+                                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                                "focus": 10,
+                                "fovDegrees": 50
+                            }]
+                        }
+                    }
+                ]
+            }),
+        )
+        .await;
+        assert_role_denied(
+            &review_candidate_model_key,
+            Some("candidates[0].previewBatch.commands[0].type"),
+            Some("secret-part-id"),
+        );
+        assert!(transport.render.lock().unwrap().is_none());
+        assert!(transport.query.lock().unwrap().is_none());
+        assert!(transport.batch.lock().unwrap().is_none());
+
+        // No file, save, export, import, geometry, material or lighting tool
+        // paths are granted.
+        let transport_after = transport.batch.lock().unwrap().clone();
+        assert!(transport_after.is_none());
+        for (tool, arguments) in [
+            (EXPORT_SCENE, json!({ "baseRevision": 7 })),
+            (SAVE_PROJECT, json!({ "baseRevision": 7 })),
+            (NEW_PROJECT, json!({ "baseRevision": 7, "template": "blank" })),
+            (OPEN_PROJECT, json!({ "baseRevision": 7 })),
+            (IMPORT_MODEL, json!({ "baseRevision": 7 })),
+            (INSERT_COMPONENT, json!({ "baseRevision": 7 })),
+            (
+                STYLE_PARTS,
+                json!({
+                    "baseRevision": 7,
+                    "style": "color",
+                    "partIds": ["secret-part-id"],
+                    "color": "#ffffff"
+                }),
+            ),
+            (
+                CREATE_PART,
+                json!({
+                    "baseRevision": 7,
+                    "partId": "secret-part-id",
+                    "primitive": "box",
+                    "dimensions": { "x": 1.0, "y": 1.0, "z": 1.0 }
+                }),
+            ),
+            (
+                BUILD_ASSEMBLY,
+                json!({
+                    "baseRevision": 7,
+                    "steps": [{ "op": "group", "groupId": "secret-group-id", "name": "G" }]
+                }),
+            ),
+            (
+                BAKE_SURFACE_NORMALS,
+                json!({ "action": "status", "jobId": "secret-job-id" }),
+            ),
+            (
+                ASSIGN_NORMAL_MAP,
+                json!({ "baseRevision": 7, "textureId": "secret-texture-id" }),
+            ),
+        ] {
+            let denied = role_dispatch(&camera, tool, arguments).await;
+            assert_role_denied(&denied, None, Some("secret"));
+        }
+        assert!(transport.export.lock().unwrap().is_none());
+        assert!(transport.save.lock().unwrap().is_none());
+        assert!(transport.new_project.lock().unwrap().is_none());
+        assert!(transport.open_project.lock().unwrap().is_none());
+        assert!(transport.import_model.lock().unwrap().is_none());
+        assert!(transport.insert_component.lock().unwrap().is_none());
+        assert!(transport.assign_normal_map.lock().unwrap().is_none());
+        assert!(transport.bake.lock().unwrap().is_none());
+        assert!(transport.batch.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn review_model_stays_compact_only_with_configured_specialist_role() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Full)
+            .with_specialist(specialist_role_host_for_test("cinematographer"));
+        let error = server
+            .dispatch(
+                REVIEW_MODEL,
+                json!({
+                    "baseRevision": 7,
+                    "candidates": [
+                        {
+                            "id": "candidate-a",
+                            "previewBatch": {
+                                "dslVersion": 1,
+                                "baseRevision": 7,
+                                "commands": [{ "type": "add-part", "partId": "secret-part-id" }]
+                            }
+                        },
+                        {
+                            "id": "candidate-b",
+                            "previewBatch": {
+                                "dslVersion": 1,
+                                "baseRevision": 7,
+                                "commands": [{ "type": "add-part", "partId": "secret-part-id-b" }]
+                            }
+                        }
+                    ]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("unknown tool"), "{}", error.message);
+        assert!(transport.render.lock().unwrap().is_none());
+        assert!(transport.query.lock().unwrap().is_none());
+        assert!(transport.batch.lock().unwrap().is_none());
     }
 
     #[tokio::test]

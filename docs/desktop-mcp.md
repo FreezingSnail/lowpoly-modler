@@ -510,7 +510,10 @@ and review limits as inputs when authoring a strict handoff. Protected ids
 are declared brief intent, not independently verified. `candidates` accepts
 the same 2–3 additive neutral `{id, previewBatch}` entries as `render_preview`
 (pinned to `baseRevision`, additive geometry/group commands only, no paint,
-material, key, animation or destructive commands) and renders them through
+material, key, animation or destructive commands; with a configured trusted
+role the candidate batch is also checked against that role's command matrix
+before parsing or rendering, so a cinematographer may preview camera-only
+candidates but not geometry) and renders them through
 provisional `render_scene.previewBatch` under shared framing/lighting
 controls, returning unlabeled image content blocks in `candidates[]` order
 (MCP image blocks carry no label field) plus `candidateComparison`/summary
@@ -756,7 +759,8 @@ permissions, and unconfigured ordinary sessions have no specialist tools,
 stage guidance or handoffs. No model requires specialist configuration. To opt
 into strict checks on either profile,
 the host can explicitly select a specialist `"role"` (`director`,
-`blockout`, `geometry`, `surface`, `animation` or `reviewer`). With the compact
+`blockout`, `geometry`, `surface`, `animation`, `cinematographer` or
+`reviewer`). With the compact
 profile, the role filters `tools/list` to its capability matrix (base compact
 tools in release order plus the four specialist tools), filters the
 `apply_edits` command enum/examples for designated artists, and adds bounded
@@ -764,7 +768,14 @@ role guidance to initialize instructions, `_meta["modler/specialist"]`,
 capability metadata and `get_modeling_reference` results. All roles can
 inspect/render/review; `reviewer` is read-only; only `director` advertises
 `export_scene` with trusted-host authorization; only designated artists receive
-`apply_edits` and their relevant compact wrappers. The full profile keeps its
+`apply_edits` and their relevant compact wrappers. The optional
+`cinematographer` role is camera-only: it edits saved cameras, bindings and
+camera key lanes on existing clips (`save-camera`, `bind-camera`,
+`detach-camera`, `set-camera-key`, `replace-camera-keys`, `move-camera-key`,
+`delete-camera-key`), reads subject poses and shot plans, and previews
+compositions, while geometry, materials, model keys, clip lifecycle, lighting,
+files, save and export stay denied. Reviewer findings can route back to it via
+`suggestedOwnerRole`/`ownerRole: "cinematographer"`. The full profile keeps its
 13 base tools, legacy configs without `"role"` stay byte-compatible, and unknown
 or malformed roles fail closed at startup. Diagnostics understand the role
 metadata and expected role catalogs while keeping the four specialist tools in
@@ -825,8 +836,14 @@ A healthy entry looks like:
 - **Explicit role-filtered:** add an explicit top-level `"role"` to the same
   trusted configuration to opt into the role capability matrix, compact catalog
   filtering and dispatch enforcement (`director`, `blockout`, `geometry`,
-  `surface`, `animation` or `reviewer`). Only this explicit role changes
-  permissions.
+  `surface`, `animation`, `cinematographer` or `reviewer`). Only this explicit
+  role changes permissions. The optional camera-only `cinematographer` edits
+  scoped camera data and camera keys, reads subjects and previews shots, and
+  never receives model, material, lighting, file, save, export or approval
+  grants; remove the config/role (or use an unconfigured helper) to restore the
+  legacy catalog. Browser-only hosts without the packaged helper or native
+  scene transport cannot activate it, and mode C isolated configs still
+  require an orchestrating host.
 - **Isolated specialists (mode C):** a host can coordinate explicit
   role-configured helpers with fresh contexts, a fresh independent read-only
   reviewer, finding routing to the owner role, same-view rechecks, bounded
@@ -1201,11 +1218,18 @@ specialist status is exposed.
 
 A config with a `brief` and no top-level `role` is guided single-context
 (`mode: "staged-single-context"`, `roleConfigured: false`); an explicit
-top-level `role` opts into `mode: "role-filtered"` with the fixed role. A
+top-level `role` opts into `mode: "role-filtered"` with the fixed role
+(including the optional camera-only `cinematographer`). A
 mode C `workflow: "isolated-specialists"` config is recognized as host
 orchestration and refused for a single ACP session with bounded
 `specialist_orchestration_required`; it never forwards credentials,
 transcripts, self-assessment or unrestricted host tools/executables.
+For the `cinematographer` role the profiles view advertises its camera-only
+tool subset, seven allowed camera commands and delegated writer ownership
+while keeping export/save/model-key grants absent; see
+[specialist-workflow.md](specialist-workflow.md#optional-cinematographer-role-camera-only-editing)
+for activation, unsupported hosts, security boundaries and deterministic
+fixture evidence.
 
 ACP profiles views, subscribe snapshots, session info, ordered status and
 `specialist` events and the React Agent session panel surface bounded

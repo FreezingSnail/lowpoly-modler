@@ -1,0 +1,14 @@
+{
+  "inspect": "specialist-kiosk-animation-summary.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-animation-summary.json"
+    },
+    {
+      "query": { "kind": "summary" },
+      "result": "specialist-kiosk-animation-summary.json"
+    }
+  ],
+  "apply": "specialist-cinematographer-apply-result.json"
+}

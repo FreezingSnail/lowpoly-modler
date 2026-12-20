@@ -26,8 +26,14 @@ pub const MODE_ISOLATED_SPECIALISTS: &str = "isolated-specialists";
 const WORKFLOW_ISOLATED_SPECIALISTS: &str = "isolated-specialists";
 
 /// Closed specialist roles (matches the helper capability matrix).
-pub const SPECIALIST_ROLES: [&str; 6] = [
-    "director", "blockout", "geometry", "surface", "animation", "reviewer",
+pub const SPECIALIST_ROLES: [&str; 7] = [
+    "director",
+    "blockout",
+    "geometry",
+    "surface",
+    "animation",
+    "cinematographer",
+    "reviewer",
 ];
 const FINDING_SEVERITIES: [&str; 3] = ["info", "warning", "blocking"];
 const MAX_TOKEN_BYTES: usize = 64;
@@ -436,6 +442,22 @@ mod tests {
         assert_eq!(role.initial_status().role.as_deref(), Some("animation"));
         assert_eq!(role.initial_status().active_role.as_deref(), Some("animation"));
         assert_eq!(role.initial_status().revision, Some(10));
+
+        let camera = AcpSpecialistHost::load(&fixture(
+            "specialist-config-role-cinematographer.json",
+        ))
+        .unwrap();
+        assert_eq!(camera.initial_status().mode, MODE_ROLE_FILTERED);
+        assert!(camera.initial_status().role_configured);
+        assert_eq!(
+            camera.initial_status().role.as_deref(),
+            Some("cinematographer")
+        );
+        assert_eq!(
+            camera.initial_status().active_role.as_deref(),
+            Some("cinematographer")
+        );
+        assert_eq!(camera.mcp_args().len(), 2);
     }
 
     #[test]

@@ -46,6 +46,7 @@ const SPECIALIST_ROLES = [
   'geometry',
   'surface',
   'animation',
+  'cinematographer',
   'reviewer',
 ] as const
 
@@ -322,6 +323,33 @@ export const SPECIALIST_ROLE_MATRIX: McpRoleCapability[] = [
     authoringPaths: ['clips', 'keys', 'motion-bakes', 'shared-rigs', 'inspect', 'render'],
     roleGuidance:
       'Animation: inspect pivots before keying; author clips, keys, motion bakes and shared rigs; close loops; review sampled poses for obstructions; preserve geometry and paint; request structural edits through geometry.',
+  },
+  {
+    role: 'cinematographer',
+    readOnly: false,
+    authoring: true,
+    exportAuthorized: false,
+    allowedTools: [
+      'inspect_scene',
+      'apply_edits',
+      'render_scene',
+      'snapshot_project',
+      'get_modeling_reference',
+      'render_preview',
+      'inspect_object',
+      'review_model',
+    ],
+    allowedCommandCount: 7,
+    authoringPaths: [
+      'cameras',
+      'camera-keys',
+      'bindings',
+      'shot-planning',
+      'inspect',
+      'render',
+    ],
+    roleGuidance:
+      'Cinematographer: edit saved cameras, bindings and camera keys on existing clips; read subjects and preview shots; no model keys, geometry, materials, lighting, save, export or files.',
   },
   {
     role: 'reviewer',

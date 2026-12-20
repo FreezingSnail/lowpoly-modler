@@ -241,7 +241,7 @@ fn compact_specialist_role_helpers_match_role_catalogs_and_report_extra_tools() 
     assert!(specialist.role_configured);
     assert!(specialist.catalog_filtered);
     assert_eq!(specialist.allowed_commands.len(), 77);
-    assert_eq!(specialist.capability_matrix.len(), 6);
+    assert_eq!(specialist.capability_matrix.len(), 7);
     let human = format_human(&geometry);
     assert!(human.contains("specialist role: geometry"));
     assert!(human.contains("export authorized: false"));
@@ -273,6 +273,19 @@ fn compact_specialist_role_helpers_match_role_catalogs_and_report_extra_tools() 
         specialist.export_authorization.as_deref(),
         Some("trusted-host-config")
     );
+
+    let camera = run_diagnostic(&real_helper(), &role_opts("cinematographer"))
+        .expect("cinematographer role helper answers");
+    assert!(camera.matches_expected(), "{camera:#?}");
+    assert_eq!(camera.schema_status, "match");
+    assert_eq!(camera.expected_tools.len(), 8);
+    assert_eq!(camera.advertised_tools.len(), 12);
+    assert_eq!(camera.extra_tools.len(), 4);
+    let specialist = camera.specialist.as_ref().expect("cinematographer metadata");
+    assert_eq!(specialist.role, "cinematographer");
+    assert!(!specialist.read_only);
+    assert!(!specialist.export_authorized);
+    assert_eq!(specialist.allowed_commands.len(), 7);
 }
 
 #[test]
@@ -288,6 +301,7 @@ fn specialist_role_helpers_stay_consistent_for_every_role_with_enforcement() {
         ("geometry", 12, "match", false, false),
         ("surface", 11, "match", false, false),
         ("animation", 8, "match", false, false),
+        ("cinematographer", 8, "match", false, false),
         ("reviewer", 7, "not-applicable", true, false),
     ];
     for (role, base_tools, schema_status, read_only, export_authorized) in roles {
@@ -313,7 +327,7 @@ fn specialist_role_helpers_stay_consistent_for_every_role_with_enforcement() {
         assert!(specialist.role_configured);
         assert_eq!(specialist.read_only, read_only, "{role}");
         assert_eq!(specialist.export_authorized, export_authorized, "{role}");
-        assert_eq!(specialist.capability_matrix.len(), 6, "{role}");
+        assert_eq!(specialist.capability_matrix.len(), 7, "{role}");
     }
 }
 

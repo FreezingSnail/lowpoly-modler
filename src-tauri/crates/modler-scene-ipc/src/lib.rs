@@ -79,6 +79,7 @@ pub enum DelegationRole {
     Geometry,
     Surface,
     Animation,
+    Cinematographer,
     Reviewer,
 }
 
@@ -90,6 +91,7 @@ impl DelegationRole {
             Self::Geometry => "geometry",
             Self::Surface => "surface",
             Self::Animation => "animation",
+            Self::Cinematographer => "cinematographer",
             Self::Reviewer => "reviewer",
         }
     }
@@ -101,6 +103,7 @@ impl DelegationRole {
             "geometry" => Some(Self::Geometry),
             "surface" => Some(Self::Surface),
             "animation" => Some(Self::Animation),
+            "cinematographer" => Some(Self::Cinematographer),
             "reviewer" => Some(Self::Reviewer),
             _ => None,
         }
@@ -111,7 +114,11 @@ impl DelegationRole {
     pub const fn is_authoring(self) -> bool {
         matches!(
             self,
-            Self::Blockout | Self::Geometry | Self::Surface | Self::Animation
+            Self::Blockout
+                | Self::Geometry
+                | Self::Surface
+                | Self::Animation
+                | Self::Cinematographer
         )
     }
 }
@@ -1286,9 +1293,15 @@ mod tests {
         assert!(DelegationRole::Geometry.is_authoring());
         assert!(DelegationRole::Surface.is_authoring());
         assert!(DelegationRole::Animation.is_authoring());
+        assert!(DelegationRole::Cinematographer.is_authoring());
         assert!(!DelegationRole::Director.is_authoring());
         assert!(!DelegationRole::Reviewer.is_authoring());
         assert_eq!(DelegationRole::parse("reviewer"), Some(DelegationRole::Reviewer));
+        assert_eq!(
+            DelegationRole::parse("cinematographer"),
+            Some(DelegationRole::Cinematographer)
+        );
+        assert_eq!(DelegationRole::Cinematographer.as_str(), "cinematographer");
         assert_eq!(DelegationRole::parse("wizard"), None);
 
         for invalid in [

@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "revision": 11,
+  "affected": {
+    "cameraIds": ["escort-cam"],
+    "clipIds": ["clip-escort"]
+  },
+  "label": "Cinematographer escort camera move"
+}

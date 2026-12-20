@@ -866,11 +866,17 @@ mod tests {
         assert_eq!(
             capabilities.absent_roles,
             vec![
-                "director", "blockout", "geometry", "surface", "animation", "reviewer"
+                "director",
+                "blockout",
+                "geometry",
+                "surface",
+                "animation",
+                "cinematographer",
+                "reviewer"
             ]
         );
         assert!(capabilities.specialist_tools.is_empty());
-        assert_eq!(capabilities.capability_matrix.len(), 6);
+        assert_eq!(capabilities.capability_matrix.len(), 7);
         assert!(capabilities.config_error.is_none());
     }
 
@@ -912,7 +918,7 @@ mod tests {
         ] {
             assert!(capabilities.specialist_tools.contains(&name.to_owned()));
         }
-        assert_eq!(capabilities.absent_roles.len(), 6);
+        assert_eq!(capabilities.absent_roles.len(), 7);
     }
 
     #[test]
@@ -945,6 +951,40 @@ mod tests {
         assert_eq!(reviewer.base_tool_count, 13);
         assert_eq!(reviewer.advertised_tools.len(), 13 + 4);
         assert_eq!(reviewer.role.as_deref(), Some("reviewer"));
+
+        let camera = McpCapabilities::role_filtered(
+            CatalogProfile::Compact,
+            SpecialistRole::Cinematographer,
+        );
+        assert_eq!(camera.mode, CAPABILITY_MODE_ROLE_FILTERED);
+        assert_eq!(camera.role.as_deref(), Some("cinematographer"));
+        assert!(camera.role_configured);
+        assert_eq!(camera.enforcement, ENFORCEMENT_ROLE);
+        assert!(!camera.read_only);
+        assert_eq!(camera.writer_ownership, WRITER_ONE_DELEGATED);
+        assert!(camera.review_available);
+        assert_eq!(
+            camera.advertised_tools,
+            specialist::advertised_tools_for_role(
+                SpecialistRole::Cinematographer,
+                CatalogProfile::Compact
+            )
+        );
+        assert!(camera.advertised_tools.contains(&"apply_edits".to_owned()));
+        assert!(camera.advertised_tools.contains(&"render_preview".to_owned()));
+        assert!(!camera.advertised_tools.contains(&"export_scene".to_owned()));
+        assert!(!camera.advertised_tools.contains(&"save_project".to_owned()));
+        assert!(!camera.advertised_tools.contains(&"style_parts".to_owned()));
+        assert!(camera.absent_roles.contains(&"animation".to_owned()));
+        assert!(!camera.absent_roles.contains(&"cinematographer".to_owned()));
+        let row = camera
+            .capability_matrix
+            .iter()
+            .find(|row| row.role == "cinematographer")
+            .expect("cinematographer matrix row");
+        assert_eq!(row.allowed_command_count, 7);
+        assert!(!row.export_authorized);
+        assert!(row.authoring);
     }
 
     #[test]
@@ -982,7 +1022,7 @@ mod tests {
         assert!(!capabilities.single_session_launchable);
         assert!(!capabilities.review_available);
         assert!(capabilities.advertised_tools.is_empty());
-        assert_eq!(capabilities.absent_roles.len(), 6);
+        assert_eq!(capabilities.absent_roles.len(), 7);
         let error = capabilities.config_error.as_ref().expect("config error");
         assert_eq!(error.code, "invalid_specialist_config");
         let serialized = serde_json::to_string(&capabilities).unwrap();

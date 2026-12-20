@@ -6,9 +6,10 @@ The helper supports an opt-in, host-owned specialist workflow contract in
 `lowpoly-modler-ej2.3`, director/blockout prompts in `lowpoly-modler-ej2.5`,
 surface prompt guidance in `lowpoly-modler-ej2.8`, animation prompt guidance
 in `lowpoly-modler-ej2.9`, guided single-context staged modeling (benchmark
-arm B) in `lowpoly-modler-ej2.10` and isolated specialist orchestration with
-bounded review loops (mode C) in `lowpoly-modler-ej2.11`. Unconfigured helpers
-keep the exact full (13-tool) and compact (21-tool) catalogs, their
+arm B) in `lowpoly-modler-ej2.10`, isolated specialist orchestration with
+bounded review loops (mode C) in `lowpoly-modler-ej2.11` and the optional
+camera-only Cinematographer role in `lowpoly-modler-fl8.18`. Unconfigured
+helpers keep the exact full (13-tool) and compact (21-tool) catalogs, their
 `tools/list` wire bytes, their catalog fingerprints and their server
 instructions. Nothing in this contract is part of the default full or compact
 catalog.
@@ -75,8 +76,8 @@ one capability-filtered compact view:
 }
 ```
 
-Allowed roles are `director`, `blockout`, `geometry`, `surface`, `animation`
-and `reviewer`. When `"role"` is omitted the legacy configured behavior is
+Allowed roles are `director`, `blockout`, `geometry`, `surface`, `animation`,
+`cinematographer` and `reviewer`. When `"role"` is omitted the legacy configured behavior is
 preserved (the full 13 or compact 21 base tools plus the four specialist
 tools, with the legacy instruction suffix). When `"role"` is set:
 
@@ -101,7 +102,7 @@ tools, with the legacy instruction suffix). When `"role"` is set:
 - **Metadata:** initialize `_meta["modler/specialist"]` publishes the bounded
   role identity, role-configured/filtered flags, read-only and export
   authorization flags, allowed tools/commands, authoring paths, role guidance
-  and the full six-role capability matrix. It contains no filesystem path,
+  and the full seven-role capability matrix. It contains no filesystem path,
   host configuration text or secrets.
 
 ### Capability matrix
@@ -113,6 +114,7 @@ tools, with the legacy instruction suffix). When `"role"` is set:
 | `geometry` | no | `inspect_scene`, `apply_edits`, `render_scene`, `snapshot_project`, `get_modeling_reference`, `create_part`, `repeat`, `assemble`, `build_assembly`, `render_preview`, `inspect_object`, `review_model` | 75 part/group/geometry/creation commands | no |
 | `surface` | no | `inspect_scene`, `apply_edits`, `render_scene`, `snapshot_project`, `bake_surface_normals`, `assign_normal_map`, `get_modeling_reference`, `style_parts`, `render_preview`, `inspect_object`, `review_model` | 30 paint/material/UV/relief commands | no |
 | `animation` | no | `inspect_scene`, `apply_edits`, `render_scene`, `snapshot_project`, `get_modeling_reference`, `render_preview`, `inspect_object`, `review_model` | 14 clip/key/motion/rig commands | no |
+| `cinematographer` | no | `inspect_scene`, `apply_edits`, `render_scene`, `snapshot_project`, `get_modeling_reference`, `render_preview`, `inspect_object`, `review_model` | 7 saved-camera/binding/camera-key commands on existing clips | no |
 | `reviewer` | yes | `inspect_scene`, `render_scene`, `snapshot_project`, `get_modeling_reference`, `render_preview`, `inspect_object`, `review_model` | none | no |
 
 Every role also receives `specialist_brief`, `specialist_handoff`,
@@ -128,13 +130,21 @@ uncertain deltas without changing selection/playhead/history/revision; only
 `reviewer` is read-only (every advertised tool has
 `readOnlyHint: true`); only `director` advertises `export_scene`, with metadata
 `exportAuthorized: true` and `exportAuthorization: "trusted-host-config"`.
-Only designated artists (`blockout`, `geometry`, `surface`, `animation`) get
-`apply_edits` and their relevant compact wrappers: `create_part`/`repeat`/
-`assemble` for blockout and geometry, `build_assembly` for geometry,
-`style_parts` for surface, and surface-only `bake_surface_normals`/
-`assign_normal_map`. Authoring paths and the exact allowed command lists are
-published in the capability matrix metadata and served by the role-filtered
-reference.
+Only designated artists (`blockout`, `geometry`, `surface`, `animation`,
+`cinematographer`) get `apply_edits` and their relevant compact wrappers:
+`create_part`/`repeat`/`assemble` for blockout and geometry, `build_assembly`
+for geometry, `style_parts` for surface, and surface-only
+`bake_surface_normals`/`assign_normal_map`. The `cinematographer` has no
+compact authoring wrapper: its `apply_edits` command enum is limited to
+`bind-camera`, `delete-camera-key`, `detach-camera`, `move-camera-key`,
+`replace-camera-keys`, `save-camera` and `set-camera-key` for scoped camera
+data, bindings and camera keys on existing clips. It can read subject poses and
+camera/shot data and preview compositions through `render_scene`,
+`render_preview`, `inspect_scene` and `review_model`, while geometry,
+materials, model tracks/keys, clip lifecycle, scene lighting/presentation
+(`set-presentation`), save, import, export and file grants stay outside its
+matrix. Authoring paths and the exact allowed command lists are published in
+the capability matrix metadata and served by the role-filtered reference.
 
 Use `roleConfigured` to tell whether the matrix applies at dispatch. When
 false, the reported stage and its matrix entry are guidance only. When true,
@@ -209,7 +219,7 @@ fingerprints, instructions and transport frames.
 A role-configured helper sends one optional version 1 `delegation` identity on
 its native scene hello: bounded safe `runId`/`specialistId` tokens plus the
 closed role (`director`, `blockout`, `geometry`, `surface`, `animation`,
-`reviewer`). Trusted host configuration may pin explicit tokens with
+`cinematographer`, `reviewer`). Trusted host configuration may pin explicit tokens with
 `"delegation": { "runId": "...", "specialistId": "..." }`; otherwise stable
 bounded tokens are derived from the immutable brief baseline and role.
 Malformed ids, unknown roles or delegation on a guided config fail closed.
@@ -227,11 +237,14 @@ The shared project boundary coordinates delegated sessions as follows:
   available to pinned parallel readers. The renderer state publishes additive
   `grants` and `delegatedWriteOwner` while keeping `activeGrant` compatible.
 - **One delegated writer owner:** the first role-configured authoring artist
-  (`blockout`, `geometry`, `surface`, `animation`) to dispatch a write claims
-  one lease tied to its `runId`, `specialistId`, role, project generation,
-  active grant and attachment. `director` and `reviewer` never claim write
-  ownership. Write actions are `apply_edits`, normal-bake commits, and guarded
-  project/import/component/normal-map mutations; reads never claim a lease.
+  (`blockout`, `geometry`, `surface`, `animation`, `cinematographer`) to
+  dispatch a write claims one lease tied to its `runId`, `specialistId`, role,
+  project generation, active grant and attachment. `director` and `reviewer`
+  never claim write ownership. Write actions are `apply_edits`, normal-bake
+  commits, and guarded project/import/component/normal-map mutations; reads
+  never claim a lease. A Cinematographer writer owns the same single lease as
+  any other authoring artist and is rejected with `write-ownership-conflict`
+  while another delegated writer owns it.
 - **Atomic race:** a second delegated writer request at the same revision is
   rejected before forwarding with bounded `write-ownership-conflict` and
   never reaches the editor, so only the owner can commit and nothing mutates
@@ -361,7 +374,7 @@ escalation attempts without permission or approval changes.
 
 Measured guided compact bytes (debug helper stdio UTF-8 JSON-RPC response line
 without trailing newline; unconfigured compact `tools/list` stays 65,540 bytes
-and full stays 408,727 bytes): guided compact `tools/list` 74,852 bytes
+and full stays 408,727 bytes): guided compact `tools/list` 74,870 bytes
 (21 base + 4 specialist tools, identical across stages), initial guided
 `specialist_brief` line 24,004 bytes, prompt `textBytes` 2,630, prompt JSON
 10,560 bytes and prompt `sections` JSON 5,424 bytes. Guided stage prompt text
@@ -410,7 +423,7 @@ contents):
 
 - **Model choice per role:** `models.default` applies to every role and
   `models.byRole` overrides individual roles (`director`, `blockout`,
-  `geometry`, `surface`, `animation`, `reviewer`). Same-model operation is
+  `geometry`, `surface`, `animation`, `cinematographer`, `reviewer`). Same-model operation is
   supported by omitting overrides or repeating the same provider/model as an
   override; every context report records its resolved model. Provider/model are
   bounded identifiers only; credentials are never part of the contract.
@@ -519,8 +532,8 @@ role) and a concrete verification criterion).
 `WriteLeaseCoordinator` reuses the ej2.4 delegated-write ownership rules
 in-process with the same bounded error codes and project-boundary concepts:
 
-- authoring roles (`blockout`, `geometry`, `surface`, `animation`) must acquire
-  the one lease tied to the deterministic run id, specialist id, role, context
+- authoring roles (`blockout`, `geometry`, `surface`, `animation`,
+  `cinematographer`) must acquire the one lease tied to the deterministic run id, specialist id, role, context
   id and project generation; only one writer can be active at a time;
 - read-only/reviewer/director contexts run in parallel and acquire no lease;
 - a second concurrent writer fails atomically with `write-ownership-conflict`
@@ -585,6 +598,10 @@ entries; also accepted by `review_model`). Each candidate batch must be pinned
 to the same `baseRevision` and use additive neutral geometry/group commands
 (`add-part`, `create-group`, `add-mesh`, shape/profile creators and shape
 details without paint, material, key, animation or destructive commands).
+When a trusted specialist role is configured, candidate command scope is
+intersected with that role's command matrix before parsing or rendering: for
+the camera-only `cinematographer`, role-allowed camera commands are accepted
+while additive geometry candidates are denied with `role-not-allowed`.
 Every candidate is evaluated through the existing provisional
 `render_scene.previewBatch` path under the same top-level framing/lighting
 controls and never touches the committed document, revision, selection,
@@ -740,8 +757,8 @@ or widen a role.
   `roleConfigured: false`, and keeps the ordinary compact catalog and tool
   access.
 - **Role-filtered specialist:** a trusted config with an explicit top-level
-  `role` (`director`, `blockout`, `geometry`, `surface`, `animation` or
-  `reviewer`). The ACP host reports mode `role-filtered`, `roleConfigured:
+  `role` (`director`, `blockout`, `geometry`, `surface`, `animation`,
+  `cinematographer` or `reviewer`). The ACP host reports mode `role-filtered`, `roleConfigured:
   true` and the fixed role; the helper enforces the role capability matrix and
   delegated write ownership exactly as in standalone OpenCode.
 - **Isolated specialists (mode C):** a trusted config with
@@ -818,7 +835,7 @@ config validation. The summary contains `catalogProfile`, `baseToolCount`,
 (`single-native-grant`, `one-delegated-writer`, `no-authoring-writer`,
 `host-coordinated-one-writer`), `requiresHostOrchestration`,
 `singleSessionLaunchable`, `absentRoles`, optional static `configError` and the
-six-role capability matrix. It never includes filesystem paths, config
+seven-role capability matrix. It never includes filesystem paths, config
 contents, credentials, tokens, transcripts or caller text; invalid config
 returns a static `invalid_specialist_config` error and fails closed.
 
@@ -826,11 +843,13 @@ Both panels show the current profile (full 13-tool default or compact/21-tool
 in-app profile), configured mode, enforcement, review availability, writer
 ownership, advertised tools, absent roles, capability matrix and explicit
 startup guidance. Standard sessions advertise no specialist role tools and
-list all six roles absent; guided single-context is guidance only with review
+list all seven roles absent; guided single-context is guidance only with review
 available and no permission transitions; role-filtered sessions show the
 single fixed role, narrowed compact discovery (full stays unfiltered), role
 dispatch enforcement and delegated writer ownership (reviewer read-only,
-director/reviewer never claim the writer lease); isolated specialists are
+director/reviewer never claim the writer lease; the optional cinematographer
+shows its camera-only tools, seven allowed camera commands and delegated
+writer ownership); isolated specialists are
 host orchestrated, advertise no single-session launch and show a safe
 unsupported-host explanation instead of launching. The ACP panel disables
 start for isolated or invalid configuration and still requires explicit
@@ -898,6 +917,114 @@ and scene socket. `src-tauri/tests/acp_specialist.rs` drives:
   config path or secret leakage and that invalid/isolated/denied launches
   reserve no ticket or child.
 
+## Optional Cinematographer role (camera-only editing)
+
+`lowpoly-modler-fl8.18` adds an optional trusted role named
+`cinematographer` that delegates composition without granting model, paint,
+model-animation, lighting, file or delivery authority. It is never part of the
+default full or compact catalog and is never inferred from a prompt, brief,
+stage, handoff or agent metadata.
+
+### Activation and disabling
+
+Activate it through the same trusted version 1 specialist configuration with
+an explicit top-level `"role": "cinematographer"` and either
+`--specialist-config <path>` / `MODLER_SPECIALIST_CONFIG=<path>` for a
+standalone helper or the trusted ACP config file / `MODLER_ACP_SPECIALIST_CONFIG`
+for Modler ACP. Add `--profile compact` to narrow advertised discovery; the
+full profile keeps its ordinary 13 base tools plus the four specialist tools
+while still enforcing the same matrix at dispatch. Assign a camera move by
+supplying an existing clip and saved-camera id (for example
+`clip-escort`/`escort-cam`) through `apply_edits`, preview it with
+`render_preview`/`render_scene` camera cells or `inspect_scene` `shot-plan`,
+then hand off to `reviewer` and let a fresh reviewer start `specialist_review`
+from the host brief and bounded evidence. The reviewer's findings may route
+back with `suggestedOwnerRole`/`ownerRole: "cinematographer"`.
+
+Disabling the role means removing the trusted `"role"`/config flag or using an
+unconfigured helper again: the unconfigured full (13-tool) and compact
+(21-tool) catalogs, instructions, metadata absence, fingerprints and wire
+bytes are unchanged. A malformed or unknown role still fails closed at
+startup.
+
+### Capability and security boundaries
+
+The role advertises `inspect_scene`, `apply_edits`, `render_scene`,
+`snapshot_project`, `get_modeling_reference`, `render_preview`,
+`inspect_object`, `review_model` and the four specialist tools. Its
+`apply_edits` command enum is exactly `bind-camera`, `delete-camera-key`,
+`detach-camera`, `move-camera-key`, `replace-camera-keys`, `save-camera` and
+`set-camera-key`. That permits scoped camera records, bindings and camera key
+lanes on existing clips, plus read-only camera/shot data and subject pose
+reads and shot previews. It deliberately has no grants for geometry or parts,
+materials or paint, model tracks/keys, clip creation/update/delete, scene
+lighting or presentation (`set-presentation` also owns lighting/background,
+so the role cannot change it; output/startup camera selection remains with
+director), import, save, export or arbitrary files. Camera locks, stale
+revision rejection, `project-replaced`, one delegated writer lease at the
+native scene boundary and revision-pinned previews apply exactly as for other
+authoring roles. Mixed, chunked, nested or embedded batches (including
+`render_scene.previewBatch`, compact `render_preview.candidates` and
+`review_model.candidates[].previewBatch`) are validated against the same
+seven-command matrix before parsing, review reads, rendering or forwarding,
+with bounded indexed `role-not-allowed` errors and no mutation. Camera-only
+preview candidates remain available to the cinematographer; geometry or
+model-key candidates are denied at the indexed command path.
+
+An explicitly configured `cinematographer` helper sends the closed
+`cinematographer` delegation role and is an authoring writer at the native
+scene boundary, so it participates in the same single-writer lease and
+parallel-reader rules as the other artists. The configured role stays fixed
+across handoffs (`activeRole`/stage may advance, permissions and prompt
+`allowedCommands` do not), and `specialist_review` remains a fresh read-only
+reviewer that never writes, saves, exports or changes approvals.
+
+### Supported hosts and unsupported hosts
+
+Supported activation is a trusted local helper configuration (`modler-mcp`
+with `--profile compact` or full) or the Modler ACP host with a local trusted
+`specialist-config.json`. Browser-only/web builds without the packaged helper
+or native scene transport cannot launch a role-filtered helper, inspect/edit
+camera data or render shot previews, and must not claim the role is active.
+A host that cannot run an unsupported ACP harness or has no local executable
+still fails closed before launch. Isolated-specialist (mode C) configs are not
+a single-session launch and are refused with
+`specialist_orchestration_required`; use fresh explicit-role contexts through
+an orchestrating host instead. No live model run is required: deterministic
+fixtures exercise the real helper, native scene socket, ACP fixture and
+desktop session adapter.
+
+### Deterministic Cinematographer fixture evidence
+
+- `fixtures/specialist-config-role-cinematographer.json` — trusted camera-only
+  role config with an existing-clip camera brief; disabled/unconfigured
+  comparison uses the ordinary helper with no specialist config.
+- `fixtures/specialist-cinematographer-camera-batch.json`,
+  `specialist-cinematographer-apply-result.json` and
+  `specialist-cinematographer-preview.json` — camera key move and bounded
+  shot preview fixtures.
+- `fixtures/specialist-config-cinematographer-reviewer.json`,
+  `specialist-cinematographer-review-evidence.json` and
+  `specialist-cinematographer-review-verdict.json` — fresh reviewer context
+  and camera-composition finding routed to `cinematographer`.
+- `fixtures/transport-specialist-cinematographer.json` and
+  `transport-specialist-cinematographer-review.json` — stdio helper fixture
+  routes.
+- `src/scripting/specialistCinematographer.test.ts` — native editor fixture
+  applies the camera move, samples keys, plans the shot and verifies model
+  geometry/paint/model tracks are unchanged; `specialistAnimationKiosk.test.ts`,
+  `specialistModeC.test.ts`, `desktopAcpClient.test.ts`, `agentAccess.test.ts`
+  and `AgentSessionPanel.test.ts` cover unchanged adjacent workflows and setup
+  surfacing.
+- Rust unit/stdio/ACP tests verify advertised/enforced parity, denied mixed or
+  model-key edits and file saves, attempted role escalation through handoffs
+  and metadata, stale handoff/revision rejection, no export grants, read-only
+  reviewer routing and the legacy catalog after disabling the role.
+
+No live LLM/model credentials or packaged desktop window were used for this
+evidence; the demo coverage is deterministic helper/ACP/native-session
+fixture replay.
+
 ## Host configuration and modeling brief
 
 ```json
@@ -936,8 +1063,8 @@ unsupported roles, invalid units, non-hex colors, unsafe ids/revisions and
 oversized strings fail closed. Limits are bounded (16 KiB request data, 64 KiB
 host configuration, 32 rows per list, 512-byte summary/label/description text,
 128-byte stable ids). Contract role names are `director`, `blockout`,
-`geometry`, `surface`, `animation` and `reviewer`. View references with
-`clipId` and `frame` must supply either both or neither.
+`geometry`, `surface`, `animation`, `cinematographer` and `reviewer`. View
+references with `clipId` and `frame` must supply either both or neither.
 
 The brief is host-owned and immutable for the session. `approvedCheckpoints`
 and every other approval exist only in this trusted configuration/file state;
@@ -1663,12 +1790,13 @@ UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 
 | Role | `tools/list` wire bytes | `index` | `query` summary | `examples` list | `intent` "paint a face" | allowed `command` | denied `command` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `director` | 34,600 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
-| `blockout` | 51,091 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
-| `geometry` | 61,858 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
-| `surface` | 44,545 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
-| `animation` | 36,573 | 4,520 | 5,608 | 3,102 | 4,226 | 6,234 | 1,157 |
-| `reviewer` | 32,853 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
+| `director` | 34,618 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
+| `blockout` | 51,109 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
+| `geometry` | 61,876 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
+| `surface` | 44,563 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
+| `animation` | 36,591 | 4,520 | 5,608 | 3,102 | 4,226 | 6,234 | 1,157 |
+| `cinematographer` | 36,474 | 3,388 | 5,556 | 1,646 | 4,174 | 7,524 | 1,105 |
+| `reviewer` | 32,871 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
 
 Reference payloads stay bounded at 16 KiB of structured JSON per page/list
 (JSON-RPC wire bytes include the duplicated text/content envelope). The stdio
@@ -1686,12 +1814,16 @@ prompt byte snapshots (compact stdio, motion fixture
 (`stageSequence` adds `animation`). Guided single-context compact measurements
 are recorded in
 [Deterministic guided single-context demonstration](#deterministic-guided-single-context-demonstration):
-`tools/list` 74,852 bytes, initial `specialist_brief` line 24,004 bytes and
+`tools/list` 74,870 bytes, initial `specialist_brief` line 24,004 bytes and
 guided prompt text bytes 2,630/4,028/4,019/2,068 for
 blockout/geometry/surface/reviewer. Unconfigured full (408,727) and compact
 (65,540) tool-list wire bytes, role tool-list bytes and role reference bytes
-above are the measured configured snapshots; only the animation role guidance
-changed for `ej2.9`.
+above are the measured configured snapshots. The added `cinematographer`
+role and its `suggestedOwnerRole` enum entry in the shared
+`specialist_review` tool schema account for the +18-byte role `tools/list`
+shift; unconfigured tool-list bytes are unchanged. Only the animation role
+guidance changed for `ej2.9`, and role guidance for `cinematographer` is new
+in `fl8.18`.
 
 ## Verification
 

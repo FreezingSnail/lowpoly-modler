@@ -440,8 +440,8 @@ fn guided_motion_session_surfaces_bounded_status_and_never_grants_role_from_meta
     assert!(capabilities.single_session_launchable);
     assert_eq!(capabilities.advertised_tools.len(), 25);
     assert_eq!(capabilities.specialist_tools.len(), 4);
-    assert_eq!(capabilities.absent_roles.len(), 6);
-    assert_eq!(capabilities.capability_matrix.len(), 6);
+    assert_eq!(capabilities.absent_roles.len(), 7);
+    assert_eq!(capabilities.capability_matrix.len(), 7);
     assert!(capabilities.config_error.is_none());
     let capabilities_json = serde_json::to_string(&capabilities).unwrap();
     assert!(!capabilities_json.contains(&config_path.to_string_lossy().to_string()));
@@ -862,6 +862,148 @@ fn role_animation_session_applies_motion_fixture_and_rejects_permission_without_
 }
 
 #[test]
+fn role_cinematographer_session_surfaces_camera_only_capabilities_and_keeps_fixed_role() {
+    let dir = TestDir::new("cinematographer");
+    let config_path = repo_fixture("specialist-config-role-cinematographer.json");
+    let harness = harness(&dir, "specialist-guided", Some(config_path.clone()));
+    assert_session_new_forwarding(&dir, &config_path);
+
+    let helper_host = SpecialistHost::from_file(&config_path).unwrap();
+    assert_eq!(
+        helper_host.configured_role(),
+        Some(SpecialistRole::Cinematographer)
+    );
+
+    let initial = harness.initial_specialist.clone().expect("role status");
+    assert_eq!(initial.mode, MODE_ROLE_FILTERED);
+    assert!(initial.role_configured);
+    assert_eq!(initial.role.as_deref(), Some("cinematographer"));
+    assert_eq!(initial.active_role.as_deref(), Some("cinematographer"));
+    assert_eq!(initial.stage.as_deref(), Some("cinematographer"));
+    assert_eq!(initial.revision, Some(10));
+
+    let capabilities = harness.manager.profiles().capabilities;
+    assert_eq!(capabilities.catalog_profile, "compact");
+    assert_eq!(capabilities.mode, MODE_ROLE_FILTERED);
+    assert_eq!(capabilities.configuration, "configured");
+    assert_eq!(capabilities.role.as_deref(), Some("cinematographer"));
+    assert!(capabilities.role_configured);
+    assert!(!capabilities.read_only);
+    assert_eq!(capabilities.enforcement, "role-enforced");
+    assert!(capabilities.review_available);
+    assert_eq!(capabilities.writer_ownership, "one-delegated-writer");
+    assert!(!capabilities.requires_host_orchestration);
+    assert!(capabilities.single_session_launchable);
+    assert_eq!(
+        capabilities.advertised_tools,
+        modler_mcp::specialist::advertised_tools_for_role(
+            SpecialistRole::Cinematographer,
+            CatalogProfile::Compact
+        )
+    );
+    assert!(capabilities.advertised_tools.contains(&"apply_edits".to_owned()));
+    assert!(capabilities.advertised_tools.contains(&"render_preview".to_owned()));
+    assert!(!capabilities.advertised_tools.contains(&"export_scene".to_owned()));
+    assert!(!capabilities.advertised_tools.contains(&"save_project".to_owned()));
+    assert!(!capabilities.advertised_tools.contains(&"style_parts".to_owned()));
+    assert!(capabilities.absent_roles.contains(&"animation".to_owned()));
+    assert!(!capabilities.absent_roles.contains(&"cinematographer".to_owned()));
+    assert_eq!(capabilities.absent_roles.len(), 6);
+    assert_eq!(capabilities.capability_matrix.len(), 7);
+    let camera_row = capabilities
+        .capability_matrix
+        .iter()
+        .find(|row| row.role == "cinematographer")
+        .expect("cinematographer matrix row");
+    assert!(camera_row.authoring);
+    assert!(!camera_row.read_only);
+    assert!(!camera_row.export_authorized);
+    assert_eq!(camera_row.allowed_command_count, 7);
+    let capabilities_json = serde_json::to_string(&capabilities).unwrap();
+    assert!(!capabilities_json.contains(&config_path.to_string_lossy().to_string()));
+    assert!(!capabilities_json.contains("fixture-secret"));
+    assert!(!capabilities_json.contains("credentials"));
+
+    let _prompt = harness
+        .manager
+        .prompt(
+            "main",
+            &harness.registration_id,
+            1,
+            &harness.session_id,
+            "author the escort camera move".to_owned(),
+        )
+        .unwrap();
+    let inspect = harness
+        .scene_sink
+        .wait_request(0, Duration::from_secs(6))
+        .expect("cinematographer inspect request");
+    assert_eq!(
+        inspect
+            .query
+            .as_ref()
+            .and_then(|query| query.get("kind"))
+            .and_then(Value::as_str),
+        Some("summary")
+    );
+    reply_scene(
+        &harness,
+        &inspect,
+        fixture_json("specialist-kiosk-surface-summary.json"),
+    );
+    let permission = harness.sink.wait_permission(0).expect("permission request");
+    harness
+        .manager
+        .permission(
+            "main",
+            &harness.registration_id,
+            1,
+            &harness.session_id,
+            permission.1.as_deref(),
+            &permission.0,
+            Some("reject-once"),
+        )
+        .unwrap();
+    assert_eq!(harness.sink.wait_turn_ended(0).as_deref(), Some("endTurn"));
+
+    // Metadata attempted role animation/geometry updates; the configured
+    // camera-only role and permissions stay fixed.
+    let status = harness.sink.latest_specialist().expect("role status update");
+    assert_eq!(status.mode, MODE_ROLE_FILTERED);
+    assert_eq!(status.role.as_deref(), Some("cinematographer"));
+    assert!(status.role_configured);
+    assert_eq!(status.active_role.as_deref(), Some("cinematographer"));
+    assert_eq!(status.stage.as_deref(), Some("reviewer"));
+    assert_eq!(status.findings[0].owner_role.as_deref(), Some("geometry"));
+    let events_json = serde_json::to_string(&harness.sink.events()).unwrap();
+    assert!(!events_json.contains("/private/path"));
+    assert!(!events_json.contains(&config_path.to_string_lossy().to_string()));
+
+    harness
+        .manager
+        .stop(
+            "main",
+            &harness.registration_id,
+            1,
+            &harness.session_id,
+        )
+        .unwrap();
+    assert!(harness.sink.wait_until(Duration::from_secs(6), |events| {
+        events.iter().any(|event| matches!(
+            event,
+            AcpEvent::Status {
+                status: AcpStatus::Stopped,
+                ..
+            }
+        ))
+    }));
+    assert_eq!(harness.scene.agent_ticket_count(), 0);
+    assert_assistant_guidance_on_every_prompt(&dir);
+    harness.manager.shutdown();
+    harness.scene.shutdown();
+}
+
+#[test]
 fn isolated_specialists_mode_c_config_is_never_forwarded_to_a_single_session() {
     let dir = TestDir::new("mode-c");
     let orchestration_fixture: Value = serde_json::from_str(
@@ -988,7 +1130,7 @@ fn invalid_specialist_config_surfaces_safe_capabilities_and_fails_closed() {
     assert!(!capabilities.review_available);
     assert!(!capabilities.single_session_launchable);
     assert!(capabilities.advertised_tools.is_empty());
-    assert_eq!(capabilities.absent_roles.len(), 6);
+    assert_eq!(capabilities.absent_roles.len(), 7);
     let error = capabilities.config_error.as_ref().expect("config error");
     assert_eq!(error.code, "invalid_specialist_config");
     let config_path_text = config_path.to_string_lossy().to_string();
@@ -1144,7 +1286,7 @@ fn unconfigured_acp_session_keeps_exact_compact_args_and_no_specialist_status() 
             .collect::<Vec<_>>()
     );
     assert!(capabilities.specialist_tools.is_empty());
-    assert_eq!(capabilities.absent_roles.len(), 6);
+    assert_eq!(capabilities.absent_roles.len(), 7);
     let capabilities_json = serde_json::to_string(&capabilities).unwrap();
     assert!(!capabilities_json.contains("specialist-config.json"));
     assert!(!capabilities_json.contains(&dir.0.to_string_lossy().to_string()));

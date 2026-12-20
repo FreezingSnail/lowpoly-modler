@@ -7,7 +7,9 @@ import {
   standardCapabilities,
 } from '../ui/agentAccess'
 import {
+  ACP_SPECIALIST_ROLES,
   createDesktopAcpSession,
+  isAcpSpecialistRole,
   type AcpBinding,
   type AcpEvent,
   type AcpProfilesView,
@@ -657,6 +659,87 @@ describe('desktop ACP session adapter', () => {
     })
     expect(client.getState().specialist?.cancelled).toBe(true)
     expect(client.getState().specialist?.resumeAvailable).toBe(true)
+  })
+
+  it('surfaces the optional cinematographer role, camera-only capabilities and camera finding routing', async () => {
+    expect(ACP_SPECIALIST_ROLES).toContain('cinematographer')
+    expect(isAcpSpecialistRole('cinematographer')).toBe(true)
+    expect(isAcpSpecialistRole('camera')).toBe(false)
+    const cameraCapabilities = roleFilteredCapabilities(
+      'compact',
+      'cinematographer',
+    )
+    expect(cameraCapabilities.role).toBe('cinematographer')
+    expect(cameraCapabilities.roleConfigured).toBe(true)
+    expect(cameraCapabilities.readOnly).toBe(false)
+    expect(cameraCapabilities.enforcement).toBe('role-enforced')
+    expect(cameraCapabilities.writerOwnership).toBe('one-delegated-writer')
+    expect(cameraCapabilities.advertisedTools).toContain('apply_edits')
+    expect(cameraCapabilities.advertisedTools).toContain('render_preview')
+    expect(cameraCapabilities.advertisedTools).not.toContain('export_scene')
+    expect(cameraCapabilities.advertisedTools).not.toContain('style_parts')
+    expect(cameraCapabilities.absentRoles).toContain('animation')
+    expect(cameraCapabilities.absentRoles).not.toContain('cinematographer')
+    const row = cameraCapabilities.capabilityMatrix.find(
+      (entry) => entry.role === 'cinematographer',
+    )
+    expect(row).toMatchObject({
+      readOnly: false,
+      authoring: true,
+      exportAuthorized: false,
+      allowedCommandCount: 7,
+    })
+    expect(cameraCapabilities.capabilityMatrix).toHaveLength(7)
+
+    const specialist = {
+      mode: 'role-filtered' as const,
+      role: 'cinematographer' as const,
+      roleConfigured: true,
+      activeRole: 'cinematographer' as const,
+      stage: 'cinematographer' as const,
+      revision: 10,
+      findings: [],
+      cancelled: false,
+      resumeAvailable: false,
+    }
+    const { client, service, emit } = setup({
+      profiles: profileView({
+        specialist,
+        capabilities: cameraCapabilities,
+      }),
+    })
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    expect(client.getState().capabilities).toEqual(cameraCapabilities)
+    expect(client.getState().specialist).toEqual(specialist)
+    client.setConsent(true)
+    service.start.mockResolvedValueOnce(sessionInfo({ specialist }))
+    await client.start()
+    emit(status('ready'))
+    expect(client.getState().specialist).toEqual(specialist)
+    emit({
+      type: 'specialist',
+      seq: 2,
+      sessionId: 'session-1',
+      specialist: {
+        ...specialist,
+        stage: 'reviewer',
+        revision: 11,
+        findings: [
+          {
+            code: 'subject-out-of-frame',
+            severity: 'warning',
+            ownerRole: 'cinematographer',
+            affectedIds: ['part-window'],
+          },
+        ],
+      },
+    })
+    const updated = client.getState().specialist
+    expect(updated?.role).toBe('cinematographer')
+    expect(updated?.stage).toBe('reviewer')
+    expect(updated?.revision).toBe(11)
+    expect(updated?.findings[0].ownerRole).toBe('cinematographer')
   })
 
   it('disposes by stopping the active child and ignores later updates', async () => {

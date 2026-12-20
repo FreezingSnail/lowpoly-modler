@@ -282,7 +282,7 @@ function HelperCapabilities({ snapshot }: { snapshot: AgentAccessSnapshot }) {
           <h5>Restricted role-filtered specialist</h5>
           <p className="panel-hint">
             Add one explicit top-level <code>&quot;role&quot;</code> (director,
-            blockout, geometry, surface, animation or reviewer) to the same
+            blockout, geometry, surface, animation, cinematographer or reviewer) to the same
             trusted config and pass <code>--specialist-config &lt;path&gt;</code>.
             Add <code>--profile compact</code> to narrow discovery; the helper
             enforces the role capability matrix at dispatch and in compact

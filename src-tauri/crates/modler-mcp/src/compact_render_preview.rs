@@ -12,8 +12,9 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    codes, compact_json, tool_argument_error, tool_error, tool_result,
-    transport_error_result, SceneTransport, ToolArgumentError,
+    codes, compact_json, specialist::{role_allows_command, role_capability, SpecialistRole},
+    tool_argument_error, tool_error, tool_result, transport_error_result, SceneTransport,
+    ToolArgumentError,
 };
 
 /// Default cell width/height in pixels. Three default views in one row give
@@ -144,10 +145,30 @@ fn safe_candidate_id(value: &str) -> bool {
         })
 }
 
+/// Candidate command scope: additive neutral geometry for unconfigured calls,
+/// intersected with the configured role's command matrix, plus camera commands
+/// for the camera-only cinematographer role.
+fn candidate_allowed_commands(role: Option<SpecialistRole>) -> Vec<&'static str> {
+    let mut allowed: Vec<&'static str> = CANDIDATE_COMMAND_TYPES
+        .iter()
+        .copied()
+        .filter(|command| role.is_none_or(|role| role_allows_command(role, command)))
+        .collect();
+    if role == Some(SpecialistRole::Cinematographer) {
+        for command in role_capability(SpecialistRole::Cinematographer).commands {
+            if !allowed.contains(command) {
+                allowed.push(command);
+            }
+        }
+    }
+    allowed
+}
+
 fn validate_candidate_batch(
     index: usize,
     value: &Value,
     base_revision: u64,
+    role: Option<SpecialistRole>,
 ) -> Result<Value, ToolArgumentError> {
     let Some(object) = value.as_object() else {
         return Err(candidate_error(
@@ -230,12 +251,13 @@ fn validate_candidate_batch(
                 ),
             ));
         };
-        if !CANDIDATE_COMMAND_TYPES.contains(&command_type) {
+        let allowed_commands = candidate_allowed_commands(role);
+        if !allowed_commands.contains(&command_type) {
             return Err(candidate_error(
                 "candidates",
                 format!(
-                    "render_preview.candidates[{index}].previewBatch.commands[{command_index}].type: candidate batch \"{command_type}\" is not additive neutral geometry; allowed candidate commands: {} (offending path: candidates[{index}].previewBatch.commands[{command_index}].type).",
-                    CANDIDATE_COMMAND_TYPES.join(", ")
+                    "render_preview.candidates[{index}].previewBatch.commands[{command_index}].type: candidate batch \"{command_type}\" is outside the additive neutral geometry or role-allowed camera candidate scope; allowed candidate commands: {} (offending path: candidates[{index}].previewBatch.commands[{command_index}].type).",
+                    allowed_commands.join(", ")
                 ),
             ));
         }
@@ -243,11 +265,13 @@ fn validate_candidate_batch(
     Ok(value.clone())
 }
 
-/// Validate an optional `candidates` field (2-3 distinct additive neutral
-/// batches pinned to the same revision). Absent returns `Ok(None)`.
+/// Validate an optional `candidates` field (2-3 distinct additive neutral or
+/// role-allowed camera batches pinned to the same revision). Absent returns
+/// `Ok(None)`.
 pub(crate) fn parse_candidate_batches(
     value: Option<&Value>,
     base_revision: u64,
+    role: Option<SpecialistRole>,
 ) -> Result<Option<Vec<CandidateBatchPlan>>, ToolArgumentError> {
     let Some(value) = value else {
         return Ok(None);
@@ -317,7 +341,8 @@ pub(crate) fn parse_candidate_batches(
                 ),
             ));
         };
-        let preview_batch = validate_candidate_batch(index, preview_batch_value, base_revision)?;
+        let preview_batch =
+            validate_candidate_batch(index, preview_batch_value, base_revision, role)?;
         candidates.push(CandidateBatchPlan {
             id: id.to_owned(),
             preview_batch,
@@ -1520,6 +1545,7 @@ fn base_revision_argument_error() -> ToolArgumentError {
 pub(crate) async fn render_preview(
     transport: &dyn SceneTransport,
     arguments: Map<String, Value>,
+    role: Option<SpecialistRole>,
 ) -> CallToolResult {
     let mut single_arguments = arguments.clone();
     let candidates_value = single_arguments.remove("candidates");
@@ -1528,7 +1554,7 @@ pub(crate) async fn render_preview(
             let error = base_revision_argument_error();
             return tool_argument_error(&error.message, error.path, &error.guidance);
         };
-        match parse_candidate_batches(candidates_value.as_ref(), base_revision) {
+        match parse_candidate_batches(candidates_value.as_ref(), base_revision, role) {
             Ok(candidates) => candidates,
             Err(error) => {
                 return tool_argument_error(&error.message, error.path, &error.guidance);
@@ -1764,16 +1790,90 @@ mod tests {
     }
 
     #[test]
+    fn candidate_batches_scope_camera_commands_to_configured_cinematographer_role() {
+        let camera_candidates = json!([
+            {
+                "id": "cam-a",
+                "previewBatch": {
+                    "dslVersion": 1,
+                    "baseRevision": 7,
+                    "commands": [{
+                        "type": "set-camera-key",
+                        "cameraId": "escort-cam",
+                        "clipId": "clip-escort",
+                        "frame": 0,
+                        "eye": { "x": 0, "y": 2, "z": 10 },
+                        "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                        "focus": 10,
+                        "fovDegrees": 50
+                    }]
+                }
+            },
+            {
+                "id": "cam-b",
+                "previewBatch": {
+                    "dslVersion": 1,
+                    "baseRevision": 7,
+                    "commands": [{
+                        "type": "set-camera-key",
+                        "cameraId": "escort-cam",
+                        "clipId": "clip-escort",
+                        "frame": 0,
+                        "eye": { "x": 1, "y": 2, "z": 10 },
+                        "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                        "focus": 10,
+                        "fovDegrees": 50
+                    }]
+                }
+            }
+        ]);
+        assert!(
+            parse_candidate_batches(Some(&camera_candidates), 7, None).is_err(),
+            "unconfigured candidates stay additive neutral geometry only"
+        );
+        let parsed = parse_candidate_batches(
+            Some(&camera_candidates),
+            7,
+            Some(SpecialistRole::Cinematographer),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parsed.len(), 2);
+        let geometry_candidates = json!([
+            candidate_batch("bow-a"),
+            candidate_batch("bow-b")
+        ]);
+        assert!(
+            parse_candidate_batches(
+                Some(&geometry_candidates),
+                7,
+                Some(SpecialistRole::Cinematographer),
+            )
+            .is_err(),
+            "cinematographer candidate scope excludes additive geometry"
+        );
+        assert!(
+            parse_candidate_batches(
+                Some(&geometry_candidates),
+                7,
+                Some(SpecialistRole::Geometry),
+            )
+            .is_ok(),
+            "geometry role may still preview additive neutral candidates"
+        );
+    }
+
+    #[test]
     fn candidate_batches_validate_additive_neutral_scope_and_revision() {
         let valid = json!([
             candidate_batch("bow-a"),
             candidate_batch("bow-b")
         ]);
-        let parsed = parse_candidate_batches(Some(&valid), 7).unwrap().unwrap();
+        let parsed = parse_candidate_batches(Some(&valid), 7, None).unwrap().unwrap();
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].id, "bow-a");
         assert_eq!(parsed[1].id, "bow-b");
-        assert!(parse_candidate_batches(None, 7).unwrap().is_none());
+        assert!(parse_candidate_batches(None, 7, None).unwrap().is_none());
 
         for (reason, value) in [
             ("too-few", json!([candidate_batch("bow-a")])),
@@ -1848,7 +1948,7 @@ mod tests {
             ),
         ] {
             assert!(
-                parse_candidate_batches(Some(&value), 7).is_err(),
+                parse_candidate_batches(Some(&value), 7, None).is_err(),
                 "{reason} should reject"
             );
         }
@@ -1865,6 +1965,7 @@ mod tests {
         let candidates = parse_candidate_batches(
             Some(&json!([candidate_batch("bow-a"), candidate_batch("bow-b")])),
             7,
+            None,
         )
         .unwrap()
         .unwrap();
