@@ -4445,6 +4445,23 @@ function frameSpan(startFrame, endFrame) {
   return Math.max(1, endFrame - startFrame)
 }
 
+function hadalGroupWorldScale(scene, groupId) {
+  const groups = Array.isArray(scene.groups) ? scene.groups : []
+  const byId = new Map(groups.map((group) => [group.id, group]))
+  const scale = { x: 1, y: 1, z: 1 }
+  const seen = new Set()
+  let current = byId.get(groupId)
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id)
+    const local = current.scale ?? {}
+    if (Number.isFinite(local.x) && local.x !== 0) scale.x *= local.x
+    if (Number.isFinite(local.y) && local.y !== 0) scale.y *= local.y
+    if (Number.isFinite(local.z) && local.z !== 0) scale.z *= local.z
+    current = byId.get(current.parentGroupId)
+  }
+  return scale
+}
+
 async function measureHadalVesselLength(client, scene) {
   const clip = selectHadalClip(scene)
   const targetId = selectHadalRailTarget(scene)
@@ -4457,14 +4474,21 @@ async function measureHadalVesselLength(client, scene) {
       reason: !clip ? 'clip-missing' : 'vessel-target-missing',
     }
   }
-  const result = await client.callTool('inspect_scene', {
-    query: {
-      kind: 'motion-analysis',
-      clipId: clip.clipId,
-      targetIds: [targetId],
-      frameRange: { start: 0, end: 0, step: 1 },
-    },
-  })
+  const nodes = [...(scene.groups ?? []), ...(scene.parts ?? [])]
+  const targetNode = nodes.find((node) => node.id === targetId) ?? null
+  const parentId =
+    targetNode?.parentGroupId &&
+    (scene.groups ?? []).some((group) => group.id === targetNode.parentGroupId)
+      ? targetNode.parentGroupId
+      : null
+  const query = {
+    kind: 'motion-analysis',
+    clipId: clip.clipId,
+    targetIds: [targetId],
+    frameRange: { start: 0, end: 0, step: 1 },
+  }
+  if (parentId) query.relativeTo = parentId
+  const result = await client.callTool('inspect_scene', { query })
   if (result.isError) {
     return {
       status: 'unavailable',
@@ -4492,10 +4516,18 @@ async function measureHadalVesselLength(client, scene) {
       reason: structured?.truncation?.reason ?? 'vessel-bounds-unavailable',
     }
   }
-  const extents = {
+  const referenceExtents = {
     x: Math.abs(bounds.max.x - bounds.min.x),
     y: Math.abs(bounds.max.y - bounds.min.y),
     z: Math.abs(bounds.max.z - bounds.min.z),
+  }
+  const worldScale = parentId
+    ? hadalGroupWorldScale(scene, parentId)
+    : { x: 1, y: 1, z: 1 }
+  const extents = {
+    x: referenceExtents.x * worldScale.x,
+    y: referenceExtents.y * worldScale.y,
+    z: referenceExtents.z * worldScale.z,
   }
   const axis = Object.entries(extents).sort((left, right) => right[1] - left[1])[0][0]
   return {
@@ -4504,6 +4536,7 @@ async function measureHadalVesselLength(client, scene) {
     frame: 0,
     lengthMeters: Number(extents[axis].toFixed(6)),
     longestAxis: axis,
+    referenceFrame: parentId ? { relativeTo: parentId, worldScale } : 'world',
     extentsMeters: {
       x: Number(extents.x.toFixed(6)),
       y: Number(extents.y.toFixed(6)),
@@ -4758,7 +4791,7 @@ function isolatedOpencodeEnv({ scratchDir, configPath }) {
 }
 
 function hadalHandoffTemplate(fromRole, nextRole) {
-  return `Exact lowpoly_modler_specialist_handoff object shape (strict JSON, no extra fields): {"version":1,"fromRole":"${fromRole}","nextRole":"${nextRole}","baseline":{"projectName":"<fresh summary projectName>","generation":"<fresh summary generation>","revision":<fresh summary revision>},"changes":[{"targetId":"<existing or safe id>","kind":"updated","summary":"<bounded text>"}],"outstandingFindings":[{"code":"stage-progress","severity":"info","subjectId":"<safe id or omit>","summary":"<bounded text>"}]}. severity is info|warning|blocking; kind is created|updated|removed|preserved; never use severity "pass"; outstandingFindings may be [] if none.`
+  return `Exact lowpoly_modler_specialist_handoff object shape (strict JSON, no extra fields): {"version":1,"fromRole":"${fromRole}","nextRole":"${nextRole}","baseline":{"projectName":"<fresh summary projectName>","generation":"<fresh summary generation>","revision":<fresh summary revision>},"changes":[{"targetId":"<existing or safe id>","kind":"updated","summary":"<bounded text>"}],"outstandingFindings":[{"code":"stage-progress","severity":"info","subjectId":"<safe id or omit>","summary":"<bounded text>"}]}. severity is info|warning|blocking; kind is created|updated|removed|preserved; never use severity "pass"; outstandingFindings may be [] if none. Every summary string must be at most 512 code points (keep handoff summaries short).`
 }
 
 const HADAL_AGENT_SYSTEM = [

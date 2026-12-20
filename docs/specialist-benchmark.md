@@ -770,10 +770,12 @@ node scripts/benchmark/specialist-benchmark.mjs --check-fixtures
   independent vision-capable reviewer, and no speed or winner claim is made.
   Its `preservation` verdict is a visual proxy only and is reconciled (not
   substituted) with the objective protected audit and finish-revision match.
-- The 90 cm check measures the world-space longest axis of the vessel target
-  bounds at frame 0 with 0.02 m tolerance; it does not sample every animation
-  frame, and bridge illumination is detected from changed native lighting or
-  emissive material count/strength/faces rather than a semantic light meter.
+- The 90 cm check samples the world-space bounds at frame 0 in the vessel's
+  parent reference frame and converts them with the parent group world scale
+  (longest axis, 0.02 m tolerance); it does not sample every animation frame
+  and assumes no severe shear from nested non-uniform scaling. Bridge
+  illumination is detected from changed native lighting or emissive material
+  count/strength/faces rather than a semantic light meter.
 - Native-only eligibility audits recorded agent events only; unrecorded side
   channels remain an explicit coverage limitation.
 - The evaluator's protected-property comparison is a deterministic snapshot
