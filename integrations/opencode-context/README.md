@@ -18,13 +18,29 @@ visibility remain explicitly `unknown` (`observationLayer: provider-unknown`,
 `evidenceSource: unavailable` in the C2 disposition, read-only local binary
 inspection, zero provider calls).
 
-Status update (2026-12-19): the support decision remains **HOLD**; OpenCode
-v2.5.1 is still unsupported, no real matched Terra/stronger-model task or
-token/latency evidence exists (lowpoly-modler-xzvi.8 open), and canonical JSON
-stays production/default. Hierarchy/filtered-key and surface/material TOON
-families are not enabled while held. Prerequisite to revisit: complete the
-matched C8 measurement on a verified per-result host, apply per-model/client
-thresholds and publish rollback evidence per lowpoly-modler-xzvi.9.
+### Support decision, 2026-12-20
+
+**Hold TOON for OpenCode 2.5.1.** The CLI report check reproduced the
+unsupported result. The list of qualified real hosts is empty. Use canonical
+JSON for all models, including hierarchy, animation keys and surface analysis.
+
+A small offline GPT-6 Luna trial used separate readers for JSON and TOON.
+Each answered five questions correctly on the same three Hadal Garden
+Titanium pages. The payloads measured 10,947 and 4,964 UTF-8 bytes
+respectively. Provider input tokens, live modeling outcomes and end-to-end
+latency remain unmeasured.
+
+Revisit the decision after 30 matched pairs across Terra and a stronger
+model on a verified host. For each model and client, require three repeats
+per task, zero fidelity or authority failures, no additional wrong-target
+edits, and no decline in task success or blinded quality. Median paired
+provider input tokens must fall by at least 10% and p95 elapsed time may
+rise by at most 5%.
+
+The disposable profile check exercised enable, disable and removal using
+the commands below. Disable restored pass-through while keeping the
+manifest. Removal returned `installed: false`, `enabled: false` and
+`approvedServerCount: 0`. Production stayed off throughout.
 
 The only verified path is the disposable synthetic V2-hook host
 (`synthetic-host.mjs`, `VERIFIED_HOST_QUALIFICATION`) used to prove enabled
