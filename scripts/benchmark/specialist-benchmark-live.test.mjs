@@ -15,15 +15,17 @@ import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { encode } from 'fast-png'
+import { decode, encode } from 'fast-png'
 import { describe, expect, it } from 'vitest'
 
 import {
+  HADAL_CONTEXT_CALL_QUOTAS,
   buildHadalHostBrief,
   buildHadalInputDocument,
   createDefaultHadalAdapter,
   defaultHadalCapabilityGap,
   discardHadalDisposableCopy,
+  mapHadalFinishStatus,
   openHadalDisposableCopy,
   parseOpencodeLinesDetailed,
   provisionIsolatedWdioHost,
@@ -104,9 +106,60 @@ function framePngBase64(frame) {
   return base64
 }
 
+function brightCyanFramePngBase64(frame) {
+  const image = decode(new Uint8Array(Buffer.from(framePngBase64(frame), 'base64')))
+  const width = image.width
+  const height = image.height
+  const channels = image.channels ?? image.data.length / (width * height)
+  const data = new Uint8Array(image.data)
+  const backgroundAt = (x, y) => {
+    const offset = (y * width + x) * channels
+    return (
+      Math.abs(data[offset] - 245) <= 18 &&
+      Math.abs(data[offset + 1] - 245) <= 18 &&
+      Math.abs(data[offset + 2] - 245) <= 18
+    )
+  }
+  const nearBackground = (x, y) => {
+    for (let dy = -2; dy <= 2; dy += 1) {
+      for (let dx = -2; dx <= 2; dx += 1) {
+        const nx = x + dx
+        const ny = y + dy
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
+        if (backgroundAt(nx, ny)) return true
+      }
+    }
+    return false
+  }
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (backgroundAt(x, y) || nearBackground(x, y)) continue
+      const offset = (y * width + x) * channels
+      data[offset] = 112
+      data[offset + 1] = 224
+      data[offset + 2] = 238
+      if (channels === 4) data[offset + 3] = 255
+    }
+  }
+  const bytes = encode({ width, height, data, channels, depth: 8 })
+  return Buffer.from(bytes).toString('base64')
+}
+
+function writePngBase64(filePath, base64) {
+  mkdirSync(path.dirname(filePath), { recursive: true })
+  writeFileSync(filePath, Buffer.from(base64, 'base64'))
+}
+
+const HADAL_OBSERVED_BOOLEAN_KEYS = [
+  'baselineReferenceAvailable',
+  'loopClosed',
+  'visibleRefinement',
+  'meaningfulRefinement',
+]
+
 function fakeGroups() {
   return [
-    { id: 'abyss', name: 'Abyss', parentGroupId: null, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
+    { id: 'abyss', name: 'ABYSS   /   Nereid 07   •   Hex miniature', parentGroupId: null, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
     { id: 'nereid', name: 'Nereid vessel', parentGroupId: 'abyss', position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
     { id: 'skin', name: 'Hull skin', parentGroupId: 'nereid', position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
     { id: 'access-deck', name: 'Foredeck service panels', parentGroupId: 'nereid', position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 }, scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 } },
@@ -195,6 +248,79 @@ function fakeClip() {
     trackCount: 114,
     loopClosed: true,
     loopMismatches: [],
+  }
+}
+
+function fakeMaterials(mutate = false) {
+  const rows = [
+    {
+      id: 'base.pulse',
+      name: 'Approach flash',
+      color: [255, 229, 165, 255],
+      emissive: [1, 0.58, 0.16],
+      emissiveStrength: 1.55,
+      unlit: false,
+      faceCount: 168,
+      partCount: 6,
+      metallic: 0,
+      roughness: 1,
+    },
+    {
+      id: 'hadal.steel',
+      name: 'Brushed steel',
+      color: [96, 112, 128, 255],
+      emissive: [0, 0, 0],
+      emissiveStrength: 0,
+      unlit: false,
+      faceCount: 420,
+      partCount: 12,
+      metallic: 0.7,
+      roughness: 0.35,
+    },
+  ]
+  if (mutate) {
+    rows.push({
+      id: 'nereid.bridge-glow',
+      name: 'Bridge glacial glow',
+      color: [112, 224, 238, 255],
+      emissive: [0.14, 0.7, 0.86],
+      emissiveStrength: 1.75,
+      unlit: false,
+      faceCount: 24,
+      partCount: 2,
+      metallic: 0.05,
+      roughness: 0.32,
+    })
+  }
+  return rows
+}
+
+function fakeLighting(mutate = false) {
+  return {
+    kind: 'lighting',
+    authored: {
+      ambient: { color: [119, 155, 204], intensity: 0.08 },
+      directional: {
+        color: [228, 238, 255],
+        direction: { x: -0.69, y: 0.53, z: 0.49 },
+        intensity: 1.15,
+      },
+      ditheredLighting: true,
+      glow: true,
+    },
+    effective: {
+      ambient: { color: [119, 155, 204], intensity: 0.08 },
+      directional: {
+        color: [228, 238, 255],
+        direction: { x: -0.69, y: 0.53, z: 0.49 },
+        intensity: 1.15,
+      },
+      glow: true,
+      enabled: true,
+      pointLights: mutate
+        ? [{ color: [112, 224, 238], intensity: 0.8, position: { x: 0, y: 0.2, z: 0 } }]
+        : [],
+    },
   }
 }
 
@@ -695,10 +821,48 @@ function makeFakeHost(options = {}) {
             }
           }
           if (query.kind === 'groups') {
+            const groups = fakeGroups()
+            if (options.mutateCave && state.currentPurpose !== 'baseline') {
+              groups[4].position = { x: 0.5, y: 0, z: 0 }
+            }
             return {
               isError: false,
               errorCode: null,
-              structuredContent: { kind: 'groups', revision: state.revision, items: fakeGroups(), nextCursor: null },
+              structuredContent: { kind: 'groups', revision: state.revision, items: groups, nextCursor: null },
+              text: '{}',
+              images: [],
+            }
+          }
+          if (query.kind === 'materials') {
+            const mutate =
+              options.mutateMaterials !== false &&
+              state.currentPurpose !== 'baseline' &&
+              !options.unchangedGoals
+            return {
+              isError: false,
+              errorCode: null,
+              structuredContent: {
+                kind: 'materials',
+                revision: state.revision,
+                items: fakeMaterials(mutate),
+                nextCursor: null,
+              },
+              text: '{}',
+              images: [],
+            }
+          }
+          if (query.kind === 'lighting') {
+            const mutate =
+              options.mutateMaterials !== false &&
+              state.currentPurpose !== 'baseline' &&
+              !options.unchangedGoals
+            return {
+              isError: false,
+              errorCode: null,
+              structuredContent: {
+                ...fakeLighting(mutate),
+                revision: state.revision,
+              },
               text: '{}',
               images: [],
             }
@@ -752,6 +916,42 @@ function makeFakeHost(options = {}) {
                 images: [],
               }
             }
+            const range = query.frameRange ?? { start: 0, end: 192, step: 16 }
+            if (range.start === 0 && range.end === 0) {
+              const scale =
+                state.currentPurpose === 'baseline' || options.unchangedGoals ? 1 : 0.9
+              return {
+                isError: false,
+                errorCode: null,
+                structuredContent: {
+                  kind: 'motion-analysis',
+                  revision: state.revision,
+                  clipId: query.clipId,
+                  status: 'complete',
+                  measured: true,
+                  evaluatedFrameCount: 1,
+                  targets: [
+                    {
+                      targetId: query.targetIds?.[0] ?? 'nereid',
+                      nodeKind: 'group',
+                      measured: true,
+                      bounds: {
+                        min: { x: -0.1 * scale, y: -0.05 * scale, z: -0.5 * scale },
+                        max: { x: 0.1 * scale, y: 0.05 * scale, z: 0.5 * scale },
+                      },
+                    },
+                  ],
+                },
+                text: '{}',
+                images: [],
+              }
+            }
+            const evaluatedFrames = []
+            for (let frame = range.start; frame <= range.end; frame += range.step) {
+              evaluatedFrames.push(frame)
+            }
+            const truncated = options.railTruncatedOnce && !state.railTruncatedOnce
+            if (truncated) state.railTruncatedOnce = true
             return {
               isError: false,
               errorCode: null,
@@ -759,18 +959,26 @@ function makeFakeHost(options = {}) {
                 kind: 'motion-analysis',
                 revision: state.revision,
                 clipId: query.clipId,
-                status: 'complete',
-                measured: true,
-                evaluatedFrameCount: 193,
-                targets: [
-                  {
-                    targetId: query.targetIds?.[0] ?? 'nereid',
-                    nodeKind: 'group',
-                    measured: true,
-                    travelM: 0.42,
-                    endpointClosure: { positionDeltaM: 0, maxCornerDeltaM: 0 },
-                  },
-                ],
+                status: truncated ? 'partial' : 'complete',
+                measured: !truncated,
+                evaluatedFrameCount: truncated ? 2 : evaluatedFrames.length,
+                evaluatedFrames: truncated ? evaluatedFrames.slice(0, 2) : evaluatedFrames,
+                truncation: truncated ? { reason: 'vertex-budget', budget: 250000 } : null,
+                work: {
+                  vertexSampleBudget: 250000,
+                  vertexSamples: truncated ? 244000 : 148226,
+                },
+                targets: truncated
+                  ? []
+                  : [
+                      {
+                        targetId: query.targetIds?.[0] ?? 'nereid',
+                        nodeKind: 'group',
+                        measured: true,
+                        travelM: 0.42,
+                        endpointClosure: { positionDeltaM: 0, maxCornerDeltaM: 0 },
+                      },
+                    ],
               },
               text: '{}',
               images: [],
@@ -829,6 +1037,11 @@ function assertIsolatedHadalModelTurn(turn, { expectRoleConfig = false } = {}) {
       { action: 'lowpoly_modler_*', resource: '*', effect: 'allow' },
     ],
   })
+  expect(config.agents?.[turn.agent]?.system).toContain(
+    'requested finish revision 9 means the final committed document revision must be exactly 9',
+  )
+  expect(config.agents?.[turn.agent]?.system).toContain('dslVersion')
+  expect(config.agents?.[turn.agent]?.system).toContain('never replay a stale-revision write')
   const command = config.mcp?.servers?.lowpoly_modler?.command
   expect(Array.isArray(command)).toBe(true)
   const configIndex = command.indexOf('--specialist-config')
@@ -1208,7 +1421,66 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
           startFrame: 0,
           endFrame: 192,
           maxDisplacementMeters: 0.42,
+          step: 16,
+          evaluatedFrameCount: 13,
         })
+        expect(arm.goalVerification).toMatchObject({
+          vesselLength: {
+            status: 'measured',
+            baselineMeters: 1,
+            finalMeters: 0.9,
+            targetMeters: 0.9,
+            ratio: 0.9,
+            withinTolerance: true,
+          },
+          bridgeIllumination: {
+            status: 'measured',
+            detected: true,
+            lightingChanged: true,
+          },
+        })
+        expect(arm.blindedScore.meanScore).toBeLessThan(1)
+        expect(arm.blindedScore.observed).toMatchObject({
+          measuredFrames: 5,
+          requiredFrames: 5,
+          baselineReferenceAvailable: true,
+        })
+        expect(Object.keys(arm.blindedScore.observed).sort()).toEqual(
+          [
+            'baselineBrightPixels',
+            'baselineCyanPixels',
+            'baselineEdgeContrast',
+            'baselineLuminance',
+            'baselineReferenceAvailable',
+            'baselineWideColors',
+            'distinctFrameHashes',
+            'loopClosed',
+            'loopFrameDelta',
+            'maxNonLoopFrameDelta',
+            'maxQuantizedColors',
+            'meanBrightPixels',
+            'meanChangedFromBaseline',
+            'meanCyanPixels',
+            'meanEdgeContrast',
+            'meanLuminance',
+            'meanWideColors',
+            'meaningfulRefinement',
+            'measuredFrames',
+            'requiredFrames',
+            'visibleRefinement',
+          ].sort(),
+        )
+        for (const key of HADAL_OBSERVED_BOOLEAN_KEYS) {
+          expect(typeof arm.blindedScore.observed[key]).toBe('boolean')
+        }
+        expect(arm.blindedScore.reconciliation).toMatchObject({
+          objectivePreservation: 'preserved',
+          finishRevisionMatched: true,
+        })
+        expect(arm.blindedScore.reconciliation.consistent).toBe(false)
+        expect(arm.blindedScore.reconciliation.conflicts).toContain(
+          'blind-preservation-not-pass-objective-audit-preserved',
+        )
         expect(arm.protectedAudit).toMatchObject({
           normalMaps: { expected: 22, preserved: 22, digestMatch: true },
           loopPreserved: true,
@@ -1263,8 +1535,13 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
       const prompts = adapter.turns.map((turn) => turn.prompt)
       expect(prompts[0]).toBe(SCENARIO.refinementBrief.prompt)
       expect(prompts[1]).toContain('guided single-context staged work')
+      expect(prompts[1]).toMatch(/EIGHT successful committed apply_edits batches/)
+      expect(prompts[1]).toContain('stale-revision')
+      expect(prompts[1]).toContain('transform-group')
       expect(prompts.slice(2).join('\n')).toContain('garden-view')
       expect(prompts.slice(2).join('\n')).toContain('90 cm')
+      expect(prompts.slice(2).join('\n')).toMatch(/TWO committed apply_edits batches/)
+      expect(prompts.slice(2).join('\n')).toMatch(/THREE committed apply_edits batches/)
       for (const turn of adapter.turns) {
         assertIsolatedHadalModelTurn(turn, {
           expectRoleConfig: turn.armId !== 'A',
@@ -1280,10 +1557,153 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
       expect(roleConfigs.map((config) => config.role)).toEqual(SCENARIO.stages.map((stage) => stage.role))
       expect(sha256Buffer(readFileSync(SOURCE_ARCHIVE))).toBe(sourceBefore)
       expect(readJson(path.join(evidenceDir, 'captured-hadal-input.json')).arms).toHaveLength(3)
+      const blindRoots = readdirSync(path.join(evidenceDir, 'blind'))
+      expect(blindRoots).toHaveLength(1)
+      const scoresPath = path.join(evidenceDir, 'blind', blindRoots[0], 'scores.json')
+      const blindScores = readJson(scoresPath)
+      expect(Object.keys(blindScores)).toHaveLength(3)
+      for (const [unitId, unitScore] of Object.entries(blindScores)) {
+        expect(unitId).toMatch(/^unit-[A-Za-z0-9._-]+$/)
+        expect(unitScore.status).toBe('scored')
+        expect(Object.keys(unitScore.verdicts).sort()).toEqual(
+          SCENARIO.blindedScoringRubric.criteria.map((criterion) => criterion.id).sort(),
+        )
+        expect(unitScore.observed.baselineReferenceAvailable).toBe(true)
+        for (const key of ['baselineReferenceAvailable', 'loopClosed', 'visibleRefinement', 'meaningfulRefinement']) {
+          expect(typeof unitScore.observed[key]).toBe('boolean')
+        }
+        expect(Number.isFinite(unitScore.observed.meanChangedFromBaseline)).toBe(true)
+      }
+      const blindScoresText = readFileSync(scoresPath, 'utf8')
+      expect(blindScoresText).not.toMatch(/A-r1|B-r1|C-r1/)
+      expect(blindScoresText).not.toMatch(/\/(Users|home|private|tmp|var)\//)
       expect(JSON.stringify(report)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
     } finally {
       rmSync(workspace, { recursive: true, force: true })
     }
+  })
+
+  it('reports intentionally changed cave composition and unchanged goal controls honestly', async () => {
+    const run = async (options, name) => {
+      const workspace = makeWorkspace(name)
+      try {
+        const adapter = makeFakeHost(options)
+        const reportOut = path.join(workspace, 'report.json')
+        const status = await runHadalLive(
+          [
+            '--hadal',
+            '--app',
+            '/fake/Lowpoly Modler.app',
+            '--sequence',
+            'A,B,C',
+            '--evidence-dir',
+            path.join(workspace, 'evidence'),
+            '--scratch-root',
+            path.join(workspace, 'scratch'),
+            '--report-out',
+            reportOut,
+          ],
+          { stdout: { write() {} } },
+          { adapter, scenario: SCENARIO },
+        )
+        expect(status).toBe(0)
+        const report = readJson(reportOut)
+        expect(validateHadalReport(report, SCENARIO)).toEqual(report)
+        return report
+      } finally {
+        rmSync(workspace, { recursive: true, force: true })
+      }
+    }
+    const changedCave = await run({ mutateCave: true }, 'cave-control')
+    for (const arm of changedCave.arms) {
+      expect(arm.protectedAudit).toMatchObject({
+        caveCompositionPreserved: false,
+        hatchDetailsPreserved: true,
+        railMountsPreserved: true,
+        loopPreserved: true,
+        status: 'changed',
+      })
+      expect(arm.blindedScore.reconciliation).toMatchObject({
+        objectivePreservation: 'changed',
+      })
+      expect(arm.goalVerification.vesselLength.withinTolerance).toBe(true)
+    }
+    const unchanged = await run({ unchangedGoals: true }, 'unchanged-control')
+    for (const arm of unchanged.arms) {
+      expect(arm.protectedAudit.status).toBe('preserved')
+      expect(arm.goalVerification).toMatchObject({
+        vesselLength: {
+          status: 'measured',
+          finalMeters: 1,
+          targetMeters: 0.9,
+          withinTolerance: false,
+        },
+        bridgeIllumination: {
+          status: 'measured',
+          detected: false,
+          lightingChanged: false,
+        },
+      })
+      expect(arm.blindedScore.meanScore).toBeLessThan(1)
+      expect(arm.blindedScore.reconciliation).toMatchObject({
+        objectivePreservation: 'preserved',
+        finishRevisionMatched: true,
+        consistent: false,
+      })
+      expect(arm.blindedScore.reconciliation.conflicts).toContain(
+        'blind-preservation-not-pass-objective-audit-preserved',
+      )
+    }
+  })
+
+  it('bounds rail travel sampling and coarsens after a vertex-budget truncation', async () => {
+    const workspace = makeWorkspace('rail-bounds')
+    try {
+      const adapter = makeFakeHost({ railTruncatedOnce: true })
+      const status = await runHadalLive(
+        [
+          '--hadal',
+          '--app',
+          '/fake/Lowpoly Modler.app',
+          '--sequence',
+          'A',
+          '--evidence-dir',
+          path.join(workspace, 'evidence'),
+          '--scratch-root',
+          path.join(workspace, 'scratch'),
+          '--report-out',
+          path.join(workspace, 'report.json'),
+        ],
+        { stdout: { write() {} } },
+        { adapter, scenario: SCENARIO },
+      )
+      expect(status).toBe(0)
+      const raw = readJson(
+        path.join(workspace, 'evidence', 'runs', 'A-r1', 'run.json'),
+      )
+      expect(raw.evaluator.railTravel).toMatchObject({
+        status: 'measured',
+        startFrame: 0,
+        endFrame: 192,
+        maxDisplacementMeters: 0.42,
+        step: 192,
+        evaluatedFrameCount: 2,
+      })
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('accounts call budget stops separately and keeps bounded per-context quotas', () => {
+    expect(mapHadalFinishStatus({ killedReason: 'budget-exceeded' })).toBe('budget-exceeded')
+    expect(mapHadalFinishStatus({ killedReason: 'timeout' })).toBe('timeout')
+    expect(mapHadalFinishStatus({ error: 'provider failed' })).toBe('failed')
+    expect(mapHadalFinishStatus({ killedReason: null, exitCode: 0 })).toBe('completed')
+    const quotas = SCENARIO.stages.map((stage) => HADAL_CONTEXT_CALL_QUOTAS[stage.id])
+    expect(quotas.every((quota) => Number.isSafeInteger(quota) && quota > 0)).toBe(true)
+    expect(quotas.reduce((sum, quota) => sum + quota, 0)).toBeLessThanOrEqual(
+      SCENARIO.budget.maxCalls,
+    )
   })
 
   it('records interrupted grant and failed arm as unavailable arms in a partial matched report', async () => {
@@ -1568,6 +1988,72 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
         measuredFrames: 1,
         requiredFrames: 5,
       })
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('scores changed frames against baseline reference and rejects broken loops', () => {
+    const workspace = makeWorkspace('blind-reference')
+    try {
+      const referenceFrame = (frame) => framePngBase64(frame === 192 ? 0 : frame)
+      const scoreBlind = (name, unitFrameBase64) => {
+        const blindDir = path.join(workspace, name)
+        for (const frame of HADAL_APPROVED_FRAMES) {
+          writePngBase64(
+            path.join(blindDir, 'reference', `garden-view-frame-${frame}.png`),
+            referenceFrame(frame),
+          )
+          writePngBase64(
+            path.join(blindDir, 'unit-ref', `garden-view-frame-${frame}.png`),
+            unitFrameBase64(frame),
+          )
+        }
+        return scoreHadalBlindDirectory({ blindDir, scenario: SCENARIO })
+      }
+      const positive = scoreBlind(
+        'positive',
+        (frame) => brightCyanFramePngBase64(frame === 192 ? 0 : frame),
+      )
+      const positiveUnit = positive.units['unit-ref']
+      expect(positiveUnit.status).toBe('scored')
+      expect(positiveUnit.observed).toMatchObject({
+        measuredFrames: 5,
+        requiredFrames: 5,
+        baselineReferenceAvailable: true,
+        loopClosed: true,
+        visibleRefinement: true,
+        meaningfulRefinement: true,
+      })
+      expect(positiveUnit.observed.meanChangedFromBaseline).toBeGreaterThanOrEqual(0.008)
+      expect(positiveUnit.observed.meanBrightPixels).toBeGreaterThan(
+        positiveUnit.observed.baselineBrightPixels,
+      )
+      expect(positiveUnit.observed.meanCyanPixels).toBeGreaterThan(
+        positiveUnit.observed.baselineCyanPixels,
+      )
+      expect(positiveUnit.observed.meanEdgeContrast).toBe(
+        positiveUnit.observed.baselineEdgeContrast,
+      )
+      expect(positiveUnit.verdicts.finish).toBe('pass')
+      expect(positiveUnit.verdicts.animationReadability).toBe('pass')
+      expect(positiveUnit.verdicts.preservation).toBe('pass')
+
+      const negative = scoreBlind(
+        'negative',
+        (frame) => brightCyanFramePngBase64(frame === 192 ? 64 : frame),
+      )
+      const negativeUnit = negative.units['unit-ref']
+      expect(negativeUnit.status).toBe('scored')
+      expect(negativeUnit.observed).toMatchObject({
+        measuredFrames: 5,
+        requiredFrames: 5,
+        baselineReferenceAvailable: true,
+        loopClosed: false,
+      })
+      expect(negativeUnit.observed.meanChangedFromBaseline).toBeGreaterThanOrEqual(0.008)
+      expect(negativeUnit.verdicts.animationReadability).not.toBe('pass')
+      expect(negativeUnit.verdicts.preservation).not.toBe('pass')
     } finally {
       rmSync(workspace, { recursive: true, force: true })
     }

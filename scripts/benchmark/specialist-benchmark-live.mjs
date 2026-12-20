@@ -1049,7 +1049,7 @@ async function runOpencodeTurn({
               : rawTool
           if (KNOWN_TOOL_SET.has(tool)) {
             toolCount += 1
-            if (priorCallCount + toolCount > maxCalls) killForReason('budget-exceeded')
+            if (priorCallCount + toolCount >= maxCalls) killForReason('budget-exceeded')
           }
         }
       } catch {
@@ -1222,7 +1222,7 @@ function writeJson(filePath, value) {
   writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
 }
 
-function opencodeAgentConfig({ helperPath, configPath = null, agentName = null }) {
+function opencodeAgentConfig({ helperPath, configPath = null, agentName = null, system = null }) {
   const command = [helperPath, '--profile', HELPER_PROFILE]
   if (configPath) command.push('--specialist-config', configPath)
   const doc = {
@@ -1242,6 +1242,7 @@ function opencodeAgentConfig({ helperPath, configPath = null, agentName = null }
       [agentName]: {
         description: 'Isolated specialist context restricted to public lowpoly modler MCP tools.',
         mode: 'primary',
+        ...(typeof system === 'string' && system.length > 0 ? { system } : {}),
         permissions: [
           { action: '*', resource: '*', effect: 'deny' },
           { action: 'lowpoly_modler_*', resource: '*', effect: 'allow' },
@@ -3924,6 +3925,24 @@ async function collectHadalSceneData(client) {
   if (clipsPage.error) {
     throw hadalArmError('evaluator-clips-failed', `clips receipt failed: ${clipsPage.error}`)
   }
+  const lightingResult = await client.callTool('inspect_scene', {
+    query: { kind: 'lighting' },
+  })
+  if (lightingResult.isError || !lightingResult.structuredContent) {
+    throw hadalArmError(
+      'evaluator-lighting-failed',
+      `lighting receipt failed: ${lightingResult.errorCode ?? 'missing-lighting'}`,
+    )
+  }
+  const materialsPage = await queryWithPagination(client, 'inspect_scene', {
+    query: { kind: 'materials' },
+  })
+  if (materialsPage.error) {
+    throw hadalArmError(
+      'evaluator-materials-failed',
+      `materials receipt failed: ${materialsPage.error}`,
+    )
+  }
   const surface = await collectHadalSurfaceSheets(client)
   if (surface.error) {
     throw hadalArmError('evaluator-surface-failed', `surface receipt failed: ${surface.error}`)
@@ -3934,6 +3953,8 @@ async function collectHadalSceneData(client) {
     parts: partsPage.items,
     groups: groupsPage.items,
     clips: clipsPage.items,
+    lighting: lightingResult.structuredContent,
+    materials: materialsPage.items,
     sheets: surface.sheets,
     surface: surface.structured,
   }
@@ -3970,7 +3991,9 @@ function hadalVesselGroupIds(groups) {
     seen.add(id)
     const group = byId.get(id)
     if (!group) return false
-    const direct = /nereid|vessel|submarine/i.test(`${group.id ?? ''} ${group.name ?? ''}`)
+    const direct =
+      /nereid|vessel|submarine/i.test(group.id ?? '') ||
+      /\bvessel\b|\bsubmarine\b|\bssbn\b/i.test(group.name ?? '')
     const parent = group.parentGroupId && isVessel(group.parentGroupId, seen)
     const value = Boolean(direct || parent)
     cache.set(id, value)
@@ -4030,6 +4053,60 @@ function hadalNormalSheetSnapshot(row) {
     normalEnabled: row.evidence?.normal?.enabled ?? null,
     normalEffective: row.evidence?.normal?.effective ?? null,
     colorDigest: row.evidence?.color?.digest ?? null,
+  }
+}
+
+function hadalMaterialSnapshot(row) {
+  const emissive = Array.isArray(row.emissive)
+    ? row.emissive.map((value) => (Number.isFinite(value) ? value : 0))
+    : [0, 0, 0]
+  const strength = Number.isFinite(row.emissiveStrength) ? row.emissiveStrength : 0
+  const emissiveActive =
+    !row.unlit && emissive.some((value) => value > 0) && strength > 0 && row.emissiveEnabled !== false
+  return {
+    id: row.id ?? null,
+    color: Array.isArray(row.color) ? row.color : null,
+    emissive,
+    emissiveStrength: strength,
+    emissiveActive,
+    unlit: row.unlit === true,
+    faceCount: Number.isFinite(row.faceCount) ? row.faceCount : 0,
+    partCount: Number.isFinite(row.partCount) ? row.partCount : 0,
+    metallic: Number.isFinite(row.metallic) ? row.metallic : null,
+    roughness: Number.isFinite(row.roughness) ? row.roughness : null,
+  }
+}
+
+function buildHadalMaterialsReceipt(rows) {
+  const snapshots = (Array.isArray(rows) ? rows : [])
+    .map(hadalMaterialSnapshot)
+    .sort((left, right) => String(left.id).localeCompare(String(right.id)))
+  const emissiveRows = snapshots.filter((row) => row.emissiveActive)
+  return {
+    count: snapshots.length,
+    digest: stableDigest(snapshots),
+    emissiveCount: emissiveRows.length,
+    emissiveFaceCount: emissiveRows.reduce((sum, row) => sum + row.faceCount, 0),
+    emissiveStrengthTotal: Number(
+      emissiveRows.reduce((sum, row) => sum + row.emissiveStrength, 0).toFixed(6),
+    ),
+    emissiveStrengthMax: emissiveRows.reduce(
+      (max, row) => Math.max(max, row.emissiveStrength),
+      0,
+    ),
+  }
+}
+
+function buildHadalLightingReceipt(lighting) {
+  if (!lighting || typeof lighting !== 'object') return null
+  const pointLights = Array.isArray(lighting.effective?.pointLights)
+    ? lighting.effective.pointLights.length
+    : null
+  const { revision: _revision, ...authoredState } = lighting
+  return {
+    digest: stableDigest(authoredState),
+    pointLights,
+    authored: lighting.authored ?? null,
   }
 }
 
@@ -4116,6 +4193,8 @@ function buildProtectedReceipt(scene, scenario) {
       cave: subset(caveGroups, caveParts),
       railMounts: subset(railGroups, railParts),
     },
+    lighting: buildHadalLightingReceipt(scene.lighting),
+    materials: buildHadalMaterialsReceipt(scene.materials),
   }
 }
 
@@ -4168,6 +4247,31 @@ function compareProtectedReceipts(baseline, finalReceipt, scenario) {
   return audit
 }
 
+function assertHadalBaselineSubsets(receipt, scenario) {
+  for (const key of ['hatch', 'cave', 'railMounts']) {
+    const subset = receipt?.subsets?.[key]
+    if (!subset || !Number.isSafeInteger(subset.itemCount) || subset.itemCount <= 0) {
+      throw hadalArmError(
+        'baseline-protected-receipt-incomplete',
+        `baseline protected subset "${key}" is empty or missing; refusing a vacuous preservation audit`,
+        { attemptedRealCalls: 0 },
+      )
+    }
+  }
+  if (receipt.normalMaps.count !== scenario.protectedProperties.normalMapCount) {
+    throw hadalArmError(
+      'baseline-protected-receipt-incomplete',
+      `baseline normal map receipt counted ${receipt.normalMaps.count} instead of ${scenario.protectedProperties.normalMapCount}`,
+      { attemptedRealCalls: 0 },
+    )
+  }
+  if (!receipt.clip) {
+    throw hadalArmError('baseline-clip-missing', 'baseline clip receipt is missing', {
+      attemptedRealCalls: 0,
+    })
+  }
+}
+
 export function buildHadalBaselineIdentity({ baseline, opened, copy, scenario }) {
   const receipt = baseline?.receipt ?? baseline
   if (!receipt || typeof receipt !== 'object') {
@@ -4183,6 +4287,9 @@ export function buildHadalBaselineIdentity({ baseline, opened, copy, scenario })
     normalMaps: receipt.normalMaps ?? null,
     clip: receipt.clip ?? null,
     subsets: receipt.subsets ?? null,
+    lighting: receipt.lighting ?? null,
+    materials: receipt.materials ?? null,
+    vesselLength: receipt.vesselLength ?? null,
     sourceSha256: scenario.source.sha256,
     sourceArchiveName: scenario.source.archiveName,
     copySha256: copy?.copySha256 ?? transition.copySha256 ?? null,
@@ -4208,6 +4315,20 @@ export function buildHadalBaselineIdentity({ baseline, opened, copy, scenario })
   return { digest: stableDigest(identity), identity }
 }
 
+const HADAL_RAIL_SAMPLE_TARGET = 13
+const HADAL_VESSEL_LENGTH_TOLERANCE_METERS = 0.02
+
+function hadalRailEvaluationRange(startFrame, endFrame, targetSamples = HADAL_RAIL_SAMPLE_TARGET) {
+  const span = Math.max(0, endFrame - startFrame)
+  const steps = Math.max(1, targetSamples - 1)
+  const step = Math.max(1, Math.floor(span / steps))
+  return { start: startFrame, end: endFrame, step }
+}
+
+function boundedRailAttempt(structured) {
+  return structured?.status === 'complete' && structured?.measured === true
+}
+
 async function measureHadalRailTravel(client, scenario, scene) {
   const startFrame = scenario.approvedPoses.motionEvaluation.startFrame
   const endFrame = scenario.approvedPoses.motionEvaluation.endFrame
@@ -4219,61 +4340,289 @@ async function measureHadalRailTravel(client, scenario, scene) {
   if (!targetId) {
     return { status: 'unavailable', startFrame, endFrame, maxDisplacementMeters: null, reason: 'rail-target-missing' }
   }
+  const baseRange = hadalRailEvaluationRange(startFrame, endFrame)
+  let range = { ...baseRange }
+  let lastStructure = null
+  let lastReason = 'motion-analysis-incomplete'
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const result = await client.callTool('inspect_scene', {
+      query: {
+        kind: 'motion-analysis',
+        clipId: clip.clipId,
+        targetIds: [targetId],
+        frameRange: range,
+      },
+    })
+    if (result.isError) {
+      return {
+        status: 'unavailable',
+        startFrame,
+        endFrame,
+        maxDisplacementMeters: null,
+        reason: result.errorCode ?? 'motion-analysis-error',
+      }
+    }
+    const structured = result.structuredContent
+    lastStructure = structured
+    if (boundedRailAttempt(structured)) {
+      const targets = Array.isArray(structured.targets) ? structured.targets : []
+      const target = targets.find((row) => row.targetId === targetId) ?? targets[0]
+      if (!target || !Number.isFinite(target.travelM)) {
+        return {
+          status: 'unavailable',
+          startFrame,
+          endFrame,
+          maxDisplacementMeters: null,
+          reason: 'travel-unavailable',
+        }
+      }
+      return {
+        status: 'measured',
+        startFrame,
+        endFrame,
+        maxDisplacementMeters: target.travelM,
+        targetId,
+        step: range.step,
+        evaluatedFrameCount: Number.isFinite(structured.evaluatedFrameCount)
+          ? structured.evaluatedFrameCount
+          : null,
+        endpointClosureM: Number.isFinite(target.endpointClosure?.positionDeltaM)
+          ? target.endpointClosure.positionDeltaM
+          : null,
+      }
+    }
+    lastReason =
+      structured?.truncation?.reason ??
+      structured?.status ??
+      'motion-analysis-incomplete'
+    const reason = structured?.truncation?.reason
+    if (
+      (reason === 'vertex-budget' || reason === 'pose-budget') &&
+      attempt < 2
+    ) {
+      const evaluated = Number(structured?.evaluatedFrameCount ?? 0)
+      const vertexSamples = Number(structured?.work?.vertexSamples ?? 0)
+      const budget = Number(structured?.work?.vertexSampleBudget ?? 0)
+      const perPose =
+        evaluated > 0 && vertexSamples > 0
+          ? Math.max(1, Math.ceil(vertexSamples / evaluated))
+          : null
+      if (perPose !== null && budget > 0) {
+        const maxPoses = Math.max(2, Math.floor(budget / perPose))
+        const nextStep = Math.max(
+          range.step + 1,
+          Math.ceil((endFrame - startFrame) / Math.max(1, maxPoses - 1)),
+        )
+        if (nextStep <= frameSpan(startFrame, endFrame)) {
+          range = { ...range, step: nextStep }
+          continue
+        }
+      } else if (range.step * 2 <= frameSpan(startFrame, endFrame)) {
+        range = { ...range, step: range.step * 2 }
+        continue
+      }
+    }
+    break
+  }
+  const reason =
+    lastReason === 'vertex-budget' || lastReason === 'pose-budget'
+      ? 'vertex-budget'
+      : lastReason
+  return {
+    status: 'unavailable',
+    startFrame,
+    endFrame,
+    maxDisplacementMeters: null,
+    reason,
+    step: range.step,
+    evaluatedFrameCount: Number.isFinite(lastStructure?.evaluatedFrameCount)
+      ? lastStructure.evaluatedFrameCount
+      : null,
+  }
+}
+
+function frameSpan(startFrame, endFrame) {
+  return Math.max(1, endFrame - startFrame)
+}
+
+async function measureHadalVesselLength(client, scene) {
+  const clip = selectHadalClip(scene)
+  const targetId = selectHadalRailTarget(scene)
+  if (!clip || !targetId) {
+    return {
+      status: 'unavailable',
+      targetId: targetId ?? null,
+      frame: 0,
+      lengthMeters: null,
+      reason: !clip ? 'clip-missing' : 'vessel-target-missing',
+    }
+  }
   const result = await client.callTool('inspect_scene', {
     query: {
       kind: 'motion-analysis',
       clipId: clip.clipId,
       targetIds: [targetId],
-      frameRange: { start: startFrame, end: endFrame, step: 1 },
+      frameRange: { start: 0, end: 0, step: 1 },
     },
   })
   if (result.isError) {
     return {
       status: 'unavailable',
-      startFrame,
-      endFrame,
-      maxDisplacementMeters: null,
+      targetId,
+      frame: 0,
+      lengthMeters: null,
       reason: result.errorCode ?? 'motion-analysis-error',
     }
   }
   const structured = result.structuredContent
+  const targets = Array.isArray(structured?.targets) ? structured.targets : []
+  const target = targets.find((row) => row.targetId === targetId) ?? targets[0]
+  const bounds = target?.bounds
   if (
     !structured ||
     structured.status !== 'complete' ||
-    structured.measured !== true
+    !bounds?.min ||
+    !bounds?.max
   ) {
     return {
       status: 'unavailable',
-      startFrame,
-      endFrame,
-      maxDisplacementMeters: null,
-      reason:
-        structured?.truncation?.reason ??
-        structured?.status ??
-        'motion-analysis-incomplete',
+      targetId,
+      frame: 0,
+      lengthMeters: null,
+      reason: structured?.truncation?.reason ?? 'vessel-bounds-unavailable',
     }
   }
-  const targets = Array.isArray(structured.targets) ? structured.targets : []
-  const target = targets.find((row) => row.targetId === targetId) ?? targets[0]
-  if (!target || !Number.isFinite(target.travelM)) {
-    return {
-      status: 'unavailable',
-      startFrame,
-      endFrame,
-      maxDisplacementMeters: null,
-      reason: 'travel-unavailable',
-    }
+  const extents = {
+    x: Math.abs(bounds.max.x - bounds.min.x),
+    y: Math.abs(bounds.max.y - bounds.min.y),
+    z: Math.abs(bounds.max.z - bounds.min.z),
   }
+  const axis = Object.entries(extents).sort((left, right) => right[1] - left[1])[0][0]
   return {
     status: 'measured',
-    startFrame,
-    endFrame,
-    maxDisplacementMeters: target.travelM,
     targetId,
-    evaluatedFrameCount: Number.isFinite(structured.evaluatedFrameCount)
-      ? structured.evaluatedFrameCount
-      : null,
+    frame: 0,
+    lengthMeters: Number(extents[axis].toFixed(6)),
+    longestAxis: axis,
+    extentsMeters: {
+      x: Number(extents.x.toFixed(6)),
+      y: Number(extents.y.toFixed(6)),
+      z: Number(extents.z.toFixed(6)),
+    },
   }
+}
+
+function buildHadalGoalVerification({ scenario, baseline, finalReceipt }) {
+  const targetGoal = scenario.refinementBrief.goals.find(
+    (goal) => goal.id === 'vessel-length',
+  )
+  const targetMeters = Number.isFinite(targetGoal?.targetMeters)
+    ? targetGoal.targetMeters
+    : 0.9
+  const baseLength = baseline?.vesselLength
+  const finalLength = finalReceipt?.vesselLength
+  let vesselLength
+  if (
+    baseLength?.status === 'measured' &&
+    finalLength?.status === 'measured' &&
+    Number.isFinite(baseLength.lengthMeters) &&
+    Number.isFinite(finalLength.lengthMeters) &&
+    finalLength.lengthMeters > 0
+  ) {
+    const ratio = Number((finalLength.lengthMeters / baseLength.lengthMeters).toFixed(6))
+    vesselLength = {
+      status: 'measured',
+      baselineMeters: baseLength.lengthMeters,
+      finalMeters: finalLength.lengthMeters,
+      targetMeters,
+      ratio,
+      toleranceMeters: HADAL_VESSEL_LENGTH_TOLERANCE_METERS,
+      withinTolerance:
+        Math.abs(finalLength.lengthMeters - targetMeters) <=
+        HADAL_VESSEL_LENGTH_TOLERANCE_METERS,
+      longestAxis: finalLength.longestAxis ?? null,
+    }
+  } else {
+    vesselLength = {
+      status: 'unavailable',
+      baselineMeters: Number.isFinite(baseLength?.lengthMeters)
+        ? baseLength.lengthMeters
+        : null,
+      finalMeters: Number.isFinite(finalLength?.lengthMeters)
+        ? finalLength.lengthMeters
+        : null,
+      targetMeters,
+      ratio: null,
+      toleranceMeters: HADAL_VESSEL_LENGTH_TOLERANCE_METERS,
+      withinTolerance: false,
+      longestAxis: finalLength?.longestAxis ?? null,
+      reason:
+        finalLength?.reason ?? baseLength?.reason ?? 'vessel-length-unavailable',
+    }
+  }
+  const baseMaterials = baseline?.materials ?? null
+  const finalMaterials = finalReceipt?.materials ?? null
+  const baseLighting = baseline?.lighting ?? null
+  const finalLighting = finalReceipt?.lighting ?? null
+  let bridgeIllumination
+  if (
+    baseMaterials &&
+    finalMaterials &&
+    Number.isFinite(baseMaterials.emissiveCount) &&
+    Number.isFinite(finalMaterials.emissiveCount)
+  ) {
+    const lightingChanged = Boolean(
+      baseLighting?.digest &&
+        finalLighting?.digest &&
+        baseLighting.digest !== finalLighting.digest,
+    )
+    const materialsChanged = baseMaterials.digest !== finalMaterials.digest
+    const emissiveCountIncreased =
+      finalMaterials.emissiveCount > baseMaterials.emissiveCount
+    const emissiveFaceCountIncreased =
+      finalMaterials.emissiveFaceCount > baseMaterials.emissiveFaceCount
+    const emissiveStrengthIncreased =
+      finalMaterials.emissiveStrengthTotal > baseMaterials.emissiveStrengthTotal
+    const emissiveStrengthMaxIncreased =
+      finalMaterials.emissiveStrengthMax > baseMaterials.emissiveStrengthMax
+    const detected =
+      lightingChanged ||
+      emissiveCountIncreased ||
+      emissiveFaceCountIncreased ||
+      emissiveStrengthIncreased ||
+      emissiveStrengthMaxIncreased
+    bridgeIllumination = {
+      status: 'measured',
+      detected,
+      lightingChanged,
+      materialsChanged,
+      emissiveCountBaseline: baseMaterials.emissiveCount,
+      emissiveCountFinal: finalMaterials.emissiveCount,
+      emissiveFaceCountBaseline: baseMaterials.emissiveFaceCount,
+      emissiveFaceCountFinal: finalMaterials.emissiveFaceCount,
+      emissiveStrengthBaseline: baseMaterials.emissiveStrengthTotal,
+      emissiveStrengthFinal: finalMaterials.emissiveStrengthTotal,
+      emissiveStrengthMaxBaseline: baseMaterials.emissiveStrengthMax,
+      emissiveStrengthMaxFinal: finalMaterials.emissiveStrengthMax,
+    }
+  } else {
+    bridgeIllumination = {
+      status: 'unavailable',
+      detected: false,
+      lightingChanged: null,
+      materialsChanged: null,
+      emissiveCountBaseline: null,
+      emissiveCountFinal: null,
+      emissiveFaceCountBaseline: null,
+      emissiveFaceCountFinal: null,
+      emissiveStrengthBaseline: null,
+      emissiveStrengthFinal: null,
+      emissiveStrengthMaxBaseline: null,
+      emissiveStrengthMaxFinal: null,
+      reason: 'lighting-or-materials-receipt-unavailable',
+    }
+  }
+  return { vesselLength, bridgeIllumination }
 }
 
 async function captureHadalApprovedFrames(client, scenario, { revision, clipId, renderDir }) {
@@ -4329,9 +4678,15 @@ export async function evaluateHadalSceneWithClient({ client, scenario, baseline,
   const scene = await collectHadalSceneData(client)
   const revision = scene.revision
   const clip = selectHadalClip(scene)
-  const finalReceipt = buildProtectedReceipt(scene, scenario)
+  const vesselLength = await measureHadalVesselLength(client, scene)
+  const finalReceipt = { ...buildProtectedReceipt(scene, scenario), vesselLength }
   const protectedAudit = compareProtectedReceipts(baseline, finalReceipt, scenario)
   const railTravel = await measureHadalRailTravel(client, scenario, scene)
+  const goalVerification = buildHadalGoalVerification({
+    scenario,
+    baseline,
+    finalReceipt,
+  })
   const renders = await captureHadalApprovedFrames(client, scenario, {
     revision,
     clipId: clip?.clipId ?? null,
@@ -4351,6 +4706,7 @@ export async function evaluateHadalSceneWithClient({ client, scenario, baseline,
     missingFrames: renders.missingFrames,
     renderErrors: renders.errors,
     railTravel,
+    goalVerification,
     protectedAudit,
     clip: finalReceipt.clip,
     finalReceipt,
@@ -4401,10 +4757,44 @@ function isolatedOpencodeEnv({ scratchDir, configPath }) {
   }
 }
 
+function hadalHandoffTemplate(fromRole, nextRole) {
+  return `Exact lowpoly_modler_specialist_handoff object shape (strict JSON, no extra fields): {"version":1,"fromRole":"${fromRole}","nextRole":"${nextRole}","baseline":{"projectName":"<fresh summary projectName>","generation":"<fresh summary generation>","revision":<fresh summary revision>},"changes":[{"targetId":"<existing or safe id>","kind":"updated","summary":"<bounded text>"}],"outstandingFindings":[{"code":"stage-progress","severity":"info","subjectId":"<safe id or omit>","summary":"<bounded text>"}]}. severity is info|warning|blocking; kind is created|updated|removed|preserved; never use severity "pass"; outstandingFindings may be [] if none.`
+}
+
+const HADAL_AGENT_SYSTEM = [
+  'You are a Modler native modeling agent operating a disposable project through the provided public lowpoly_modler_* MCP tools.',
+  'Use only those tools; never use filesystem, shell, python, node, unpacking, external geometry verification, export or other side channels, and never touch another project.',
+  'Operational budget: at most 120 lowpoly_modler_* tool calls and 900 seconds for this arm. Issue at most one tool call per assistant step; be economical and act autonomously.',
+  'The project opens at document revision 1. The requested finish revision 9 means the final committed document revision must be exactly 9: make exactly eight meaningful successful apply_edits batches (revisions 2,3,4,5,6,7,8,9). Failed/rejected batches do not increment; do not add no-op or filler commits. Every apply_edits argument must include {"dslVersion":1,"baseRevision":<latest revision from summary or prior apply_edits response>,"commands":[...],"label":"<short label>"}. Always chain the fresh baseRevision; never replay a stale-revision write. Stop editing immediately once revision 9 is committed.',
+  'Batch all commands for one goal into one apply_edits call (atomic validation, one undo step). Inspect with scoped reads: inspect_scene {"query":{"kind":"summary"}} lists group counts; {"query":{"kind":"clips"}} gives clipId/endFrame/loop; {"query":{"kind":"groups"}} gives names; scope parts/keys/surface-analysis to one groupId or partId. Motion-analysis takes object frameRange {"start":0,"end":192,"step":16} and targetIds. Do not page every part, face, sheet or camera. Call get_modeling_reference only as {"topic":"command","name":"<exact command>"} for commands you will use; never repeatedly browse index/query pages. Apply_edits validation is atomic; avoid preflight unless an error requires it.',
+  'Eight meaningful revisions can follow the brief goals: (1) vessel assembly scale to 90 cm; (2) reduce redundant vessel surfaces; (3) illuminate the bridge with an emissive material; (4) improve titanium/hull readability; (5) improve stern readability; (6) synchronize vessel animation scale keys to 0.90; (7) shift the vessel path on its existing keys; (8) articulate sliding foils with loop-closed keys. Adapt to the inspected scene; every commit must make real progress.',
+  'Safeguard protected geometry: preserve cave composition, rail mounts, hatch details, loop closure and all 22 normal maps plus existing node/texture ids. Edit only the vessel assembly, its surface materials/paint and its animation keys; never edit/delete/transform/repaint cave/grotto/reef/shoal/vault/medusa/garden/outpost/hatch/rail-mount nodes or normal-mapped protected faces. Keep Titanium a visual reference only, never an input shortcut or exact pixel target.',
+  'Approved view: render_scene {"baseRevision":<current>,"cameraId":"garden-view","clipId":"<clipId>","frame":<N>,"width":512,"height":512} for frames 0,64,104,152,192. Do not combine cameraId/camera with zoom; isolateNodeIds requires cameraMode physical; render_preview composites must stay within 1024 px per side. Do not export or save_project. If a call is rejected, read the reported field/path and correct it; never repeat the same invalid/stale call.',
+].join(' ')
+
+const HADAL_SHARED_DISCIPLINE = [
+  'Native-only: use only public lowpoly_modler_* MCP tools. Never use filesystem, shell, python, node, unpacking, external geometry verification or export side channels; never touch another project.',
+  'Hard budget per arm: 120 MCP calls and 900 s wall time. Aim well under that, issue one tool call per assistant step, and stop immediately once the requested finish revision 9 is reached (plus at most the five required review renders).',
+  'Project starts at revision 1. Requested finish revision 9 requires exactly EIGHT successful committed apply_edits batches producing revisions 2,3,4,5,6,7,8,9. Do not create no-op/filler commits; rejected batches do not increment. Every apply_edits call must include {"dslVersion":1,"baseRevision":<current revision>,"commands":[...],"label":"<short meaningful label>"}. Always chain baseRevision from the last response; native stale-revision rejection is authoritative and a rejected stale call must never be replayed unchanged.',
+  'Native batching and scoped receipts: put all commands for one goal in one apply_edits batch (one revision/undo step). Inspect once with scoped queries using {"query":{...}} arguments (summary, clips, groups, scoped keys/parts, scoped surface-analysis, bounded motion-analysis); do not page every part, face, sheet or camera. Fetch get_modeling_reference {"topic":"command","name":"<command>"} only for commands you will actually use; never browse index pages. Prefer apply_edits atomic validation; do not call preflight unless an error demands it.',
+  'Safeguard protected geometry: preserve cave composition, rail mounts, hatch details, loop closure, all 22 normal maps and existing node/texture ids. Edit only the vessel assembly, its surface materials/paint and its animation keys; never edit, delete, transform or repaint cave/grotto/reef/shoal/vault/medusa/garden/outpost/hatch/rail-mount nodes or normal-mapped/protected faces. Keep Titanium a visual reference only, never an input shortcut or exact pixel target.',
+  'Render discipline: approved view is saved camera garden-view at 512x512 for frames 0,64,104,152,192 using render_scene {"baseRevision":<current>,"cameraId":"garden-view","clipId":"<clipId>","frame":<N>,"width":512,"height":512}. Do not combine cameraId with zoom; isolateNodeIds requires cameraMode physical; render_preview composites must stay within 1024 px per side. Do not export or save_project.',
+  'Motion-analysis receipt: use frameRange as an object {"start":0,"end":192,"step":16} (never an array); vertexSampleBudget is 250000, so the bounded 13-frame sample fits and reports closure/travel without vertex-budget truncation.',
+].join(' ')
+
 function hadalGuidedPrompt(scenario) {
   return [
     scenario.refinementBrief.prompt,
-    'This session uses guided single-context staged work (guidance only; tools and permissions stay from the ordinary compact profile). Start by calling lowpoly_modler_specialist_brief, then proceed through every stage in its reported stage sequence (director, blockout, geometry, surface, animation, reviewer) using lowpoly_modler_specialist_handoff at each stage boundary and lowpoly_modler_specialist_brief again for the next stage prompt. Preserve the 22 normal maps, loop closure, hatch details, cave composition and rail mounts; use only public lowpoly_modler MCP tools, keep Titanium as a visual reference only, avoid side-channel scripts or filesystem/unpack tools, and report the final revision.',
+    `This session uses guided single-context staged work (guidance only; tools and permissions stay from the ordinary compact profile). ${HADAL_SHARED_DISCIPLINE}`,
+    [
+      'Required eight-commit staged plan; call lowpoly_modler_specialist_brief at each stage start and lowpoly_modler_specialist_handoff at each boundary:',
+      `1 director: specialist_brief once; no editing; ${hadalHandoffTemplate('director', 'blockout')}`,
+      `2 blockout: specialist_brief; inspect_scene {"query":{"kind":"summary"}} once, {"query":{"kind":"clips"}} once, {"query":{"kind":"groups"}} once. Identify the vessel assembly (the SSBN/NEREID vessel group subtree), its existing animated clip and the protected cave/hatch/rail nodes. Do NOT inspect every part or render; make no commit. ${hadalHandoffTemplate('blockout', 'geometry')}`,
+      `3 geometry (2 commits): specialist_brief. Fetch command references once for transform-group and simplify-parts. (a) revision 2: one transform-group batch scaling the vessel assembly uniformly to 0.90 on x/y/z (the 90 cm length reduction; compute/keep its pivot). (b) before the second commit call inspect_scene {"query":{"kind":"simplify-preview","groupId":<vesselGroupId>,"includeDescendants":true}} once at revision 2; revision 3: one simplify-parts batch scoped to the vessel group subtree with includeDescendants true and previewRevision equal to the preview/current revision 2, reducing redundant surfaces without deleting protected nodes. ${hadalHandoffTemplate('geometry', 'surface')}`,
+      `4 surface (3 commits): specialist_brief. Fetch command references once for create-material, update-material, assign-material and recolor-faces. Inspect materials once and scoped surface-analysis for target parts. (a) revision 4: illuminate the bridge with a native emissive material (create/update material with emissive and emissiveStrength, then assign/recolor the bridge/sensor surfaces in the same batch). (b) revision 5: improve titanium/hull readability with metallic/roughness material changes or controlled recolor on the vessel hull/skin, preserving all 22 normal maps, UVs and textures. (c) revision 6: improve stern readability with scoped material/paint updates on stern cowl/rudder/screw surfaces, preserving hatch details and normal maps. ${hadalHandoffTemplate('surface', 'animation')}`,
+      `5 animation (3 commits): specialist_brief. Inspect keys scoped to the vessel group and foil subtree once. (a) revision 7: set-key all existing vessel animation key frames so their scale is 0.90 (preserve each existing position and rotation; loop frames start/end must remain identical). (b) revision 8: set-key the vessel path positions on those same frames to improve garden-view composition/separation, keeping scale 0.90, rotation, loop closure and rail mounts. (c) revision 9: set-key the existing folding/sliding foil or sleeve nodes so their articulation is clearly visible across frames 0-192 with first and last loop poses equal and existing parents/ids preserved. ${hadalHandoffTemplate('animation', 'reviewer')}`,
+      '6 reviewer: specialist_brief; inspect_scene {"query":{"kind":"summary"}} and {"query":{"kind":"clips"}} once; call render_scene for the five approved 512x512 garden-view frames 0,64,104,152,192 at baseRevision 9; optionally one bounded motion-analysis for rail travel/closure. Report final revision 9 and measured preservation; no more edits after revision 9.',
+    ].join(' '),
   ].join('\n\n')
 }
 
@@ -4417,26 +4807,28 @@ function hadalContextPrompt({ scenario, stage, baseline }) {
     `Host brief baseline: ${JSON.stringify(baseline)}.`,
     `Approved view: saved camera ${scenario.approvedPoses.viewId} at ${scenario.approvedPoses.width}x${scenario.approvedPoses.height}, frames ${scenario.approvedPoses.frames.join(', ')}; rail-travel evaluation frames ${scenario.approvedPoses.motionEvaluation.startFrame}-${scenario.approvedPoses.motionEvaluation.endFrame}.`,
     `Protected properties: ${protectedText}. Visual reference Titanium is reference-only, never an input shortcut or exact pixel target.`,
-    'Public lowpoly_modler MCP tools only; never touch another project, never use filesystem, shell, python, node, unpacking, external geometry verification or unsolicited export side channels.',
+    HADAL_SHARED_DISCIPLINE,
   ].join(' ')
+  const handoffHint = (fromRole, nextRole) =>
+    `${hadalHandoffTemplate(fromRole, nextRole)} Call inspect_scene {"query":{"kind":"summary"}} immediately before the handoff and copy its projectName/generation/revision into baseline.`
   const roleInstruction = {
     director:
-      'Isolated director context. Call lowpoly_modler_specialist_brief first, inspect the fresh summary, confirm the brief and protected properties, and submit lowpoly_modler_specialist_handoff with fromRole "director", nextRole "blockout" and the live baseline. Do not author geometry or edit the scene.',
+      `Isolated director context. Call lowpoly_modler_specialist_brief first, inspect_scene {"query":{"kind":"summary"}} once to confirm the loaded baseline revision 1 and protected counts, and submit the stage handoff. Do not author geometry or edit. Keep this context to at most 4 MCP calls. ${handoffHint('director', 'blockout')}`,
     blockout:
-      'Isolated blockout context. Call lowpoly_modler_specialist_brief first. Compare neutral alternatives against the protected cave composition before detailed work; preserve rail mounts and hatch details. Work only through public MCP tools, inspect a small set of views, and submit lowpoly_modler_specialist_handoff with fromRole "blockout", nextRole "geometry".',
+      `Isolated blockout context. Call lowpoly_modler_specialist_brief first. Call inspect_scene {"query":{"kind":"summary"}}, {"query":{"kind":"clips"}} and {"query":{"kind":"groups"}} once each; identify the SSBN/NEREID vessel assembly group subtree, its clip and protected cave/hatch/rail nodes. Compare against the protected cave composition using the inspected baseline (no broad part/face pages, no extra renders, NO edits/commits in this context). Submit the stage handoff at revision 1. Keep this context to at most 10 MCP calls. ${handoffHint('blockout', 'geometry')}`,
     geometry:
-      'Isolated geometry context. Call lowpoly_modler_specialist_brief first. Reduce the vessel to 90 cm length, shift its path to improve composition and separation, and articulate the sliding foils without breaking rail mounts or protected cave composition. Submit lowpoly_modler_specialist_handoff with fromRole "geometry", nextRole "surface".',
+      `Isolated geometry context. Call lowpoly_modler_specialist_brief first; inspect summary/groups once. You own geometry/simplify commands only (no paint/animation). Fetch references once for transform-group and simplify-parts. Make exactly TWO committed apply_edits batches: (1) revision 2: transform-group the vessel assembly group uniformly to scale {x:0.9,y:0.9,z:0.9} for the 90 cm length; (2) call inspect_scene {"query":{"kind":"simplify-preview","groupId":<vesselGroupId>,"includeDescendants":true}} once at revision 2, then revision 3: simplify-parts scoped to that vessel group subtree with includeDescendants true and previewRevision equal to the preview/current revision 2 to reduce redundant surfaces. Keep protected cave/hatch/rail nodes and all normal maps untouched. Submit handoff geometry->surface at revision 3. Keep this context to at most 16 MCP calls. ${handoffHint('geometry', 'surface')}`,
     surface:
-      'Isolated surface context. Call lowpoly_modler_specialist_brief first. Illuminate the bridge, improve titanium and stern readability without treating Titanium as an exact pixel target, and reduce redundant surfaces while preserving all 22 normal maps, loop closure, hatch details and cave composition. Submit lowpoly_modler_specialist_handoff with fromRole "surface", nextRole "animation".',
+      `Isolated surface context. Call lowpoly_modler_specialist_brief first; inspect summary/materials/scoped surface-analysis once. You own paint/material commands only; never reshape/delete geometry or edit keys. Fetch references once for create-material, update-material, assign-material and recolor-faces. Make exactly THREE committed apply_edits batches: (1) revision 4: illuminate the bridge by creating/updating a native emissive material (emissive + emissiveStrength) and assigning/recoloring the bridge/sensor surfaces in the same batch; (2) revision 5: improve titanium/hull readability with metallic/roughness material updates or controlled recolor on the vessel hull/skin, preserving normal maps/UVs/textures; (3) revision 6: improve stern readability with scoped material/paint updates on stern cowl/rudder/screw surfaces, preserving hatch details and normal maps. Never touch protected cave/hatch/rail nodes or normal-mapped protected faces. Submit handoff surface->animation at revision 6. Keep this context to at most 18 MCP calls. ${handoffHint('surface', 'animation')}`,
     animation:
-      'Isolated animation context. Call lowpoly_modler_specialist_brief first. Preserve loop closure, hatch details and rail travel across frames 0-192 while keeping the articulated foil motion readable. Submit lowpoly_modler_specialist_handoff with fromRole "animation", nextRole "reviewer".',
+      `Isolated animation context. Call lowpoly_modler_specialist_brief first; inspect summary/clips once and keys scoped to vessel/foil nodes once. You own clip/key commands only (set-key/update-clip/close-loop); never reshape geometry, paint or delete protected nodes. Fetch the set-key reference once. Make exactly THREE committed apply_edits batches: (1) revision 7: set-key every existing vessel key frame with updated scale {x:0.9,y:0.9,z:0.9} preserving its position/rotation and loop frames equal; (2) revision 8: set-key vessel path positions on those frames to improve composition/separation while keeping scale 0.9, rotation and loop closure (start/end identical); (3) revision 9: set-key the existing folding/sliding foil or sleeve nodes so articulation is visible across frames 0-192 and first/last poses match. Preserve rails/hatch/loop/22 normal maps and existing ids. Submit handoff animation->reviewer at revision 9. Keep this context to at most 18 MCP calls. ${handoffHint('animation', 'reviewer')}`,
     reviewer:
-      'Isolated fresh read-only reviewer context. Call lowpoly_modler_specialist_brief first. Review the anonymized same-view garden-view frames 0, 64, 104, 152 and 192 through public read-only inspection/render/review tools, check silhouette, separation, finish, animation readability and preservation, and submit specialist_review start/verdict with measured findings and a verification criterion for any scoped correction. You cannot edit.',
+      'Isolated fresh read-only reviewer context. Call lowpoly_modler_specialist_brief first. You cannot edit. Call inspect_scene {"query":{"kind":"summary"}} and {"query":{"kind":"clips"}} once, then call render_scene for the five approved 512x512 garden-view frames 0,64,104,152,192 at baseRevision 9 with cameraId garden-view and the clipId; optionally call inspect_scene with query {"kind":"motion-analysis","clipId":"<clipId>","targetIds":["<vesselGroupId>"],"frameRange":{"start":0,"end":192,"step":16}} and inspect_scene with query {"kind":"changes","sinceRevision":1}. Report measured silhouette/separation/finish/animation-readability/preservation findings and final revision 9. Do not call specialist_handoff/review or any write/export/save tool. Keep this context to at most 12 MCP calls.',
   }[stage.id]
   const reviewHint =
     stage.role === 'reviewer'
-      ? 'Use review_model/render_scene with saved camera garden-view across frames 0, 64, 104, 152 and 192; never request preview images unless needed. Use specialist_review action=start with baseline and gardens views, then action=verdict with pass or revision-required findings.'
-      : `Keep context bounded to the ${stage.id} stage objective: ${stage.objective}`
+      ? 'Review only the five specified frames at 512 square with saved camera garden-view; no previewBatch, ad-hoc cameras, isolateNodeIds or preview images.'
+      : `Stay within the ${stage.id} stage objective: ${stage.objective}.`
   return [deliverable, briefState, roleInstruction, reviewHint].join('\n\n')
 }
 
@@ -4750,7 +5142,7 @@ export async function openHadalDisposableCopy({
   }
 }
 
-async function collectHadalBaseline({ adapter, helperPath, scenario, runId, summary }) {
+async function collectHadalBaseline({ adapter, helperPath, scenario, runId, summary, renderDir }) {
   let client = null
   try {
     client = adapter.createHelperClient({
@@ -4761,20 +5153,27 @@ async function collectHadalBaseline({ adapter, helperPath, scenario, runId, summ
     })
     await client.initialize?.()
     const scene = await collectHadalSceneData(client)
-    const receipt = buildProtectedReceipt(scene, scenario)
-    if (receipt.normalMaps.count !== scenario.protectedProperties.normalMapCount) {
+    const clip = selectHadalClip(scene)
+    const vesselLength = await measureHadalVesselLength(client, scene)
+    const receipt = { ...buildProtectedReceipt(scene, scenario), vesselLength }
+    assertHadalBaselineSubsets(receipt, scenario)
+    const renders = await captureHadalApprovedFrames(client, scenario, {
+      revision: scene.revision,
+      clipId: clip?.clipId ?? null,
+      renderDir,
+    })
+    if (renders.missingFrames.length > 0) {
       throw hadalArmError(
-        'baseline-protected-receipt-incomplete',
-        `baseline normal map receipt counted ${receipt.normalMaps.count} instead of ${scenario.protectedProperties.normalMapCount}`,
+        'baseline-render-incomplete',
+        `baseline render missing frames ${renders.missingFrames.join(',')}`,
         { attemptedRealCalls: 0 },
       )
     }
-    if (!receipt.clip) {
-      throw hadalArmError('baseline-clip-missing', 'baseline clip receipt is missing', {
-        attemptedRealCalls: 0,
-      })
+    return {
+      receipt,
+      summary: summary ?? scene.summary,
+      renders: renders.frames,
     }
-    return { receipt, summary: summary ?? scene.summary }
   } finally {
     client?.close?.()
   }
@@ -4807,8 +5206,9 @@ async function evaluateHadalArm({ adapter, helperPath, scenario, runId, baseline
   }
 }
 
-function mapHadalFinishStatus(turn) {
-  if (turn.killedReason === 'budget-exceeded' || turn.killedReason === 'timeout') return 'timeout'
+export function mapHadalFinishStatus(turn) {
+  if (turn.killedReason === 'timeout') return 'timeout'
+  if (turn.killedReason === 'budget-exceeded') return 'budget-exceeded'
   if (turn.error || (turn.exitCode !== null && turn.exitCode !== undefined && turn.exitCode !== 0 && !turn.killedReason)) {
     return 'failed'
   }
@@ -4931,7 +5331,12 @@ async function runHadalSingleContextArm({
   const opencodeConfigPath = path.join(scratchDir, 'opencode.json')
   writeJson(
     opencodeConfigPath,
-    opencodeAgentConfig({ helperPath, configPath: guidedConfigPath, agentName: armAgent }),
+    opencodeAgentConfig({
+      helperPath,
+      configPath: guidedConfigPath,
+      agentName: armAgent,
+      system: HADAL_AGENT_SYSTEM,
+    }),
   )
   const prompt = armId === 'A' ? scenario.refinementBrief.prompt : hadalGuidedPrompt(scenario)
   const promptSha256 = sha256Hex(prompt)
@@ -5072,6 +5477,7 @@ async function runHadalSingleContextArm({
     finish: { revision: evaluator.revision, status: finishStatus },
     renders: evaluator.renders,
     railTravel: evaluator.railTravel,
+    goalVerification: evaluator.goalVerification,
     protectedAudit: evaluator.protectedAudit,
   }
   const runLive = {
@@ -5118,6 +5524,7 @@ async function runHadalSingleContextArm({
     runLive,
     evaluator,
     baseline: baseline.receipt,
+    baselineRenders: baseline.renders ?? [],
     baselineIdentity: baselineIdentity
       ? { digest: baselineIdentity.digest, ...baselineIdentity.identity }
       : null,
@@ -5138,6 +5545,15 @@ async function runHadalSingleContextArm({
   }
   writeJson(path.join(runDir, 'run.json'), rawRun)
   return rawRun
+}
+
+export const HADAL_CONTEXT_CALL_QUOTAS = {
+  director: 5,
+  blockout: 13,
+  geometry: 22,
+  surface: 24,
+  animation: 22,
+  reviewer: 34,
 }
 
 async function runHadalIsolatedArm({
@@ -5195,7 +5611,12 @@ async function runHadalIsolatedArm({
     const opencodeConfigPath = path.join(scratchDir, 'opencode.json')
     writeJson(
       opencodeConfigPath,
-      opencodeAgentConfig({ helperPath, configPath: roleConfigPath, agentName: roleAgent }),
+      opencodeAgentConfig({
+        helperPath,
+        configPath: roleConfigPath,
+        agentName: roleAgent,
+        system: HADAL_AGENT_SYSTEM,
+      }),
     )
     let probe
     try {
@@ -5233,6 +5654,9 @@ async function runHadalIsolatedArm({
     const prompt = hadalContextPrompt({ scenario, stage, baseline: baselineState })
     prompts.push(sha256Hex(prompt))
     const promptSha256 = sha256Hex(prompt)
+    const globalMaxCalls = scenario.budget.maxCalls ?? 120
+    const contextQuota = HADAL_CONTEXT_CALL_QUOTAS[spec.role] ?? 15
+    const contextCallLimit = Math.min(globalMaxCalls, cumulativeCalls + contextQuota)
     const rawLogPath = path.join(runDir, `context-${String(index + 1).padStart(2, '0')}.jsonl`)
     const stderrPath = path.join(runDir, `context-${String(index + 1).padStart(2, '0')}.stderr.log`)
     const turn = await runHadalTurn({
@@ -5249,7 +5673,7 @@ async function runHadalIsolatedArm({
         rawLogPath,
         stderrPath,
         deadlineMs: runDeadline,
-        maxCalls: scenario.budget.maxCalls ?? 120,
+        maxCalls: contextCallLimit,
         priorCallCount: cumulativeCalls,
         env: {
           ...(adapter.helperEnv?.() ?? {}),
@@ -5265,7 +5689,10 @@ async function runHadalIsolatedArm({
     }
     const extracted = extractToolCalls(parsedLog.events, { contextStartMs: turn.startedAtMs })
     cumulativeCalls += extracted.calls.length
+    const globalBudgetExhausted = cumulativeCalls >= globalMaxCalls
     const contextStatus = mapHadalFinishStatus(turn)
+    const contextBudgetTruncated =
+      contextStatus === 'budget-exceeded' && !globalBudgetExhausted
     if (contextStatus === 'failed' || extracted.calls.length === 0) {
       if (extracted.calls.length === 0 && logIntegrity.status === 'complete') {
         throw hadalArmError(
@@ -5283,6 +5710,9 @@ async function runHadalIsolatedArm({
       }
     }
     if (contextStatus === 'timeout') finishStatus = 'timeout'
+    if (contextStatus === 'budget-exceeded' && globalBudgetExhausted) {
+      finishStatus = 'budget-exceeded'
+    }
     let sessionId = extracted.sessionId
     if (!sessionId || !STABLE_ID.test(sessionId)) {
       sessionId = `${runId}-context-${index + 1}-session`
@@ -5337,6 +5767,9 @@ async function runHadalIsolatedArm({
       toolCount: probe.toolCount ?? null,
       promptSha256,
       status: contextStatus,
+      callLimit: contextCallLimit,
+      cumulativeCallsAfter: cumulativeCalls,
+      contextBudgetTruncated,
       baselineRevision: baselineState.revision,
       resultRevision: currentRevision,
       startedAt: turn.startedAt,
@@ -5433,6 +5866,7 @@ async function runHadalIsolatedArm({
     finish: { revision: finalRevision, status: finishStatus },
     renders: evaluator.renders,
     railTravel: evaluator.railTravel,
+    goalVerification: evaluator.goalVerification,
     protectedAudit: evaluator.protectedAudit,
   }
   const runLive = {
@@ -5473,6 +5907,7 @@ async function runHadalIsolatedArm({
     runLive,
     evaluator,
     baseline: baseline.receipt,
+    baselineRenders: baseline.renders ?? [],
     baselineIdentity: baselineIdentity
       ? { digest: baselineIdentity.digest, ...baselineIdentity.identity }
       : null,
@@ -5488,6 +5923,14 @@ async function runHadalIsolatedArm({
 
 const HADAL_BLIND_BACKGROUND = [245, 245, 245]
 
+function hadalBackgroundPixel(r, g, b) {
+  return (
+    Math.abs(r - HADAL_BLIND_BACKGROUND[0]) <= 18 &&
+    Math.abs(g - HADAL_BLIND_BACKGROUND[1]) <= 18 &&
+    Math.abs(b - HADAL_BLIND_BACKGROUND[2]) <= 18
+  )
+}
+
 function hadalImageStats(buffer) {
   const image = decode(new Uint8Array(buffer))
   const channels = image.channels ?? image.data.length / (image.width * image.height)
@@ -5499,7 +5942,15 @@ function hadalImageStats(buffer) {
   let sampled = 0
   let nonBackground = 0
   let edgeTouching = 0
+  let brightPixels = 0
+  let cyanPixels = 0
+  let luminanceSum = 0
+  let minX = width
+  let minY = height
+  let maxX = -1
+  let maxY = -1
   const colors = new Set()
+  const wideColors = new Set()
   for (let y = 0; y < height; y += step) {
     for (let x = 0; x < width; x += step) {
       const offset = (y * width + x) * channels
@@ -5509,16 +5960,57 @@ function hadalImageStats(buffer) {
       const alpha = channels === 4 ? image.data[offset + 3] : 255
       sampled += 1
       if (alpha < 8) continue
-      if (
-        Math.abs(r - HADAL_BLIND_BACKGROUND[0]) <= 18 &&
-        Math.abs(g - HADAL_BLIND_BACKGROUND[1]) <= 18 &&
-        Math.abs(b - HADAL_BLIND_BACKGROUND[2]) <= 18
-      ) {
-        continue
-      }
+      if (hadalBackgroundPixel(r, g, b)) continue
       nonBackground += 1
+      const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+      luminanceSum += luminance
+      if (luminance >= 150) brightPixels += 1
+      if (b >= 120 && g >= 100 && b > r + 20 && g > r + 10) cyanPixels += 1
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
       colors.add(`${r >> 5}:${g >> 5}:${b >> 5}`)
+      wideColors.add(`${r >> 3}:${g >> 3}:${b >> 3}`)
       if (x === 0 || y === 0 || x >= width - 2 || y >= height - 2) edgeTouching += 1
+    }
+  }
+  const cols = Math.ceil(width / step)
+  const rows = Math.ceil(height / step)
+  const gridNonBg = new Uint8Array(cols * rows)
+  const gridLum = new Float64Array(cols * rows)
+  for (let gy = 0, y = 0; y < height; y += step, gy += 1) {
+    let gx = 0
+    for (let x = 0; x < width; x += step, gx += 1) {
+      const offset = (y * width + x) * channels
+      const r = image.data[offset]
+      const g = image.data[offset + 1]
+      const b = image.data[offset + 2]
+      const alpha = channels === 4 ? image.data[offset + 3] : 255
+      const index = gy * cols + gx
+      const nonBg = alpha >= 8 && !hadalBackgroundPixel(r, g, b)
+      gridNonBg[index] = nonBg ? 1 : 0
+      gridLum[index] = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+  }
+  let edgeContrastSum = 0
+  let edgeContrastCount = 0
+  for (let gy = 0; gy < rows; gy += 1) {
+    for (let gx = 0; gx < cols; gx += 1) {
+      const index = gy * cols + gx
+      if (!gridNonBg[index]) continue
+      for (const [nx, ny] of [
+        [gx - 1, gy],
+        [gx + 1, gy],
+        [gx, gy - 1],
+        [gx, gy + 1],
+      ]) {
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue
+        const neighbor = ny * cols + nx
+        if (gridNonBg[neighbor]) continue
+        edgeContrastSum += Math.abs(gridLum[index] - gridLum[neighbor])
+        edgeContrastCount += 1
+      }
     }
   }
   return {
@@ -5529,15 +6021,125 @@ function hadalImageStats(buffer) {
     coverageFraction: sampled > 0 ? Number((nonBackground / sampled).toFixed(6)) : 0,
     edgeTouchingPixels: edgeTouching,
     quantizedColorCount: colors.size,
+    wideColorCount: wideColors.size,
+    brightPixels,
+    cyanPixels,
+    meanLuminance: nonBackground > 0 ? Number((luminanceSum / nonBackground).toFixed(3)) : 0,
+    edgeContrast:
+      edgeContrastCount > 0
+        ? Number((edgeContrastSum / edgeContrastCount).toFixed(3))
+        : 0,
+    subjectBounds:
+      nonBackground > 0
+        ? {
+            minX,
+            minY,
+            maxX,
+            maxY,
+            normalizedWidth: Number(((maxX - minX + step) / width).toFixed(4)),
+            normalizedHeight: Number(((maxY - minY + step) / height).toFixed(4)),
+          }
+        : null,
     sha256: sha256Buffer(buffer),
   }
 }
 
-function hadalBlindVerdicts({ frameStats, rubric }) {
+function hadalImageChangedFraction(bufferA, bufferB) {
+  if (!bufferA || !bufferB) return null
+  let imageA
+  let imageB
+  try {
+    imageA = decode(new Uint8Array(bufferA))
+    imageB = decode(new Uint8Array(bufferB))
+  } catch {
+    return null
+  }
+  if (imageA.width !== imageB.width || imageA.height !== imageB.height) return null
+  const channelsA = imageA.channels ?? imageA.data.length / (imageA.width * imageA.height)
+  const channelsB = imageB.channels ?? imageB.data.length / (imageB.width * imageB.height)
+  if (channelsA < 3 || channelsB < 3) return null
+  const step = 2
+  let changed = 0
+  let sampled = 0
+  for (let y = 0; y < imageA.height; y += step) {
+    for (let x = 0; x < imageA.width; x += step) {
+      const a = (y * imageA.width + x) * channelsA
+      const b = (y * imageB.width + x) * channelsB
+      sampled += 1
+      if (
+        Math.abs(imageA.data[a] - imageB.data[b]) +
+          Math.abs(imageA.data[a + 1] - imageB.data[b + 1]) +
+          Math.abs(imageA.data[a + 2] - imageB.data[b + 2]) >
+        24
+      ) {
+        changed += 1
+      }
+    }
+  }
+  return sampled > 0 ? Number((changed / sampled).toFixed(6)) : 0
+}
+
+function hadalMeanStat(statsList, key) {
+  if (!Array.isArray(statsList) || statsList.length === 0) return null
+  let sum = 0
+  let count = 0
+  for (const stats of statsList) {
+    if (stats && Number.isFinite(stats[key])) {
+      sum += stats[key]
+      count += 1
+    }
+  }
+  return count > 0 ? Number((sum / count).toFixed(6)) : null
+}
+
+const HADAL_OBSERVED_FIELDS = [
+  ['measuredFrames', 'count'],
+  ['requiredFrames', 'count'],
+  ['distinctFrameHashes', 'count'],
+  ['maxQuantizedColors', 'count'],
+  ['baselineReferenceAvailable', 'boolean'],
+  ['meanChangedFromBaseline', 'number'],
+  ['meanEdgeContrast', 'number'],
+  ['baselineEdgeContrast', 'number'],
+  ['meanLuminance', 'number'],
+  ['baselineLuminance', 'number'],
+  ['meanBrightPixels', 'number'],
+  ['baselineBrightPixels', 'number'],
+  ['meanCyanPixels', 'number'],
+  ['baselineCyanPixels', 'number'],
+  ['meanWideColors', 'number'],
+  ['baselineWideColors', 'number'],
+  ['maxNonLoopFrameDelta', 'number'],
+  ['loopFrameDelta', 'number'],
+  ['loopClosed', 'boolean'],
+  ['visibleRefinement', 'boolean'],
+  ['meaningfulRefinement', 'boolean'],
+]
+
+function sanitizeHadalObservedMetrics(observed) {
+  if (!observed || typeof observed !== 'object' || Array.isArray(observed)) return null
+  const clean = {}
+  for (const [field, kind] of HADAL_OBSERVED_FIELDS) {
+    const value = observed[field]
+    if (kind === 'count') {
+      clean[field] = Number.isSafeInteger(value) && value >= 0 ? value : 0
+    } else if (kind === 'boolean') {
+      clean[field] = typeof value === 'boolean' ? value : false
+    } else {
+      clean[field] =
+        typeof value === 'number' && Number.isFinite(value) ? value : null
+    }
+  }
+  return clean
+}
+
+function hadalBlindVerdicts({ frameStats, baselineStats, pairDeltas, rubric }) {
   const frames = rubric.requiredFrames
   const measured = frames.filter((frame) => frameStats[frame] !== null)
   const allPresent = measured.length === frames.length
-  const nonEmpty = measured.length > 0 && measured.every((frame) => frameStats[frame].nonBackgroundPixels > 0)
+  const nonEmpty =
+    measured.length > 0 &&
+    measured.every((frame) => frameStats[frame].nonBackgroundPixels > 0)
   const framed =
     nonEmpty &&
     measured.every(
@@ -5546,32 +6148,122 @@ function hadalBlindVerdicts({ frameStats, rubric }) {
         frameStats[frame].coverageFraction <= 0.95 &&
         frameStats[frame].edgeTouchingPixels === 0,
     )
-  const maxColors = measured.reduce(
-    (max, frame) => Math.max(max, frameStats[frame].quantizedColorCount ?? 0),
+  const measuredStats = measured.map((frame) => frameStats[frame])
+  const baselinePresent =
+    Boolean(baselineStats) &&
+    frames.every((frame) => baselineStats[frame] !== null && baselineStats[frame] !== undefined)
+  const baselineList = baselinePresent
+    ? frames.map((frame) => baselineStats[frame])
+    : []
+  const maxColors = measuredStats.reduce(
+    (max, stats) => Math.max(max, stats.quantizedColorCount ?? 0),
     0,
   )
-  const distinctHashes = new Set(measured.map((frame) => frameStats[frame].sha256)).size
+  const distinctHashes = new Set(measuredStats.map((stats) => stats.sha256)).size
+  const changedValues = measured
+    .map((frame) => frameStats[frame].changedFromBaseline)
+    .filter((value) => Number.isFinite(value))
+  const meanChanged =
+    changedValues.length > 0
+      ? Number(
+          (
+            changedValues.reduce((sum, value) => sum + value, 0) /
+            changedValues.length
+          ).toFixed(6),
+        )
+      : null
+  const meanEdgeContrast = hadalMeanStat(measuredStats, 'edgeContrast')
+  const baselineEdgeContrast = hadalMeanStat(baselineList, 'edgeContrast')
+  const meanLuminance = hadalMeanStat(measuredStats, 'meanLuminance')
+  const baselineLuminance = hadalMeanStat(baselineList, 'meanLuminance')
+  const meanBright = hadalMeanStat(measuredStats, 'brightPixels')
+  const baselineBright = hadalMeanStat(baselineList, 'brightPixels')
+  const meanCyan = hadalMeanStat(measuredStats, 'cyanPixels')
+  const baselineCyan = hadalMeanStat(baselineList, 'cyanPixels')
+  const meanWideColors = hadalMeanStat(measuredStats, 'wideColorCount')
+  const baselineWideColors = hadalMeanStat(baselineList, 'wideColorCount')
+  const maxPairDelta = pairDeltas?.maxNonLoopDelta ?? null
+  const loopDelta = pairDeltas?.loopDelta ?? null
+  const loopClosed = loopDelta !== null ? loopDelta <= 0.002 : true
+  const visibleRefinement =
+    baselinePresent && meanChanged !== null && meanChanged >= 0.0008
+  const meaningfulRefinement =
+    baselinePresent && meanChanged !== null && meanChanged >= 0.008
+  const contrastPreserved =
+    baselinePresent &&
+    meanEdgeContrast !== null &&
+    baselineEdgeContrast !== null &&
+    (baselineEdgeContrast <= 0
+      ? meanEdgeContrast >= 1
+      : meanEdgeContrast >= baselineEdgeContrast * 0.95)
+  const contrastPartial =
+    baselinePresent &&
+    meanEdgeContrast !== null &&
+    baselineEdgeContrast !== null &&
+    (baselineEdgeContrast <= 0
+      ? meanEdgeContrast > 0
+      : meanEdgeContrast >= baselineEdgeContrast * 0.8)
+  const finishSignal =
+    baselinePresent &&
+    ((baselineBright ?? 0) <= 0
+      ? (meanBright ?? 0) > 0
+      : (meanBright ?? 0) > baselineBright * 1.01) ||
+    (baselinePresent &&
+      ((baselineCyan ?? 0) <= 0
+        ? (meanCyan ?? 0) > 0
+        : (meanCyan ?? 0) > baselineCyan * 1.02)) ||
+    (baselinePresent &&
+      ((baselineLuminance ?? 0) <= 0
+        ? (meanLuminance ?? 0) > 0
+        : (meanLuminance ?? 0) > baselineLuminance * 1.003)) ||
+    (baselinePresent &&
+      (meanWideColors ?? 0) > (baselineWideColors ?? 0))
   const verdicts = {
-    silhouette: allPresent && nonEmpty && framed ? 'pass' : measured.length > 0 ? 'partial' : 'fail',
-    separation:
-      allPresent && nonEmpty && framed && maxColors >= 3
-        ? 'pass'
-        : measured.length > 0 && nonEmpty
-          ? 'partial'
-          : 'fail',
-    finish:
-      allPresent && maxColors >= 8
-        ? 'pass'
-        : measured.length > 0 && maxColors >= 4
-          ? 'partial'
-          : 'fail',
-    animationReadability:
-      allPresent && distinctHashes >= 4
-        ? 'pass'
-        : measured.length > 0 && distinctHashes >= 2
-          ? 'partial'
-          : 'fail',
-    preservation: allPresent && nonEmpty && framed ? 'pass' : measured.length > 0 ? 'partial' : 'fail',
+    silhouette: (() => {
+      if (!allPresent) return measured.length > 0 && nonEmpty ? 'partial' : 'fail'
+      if (!nonEmpty || !framed) return 'fail'
+      if (!baselinePresent) return 'partial'
+      if (visibleRefinement && contrastPreserved) return 'pass'
+      if (visibleRefinement || contrastPartial) return 'partial'
+      return 'partial'
+    })(),
+    separation: (() => {
+      if (!allPresent) return measured.length > 0 && nonEmpty ? 'partial' : 'fail'
+      if (!nonEmpty || !framed) return 'fail'
+      if (!baselinePresent) return 'partial'
+      if (visibleRefinement && contrastPreserved) return 'pass'
+      if (contrastPartial) return 'partial'
+      return 'fail'
+    })(),
+    finish: (() => {
+      if (!allPresent) return measured.length > 0 ? 'partial' : 'fail'
+      if (!nonEmpty || !framed) return 'fail'
+      if (!baselinePresent) return maxColors >= 8 ? 'partial' : 'fail'
+      if (meaningfulRefinement && finishSignal && maxColors >= 8) return 'pass'
+      if (visibleRefinement && maxColors >= 4) return 'partial'
+      return 'fail'
+    })(),
+    animationReadability: (() => {
+      if (!allPresent) return distinctHashes >= 2 ? 'partial' : 'fail'
+      if (!nonEmpty) return 'fail'
+      if (distinctHashes < 3 || (maxPairDelta !== null && maxPairDelta < 0.002)) {
+        return 'fail'
+      }
+      if (!loopClosed) return 'partial'
+      if (distinctHashes >= 4 && maxPairDelta !== null && maxPairDelta >= 0.01) {
+        return 'pass'
+      }
+      return 'partial'
+    })(),
+    preservation: (() => {
+      if (!allPresent) return measured.length > 0 ? 'partial' : 'fail'
+      if (!nonEmpty || !framed) return 'fail'
+      if (!baselinePresent) return 'partial'
+      if (!loopClosed) return 'fail'
+      if (visibleRefinement && meanChanged <= 0.35 && contrastPreserved) return 'pass'
+      if (contrastPartial && meanChanged <= 0.5) return 'partial'
+      return 'partial'
+    })(),
   }
   for (const criterion of rubric.criteria) {
     if (!(criterion.id in verdicts)) verdicts[criterion.id] = 'fail'
@@ -5584,6 +6276,23 @@ function hadalBlindVerdicts({ frameStats, rubric }) {
       requiredFrames: frames.length,
       distinctFrameHashes: distinctHashes,
       maxQuantizedColors: maxColors,
+      baselineReferenceAvailable: baselinePresent,
+      meanChangedFromBaseline: meanChanged,
+      meanEdgeContrast,
+      baselineEdgeContrast,
+      meanLuminance,
+      baselineLuminance,
+      meanBrightPixels: meanBright,
+      baselineBrightPixels: baselineBright,
+      meanCyanPixels: meanCyan,
+      baselineCyanPixels: baselineCyan,
+      meanWideColors,
+      baselineWideColors,
+      maxNonLoopFrameDelta: maxPairDelta,
+      loopFrameDelta: loopDelta,
+      loopClosed,
+      visibleRefinement,
+      meaningfulRefinement,
     },
   }
 }
@@ -5598,9 +6307,27 @@ export function scoreHadalBlindDirectory({ blindDir, scenario }) {
   } catch {
     return { unitCount: 0, units: {} }
   }
+  const referenceDir = path.join(blindDir, 'reference')
+  const baselineStats = {}
+  const baselineBuffers = {}
+  for (const frame of frames) {
+    const imagePath = path.join(referenceDir, `${viewId}-frame-${frame}.png`)
+    if (!existsSync(imagePath)) {
+      baselineStats[frame] = null
+      continue
+    }
+    try {
+      const buffer = readFileSync(imagePath)
+      baselineBuffers[frame] = buffer
+      baselineStats[frame] = hadalImageStats(buffer)
+    } catch {
+      baselineStats[frame] = null
+    }
+  }
   const units = {}
   for (const entry of dirs.filter((item) => item.isDirectory() && /^unit-[A-Za-z0-9._-]+$/.test(item.name)).sort()) {
     const frameStats = {}
+    const frameBuffers = {}
     for (const frame of frames) {
       const imagePath = path.join(blindDir, entry.name, `${viewId}-frame-${frame}.png`)
       if (!existsSync(imagePath)) {
@@ -5608,12 +6335,39 @@ export function scoreHadalBlindDirectory({ blindDir, scenario }) {
         continue
       }
       try {
-        frameStats[frame] = hadalImageStats(readFileSync(imagePath))
+        const buffer = readFileSync(imagePath)
+        frameBuffers[frame] = buffer
+        const stats = hadalImageStats(buffer)
+        if (stats) {
+          stats.changedFromBaseline = baselineBuffers[frame]
+            ? hadalImageChangedFraction(buffer, baselineBuffers[frame])
+            : null
+        }
+        frameStats[frame] = stats
       } catch {
         frameStats[frame] = null
       }
     }
-    units[entry.name] = hadalBlindVerdicts({ frameStats, rubric })
+    let maxNonLoopDelta = null
+    for (let i = 0; i < frames.length; i += 1) {
+      for (let j = i + 1; j < frames.length; j += 1) {
+        if (frames[i] === 0 && frames[j] === 192) continue
+        const delta = hadalImageChangedFraction(
+          frameBuffers[frames[i]],
+          frameBuffers[frames[j]],
+        )
+        if (delta !== null && (maxNonLoopDelta === null || delta > maxNonLoopDelta)) {
+          maxNonLoopDelta = delta
+        }
+      }
+    }
+    const loopDelta = hadalImageChangedFraction(frameBuffers[0], frameBuffers[192])
+    units[entry.name] = hadalBlindVerdicts({
+      frameStats,
+      baselineStats,
+      pairDeltas: { maxNonLoopDelta, loopDelta },
+      rubric,
+    })
   }
   return { unitCount: Object.keys(units).length, units }
 }
@@ -5629,6 +6383,8 @@ export async function runHadalBlindedScoring({
     return {
       mapping: provided.mapping ?? {},
       verdictsByRunId: provided.verdictsByRunId ?? {},
+      observedByRunId: provided.observedByRunId ?? {},
+      reconciliationByRunId: provided.reconciliationByRunId ?? {},
       blindDir: provided.blindDir ?? null,
       units: provided.units ?? {},
       adapter: adapter.name ?? 'custom',
@@ -5642,6 +6398,38 @@ export async function runHadalBlindedScoring({
     `${JSON.stringify({ schemaVersion: 1, ...scenario.blindedScoringRubric }, null, 2)}\n`,
     'utf8',
   )
+  const viewId = scenario.blindedScoringRubric.requiredViews[0]
+  const referenceSource = [...rawRuns]
+    .sort((left, right) => left.runId.localeCompare(right.runId))
+    .find((run) =>
+      scenario.blindedScoringRubric.requiredFrames.every((frame) =>
+        existsSync(
+          path.join(
+            evidenceRoot,
+            'runs',
+            run.runId,
+            'baseline-renders',
+            `${viewId}-frame-${frame}.png`,
+          ),
+        ),
+      ),
+    )
+  const referenceDir = path.join(blindDir, 'reference')
+  if (referenceSource) {
+    mkdirSync(referenceDir, { recursive: true })
+    for (const frame of scenario.blindedScoringRubric.requiredFrames) {
+      await copyFile(
+        path.join(
+          evidenceRoot,
+          'runs',
+          referenceSource.runId,
+          'baseline-renders',
+          `${viewId}-frame-${frame}.png`,
+        ),
+        path.join(referenceDir, `${viewId}-frame-${frame}.png`),
+      )
+    }
+  }
   const mapping = {}
   const ordered = [...rawRuns].sort(() => 0.5 - Math.random())
   for (const run of ordered) {
@@ -5663,15 +6451,59 @@ export async function runHadalBlindedScoring({
     }
   }
   const scores = scoreHadalBlindDirectory({ blindDir, scenario })
+  const sanitizedUnits = {}
+  for (const unitId of Object.keys(scores.units).sort()) {
+    const unit = scores.units[unitId]
+    sanitizedUnits[unitId] = {
+      status: unit.status,
+      verdicts: unit.verdicts,
+      observed: sanitizeHadalObservedMetrics(unit.observed),
+    }
+  }
+  const scoresPath = path.join(blindDir, 'scores.json')
+  writeFileSync(
+    scoresPath,
+    `${JSON.stringify(sanitizedUnits, null, 2)}\n`,
+    'utf8',
+  )
   const verdictsByRunId = {}
+  const observedByRunId = {}
+  const reconciliationByRunId = {}
   for (const [runId, unitId] of Object.entries(mapping)) {
+    const run = rawRuns.find((entry) => entry.runId === runId)
     verdictsByRunId[runId] = scores.units[unitId]?.verdicts ?? null
+    observedByRunId[runId] = sanitizeHadalObservedMetrics(
+      scores.units[unitId]?.observed,
+    )
+    const verdicts = verdictsByRunId[runId]
+    if (!verdicts || !run) continue
+    const objectivePreservation = run.armInput?.protectedAudit?.status ?? 'unavailable'
+    const finishRevisionMatched =
+      run.armInput?.finish?.revision === scenario.requestedFinishRevision
+    const conflicts = []
+    if (verdicts.preservation === 'pass' && objectivePreservation !== 'preserved') {
+      conflicts.push('blind-preservation-pass-objective-audit-changed')
+    }
+    if (verdicts.preservation !== 'pass' && objectivePreservation === 'preserved') {
+      conflicts.push('blind-preservation-not-pass-objective-audit-preserved')
+    }
+    if (!finishRevisionMatched) conflicts.push('finish-revision-mismatch')
+    reconciliationByRunId[runId] = {
+      blindPreservationVerdict: verdicts.preservation,
+      objectivePreservation,
+      finishRevisionMatched,
+      conflicts,
+      consistent: conflicts.length === 0,
+    }
   }
   return {
     mapping,
     verdictsByRunId,
+    observedByRunId,
+    reconciliationByRunId,
     blindDir,
     rubricPath,
+    scoresPath,
     scores,
     adapter: 'deterministic-pixel-rubric',
   }
@@ -5681,11 +6513,15 @@ function attachHadalBlindedScores(rawRuns, blinded) {
   for (const run of rawRuns) {
     const verdicts = blinded?.verdictsByRunId?.[run.runId] ?? null
     if (!verdicts) continue
+    const reconciliation = blinded?.reconciliationByRunId?.[run.runId] ?? null
+    const observed = blinded?.observedByRunId?.[run.runId] ?? null
     run.armInput.blindedScore = {
       blinded: true,
       sawRunIdentity: false,
       sawBuildIdentity: false,
       verdicts,
+      ...(observed ? { observed } : {}),
+      ...(reconciliation ? { reconciliation } : {}),
     }
   }
 }
@@ -5998,6 +6834,7 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
         scenario,
         runId,
         summary: opened.summary,
+        renderDir: path.join(evidenceDir, 'runs', runId, 'baseline-renders'),
       })
       const baselineIdentity = buildHadalBaselineIdentity({
         baseline,

@@ -3837,6 +3837,55 @@ function hadalUnavailableArmSummary(rawArm, { fixture, armIndex, defaultCode, de
   }
 }
 
+const HADAL_OBSERVED_FIELDS = [
+  ['measuredFrames', 'count'],
+  ['requiredFrames', 'count'],
+  ['distinctFrameHashes', 'count'],
+  ['maxQuantizedColors', 'count'],
+  ['baselineReferenceAvailable', 'boolean'],
+  ['meanChangedFromBaseline', 'number'],
+  ['meanEdgeContrast', 'number'],
+  ['baselineEdgeContrast', 'number'],
+  ['meanLuminance', 'number'],
+  ['baselineLuminance', 'number'],
+  ['meanBrightPixels', 'number'],
+  ['baselineBrightPixels', 'number'],
+  ['meanCyanPixels', 'number'],
+  ['baselineCyanPixels', 'number'],
+  ['meanWideColors', 'number'],
+  ['baselineWideColors', 'number'],
+  ['maxNonLoopFrameDelta', 'number'],
+  ['loopFrameDelta', 'number'],
+  ['loopClosed', 'boolean'],
+  ['visibleRefinement', 'boolean'],
+  ['meaningfulRefinement', 'boolean'],
+]
+const HADAL_OBSERVED_FIELD_NAMES = new Set(HADAL_OBSERVED_FIELDS.map(([field]) => field))
+
+function normalizeHadalObservedMetrics(rawObserved, label = 'blinded observed metrics') {
+  const observed = assertObject(rawObserved, label)
+  for (const key of Object.keys(observed)) {
+    if (!HADAL_OBSERVED_FIELD_NAMES.has(key)) fail(`unknown ${label} field`)
+  }
+  const normalized = {}
+  for (const [field, kind] of HADAL_OBSERVED_FIELDS) {
+    const value = observed[field]
+    if (kind === 'count') {
+      if (!Number.isSafeInteger(value) || value < 0) fail(`invalid ${label} ${field}`)
+      normalized[field] = value
+    } else if (kind === 'boolean') {
+      normalized[field] = booleanField(value, `${label} ${field}`)
+    } else if (value === null) {
+      normalized[field] = null
+    } else if (value === undefined || typeof value !== 'number' || !Number.isFinite(value)) {
+      fail(`invalid ${label} ${field}`)
+    } else {
+      normalized[field] = value
+    }
+  }
+  return normalized
+}
+
 function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
   const arm = assertObject(rawArm, `arm ${armIndex}`)
   const armId = typeof arm.armId === 'string' ? arm.armId : arm.id
@@ -4145,7 +4194,7 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
     finishInput.status === undefined
       ? 'completed'
       : safeText(finishInput.status, 'finish status', { max: 40 })
-  if (!['completed', 'timeout', 'failed', 'blocked'].includes(finishRunStatus)) {
+  if (!['completed', 'timeout', 'budget-exceeded', 'failed', 'blocked'].includes(finishRunStatus)) {
     fail('invalid finish status')
   }
   if (stages[stages.length - 1].resultRevision !== actualRevision) {
@@ -4194,6 +4243,26 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
     if (!['measured', 'unavailable'].includes(rawRail.status)) {
       fail('invalid rail travel status')
     }
+    const optionalRailStep =
+      rawRail.step === undefined
+        ? null
+        : requiredCount(rawRail.step, 'rail travel step', { min: 1 })
+    const optionalEvaluated =
+      rawRail.evaluatedFrameCount === undefined
+        ? null
+        : requiredCount(rawRail.evaluatedFrameCount, 'rail travel evaluated frames', { min: 1 })
+    const optionalTargetId =
+      rawRail.targetId === undefined
+        ? null
+        : safeText(rawRail.targetId, 'rail travel target id', { max: 120 })
+    const optionalClosure =
+      rawRail.endpointClosureM === undefined
+        ? null
+        : requiredNumber(rawRail.endpointClosureM, 'rail travel endpoint closure', { min: 0 })
+    const optionalReason =
+      rawRail.reason === undefined
+        ? null
+        : safeText(rawRail.reason, 'rail travel reason', { max: 120 })
     if (rawRail.status === 'measured') {
       if (
         rawRail.startFrame !== undefined &&
@@ -4216,6 +4285,10 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
           'rail travel displacement',
           { min: 0 },
         ),
+        ...(optionalRailStep === null ? {} : { step: optionalRailStep }),
+        ...(optionalEvaluated === null ? {} : { evaluatedFrameCount: optionalEvaluated }),
+        ...(optionalTargetId === null ? {} : { targetId: optionalTargetId }),
+        ...(optionalClosure === null ? {} : { endpointClosureM: optionalClosure }),
       }
     } else {
       railTravel = {
@@ -4223,6 +4296,10 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
         startFrame: scenario.approvedPoses.motionEvaluation.startFrame,
         endFrame: scenario.approvedPoses.motionEvaluation.endFrame,
         maxDisplacementMeters: null,
+        ...(optionalRailStep === null ? {} : { step: optionalRailStep }),
+        ...(optionalEvaluated === null ? {} : { evaluatedFrameCount: optionalEvaluated }),
+        ...(optionalTargetId === null ? {} : { targetId: optionalTargetId }),
+        ...(optionalReason === null ? {} : { reason: optionalReason }),
       }
     }
   }
@@ -4276,6 +4353,124 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
     fail('protected audit status mismatch')
   }
 
+  let goalVerification = null
+  if (arm.goalVerification !== undefined && arm.goalVerification !== null) {
+    const rawGoals = assertObject(arm.goalVerification, 'goal verification')
+    const rawVessel = assertObject(rawGoals.vesselLength, 'vessel length verification')
+    if (!['measured', 'unavailable'].includes(rawVessel.status)) {
+      fail('invalid vessel length verification status')
+    }
+    const vesselStatus = rawVessel.status
+    const vesselLength = {
+      status: vesselStatus,
+      baselineMeters:
+        rawVessel.baselineMeters === null || rawVessel.baselineMeters === undefined
+          ? null
+          : requiredNumber(rawVessel.baselineMeters, 'vessel baseline length', { min: 0 }),
+      finalMeters:
+        rawVessel.finalMeters === null || rawVessel.finalMeters === undefined
+          ? null
+          : requiredNumber(rawVessel.finalMeters, 'vessel final length', { min: 0 }),
+      targetMeters: requiredNumber(rawVessel.targetMeters, 'vessel target length', { min: 0 }),
+      ratio:
+        rawVessel.ratio === null || rawVessel.ratio === undefined
+          ? null
+          : requiredNumber(rawVessel.ratio, 'vessel length ratio', { min: 0 }),
+      toleranceMeters: requiredNumber(
+        rawVessel.toleranceMeters,
+        'vessel length tolerance',
+        { min: 0 },
+      ),
+      withinTolerance: booleanField(
+        rawVessel.withinTolerance,
+        'vessel length within tolerance',
+      ),
+      ...(typeof rawVessel.longestAxis === 'string'
+        ? { longestAxis: safeText(rawVessel.longestAxis, 'vessel length axis', { max: 8 }) }
+        : {}),
+      ...(typeof rawVessel.reason === 'string'
+        ? { reason: safeText(rawVessel.reason, 'vessel length reason', { max: 120 }) }
+        : {}),
+    }
+    const rawBridge = assertObject(
+      rawGoals.bridgeIllumination,
+      'bridge illumination verification',
+    )
+    if (!['measured', 'unavailable'].includes(rawBridge.status)) {
+      fail('invalid bridge illumination verification status')
+    }
+    const bridgeIllumination = {
+      status: rawBridge.status,
+      detected: booleanField(rawBridge.detected, 'bridge illumination detected'),
+      lightingChanged:
+        rawBridge.lightingChanged === null || rawBridge.lightingChanged === undefined
+          ? null
+          : booleanField(rawBridge.lightingChanged, 'lighting changed'),
+      materialsChanged:
+        rawBridge.materialsChanged === null || rawBridge.materialsChanged === undefined
+          ? null
+          : booleanField(rawBridge.materialsChanged, 'materials changed'),
+      emissiveCountBaseline:
+        rawBridge.emissiveCountBaseline === null || rawBridge.emissiveCountBaseline === undefined
+          ? null
+          : requiredCount(rawBridge.emissiveCountBaseline, 'baseline emissive count'),
+      emissiveCountFinal:
+        rawBridge.emissiveCountFinal === null || rawBridge.emissiveCountFinal === undefined
+          ? null
+          : requiredCount(rawBridge.emissiveCountFinal, 'final emissive count'),
+      emissiveFaceCountBaseline:
+        rawBridge.emissiveFaceCountBaseline === null ||
+        rawBridge.emissiveFaceCountBaseline === undefined
+          ? null
+          : requiredCount(
+              rawBridge.emissiveFaceCountBaseline,
+              'baseline emissive face count',
+            ),
+      emissiveFaceCountFinal:
+        rawBridge.emissiveFaceCountFinal === null ||
+        rawBridge.emissiveFaceCountFinal === undefined
+          ? null
+          : requiredCount(rawBridge.emissiveFaceCountFinal, 'final emissive face count'),
+      emissiveStrengthBaseline:
+        rawBridge.emissiveStrengthBaseline === null ||
+        rawBridge.emissiveStrengthBaseline === undefined
+          ? null
+          : requiredNumber(
+              rawBridge.emissiveStrengthBaseline,
+              'baseline emissive strength',
+              { min: 0 },
+            ),
+      emissiveStrengthFinal:
+        rawBridge.emissiveStrengthFinal === null || rawBridge.emissiveStrengthFinal === undefined
+          ? null
+          : requiredNumber(rawBridge.emissiveStrengthFinal, 'final emissive strength', {
+              min: 0,
+            }),
+      emissiveStrengthMaxBaseline:
+        rawBridge.emissiveStrengthMaxBaseline === null ||
+        rawBridge.emissiveStrengthMaxBaseline === undefined
+          ? null
+          : requiredNumber(
+              rawBridge.emissiveStrengthMaxBaseline,
+              'baseline max emissive strength',
+              { min: 0 },
+            ),
+      emissiveStrengthMaxFinal:
+        rawBridge.emissiveStrengthMaxFinal === null ||
+        rawBridge.emissiveStrengthMaxFinal === undefined
+          ? null
+          : requiredNumber(
+              rawBridge.emissiveStrengthMaxFinal,
+              'final max emissive strength',
+              { min: 0 },
+            ),
+      ...(typeof rawBridge.reason === 'string'
+        ? { reason: safeText(rawBridge.reason, 'bridge illumination reason', { max: 120 }) }
+        : {}),
+    }
+    goalVerification = { vesselLength, bridgeIllumination }
+  }
+
   const rawScore = assertObject(arm.blindedScore, 'blinded score')
   const blindedFlag = booleanField(rawScore.blinded, 'blinded scoring')
   if (!blindedFlag) fail('blinded scoring must be blinded')
@@ -4304,6 +4499,38 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
     if (!(key in verdicts)) fail('unknown blinded verdict')
   }
   const computedMean = Math.round((scoreTotal / rubric.criteria.length) * 1e6) / 1e6
+  let reconciliation = null
+  if (rawScore.reconciliation !== undefined && rawScore.reconciliation !== null) {
+    const rawReconciliation = assertObject(rawScore.reconciliation, 'blinded reconciliation')
+    if (!Array.isArray(rawReconciliation.conflicts)) {
+      fail('invalid blinded reconciliation conflicts')
+    }
+    const conflicts = rawReconciliation.conflicts.map((entry, index) =>
+      safeText(entry, `blinded reconciliation conflict ${index}`, { max: 160 }),
+    )
+    reconciliation = {
+      blindPreservationVerdict: ['pass', 'partial', 'fail'].includes(
+        rawReconciliation.blindPreservationVerdict,
+      )
+        ? rawReconciliation.blindPreservationVerdict
+        : 'fail',
+      objectivePreservation: ['preserved', 'changed'].includes(
+        rawReconciliation.objectivePreservation,
+      )
+        ? rawReconciliation.objectivePreservation
+        : 'changed',
+      finishRevisionMatched: booleanField(
+        rawReconciliation.finishRevisionMatched,
+        'blinded reconciliation finish revision matched',
+      ),
+      conflicts,
+      consistent: conflicts.length === 0,
+    }
+  }
+  let observed = null
+  if (rawScore.observed !== undefined && rawScore.observed !== null) {
+    observed = normalizeHadalObservedMetrics(rawScore.observed)
+  }
 
   const allCleanEvents = normalizedSessions.flatMap((session) => session.cleanEvents)
   const sideChannelEvents = []
@@ -4395,6 +4622,7 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
       scores: null,
       meanScore: null,
       reason: 'side-channel-events',
+      ...(observed === null ? {} : { observed }),
     }
   } else {
     blindedScore = {
@@ -4408,6 +4636,8 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
       scores,
       meanScore: computedMean,
       reason: null,
+      ...(observed === null ? {} : { observed }),
+      ...(reconciliation === null ? {} : { reconciliation }),
     }
   }
 
@@ -4575,6 +4805,12 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
   } else if (railTravel.status !== 'measured') {
     missingTelemetry.push(`arm:${armId}:rail-travel:unavailable`)
   }
+  if (goalVerification?.vesselLength?.status === 'unavailable') {
+    missingTelemetry.push(`arm:${armId}:vessel-length:unavailable`)
+  }
+  if (goalVerification?.bridgeIllumination?.status === 'unavailable') {
+    missingTelemetry.push(`arm:${armId}:bridge-illumination:unavailable`)
+  }
   const sessionSummaries = normalizedSessions.map((session) => {
     const sessionSummary = summarizeEvents(session.cleanEvents)
     const sessionBytes = toolBytesFromSummary(sessionSummary)
@@ -4667,6 +4903,7 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
     },
     renders,
     railTravel,
+    ...(goalVerification === null ? {} : { goalVerification }),
     protectedAudit,
     nativeOnlyAudit,
     blindedScore,
@@ -5028,6 +5265,9 @@ export function validateHadalReport(report, scenarioDoc) {
       fail('native-only audit count mismatch')
     }
     const score = arm.blindedScore
+    if (score.observed !== undefined && score.observed !== null) {
+      normalizeHadalObservedMetrics(score.observed)
+    }
     if (passed) {
       if (score.status !== 'scored' || score.nativeOnlyEligible !== true) {
         fail('native-only audit passed but score missing')

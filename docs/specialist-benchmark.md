@@ -589,7 +589,12 @@ Hadal default evidence/report destinations.
   one writer at a time, distinct stage sessions, reviewer sibling context).
   Each A/B context uses its own custom OpenCode primary agent limited by
   `permissions` to `lowpoly_modler_*` (deny `*`), never the built-in `build`
-  agent, so host shell/read/edit tools are unavailable; every guided/role
+  agent, so host shell/read/edit tools are unavailable; the same shared
+  operational system note (budget, revision-9 eight-commit accounting,
+  native-only rules, protected geometry and render/motion argument discipline)
+  is attached to every arm's custom agent without changing A's deliverable
+  user prompt (A still receives the pinned brief verbatim; B appends guided
+  stage instructions and C appends role prompts). Every guided/role
   helper config carries a strict version 1 `ModelingBrief` (`userIntent`,
   `units`, `palette`, `stage`, `objective`, `protectedLandmarks` from the
   protected properties, `stableIds`, `approvedCheckpoints`, `viewReferences`
@@ -601,35 +606,85 @@ Hadal default evidence/report destinations.
   arm's isolated helper socket. The default scratch root is OS temp; pass an
   isolated scratch root outside the checkout so repository `AGENTS.md`/
   `opencode.json` files cannot be discovered. Stage baselines start at the
-  opened loaded baseline revision `1` (never `0`), stay continuous through each
-  stage and end at the final evaluator revision; requested finish revision is
-  `9` (eight increments above the loaded baseline). Prompts keep Titanium as
-  reference-only, preserve the 22 normal maps, loop, hatch details, cave
-  composition and rail mounts, and record prompt hashes.
+  `opened` loaded baseline revision `1` (never `0`), stay continuous through
+  each stage and end at the final evaluator revision; requested finish revision
+  is `9` (eight increments above the loaded baseline). The guided and staged
+  prompts require eight meaningful `apply_edits` batches (geometry: 90 cm
+  vessel scale + scoped redundant-surface simplification; surface: bridge
+  emissive illumination + titanium hull + stern readability; animation: vessel
+  scale keys + shifted vessel path + articulated sliding foils), targeted
+  command-reference lookups instead of broad index paging, scoped summary/
+  keys/clips/surface reads, explicit `dslVersion`/chained `baseRevision` pins,
+  and protected-node exclusions; prompts keep Titanium reference-only,
+  preserve the 22 normal maps, loop, hatch details, cave composition and rail
+  mounts, and record prompt hashes. OpenCode's per-agent `steps` is not used;
+  the harness enforces the call budget and assigns the six isolated contexts
+  fixed additive call quotas (`director 5, blockout 13, geometry 22, surface
+  24, animation 22, reviewer 34`, sum 120) so an early context cannot consume
+  the whole arm budget.
 - **Native receipts:** after each arm the trusted evaluator reads
-  `inspect_scene` summary/parts/groups/clips, paged `surface-analysis` with
-  `includeSheetEvidence`, `motion-analysis` rail travel over frames `0–192`,
-  and renders the approved `garden-view` saved camera at 512 square for frames
-  `0, 64, 104, 152, 192`. Baseline/final receipts compare all 22 normal-map
-  digests, clip loop closure, hatch details, cave composition and rail mounts;
-  missing frames/travel remain explicit missing telemetry rather than
-  synthesized values. Agent-phase host tools (`read`, `bash`, `python`, etc.)
-  are classified into `SIDE_CHANNELS` events and disqualify native-only
-  scoring. Truncated JSONL logs are recorded as `logIntegrity.status:
-  "truncated"` and never converted to zero tokens.
+  `inspect_scene` summary/parts/groups/clips, lighting, paged materials,
+  paged `surface-analysis` with `includeSheetEvidence`, bounded
+  `motion-analysis` rail travel over frames `0–192` (default object range
+  `{start:0,end:192,step:16}` = 13 poses so the 11,402-vertex vessel subtree
+  fits the 250,000-vertex sample budget; a vertex/pose-budget partial result
+  retries at a coarser step and stays `unavailable` if still truncated), a
+  single-frame `motion-analysis` world-bounds receipt for the 90 cm vessel
+  length check, and renders the approved `garden-view` saved camera at 512
+  square for frames `0, 64, 104, 152, 192`. Each arm also captures the same
+  five baseline renders at revision `1` under its run evidence; the scorer
+  uses the first run's set as a shared anonymized `reference/` folder (never
+  exposing run identity) while camera arguments and scene identity stay pinned
+  across arms. Baseline/final receipts
+  compare all 22 normal-map digests, clip loop closure, hatch details,
+  cave composition (non-vessel groups/parts; the vessel subtree is selected by
+  group id/name without matching the `ABYSS / Nereid 07` ancestor label),
+  and rail mounts; empty baseline subsets reject as
+  `baseline-protected-receipt-incomplete` instead of vacuously passing or
+  failing. Per-arm `goalVerification` records the measured baseline/final/
+  target longest-axis length with 0.02 m tolerance and native lighting/
+  material changes (lighting digest or emissive count/face-count/strength
+  increase); missing frames/length/lighting/travel remain explicit missing
+  telemetry rather than synthesized values. Agent-phase host tools (`read`,
+  `bash`, `python`, etc.) are classified into `SIDE_CHANNELS` events and
+  disqualify native-only scoring. Truncated JSONL logs are recorded as
+  `logIntegrity.status: "truncated"` and never converted to zero tokens.
 - **Blinded rubric and report:** frames are copied to opaque randomized
-  `unit-*` folders with a rubric stripped of run/build identity; the default
-  deterministic pixel rubric scores the five scenario criteria only from those
-  anonymized frames (an adapter may supply verdicts). The runner emits
+  `unit-*` folders with a rubric stripped of run/build identity and a shared
+  anonymized `reference/` baseline frame set. The deterministic pixel rubric
+  now measures coverage/framing, edge-touching, silhouette edge contrast,
+  wide/quantized color counts, bright/cyan highlight counts, mean luminance,
+  frame-to-frame change, loop-frame delta and per-frame change from the
+  baseline reference; unchanged frames cannot pass as refined (the finish
+  criterion requires a measured visible change and a finish signal, while
+  animation requires at least three distinct poses and matching loop frames).
+  Per-unit sanitized observed metrics (measured/required frames, distinct frame
+  hashes, max quantized colors, baseline-reference availability, mean change
+  from baseline, mean/baseline edge contrast, luminance, bright/cyan/wide-color
+  counts, max non-loop and loop frame deltas, loop closure and
+  visible/meaningful refinement flags) are persisted in the anonymized blind
+  directory `scores.json` (`unitId -> {status, verdicts, observed}` with no run
+  ids, paths or secrets) and on each run arm's `blindedScore.observed`; the
+  input/report builder validates every field/type when present, nullable
+  metrics stay real unknowns, and `missingTelemetry` is not altered. The run
+  reconciliation compares the blind `preservation` verdict with the objective
+  protected audit and finish revision match, listing `conflicts` instead of
+  overwriting either. This is still a deterministic image-metric heuristic, not
+  a vision-capable reviewer or universal artistic score. The runner emits
   `specialist-benchmark-hadal-model-run` input through `buildHadalReport` /
   `validateHadalReport`; failed arms stay explicit `unavailable` entries (no
   sessions, tokens, scores or claimed result), usable arms keep
   `partial-real-evidence`, and no winner is claimed.
-- **Failure handling:** capability gaps (`reset-open-scripted-path-unavailable`,
-  `helper-identity-drift`, `compact-catalog-drift`, etc.) are written to
-  `capability-gap.json` and stop the run before any provider call; interrupted
-  grants and failed arms become unavailable arm records; an unavailable pinned
-  archive emits the explicit unavailable model-run report. `--skip-blinded`
+- **Failure handling and budget accounting:** capability gaps
+  (`reset-open-scripted-path-unavailable`, `helper-identity-drift`,
+  `compact-catalog-drift`, etc.) are written to `capability-gap.json` and stop
+  the run before any provider call; interrupted grants and failed arms become
+  unavailable arm records; an unavailable pinned archive emits the explicit
+  unavailable model-run report. Call-budget stops are reported as
+  `finish.status: "budget-exceeded"` separately from `"timeout"` (900 s wall
+  cap); the turn kills when the counted tool stream reaches the limit instead
+  of after exceeding it, and per-context C quotas record
+  `contextBudgetTruncated` when a stage, not the arm, hit its cap. `--skip-blinded`
   is rejected in Hadal mode because the report schema requires blinded
   verdicts for available arms.
 
@@ -675,10 +730,17 @@ report emission and validation through the fake host (stages starting at
 revision `1`, finish `9`), host cleanup hooks, interrupted-grant and failed-arm
 unavailable records, truncated-log telemetry (no fabricated tokens), agent
 side-channel disqualification, changed protected normal-map audit honesty,
-anonymized scoring with missing frames, and unavailable-archive report
-emission, strict Hadal `ModelingBrief` construction and per-turn custom agent
-permission/isolation assertions (no built-in `build` agent, `lowpoly_modler_*`
-only, isolated config environment). When the fresh WDIO test build binaries
+unchanged and intentionally changed cave-composition controls (including the
+real `ABYSS / Nereid 07` ancestor label), bounded rail-travel frame requests
+and vertex-budget fallback, unchanged-goal (90 cm and bridge-lighting) negative
+controls, budget-stop status mapping and C context quota sum, anonymized
+scoring with missing frames and non-pass unchanged controls, changed-frame
+baseline-reference positive and loop-broken negative rubric fixtures (persisted
+observed metrics in report arm `blindedScore.observed` and blind `scores.json`,
+no run ids), and
+unavailable-archive report emission, strict Hadal `ModelingBrief` construction
+and per-turn custom agent permission/isolation assertions (no built-in `build`
+agent, `lowpoly_modler_*` only, isolated config environment). When the fresh WDIO test build binaries
 exist at
 `src-tauri/target/wdio/release/{lowpoly-modler,modler-mcp}`, a real isolated
 reset test also stages a disposable copy, provisions the isolated host, runs
@@ -701,15 +763,24 @@ node scripts/benchmark/specialist-benchmark.mjs --check-fixtures
 
 ### Hadal live runner limitations
 
-- The default deterministic pixel rubric is conservative and heuristic over
-  anonymized frames; it does not prove artistic quality or replace an
+- The default deterministic pixel rubric compares anonymized frames with the
+  shared pinned baseline reference (edge contrast, palette/highlight counts,
+  frame-to-frame motion, loop-frame delta and visible change from baseline);
+  it still is a heuristic that does not prove artistic quality or replace an
   independent vision-capable reviewer, and no speed or winner claim is made.
+  Its `preservation` verdict is a visual proxy only and is reconciled (not
+  substituted) with the objective protected audit and finish-revision match.
+- The 90 cm check measures the world-space longest axis of the vessel target
+  bounds at frame 0 with 0.02 m tolerance; it does not sample every animation
+  frame, and bridge illumination is detected from changed native lighting or
+  emissive material count/strength/faces rather than a semantic light meter.
 - Native-only eligibility audits recorded agent events only; unrecorded side
   channels remain an explicit coverage limitation.
 - The evaluator's protected-property comparison is a deterministic snapshot
   digest of the pinned archive's normal sheets, clip loop receipt and selected
-  hatch/cave/rail-mount parts/groups; it records `changed` honestly and does
-  not infer preservation for missing receipts.
+  hatch/cave/rail-mount parts/groups; baseline subsets must be non-empty and it
+  records `changed` honestly and never infers preservation for missing
+  receipts.
 - The production/release desktop picker is unchanged; scripted open is only
   available through the isolated `--wdio-test-build` test-host route documented
   above. Live matched arms still require configured authorized model access and
