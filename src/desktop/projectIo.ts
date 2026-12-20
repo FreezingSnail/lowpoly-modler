@@ -382,12 +382,16 @@ export interface SavedApngFile {
   bytes: Uint8Array
 }
 
+export interface SavedWebpFile {
+  filename: string
+  bytes: Uint8Array
+}
+
 /**
  * Shared non-overwriting native save route for animated-export formats
- * (GIF first, reusable by later APNG/WebP/video commands). The Rust command
- * refuses an existing destination with a path-free error, enforces the
- * format extension in the picker and keeps cancel (`null`) distinct from
- * failure.
+ * (GIF, APNG, WebP and later video commands). The Rust command refuses an
+ * existing destination with a path-free error, enforces the format extension
+ * in the picker and keeps cancel (`null`) distinct from failure.
  */
 async function saveAnimatedExportFileDesktop(
   command: string,
@@ -440,6 +444,24 @@ export async function saveApngFileDesktop(
     filename,
     bytes,
     'Could not save APNG',
+  )
+}
+
+/**
+ * Let the native WebP save dialog write finished animated-WebP bytes under
+ * the planner's suggested `.webp` filename. Shares the non-overwriting
+ * animated-export route: cancel returns null, existing destinations are
+ * rejected without overwriting, and native failures stay path-free.
+ */
+export async function saveWebpFileDesktop(
+  filename: string,
+  bytes: Uint8Array,
+): Promise<SavedWebpFile | null> {
+  return saveAnimatedExportFileDesktop(
+    'save_webp_file',
+    filename,
+    bytes,
+    'Could not save WebP',
   )
 }
 

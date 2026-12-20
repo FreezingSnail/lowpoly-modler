@@ -39,6 +39,7 @@ import {
   gifEstimateSizeText,
   gifExactSizeText,
   gifGuideGeometry,
+  gifWebpCapabilityStatus,
   gifPlanSummary,
   gifPresetSelectionValue,
   gifPhaseMetricsForPublish,
@@ -91,6 +92,7 @@ import type {
   GifExportPhaseMetrics,
   GifSizeEstimate,
 } from '../export/gifRenderer'
+import type { WebpAnimationCapability } from '../export/webpAnimationEncoder'
 
 function loopingClip(): AnimationClip {
   return {
@@ -160,7 +162,8 @@ function renderDialog(
     presetStorage?: GifPresetStorage | null
     shotPlan?: GifDialogShotPlanSettings
     initialQueueCameraIds?: readonly string[]
-    initialFormat?: 'gif' | 'apng'
+    initialFormat?: 'gif' | 'apng' | 'webp'
+    webpCapability?: WebpAnimationCapability
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -184,6 +187,9 @@ function renderDialog(
       ...(overrides.initialFormat === undefined
         ? {}
         : { initialFormat: overrides.initialFormat }),
+      ...(overrides.webpCapability === undefined
+        ? {}
+        : { webpCapability: overrides.webpCapability }),
     }),
   )
 }
@@ -2304,9 +2310,13 @@ describe('multi-camera GIF queue dialog markup (FL8.20)', () => {
 })
 
 describe('APNG format choice and request identity (FL8.21)', () => {
-  it('keeps GIF as the default format and describes both format options', () => {
+  it('keeps GIF as the default format and describes all format options', () => {
     expect(DEFAULT_GIF_EXPORT_FORMAT).toBe('gif')
-    expect(GIF_EXPORT_FORMATS.map((option) => option.id)).toEqual(['gif', 'apng'])
+    expect(GIF_EXPORT_FORMATS.map((option) => option.id)).toEqual([
+      'gif',
+      'apng',
+      'webp',
+    ])
     expect(gifExportFormatLabel('gif')).toBe('GIF')
     expect(gifExportFormatLabel('apng')).toBe('APNG')
     expect(gifExportFormatOption('gif')).toMatchObject({
@@ -2418,5 +2428,262 @@ describe('APNG format choice and request identity (FL8.21)', () => {
         format: 'apng',
       }).text,
     ).toContain('Exact encoded APNG size: 7 bytes')
+  })
+})
+
+function testWebpCapability(
+  overrides: Partial<WebpAnimationCapability> = {},
+): WebpAnimationCapability {
+  const encoder = {
+    id: 'test-webp',
+    alphaSupported: true,
+    encode: () => new Uint8Array([1]),
+  }
+  return {
+    mimeType: 'image/webp',
+    extension: '.webp',
+    supported: true,
+    alphaSupported: true,
+    status: 'supported',
+    reason: null,
+    message: 'Animated WebP encoding is available on this target.',
+    encoder,
+    ...overrides,
+  }
+}
+
+const WEBP_MISSING_ENCODER_MESSAGE =
+  'Animated WebP is unavailable on this target: the canvas runtime cannot encode static WebP frames (toBlob/convertToBlob is missing). Use GIF export or a browser/WebView with WebP canvas encoding.'
+const WEBP_ALPHA_UNAVAILABLE_MESSAGE =
+  'Animated WebP transparency is unavailable on this target: the canvas WebP encoder did not preserve alpha. Disable transparency for opaque animated WebP, use GIF export, or use a target with WebP alpha encoding.'
+
+describe('animated WebP format choice, capability reporting and request identity (FL8.22)', () => {
+  it('keeps GIF as the default and reports WebP label, MIME, extension and filename', () => {
+    expect(DEFAULT_GIF_EXPORT_FORMAT).toBe('gif')
+    expect(gifExportFormatLabel('webp')).toBe('WebP')
+    expect(gifExportFormatOption('webp')).toEqual({
+      id: 'webp',
+      label: 'WebP',
+      title: 'Animated WebP (full color)',
+      mimeType: 'image/webp',
+      extension: '.webp',
+    })
+    expect(gifPreviewMimeType('webp')).toBe('image/webp')
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.webp')).toBe(
+      'webp',
+    )
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.WEBP')).toBe(
+      'webp',
+    )
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.apng')).toBe(
+      'apng',
+    )
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.gif')).toBe('gif')
+    expect(animationExportFileName('webp', 'Storefront', 'Walk Cycle')).toBe(
+      'Storefront-Walk Cycle.webp',
+    )
+    expect(animationExportFileName('webp', '  ../my:project  ', '...')).toBe(
+      '-my-project-clip.webp',
+    )
+    expect(() => gifExportFormatLabel('webm' as never)).toThrow(
+      /gif, apng or webp/,
+    )
+  })
+
+  it('includes WebP in settings identity so stale previews and publishes cannot cross formats', () => {
+    const base = {
+      clipId: 'clip-walk',
+      width: 512,
+      height: 512,
+      background: { kind: 'transparent' as const },
+      repeat: true,
+      frameStep: 1,
+      paletteBudget: 'high' as const,
+      dither: false,
+      alphaPolicy: 'binary' as const,
+    }
+    const gifKey = gifSettingsKey({ ...base, format: 'gif' })
+    const apngKey = gifSettingsKey({ ...base, format: 'apng' })
+    const webpKey = gifSettingsKey({ ...base, format: 'webp' })
+    expect(new Set([gifKey, apngKey, webpKey]).size).toBe(3)
+    expect(webpKey).toContain('format:webp')
+    expect(gifSettingsKey(base)).not.toContain('format:')
+
+    const webpPreview = { key: webpKey, bytes: new Uint8Array([1, 2]) }
+    expect(gifEncodedPreviewIsCurrent(webpPreview, webpKey)).toBe(true)
+    expect(gifEncodedPreviewIsCurrent(webpPreview, gifKey)).toBe(false)
+    expect(gifEncodedPreviewIsCurrent(webpPreview, apngKey)).toBe(false)
+    expect(
+      canSaveGifEncodedPreview({
+        preview: webpPreview,
+        settingsKey: gifKey,
+        running: false,
+        saving: false,
+      }),
+    ).toBe(false)
+    expect(
+      gifEncodeCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        encodedKey: webpKey,
+        settingsKey: apngKey,
+      }),
+    ).toBe(false)
+    expect(
+      gifEncodeCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        encodedKey: webpKey,
+        settingsKey: webpKey,
+      }),
+    ).toBe(true)
+
+    const document = documentWith([loopingClip()])
+    const plan = planGifExport(document, 'clip-walk')
+    expect(gifPlanSummary(plan, 'webp')).toMatch(/^WebP · /)
+    expect(gifPlanSummary(plan, 'apng')).toMatch(/^APNG · /)
+    expect(gifPlanSummary(plan, 'gif')).toBe(gifPlanSummary(plan))
+    expect(
+      gifDisplayedSizeInfo({
+        plan,
+        settingsKey: webpKey,
+        preview: { key: webpKey, bytes: new Uint8Array(9) },
+        estimate: null,
+        format: 'webp',
+      }).text,
+    ).toContain('Exact encoded WebP size: 9 bytes')
+    expect(
+      gifDisplayedSizeInfo({
+        plan,
+        settingsKey: webpKey,
+        preview: null,
+        estimate: null,
+        format: 'webp',
+      }).text,
+    ).toContain('Approximate WebP size pending')
+  })
+
+  it('reports WebP capability status before capture for transparent and solid jobs', () => {
+    const checking = gifWebpCapabilityStatus(null, true)
+    expect(checking).toMatchObject({
+      state: 'checking',
+      available: false,
+      capabilityStatus: null,
+    })
+    expect(checking.message).toContain('Checking WebP encoding support')
+
+    const supported = testWebpCapability()
+    expect(gifWebpCapabilityStatus(supported, true)).toMatchObject({
+      state: 'ready',
+      available: true,
+      capabilityStatus: 'supported',
+    })
+    expect(gifWebpCapabilityStatus(supported, false).message).toContain(
+      'Animated WebP is available on this target: transparency supported',
+    )
+
+    const opaqueOnly = testWebpCapability({
+      alphaSupported: false,
+      status: 'opaque-only',
+      reason: 'alpha-unsupported',
+      message: WEBP_ALPHA_UNAVAILABLE_MESSAGE,
+    })
+    expect(gifWebpCapabilityStatus(opaqueOnly, true)).toMatchObject({
+      state: 'unavailable',
+      available: false,
+      message: WEBP_ALPHA_UNAVAILABLE_MESSAGE,
+      capabilityStatus: 'opaque-only',
+    })
+    expect(gifWebpCapabilityStatus(opaqueOnly, false)).toMatchObject({
+      state: 'ready',
+      available: true,
+      capabilityStatus: 'opaque-only',
+    })
+    expect(gifWebpCapabilityStatus(opaqueOnly, false).message).toContain(
+      'opaque backgrounds only',
+    )
+
+    const unavailable = testWebpCapability({
+      supported: false,
+      alphaSupported: false,
+      status: 'unavailable',
+      reason: 'missing-encoder',
+      message: WEBP_MISSING_ENCODER_MESSAGE,
+      encoder: null,
+    })
+    expect(gifWebpCapabilityStatus(unavailable, true)).toMatchObject({
+      state: 'unavailable',
+      available: false,
+      message: WEBP_MISSING_ENCODER_MESSAGE,
+      capabilityStatus: 'unavailable',
+    })
+  })
+
+  it('renders WebP summary/preview labels and hides the GIF queue for supported targets', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document), {
+      initialFormat: 'webp',
+      webpCapability: testWebpCapability(),
+    })
+    expect(markup).toContain('data-gif-format="webp"')
+    expect(markup).toMatch(
+      /data-gif-format-select=""[^>]*>[\s\S]*?value="webp"[^>]*selected/,
+    )
+    expect(markup).toContain('Animated WebP (full color)')
+    expect(markup).toContain('WebP · 512 × 512 px · 24 frames · 1.00 s')
+    expect(markup).toContain('Save WebP')
+    expect(markup).toContain('Export Animated WebP')
+    expect(markup).toContain('image/webp')
+    expect(markup).toContain('Approximate WebP size pending')
+    expect(markup).toContain('data-gif-webp-capability="ready"')
+    expect(markup).toContain('Animated WebP is available on this target')
+    expect(markup).not.toContain('data-gif-queue=""')
+    expect(markup).toContain('data-gif-export=""')
+    expect(markup).not.toMatch(/data-gif-export=""[^>]*disabled/)
+    expect(markup).toContain('data-gif-save=""')
+  })
+
+  it('shows checking and unavailable-target messages and disables run before capture', () => {
+    const document = documentWith([loopingClip()])
+
+    const checkingMarkup = renderDialog(snapshotFor(document), {
+      initialFormat: 'webp',
+    })
+    expect(checkingMarkup).toContain('data-gif-webp-capability="checking"')
+    expect(checkingMarkup).toContain('Checking WebP encoding support')
+    expect(checkingMarkup).toMatch(/data-gif-export=""[^>]*disabled/)
+
+    const unavailableMarkup = renderDialog(snapshotFor(document), {
+      initialFormat: 'webp',
+      webpCapability: testWebpCapability({
+        supported: false,
+        alphaSupported: false,
+        status: 'unavailable',
+        reason: 'missing-encoder',
+        message: WEBP_MISSING_ENCODER_MESSAGE,
+        encoder: null,
+      }),
+    })
+    expect(unavailableMarkup).toContain(
+      'data-gif-webp-capability="unavailable"',
+    )
+    expect(unavailableMarkup).toContain(WEBP_MISSING_ENCODER_MESSAGE)
+    expect(unavailableMarkup).toContain('data-gif-webp-message=""')
+    expect(unavailableMarkup).toMatch(/data-gif-export=""[^>]*disabled/)
+
+    const alphaMarkup = renderDialog(snapshotFor(document), {
+      initialFormat: 'webp',
+      webpCapability: testWebpCapability({
+        alphaSupported: false,
+        status: 'opaque-only',
+        reason: 'alpha-unsupported',
+        message: WEBP_ALPHA_UNAVAILABLE_MESSAGE,
+      }),
+    })
+    expect(alphaMarkup).toContain(WEBP_ALPHA_UNAVAILABLE_MESSAGE)
+    expect(alphaMarkup).toContain(
+      'data-gif-webp-capability-status="opaque-only"',
+    )
+    expect(alphaMarkup).toMatch(/data-gif-export=""[^>]*disabled/)
   })
 })

@@ -398,6 +398,79 @@ both formats share framing and timing.
   hidden while APNG is selected, and switching formats invalidates queued
   work. Selecting GIF restores the unchanged FL8.20 queue behavior.
 
+## Animated WebP
+
+The **Format** selector also offers **Animated WebP (full color)** beside GIF
+and APNG. **GIF remains the default**; existing callers, presets, settings
+keys, previews and the GIF queue behave identically unless WebP is selected.
+WebP reuses the same frozen capture snapshot, private capture session,
+shot/source resolution, planned rectangle and format-neutral rational sample
+schedule as GIF and APNG, so only one scene capture pipeline exists and all
+formats share framing and timing.
+
+- **Encoder and container** — Individual frames are encoded by the target's
+  own canvas WebP encoder (`HTMLCanvasElement.toBlob('image/webp', quality)`
+  or `OffscreenCanvas.convertToBlob({ type: 'image/webp', quality })`, libwebp
+  in Chromium/WebView, offline, no bundled codec or download). The animated
+  container is authored as pure TypeScript RIFF/WEBP: `VP8X` (animation and
+  alpha feature flags), `ANIM` (background color and loop `0` infinite /
+  `1` once) and one full-canvas `ANMF` per frame carrying the static frame's
+  `ALPH` + `VP8 `/`VP8L` chunks. Static `RIFF`/`VP8X`/metadata wrappers are
+  validated and stripped safely. Quality defaults to 80; the adapter exposes
+  explicit `disposal` (`background` default / `none`) and `blend` (`source`
+  default full-frame replacement / `over`) controls.
+- **Runtime capability checks before capture** — Selecting WebP probes the
+  runtime canvas asynchronously with a real 2×2 semi-transparent frame and
+  parses the encoded result. Missing canvas runtime, missing
+  `toBlob`/`convertToBlob`, non-WebP/failed encoding and alpha-dropping
+  encoders are reported with an actionable message explaining that animated
+  WebP (or WebP transparency) is unavailable on this target and suggesting
+  GIF export or a WebP-capable browser/WebView. While checking or
+  unavailable, **Capture & Encode** is disabled and the message is shown
+  before any capture. Transparent backgrounds require alpha support; solid
+  backgrounds may use an opaque-only encoder. The renderer probes/re-checks
+  capability and validates dimensions, timing, one-frame fallback and job
+  bounds before allocating a renderer, so direct callers get the same
+  failure without capture.
+- **Alpha, backgrounds and timing** — Transparent WebP exports keep the
+  captured full-color alpha (including partial transparency at moving edges)
+  and advertise the `VP8X` alpha flag; solid backgrounds composite every frame
+  onto the chosen color using the same channel math as GIF/APNG composition
+  and encode fully opaque pixels. Frame durations are cumulative millisecond
+  boundaries derived from the shared rational schedule
+  (`webpScheduleDurations`), never floating-point accumulation; zero,
+  non-monotone, unrepresentable or 24-bit-overflowing frames are rejected.
+  `repeat` writes `ANIM` loop `0` (infinite) or `1` (once). One-frame jobs are
+  rejected explicitly instead of falling back to a static WebP image.
+- **Bounds and streaming** — The shared capture session streams one planned
+  sample at a time; each captured RGBA buffer is released after its static
+  frame is encoded and only compressed payloads accumulate. Limits cover
+  canvas sides (1–1024 px), per-frame pixels (1,048,576), frame count (4096),
+  output bytes (64 MiB) and estimated work (512 M pixel-frames); malformed
+  sizes, oversized jobs and output-byte overflow fail clearly before/while
+  capturing. Progress reports capture and encode frame counts; cancellation
+  rejects with `AbortError`, drops buffered frames and disposes the private
+  renderer, render target and scene. Empty projects and all-hidden scenes
+  reject before GPU allocation.
+- **Preview, MIME and filename** — The dialog preview is an object URL over
+  the actual encoded WebP bytes with MIME `image/webp`; URLs are revoked when
+  bytes are replaced or the dialog closes. The suggested filename is the
+  sanitized `<project>-<clip>.webp` (`webpExportFileName`). Format is part of
+  the settings/request identity, so switching formats aborts in-flight work
+  and prevents a GIF/APNG/WebP preview from being saved as another format.
+  Preview bytes and saved bytes are the same buffer; summary/size copy labels
+  WebP (`WebP · …`, `Approximate WebP size`, `Exact encoded WebP size`).
+- **Save adapters** — Browser downloads use MIME `image/webp` and the `.webp`
+  filename (`downloadWebp`). Desktop saves dispatch `.webp` files to the
+  native `save_webp_file` command (`saveWebpFileDesktop`), which uses the
+  shared non-overwriting `write_export_file` route, enforces the WebP
+  filter/extension in the picker and returns path-free errors. Dialog cancel
+  keeps the preview available; native failure never reports success and never
+  silently overwrites an existing destination. Existing `saveGif` callbacks
+  keep working unchanged because the filename extension selects the route.
+- **Queue scope** — The multi-camera queue remains GIF-only and is hidden
+  while WebP is selected; switching formats invalidates queued work.
+
 ## Multi-camera GIF queue
 
 The dialog's **Multi-camera queue** fieldset can export one GIF per chosen
@@ -517,15 +590,22 @@ static preview calls keep their existing shape.
   resolve against the target project's own clip and camera selections and
   explain unresolved choices.
 - Packaged desktop save flows use the existing native file chooser; browser
-  builds download the encoded GIF or APNG. The displayed preview bytes and
-  saved bytes are the same encoded payload. Native GIF and APNG saves refuse
-  an existing destination rather than overwriting it; browser downloads cannot
-  check an existing file and keep normal download naming/deduplication
-  behavior.
+  builds download the encoded GIF, APNG or WebP. The displayed preview bytes
+  and saved bytes are the same encoded payload. Native GIF, APNG and WebP
+  saves refuse an existing destination rather than overwriting it; browser
+  downloads cannot check an existing file and keep normal download
+  naming/deduplication behavior.
 - APNG exports are square/rectangular full frames within the shared
   `1–1024` px / `1,048,576`-pixel gate; delta frames, sub-rectangles and
   per-frame color filtering are intentionally out of scope. The multi-camera
   queue is GIF-only in this increment and is hidden for APNG.
+- WebP exports are full-canvas frames within the same `1–1024` px /
+  `1,048,576`-pixel gate and require at least two scheduled frames; they rely
+  on the runtime canvas WebP encoder (no bundled WASM/JS codec), use
+  `ANMF` 24-bit millisecond durations and default full-frame disposal/blend
+  (`background` + `source`). WebP quality/disposal/blend options are adapter
+  controls not yet exposed in the dialog UI; GIF palette/dither controls do
+  not affect WebP output. The multi-camera queue is hidden for WebP.
 
 ## Responsive encoding, phase data and bounded handoff
 

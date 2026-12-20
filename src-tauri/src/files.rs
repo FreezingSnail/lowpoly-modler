@@ -15,6 +15,7 @@ const GLB_EXTENSION: &str = "glb";
 const SPRITE_SHEET_EXTENSION: &str = "png";
 const GIF_EXTENSION: &str = "gif";
 const APNG_EXTENSION: &str = "apng";
+const WEBP_EXTENSION: &str = "webp";
 
 /// Bounded, ASCII-safe metadata headers for raw binary write requests.
 const DISPLAY_NAME_HEADER: &str = "x-lowpoly-display-name";
@@ -543,6 +544,7 @@ async fn save_file(
                 SPRITE_SHEET_EXTENSION => "LOWPOLY_WDIO_SPRITES_PATH",
                 GIF_EXTENSION => "LOWPOLY_WDIO_GIF_PATH",
                 APNG_EXTENSION => "LOWPOLY_WDIO_APNG_PATH",
+                WEBP_EXTENSION => "LOWPOLY_WDIO_WEBP_PATH",
                 _ => "LOWPOLY_WDIO_SAVE_PATH",
             };
             let path = wdio_path(variable)?;
@@ -720,6 +722,25 @@ pub async fn save_apng_file(
         "Export APNG",
         "APNG image",
         APNG_EXTENSION,
+        &suggested_name,
+        bytes,
+        false,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn save_webp_file(
+    app: tauri::AppHandle,
+    request: Request<'_>,
+) -> Result<Option<String>, String> {
+    let bytes = request_bytes(&request)?;
+    let suggested_name = request_display_name(&request)?;
+    save_file(
+        app,
+        "Export WebP",
+        "WebP image",
+        WEBP_EXTENSION,
         &suggested_name,
         bytes,
         false,
@@ -909,6 +930,70 @@ mod tests {
         let path = dir.0.join("missing").join("model-walk.apng");
 
         let result = write_export_file(APNG_EXTENSION, &path, b"\x89PNG");
+        let message = result.unwrap_err();
+
+        assert!(
+            message.starts_with("Could not write the selected file:"),
+            "unexpected message: {message}"
+        );
+        assert!(!message.contains(dir.0.to_string_lossy().as_ref()));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn keeps_a_suggested_webp_name_and_adds_the_extension_when_missing() {
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/model-walk.webp"), WEBP_EXTENSION),
+            PathBuf::from("/tmp/model-walk.webp")
+        );
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/model-walk"), WEBP_EXTENSION),
+            PathBuf::from("/tmp/model-walk.webp")
+        );
+    }
+
+    #[test]
+    fn webp_export_write_creates_a_new_file_with_exact_bytes() {
+        let dir = TestDir::new("webp export create");
+        let path = dir.0.join("model-walk.webp");
+        let bytes: &[u8] = b"RIFF\x00\x00\x00\x00WEBP";
+
+        assert_eq!(
+            write_export_file(WEBP_EXTENSION, &path, bytes).unwrap(),
+            "model-walk.webp"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(dir.entries(), vec!["model-walk.webp".to_string()]);
+    }
+
+    #[test]
+    fn webp_export_write_rejects_an_existing_destination_without_overwriting() {
+        let dir = TestDir::new("webp export existing");
+        let path = dir.0.join("model-walk.webp");
+        let old_bytes: Vec<u8> = vec![0x52, 0x49, 0x46, 0x46, 1, 2, 3];
+        std::fs::write(&path, &old_bytes).unwrap();
+
+        let result = write_export_file(WEBP_EXTENSION, &path, b"new webp bytes");
+        let message = result.unwrap_err();
+
+        assert!(
+            message.contains("already exists"),
+            "unexpected message: {message}"
+        );
+        assert!(
+            !message.contains(dir.0.to_string_lossy().as_ref()),
+            "error must stay path-free: {message}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), old_bytes);
+        assert_eq!(dir.entries(), vec!["model-walk.webp".to_string()]);
+    }
+
+    #[test]
+    fn webp_export_failure_reports_a_path_free_error_and_leaves_no_file() {
+        let dir = TestDir::new("webp export failure");
+        let path = dir.0.join("missing").join("model-walk.webp");
+
+        let result = write_export_file(WEBP_EXTENSION, &path, b"RIFF");
         let message = result.unwrap_err();
 
         assert!(

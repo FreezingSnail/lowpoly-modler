@@ -23,6 +23,12 @@ import {
   type GifPaletteBudget,
 } from '../export/gifPlan'
 import { APNG_MIME_TYPE, apngExportFileName } from '../export/apngEncoder'
+import {
+  WEBP_ANIMATION_EXTENSION,
+  WEBP_ANIMATION_MIME_TYPE,
+  webpExportFileName,
+  type WebpAnimationCapability,
+} from '../export/webpAnimationEncoder'
 import type {
   GifExportPhaseMetrics,
   GifSizeEstimate,
@@ -40,7 +46,7 @@ export interface GifDimensions {
 }
 
 /** Animated export container choice. GIF stays the default everywhere. */
-export type GifExportFormat = 'gif' | 'apng'
+export type GifExportFormat = 'gif' | 'apng' | 'webp'
 
 export interface GifExportFormatOption {
   readonly id: GifExportFormat
@@ -65,17 +71,25 @@ export const GIF_EXPORT_FORMATS: readonly GifExportFormatOption[] = [
     mimeType: APNG_MIME_TYPE,
     extension: '.apng',
   },
+  {
+    id: 'webp',
+    label: 'WebP',
+    title: 'Animated WebP (full color)',
+    mimeType: WEBP_ANIMATION_MIME_TYPE,
+    extension: WEBP_ANIMATION_EXTENSION,
+  },
 ]
 
 export const DEFAULT_GIF_EXPORT_FORMAT: GifExportFormat = 'gif'
 
-/** Short format label used in dialog copy (`GIF` / `APNG`). */
+const FORMAT_VALIDATION_MESSAGE =
+  'Export format must be gif, apng or webp; received '
+
+/** Short format label used in dialog copy (`GIF` / `APNG` / `WebP`). */
 export function gifExportFormatLabel(format: GifExportFormat = 'gif'): string {
   const option = GIF_EXPORT_FORMATS.find((candidate) => candidate.id === format)
   if (option === undefined) {
-    throw new Error(
-      `Export format must be gif or apng; received ${String(format)}.`,
-    )
+    throw new Error(`${FORMAT_VALIDATION_MESSAGE}${String(format)}.`)
   }
   return option.label
 }
@@ -86,15 +100,19 @@ export function gifExportFormatOption(
 ): GifExportFormatOption {
   const option = GIF_EXPORT_FORMATS.find((candidate) => candidate.id === format)
   if (option === undefined) {
-    throw new Error(
-      `Export format must be gif or apng; received ${String(format)}.`,
-    )
+    throw new Error(`${FORMAT_VALIDATION_MESSAGE}${String(format)}.`)
   }
   return option
 }
 
-/** Infer the save format from a finished filename (`.apng` => APNG, else GIF). */
+/**
+ * Infer the save format from a finished filename (`.apng` => APNG,
+ * `.webp` => WebP, else GIF).
+ */
 export function gifExportFormatFromFilename(filename: string): GifExportFormat {
+  if (/\.webp$/i.test(filename)) {
+    return 'webp'
+  }
   return /\.apng$/i.test(filename) ? 'apng' : 'gif'
 }
 
@@ -111,9 +129,77 @@ export function animationExportFileName(
   projectName: string,
   clipName: string,
 ): string {
-  return format === 'apng'
-    ? apngExportFileName(projectName, clipName)
-    : gifExportFileName(projectName, clipName)
+  if (format === 'apng') {
+    return apngExportFileName(projectName, clipName)
+  }
+  if (format === 'webp') {
+    return webpExportFileName(projectName, clipName)
+  }
+  return gifExportFileName(projectName, clipName)
+}
+
+export type GifWebpCapabilityState = 'checking' | 'ready' | 'unavailable'
+
+export interface GifWebpCapabilityStatus {
+  readonly state: GifWebpCapabilityState
+  /** True only when the format can run for the current background choice. */
+  readonly available: boolean
+  /** Actionable status/unavailable copy; never an empty string. */
+  readonly message: string
+  /** Capability status reported by the encoder probe, when resolved. */
+  readonly capabilityStatus: WebpAnimationCapability['status'] | null
+}
+
+/**
+ * Decide whether an animated WebP job can run for the current background and
+ * explain why not before capture. Transparent backgrounds require alpha
+ * support; solid backgrounds may use an opaque-only canvas encoder. A missing
+ * capability means the asynchronous probe has not resolved yet.
+ */
+export function gifWebpCapabilityStatus(
+  capability: WebpAnimationCapability | null,
+  transparent: boolean,
+): GifWebpCapabilityStatus {
+  if (capability === null) {
+    return {
+      state: 'checking',
+      available: false,
+      message: 'Checking WebP encoding support on this target…',
+      capabilityStatus: null,
+    }
+  }
+  if (!capability.supported || capability.encoder === null) {
+    return {
+      state: 'unavailable',
+      available: false,
+      message:
+        capability.message.length > 0
+          ? capability.message
+          : 'Animated WebP is unavailable on this target. Use GIF export or a browser/WebView with WebP canvas encoding.',
+      capabilityStatus: capability.status,
+    }
+  }
+  if (transparent && !capability.alphaSupported) {
+    return {
+      state: 'unavailable',
+      available: false,
+      message:
+        capability.message.length > 0
+          ? capability.message
+          : 'Animated WebP transparency is unavailable on this target: the canvas WebP encoder did not preserve alpha. Disable transparency for opaque animated WebP, use GIF export, or use a target with WebP alpha encoding.',
+      capabilityStatus: capability.status,
+    }
+  }
+  const detail =
+    capability.status === 'opaque-only'
+      ? 'opaque backgrounds only (alpha not preserved by this encoder)'
+      : 'transparency supported'
+  return {
+    state: 'ready',
+    available: true,
+    message: `Animated WebP is available on this target: ${detail} (${capability.mimeType}, ${capability.extension}).`,
+    capabilityStatus: capability.status,
+  }
 }
 
 /**
@@ -546,10 +632,11 @@ export function gifSettingsKey(input: {
   if (
     input.format !== undefined &&
     input.format !== 'gif' &&
-    input.format !== 'apng'
+    input.format !== 'apng' &&
+    input.format !== 'webp'
   ) {
     throw new Error(
-      `Export format must be gif or apng; received ${String(input.format)}.`,
+      `${FORMAT_VALIDATION_MESSAGE}${String(input.format)}.`,
     )
   }
   const background =
@@ -785,7 +872,10 @@ export function gifPlanSummary(
   }
   const extraText = extras.length > 0 ? ` · ${extras.join(' · ')}` : ''
   const summary = `${plan.width} × ${plan.height} px · ${plan.frameCount} frames · ${gifDurationText(plan)} · ${repeatText}${stepText}${extraText}`
-  return format === 'apng' ? `APNG · ${summary}` : summary
+  if (format === 'gif') {
+    return summary
+  }
+  return `${gifExportFormatLabel(format)} · ${summary}`
 }
 
 /** Deterministic integer byte count with comma grouping. */

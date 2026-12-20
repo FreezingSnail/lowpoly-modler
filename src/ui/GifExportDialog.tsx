@@ -55,6 +55,14 @@ import {
   type GifSizeEstimate,
 } from '../export/gifRenderer'
 import { exportAnimationApng } from '../export/apngRenderer'
+import { exportAnimationWebp, type WebpRenderOptions } from '../export/webpAnimationRenderer'
+import {
+  WEBP_ANIMATION_EXTENSION,
+  WEBP_ANIMATION_MIME_TYPE,
+  probeWebpAnimationCapability,
+  type WebpAnimationCapability,
+  type WebpCanvasHost,
+} from '../export/webpAnimationEncoder'
 import type { ShotCameraPose } from '../export/shotResolution'
 import { planShotSeamReport, type ShotSeamReport } from '../export/shotSeam'
 import { GifSeamReportPanel } from './GifSeamReport'
@@ -102,6 +110,7 @@ import {
   gifSettingsKey,
   gifSourceOptions,
   gifEncodedPreviewIsCurrent,
+  gifWebpCapabilityStatus,
   initialGifSourceValue,
   nextGifPreviewSample,
   parseGifPresetSelection,
@@ -167,8 +176,8 @@ export interface GifExportDialogProps {
   onClose: () => void
   onStatus: (message: string) => void
   /**
-   * Save finished animated bytes (GIF `.gif` or APNG `.apng`) under
-   * `filename`; null means the user cancelled. The filename extension
+   * Save finished animated bytes (GIF `.gif`, APNG `.apng` or WebP `.webp`)
+   * under `filename`; null means the user cancelled. The filename extension
    * selects the desktop/browser save route.
    */
   saveGif: (bytes: Uint8Array, filename: string) => Promise<string | null>
@@ -182,6 +191,25 @@ export interface GifExportDialogProps {
     snapshot: GifCaptureSnapshot,
     options?: GifRenderOptions,
   ) => Promise<Uint8Array>
+  /** Test seam for the animated WebP capture+encode pipeline. */
+  renderWebp?: (
+    snapshot: GifCaptureSnapshot,
+    options?: WebpRenderOptions,
+  ) => Promise<Uint8Array>
+  /**
+   * Test seam for the asynchronous WebP runtime capability probe. Omitted
+   * probes the host canvas (`OffscreenCanvas` / `HTMLCanvasElement`).
+   */
+  probeWebp?: (
+    host?: WebpCanvasHost | null,
+  ) => Promise<WebpAnimationCapability>
+  /** Injectable runtime canvas host forwarded to the default WebP probe. */
+  webpRuntimeHost?: WebpCanvasHost | null
+  /**
+   * Injected capability result (test/controlled seam). When supplied the
+   * dialog skips its asynchronous probe and reports this capability.
+   */
+  webpCapability?: WebpAnimationCapability
   /** Initial container choice; defaults to GIF for all existing callers. */
   initialFormat?: GifExportFormat
   /** Test seam for the bounded approximate size estimator. */
@@ -205,6 +233,18 @@ export interface GifExportDialogProps {
    * document order). Defaults to none, keeping single-view export unchanged.
    */
   initialQueueCameraIds?: readonly string[]
+}
+
+const WEBP_PROBE_FAILED_CAPABILITY: WebpAnimationCapability = {
+  mimeType: WEBP_ANIMATION_MIME_TYPE,
+  extension: WEBP_ANIMATION_EXTENSION,
+  supported: false,
+  alphaSupported: false,
+  status: 'unavailable',
+  reason: 'webp-encode-unavailable',
+  message:
+    'Animated WebP is unavailable on this target: canvas WebP encoding (image/webp) failed or is unsupported. Use GIF export or a browser/WebView with WebP canvas encoding.',
+  encoder: null,
 }
 
 interface EncodedPreview {
@@ -341,6 +381,10 @@ export default function GifExportDialog({
   saveGif,
   renderGif = exportAnimationGif,
   renderApng = exportAnimationApng,
+  renderWebp = exportAnimationWebp,
+  probeWebp = probeWebpAnimationCapability,
+  webpRuntimeHost,
+  webpCapability,
   initialFormat = DEFAULT_GIF_EXPORT_FORMAT,
   estimateGif = estimateAnimationGifBytes,
   openPreviewSession = openGifCaptureSession,
@@ -419,6 +463,10 @@ export default function GifExportDialog({
   const [format, setFormat] = useState<GifExportFormat>(
     () => initialFormat,
   )
+  const [probedWebpCapability, setProbedWebpCapability] =
+    useState<WebpAnimationCapability | null>(() =>
+      webpCapability ?? null,
+    )
   const formatOption = gifExportFormatOption(format)
   const formatLabel = gifExportFormatLabel(format)
   const [widthText, setWidthText] = useState(() => String(planWidth))
@@ -494,6 +542,13 @@ export default function GifExportDialog({
   }, [backgroundKind, backgroundColor])
   const alphaPolicy: GifAlphaPolicy =
     backgroundKind === 'transparent' ? DEFAULT_GIF_ALPHA_POLICY : 'composite'
+  const webpCapabilityStatus =
+    format === 'webp'
+      ? gifWebpCapabilityStatus(
+          probedWebpCapability,
+          backgroundKind === 'transparent',
+        )
+      : null
 
   const selectedClip = useMemo(
     () =>
@@ -764,7 +819,8 @@ export default function GifExportDialog({
     sourceResolution.source !== null &&
     !running &&
     !saving &&
-    !queueRunning
+    !queueRunning &&
+    (format !== 'webp' || webpCapabilityStatus?.available === true)
   const canSave = canSaveGifEncodedPreview({
     preview: currentPreview,
     settingsKey,
@@ -842,6 +898,36 @@ export default function GifExportDialog({
     invalidateRun()
     setFormat(nextFormat)
   }
+
+  // Probe animated WebP runtime support asynchronously whenever WebP is
+  // selected (or the background changes transparency requirements) so an
+  // unavailable target is explained and run is disabled before capture.
+  useEffect(() => {
+    if (webpCapability !== undefined) {
+      setProbedWebpCapability(webpCapability)
+      return
+    }
+    if (format !== 'webp') {
+      setProbedWebpCapability(null)
+      return
+    }
+    let cancelled = false
+    setProbedWebpCapability(null)
+    void probeWebp(webpRuntimeHost)
+      .then((capability) => {
+        if (!cancelled) {
+          setProbedWebpCapability(capability)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProbedWebpCapability(WEBP_PROBE_FAILED_CAPABILITY)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [format, probeWebp, webpRuntimeHost, webpCapability])
 
   const handlePresetSave = (): void => {
     if (
@@ -1389,7 +1475,6 @@ export default function GifExportDialog({
     const activePlan = plan.plan
     const runSettingsKey = settingsKey
     const runFormat = format
-    const render = runFormat === 'apng' ? renderApng : renderGif
     const token = requestRef.current.begin()
     abortRef.current?.abort()
     const controller = new AbortController()
@@ -1409,7 +1494,7 @@ export default function GifExportDialog({
     let latestMetrics: GifExportPhaseMetrics | null = null
 
     try {
-      const bytes = await render(activeSnapshot, {
+      const renderOptions: GifRenderOptions & WebpRenderOptions = {
         signal: controller.signal,
         onProgress: (next) => {
           if (
@@ -1422,7 +1507,16 @@ export default function GifExportDialog({
         onPhaseMetrics: (metrics) => {
           latestMetrics = metrics
         },
-      })
+        ...(runFormat === 'webp' && probedWebpCapability !== null
+          ? { capability: probedWebpCapability }
+          : {}),
+      }
+      const bytes =
+        runFormat === 'apng'
+          ? await renderApng(activeSnapshot, renderOptions)
+          : runFormat === 'webp'
+            ? await renderWebp(activeSnapshot, renderOptions)
+            : await renderGif(activeSnapshot, renderOptions)
       const canPublish = gifEncodeCanPublish({
         aborted: controller.signal.aborted,
         tokenCurrent: requestRef.current.isCurrent(token),
@@ -1570,7 +1664,9 @@ export default function GifExportDialog({
             <p className="turntable-dialog-subtitle">
               {format === 'apng'
                 ? 'Active clip at 24 fps · lossless RGBA alpha or solid background'
-                : 'Active clip at 24 fps · transparent edges or solid background'}
+                : format === 'webp'
+                  ? 'Active clip at 24 fps · full-color WebP alpha or solid background'
+                  : 'Active clip at 24 fps · transparent edges or solid background'}
             </p>
           </div>
           <button
@@ -1793,9 +1889,34 @@ export default function GifExportDialog({
               <small>
                 {format === 'apng'
                   ? `Lossless full RGBA alpha (${formatOption.mimeType}, ${formatOption.extension}) · solid backgrounds composite opaque`
-                  : `Indexed color with optional dithering (${formatOption.mimeType}, ${formatOption.extension})`}
+                  : format === 'webp'
+                    ? `Full-color WebP with alpha on supported targets (${formatOption.mimeType}, ${formatOption.extension}) · solid backgrounds composite opaque`
+                    : `Indexed color with optional dithering (${formatOption.mimeType}, ${formatOption.extension})`}
               </small>
             </label>
+
+            {format === 'webp' && webpCapabilityStatus !== null && (
+              <p
+                className={`turntable-message${
+                  webpCapabilityStatus.state === 'unavailable'
+                    ? ' turntable-message--error'
+                    : ''
+                }`}
+                data-gif-webp-capability={webpCapabilityStatus.state}
+                data-gif-webp-capability-status={
+                  webpCapabilityStatus.capabilityStatus ?? 'pending'
+                }
+                data-gif-webp-message=""
+                role={
+                  webpCapabilityStatus.state === 'unavailable'
+                    ? 'alert'
+                    : 'status'
+                }
+                aria-live="polite"
+              >
+                {webpCapabilityStatus.message}
+              </p>
+            )}
 
             <fieldset className="turntable-presets" data-gif-presets="">
               <legend>Export presets</legend>

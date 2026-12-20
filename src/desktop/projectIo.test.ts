@@ -26,6 +26,7 @@ import {
   saveActiveProjectFileDesktop,
   saveApngFileDesktop,
   saveGifFileDesktop,
+  saveWebpFileDesktop,
   saveGlbFileDesktop,
   saveProjectFileDesktop,
   saveSpriteSheetPngDesktop,
@@ -897,6 +898,76 @@ describe('saveApngFileDesktop', () => {
   it('rejects invalid suggested names before native dispatch', async () => {
     await expect(
       saveApngFileDesktop('../evil.apng', apng),
+    ).rejects.toThrow('Could not use the suggested file name:')
+    expect(invokeMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('saveWebpFileDesktop', () => {
+  const webp = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    1, 2, 3,
+  ])
+
+  it('suggests the planner .webp filename and returns the written file', async () => {
+    invokeMock.mockResolvedValue('Crate project-Walk.webp')
+
+    const saved = await saveWebpFileDesktop('Crate project-Walk.webp', webp)
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_webp_file',
+      webp,
+      displayHeaders('Crate%20project-Walk.webp'),
+    )
+    expect(saved?.filename).toBe('Crate project-Walk.webp')
+    expect(saved?.bytes).toBe(webp)
+  })
+
+  it('keeps the export available for retry when the dialog is cancelled', async () => {
+    invokeMock.mockResolvedValue(null)
+
+    await expect(
+      saveWebpFileDesktop('Crate project-Walk.webp', webp),
+    ).resolves.toBeNull()
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_webp_file',
+      webp,
+      displayHeaders('Crate%20project-Walk.webp'),
+    )
+  })
+
+  it('rejects an existing destination without overwriting or false success', async () => {
+    invokeMock.mockRejectedValue(
+      'Could not write the selected file: the destination already exists',
+    )
+
+    await expect(
+      saveWebpFileDesktop('Crate project-Walk.webp', webp),
+    ).rejects.toThrow(
+      'Could not write the selected file: the destination already exists',
+    )
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_webp_file',
+      webp,
+      displayHeaders('Crate%20project-Walk.webp'),
+    )
+  })
+
+  it('propagates native failures intact and wraps non-text failures', async () => {
+    invokeMock.mockRejectedValue('Could not write the selected file: denied')
+    await expect(
+      saveWebpFileDesktop('Crate project-Walk.webp', webp),
+    ).rejects.toThrow('Could not write the selected file: denied')
+
+    invokeMock.mockRejectedValue({ unexpected: true })
+    await expect(
+      saveWebpFileDesktop('Crate project-Walk.webp', webp),
+    ).rejects.toThrow('Could not save WebP')
+  })
+
+  it('rejects invalid suggested names before native dispatch', async () => {
+    await expect(
+      saveWebpFileDesktop('../evil.webp', webp),
     ).rejects.toThrow('Could not use the suggested file name:')
     expect(invokeMock).not.toHaveBeenCalled()
   })
