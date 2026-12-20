@@ -624,6 +624,7 @@ export interface PartRecord extends NodeRecord {
 export const PROCEDURAL_RECIPE_KINDS = [
   'annular-sector',
   'longitudinal-loft',
+  'paired-control-surfaces',
   'radial-assembly',
 ] as const
 export type ProceduralRecipeKind = (typeof PROCEDURAL_RECIPE_KINDS)[number]
@@ -631,10 +632,12 @@ export type ProceduralRecipeKind = (typeof PROCEDURAL_RECIPE_KINDS)[number]
 /** Supported recipe schema versions, per kind. */
 export const ANNULAR_RECIPE_VERSION = 1
 export const LONGITUDINAL_LOFT_RECIPE_VERSION = 1
+export const PAIRED_CONTROL_SURFACES_RECIPE_VERSION = 1
 export const RADIAL_ASSEMBLY_RECIPE_VERSION = 1
 export const PROCEDURAL_RECIPE_VERSIONS = {
   'annular-sector': ANNULAR_RECIPE_VERSION,
   'longitudinal-loft': LONGITUDINAL_LOFT_RECIPE_VERSION,
+  'paired-control-surfaces': PAIRED_CONTROL_SURFACES_RECIPE_VERSION,
   'radial-assembly': RADIAL_ASSEMBLY_RECIPE_VERSION,
 } as const
 
@@ -755,6 +758,70 @@ export type PartProceduralRecipeRecord =
   | AnnularRecipeRecord
   | LongitudinalLoftRecipeRecord
 
+/** Sides of one paired control surface binding. */
+export type PairedControlSurfaceSide = 'port' | 'starboard'
+
+/** Normalized control net persisted beside a paired surface binding. */
+export interface PairedControlSurfaceNetParams {
+  points: [number, number, number][][]
+  uSegments: number
+  vSegments: number
+  wrapU: boolean
+  wrapV: boolean
+  interpolation: 'linear' | 'catmull-rom'
+  smoothShading: boolean
+  scale: Vec3
+  baseColor?: [number, number, number, number]
+}
+
+/**
+ * Declarative paired-control-surface parameters: the editable hull part,
+ * normalized station in [0, 1], hull-local mirror axis, mirrored hull-local
+ * offset, hull-local mounting basis, deterministic id prefix and normalized
+ * control-surface net used to build the resolved parts.
+ */
+export interface PairedControlSurfacesRecipeParams {
+  hullPartId: string
+  station: number
+  mirrorAxis: 'x' | 'y' | 'z'
+  offset: Vec3
+  mountingBasis: Quaternion
+  idPrefix: string
+  surface: PairedControlSurfaceNetParams
+}
+
+/** One owned static attachment group and its resolved mount pose. */
+export interface PairedControlSurfaceMountRecord {
+  side: PairedControlSurfaceSide
+  mountGroupId: string
+  surfacePartId: string
+  position: Vec3
+  rotation: Quaternion
+  scale: Vec3
+}
+
+/** Static root pose plus the two owned mount records. */
+export interface PairedControlSurfacesOwnership {
+  root: {
+    position: Vec3
+    rotation: Quaternion
+    scale: Vec3
+  }
+  mounts: PairedControlSurfaceMountRecord[]
+}
+
+/** One persisted paired-control-surface assembly record. */
+export interface PairedControlSurfacesRecipeRecord {
+  kind: 'paired-control-surfaces'
+  version: typeof PAIRED_CONTROL_SURFACES_RECIPE_VERSION
+  /** Root group containing the two owned static attachment groups. */
+  sourceGroupId: string
+  params: PairedControlSurfacesRecipeParams
+  ownership: PairedControlSurfacesOwnership
+  /** FNV-1a 64-bit hexadecimal digest of params and owned poses. */
+  signature: string
+}
+
 /** Parent-local rotation axes accepted by radial assemblies. */
 export type RadialAssemblyAxis = 'x' | 'y' | 'z'
 
@@ -843,6 +910,7 @@ export interface RadialAssemblyRecipeRecord {
 export type ProceduralRecipeRecord =
   | AnnularRecipeRecord
   | LongitudinalLoftRecipeRecord
+  | PairedControlSurfacesRecipeRecord
   | RadialAssemblyRecipeRecord
 
 function cloneLongitudinalLoftSection(
@@ -905,6 +973,9 @@ export function cloneProceduralRecipe(
   if (recipe.kind === 'longitudinal-loft') {
     return cloneLongitudinalLoftRecipe(recipe)
   }
+  if (recipe.kind === 'paired-control-surfaces') {
+    return clonePairedControlSurfacesRecipe(recipe)
+  }
   return {
     kind: recipe.kind,
     version: recipe.version,
@@ -931,6 +1002,64 @@ export function cloneProceduralRecipe(
       partId: recipe.ownership.partId,
       vertexIds: [...recipe.ownership.vertexIds],
       faceIds: [...recipe.ownership.faceIds],
+    },
+    signature: recipe.signature,
+  }
+}
+
+/** Deep-copy one paired-control-surface recipe record. */
+function clonePairedControlSurfacesRecipe(
+  recipe: PairedControlSurfacesRecipeRecord,
+): PairedControlSurfacesRecipeRecord {
+  const surface = recipe.params.surface
+  return {
+    kind: 'paired-control-surfaces',
+    version: recipe.version,
+    sourceGroupId: recipe.sourceGroupId,
+    params: {
+      hullPartId: recipe.params.hullPartId,
+      station: recipe.params.station,
+      mirrorAxis: recipe.params.mirrorAxis,
+      offset: { ...recipe.params.offset },
+      mountingBasis: { ...recipe.params.mountingBasis },
+      idPrefix: recipe.params.idPrefix,
+      surface: {
+        points: surface.points.map((row) =>
+          row.map((point) => [point[0], point[1], point[2]] as [number, number, number]),
+        ),
+        uSegments: surface.uSegments,
+        vSegments: surface.vSegments,
+        wrapU: surface.wrapU,
+        wrapV: surface.wrapV,
+        interpolation: surface.interpolation,
+        smoothShading: surface.smoothShading,
+        scale: { ...surface.scale },
+        ...(surface.baseColor === undefined
+          ? {}
+          : {
+              baseColor: [
+                surface.baseColor[0],
+                surface.baseColor[1],
+                surface.baseColor[2],
+                surface.baseColor[3],
+              ] as [number, number, number, number],
+            }),
+      },
+    },
+    ownership: {
+      root: {
+        position: { ...recipe.ownership.root.position },
+        rotation: { ...recipe.ownership.root.rotation },
+        scale: { ...recipe.ownership.root.scale },
+      },
+      mounts: recipe.ownership.mounts.map((mount) => ({
+        side: mount.side,
+        mountGroupId: mount.mountGroupId,
+        surfacePartId: mount.surfacePartId,
+        position: { ...mount.position },
+        rotation: { ...mount.rotation },
+        scale: { ...mount.scale },
+      })),
     },
     signature: recipe.signature,
   }
@@ -3314,6 +3443,250 @@ function validateLongitudinalLoftRecipeParams(
   }
 }
 
+/** Validate one persisted paired control-surface net record. */
+function validatePairedControlSurfaceNetParams(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a paired control surface net object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (
+      key !== 'points' &&
+      key !== 'uSegments' &&
+      key !== 'vSegments' &&
+      key !== 'wrapU' &&
+      key !== 'wrapV' &&
+      key !== 'interpolation' &&
+      key !== 'smoothShading' &&
+      key !== 'scale' &&
+      key !== 'baseColor'
+    ) {
+      pushIssue(issues, `${path}.${key}`, `unknown paired surface field "${key}"`)
+    }
+  }
+  const points = value.points
+  let rows = 0
+  let cols = 0
+  if (!Array.isArray(points) || points.length < 2 || points.length > 32) {
+    pushIssue(issues, `${path}.points`, 'expected 2-32 control rows')
+  } else {
+    rows = points.length
+    points.forEach((row, u) => {
+      const rowPath = `${path}.points[${u}]`
+      if (!Array.isArray(row) || row.length < 2 || row.length > 32) {
+        pushIssue(issues, rowPath, 'expected 2-32 control columns')
+        return
+      }
+      if (cols === 0) cols = row.length
+      else if (row.length !== cols) {
+        pushIssue(issues, rowPath, 'ragged control net: expected equal column counts')
+      }
+      row.forEach((point, v) => {
+        const pointPath = `${rowPath}[${v}]`
+        if (
+          !Array.isArray(point) ||
+          point.length !== 3 ||
+          point.some((component) => !isFiniteNumber(component))
+        ) {
+          pushIssue(issues, pointPath, 'expected a finite [x, y, z] triple')
+        }
+      })
+    })
+  }
+  for (const field of ['uSegments', 'vSegments'] as const) {
+    const segments = value[field]
+    if (
+      typeof segments !== 'number' ||
+      !Number.isSafeInteger(segments) ||
+      segments < 1 ||
+      segments > 256
+    ) {
+      pushIssue(issues, `${path}.${field}`, 'expected a safe integer in 1-256')
+    }
+  }
+  for (const field of ['wrapU', 'wrapV'] as const) {
+    if (typeof value[field] !== 'boolean') {
+      pushIssue(issues, `${path}.${field}`, 'expected a boolean')
+    }
+  }
+  if (value.wrapU === true) {
+    if (rows !== 0 && rows < 3) {
+      pushIssue(issues, `${path}.wrapU`, 'a wrapped U axis needs at least 3 controls')
+    }
+    if (typeof value.uSegments === 'number' && value.uSegments < 3) {
+      pushIssue(issues, `${path}.wrapU`, 'a wrapped U axis needs at least 3 samples')
+    }
+  }
+  if (value.wrapV === true) {
+    if (cols !== 0 && cols < 3) {
+      pushIssue(issues, `${path}.wrapV`, 'a wrapped V axis needs at least 3 controls')
+    }
+    if (typeof value.vSegments === 'number' && value.vSegments < 3) {
+      pushIssue(issues, `${path}.wrapV`, 'a wrapped V axis needs at least 3 samples')
+    }
+  }
+  if (value.interpolation !== 'linear' && value.interpolation !== 'catmull-rom') {
+    pushIssue(issues, `${path}.interpolation`, 'expected "linear" or "catmull-rom"')
+  }
+  if (typeof value.smoothShading !== 'boolean') {
+    pushIssue(issues, `${path}.smoothShading`, 'expected a boolean')
+  }
+  if (isRecord(value.scale)) {
+    for (const axis of ['x', 'y', 'z'] as const) {
+      const component = value.scale[axis]
+      if (!isFiniteNumber(component) || component <= 0) {
+        pushIssue(
+          issues,
+          `${path}.scale.${axis}`,
+          'expected a finite positive scale component',
+        )
+      }
+    }
+  } else {
+    pushIssue(issues, `${path}.scale`, 'expected an { x, y, z } scale object')
+  }
+  if (value.baseColor !== undefined) {
+    validateRgba(value.baseColor, `${path}.baseColor`, issues)
+  }
+}
+
+/** Validate one persisted paired-control-surface parameter record. */
+function validatePairedControlSurfacesRecipeParams(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected paired control surface params object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (
+      key !== 'hullPartId' &&
+      key !== 'station' &&
+      key !== 'mirrorAxis' &&
+      key !== 'offset' &&
+      key !== 'mountingBasis' &&
+      key !== 'idPrefix' &&
+      key !== 'surface'
+    ) {
+      pushIssue(issues, `${path}.${key}`, `unknown paired control surface field "${key}"`)
+    }
+  }
+  validateId(value.hullPartId, `${path}.hullPartId`, issues)
+  if (
+    typeof value.station !== 'number' ||
+    !Number.isFinite(value.station) ||
+    value.station < 0 ||
+    value.station > 1
+  ) {
+    pushIssue(issues, `${path}.station`, 'expected a finite number in 0..1')
+  }
+  if (value.mirrorAxis !== 'x' && value.mirrorAxis !== 'y' && value.mirrorAxis !== 'z') {
+    pushIssue(issues, `${path}.mirrorAxis`, 'expected "x", "y" or "z"')
+  }
+  validateVec3(value.offset, `${path}.offset`, issues)
+  validateQuaternion(value.mountingBasis, `${path}.mountingBasis`, issues)
+  const mountingBasis = value.mountingBasis
+  if (
+    isRecord(mountingBasis) &&
+    ['x', 'y', 'z', 'w'].every((axis) => isFiniteNumber(mountingBasis[axis]))
+  ) {
+    const basis = mountingBasis as Record<string, number>
+    const length = Math.hypot(basis.x, basis.y, basis.z, basis.w)
+    if (!(length > 1e-8)) {
+      pushIssue(issues, `${path}.mountingBasis`, 'expected a non-zero quaternion')
+    }
+  }
+  validateId(value.idPrefix, `${path}.idPrefix`, issues)
+  validatePairedControlSurfaceNetParams(value.surface, `${path}.surface`, issues)
+}
+
+/** Validate the static ownership records of one paired assembly recipe. */
+function validatePairedControlSurfacesOwnership(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+  sourceGroupId: unknown,
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected an ownership object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'root' && key !== 'mounts') {
+      pushIssue(issues, `${path}.${key}`, `unknown ownership field "${key}"`)
+    }
+  }
+  if (!isRecord(value.root)) {
+    pushIssue(issues, `${path}.root`, 'expected a root pose object')
+  } else {
+    for (const key of Object.keys(value.root)) {
+      if (key !== 'position' && key !== 'rotation' && key !== 'scale') {
+        pushIssue(issues, `${path}.root.${key}`, `unknown root pose field "${key}"`)
+      }
+    }
+    validateVec3(value.root.position, `${path}.root.position`, issues)
+    validateQuaternion(value.root.rotation, `${path}.root.rotation`, issues)
+    validateVec3(value.root.scale, `${path}.root.scale`, issues)
+  }
+  if (!Array.isArray(value.mounts) || value.mounts.length !== 2) {
+    pushIssue(issues, `${path}.mounts`, 'expected exactly two mount records (port and starboard)')
+    return
+  }
+  const seenSides = new Set<string>()
+  const seenGroupIds = new Set<string>()
+  const seenPartIds = new Set<string>()
+  value.mounts.forEach((mount, mountIndex) => {
+    const mountPath = `${path}.mounts[${mountIndex}]`
+    if (!isRecord(mount)) {
+      pushIssue(issues, mountPath, 'expected a mount record object')
+      return
+    }
+    for (const key of Object.keys(mount)) {
+      if (
+        key !== 'side' &&
+        key !== 'mountGroupId' &&
+        key !== 'surfacePartId' &&
+        key !== 'position' &&
+        key !== 'rotation' &&
+        key !== 'scale'
+      ) {
+        pushIssue(issues, `${mountPath}.${key}`, `unknown mount field "${key}"`)
+      }
+    }
+    if (mount.side !== 'port' && mount.side !== 'starboard') {
+      pushIssue(issues, `${mountPath}.side`, 'expected "port" or "starboard"')
+    } else if (seenSides.has(mount.side)) {
+      pushIssue(issues, `${mountPath}.side`, `duplicate side "${mount.side}"`)
+    } else {
+      seenSides.add(mount.side)
+    }
+    if (validateId(mount.mountGroupId, `${mountPath}.mountGroupId`, issues)) {
+      if (seenGroupIds.has(mount.mountGroupId)) {
+        pushIssue(issues, `${mountPath}.mountGroupId`, `duplicate mount group "${mount.mountGroupId}"`)
+      }
+      seenGroupIds.add(mount.mountGroupId)
+      if (mount.mountGroupId === sourceGroupId) {
+        pushIssue(issues, `${mountPath}.mountGroupId`, 'mount group must not equal the recipe root group')
+      }
+    }
+    if (validateId(mount.surfacePartId, `${mountPath}.surfacePartId`, issues)) {
+      if (seenPartIds.has(mount.surfacePartId)) {
+        pushIssue(issues, `${mountPath}.surfacePartId`, `duplicate surface part "${mount.surfacePartId}"`)
+      }
+      seenPartIds.add(mount.surfacePartId)
+    }
+    validateVec3(mount.position, `${mountPath}.position`, issues)
+    validateQuaternion(mount.rotation, `${mountPath}.rotation`, issues)
+    validateVec3(mount.scale, `${mountPath}.scale`, issues)
+  })
+}
+
 /**
  * Validate one radial spoke template: a centered primitive part inside the
  * source subtree plus the fit endpoints/insets.
@@ -3592,6 +3965,7 @@ export function validateProceduralRecipeRecords(
       return
     }
     const isRadial = recipe.kind === 'radial-assembly'
+    const isPaired = recipe.kind === 'paired-control-surfaces'
     for (const key of Object.keys(recipe)) {
       const allowed =
         key === 'kind' ||
@@ -3599,7 +3973,7 @@ export function validateProceduralRecipeRecords(
         key === 'params' ||
         key === 'ownership' ||
         key === 'signature' ||
-        (isRadial ? key === 'sourceGroupId' : key === 'partId')
+        (isRadial || isPaired ? key === 'sourceGroupId' : key === 'partId')
       if (!allowed) {
         pushIssue(issues, `${recipePath}.${key}`, `unknown procedural recipe field "${key}"`)
       }
@@ -3626,6 +4000,14 @@ export function validateProceduralRecipeRecords(
           issues,
           `${recipePath}.version`,
           `expected longitudinal loft recipe version ${LONGITUDINAL_LOFT_RECIPE_VERSION}`,
+        )
+      }
+    } else if (kind === 'paired-control-surfaces') {
+      if (recipe.version !== PAIRED_CONTROL_SURFACES_RECIPE_VERSION) {
+        pushIssue(
+          issues,
+          `${recipePath}.version`,
+          `expected paired control surfaces recipe version ${PAIRED_CONTROL_SURFACES_RECIPE_VERSION}`,
         )
       }
     } else if (kind === 'radial-assembly') {
@@ -3656,6 +4038,36 @@ export function validateProceduralRecipeRecords(
         issues,
         recipe.sourceGroupId,
         params.includeSource,
+      )
+      if (
+        typeof recipe.signature !== 'string' ||
+        !RECIPE_SIGNATURE_PATTERN.test(recipe.signature)
+      ) {
+        pushIssue(
+          issues,
+          `${recipePath}.signature`,
+          'expected a 16-character lowercase hexadecimal signature',
+        )
+      }
+      return
+    }
+    if (kind === 'paired-control-surfaces') {
+      if (validateId(recipe.sourceGroupId, `${recipePath}.sourceGroupId`, issues)) {
+        if (recipeSourceGroupIds.has(recipe.sourceGroupId)) {
+          pushIssue(
+            issues,
+            `${recipePath}.sourceGroupId`,
+            `duplicate assembly recipe for group "${recipe.sourceGroupId}"`,
+          )
+        }
+        recipeSourceGroupIds.add(recipe.sourceGroupId)
+      }
+      validatePairedControlSurfacesRecipeParams(recipe.params, `${recipePath}.params`, issues)
+      validatePairedControlSurfacesOwnership(
+        recipe.ownership,
+        `${recipePath}.ownership`,
+        issues,
+        recipe.sourceGroupId,
       )
       if (
         typeof recipe.signature !== 'string' ||
@@ -4683,6 +5095,68 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
     const recipePartIds = new Set<string>()
     value.recipes.forEach((recipe, index) => {
       if (!isRecord(recipe)) {
+        return
+      }
+      if (recipe.kind === 'paired-control-surfaces') {
+        if (
+          isNonEmptyString(recipe.sourceGroupId) &&
+          !groupIds.has(recipe.sourceGroupId)
+        ) {
+          pushIssue(
+            issues,
+            `recipes[${index}].sourceGroupId`,
+            `references unknown group "${recipe.sourceGroupId}"`,
+          )
+        }
+        const params = isRecord(recipe.params) ? recipe.params : {}
+        if (
+          isNonEmptyString(params.hullPartId) &&
+          !partIds.has(params.hullPartId)
+        ) {
+          pushIssue(
+            issues,
+            `recipes[${index}].params.hullPartId`,
+            `references unknown part "${params.hullPartId}"`,
+          )
+        }
+        const ownership = isRecord(recipe.ownership) ? recipe.ownership : {}
+        const mounts = Array.isArray(ownership.mounts) ? ownership.mounts : []
+        mounts.forEach((mount, mountIndex) => {
+          if (!isRecord(mount)) {
+            return
+          }
+          if (
+            isNonEmptyString(mount.mountGroupId) &&
+            !groupIds.has(mount.mountGroupId)
+          ) {
+            pushIssue(
+              issues,
+              `recipes[${index}].ownership.mounts[${mountIndex}].mountGroupId`,
+              `references unknown group "${mount.mountGroupId}"`,
+            )
+          }
+          if (
+            isNonEmptyString(mount.surfacePartId) &&
+            !partIds.has(mount.surfacePartId)
+          ) {
+            pushIssue(
+              issues,
+              `recipes[${index}].ownership.mounts[${mountIndex}].surfacePartId`,
+              `references unknown part "${mount.surfacePartId}"`,
+            )
+          }
+          if (
+            isNonEmptyString(mount.surfacePartId) &&
+            isNonEmptyString(params.hullPartId) &&
+            mount.surfacePartId === params.hullPartId
+          ) {
+            pushIssue(
+              issues,
+              `recipes[${index}].ownership.mounts[${mountIndex}].surfacePartId`,
+              'cyclic ownership: a paired control surface cannot own the hull part',
+            )
+          }
+        })
         return
       }
       if (recipe.kind === 'radial-assembly') {

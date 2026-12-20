@@ -1482,6 +1482,9 @@
                   "$ref": "#/$defs/createSurface"
                 },
                 {
+                  "$ref": "#/$defs/createPairedControlSurfaces"
+                },
+                {
                   "$ref": "#/$defs/deleteGroup"
                 },
                 {
@@ -1886,6 +1889,9 @@
                       },
                       {
                         "$ref": "#/$defs/createSurface"
+                      },
+                      {
+                        "$ref": "#/$defs/createPairedControlSurfaces"
                       },
                       {
                         "$ref": "#/$defs/deleteGroup"
@@ -9628,6 +9634,119 @@
               }
             },
             "description": "Creates one editable parametric surface part by sampling a rectangular control net points[u][v] (2-32 finite triples per axis) rows then columns with the D02 profile helpers: \"linear\" is piecewise bilinear, \"catmull-rom\" is tensor-product cubic Hermite. Open axes include both endpoints (segments+1 samples, both boundary rows/columns retained); wrapped axes (wrapU/wrapV, each needing at least 3 controls and 3 samples) omit the repeated endpoint and join by index modulo the sample counts, so a wrapped sleeve has exactly one seam and no duplicated seam ring. Cells wind in increasing U then V order; planar cells stay native quads and nonplanar cells split deterministically along the first-to-third diagonal into two triangles. Counts are charged worst-case before any interpolation: samples (wrapU ? uSegments : uSegments+1) * (wrapV ? vSegments : vSegments+1), cells uSegments*vSegments, faces 2*cells, corners 6*cells. Collapsed cells (zero-length edge or near-zero area) reject as collapsed-surface-cell and reversed bow-tie cells as reversed-surface-cell on points. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-surface-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, name \"Surface\"). Generation is preflighted with worst-case arithmetic counts before anything is allocated: this command's worst-case faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on uSegments and leaves the document unchanged. The whole surface is one undo step."
+          },
+          "createPairedControlSurfaces": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "hullPartId",
+              "station",
+              "offset",
+              "idPrefix",
+              "points",
+              "uSegments",
+              "vSegments"
+            ],
+            "properties": {
+              "type": {
+                "const": "create-paired-control-surfaces"
+              },
+              "hullPartId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Existing part that owns a persisted longitudinal-loft recipe; its sampled section at `station` positions both mount groups."
+              },
+              "station": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Normalized station in the inclusive 0..1 range along the hull loft axial span (0 = first authored station, 1 = last). Must be a finite number; station positions follow the hull interpolation mode."
+              },
+              "offset": {
+                "$ref": "#/$defs/vec3"
+              },
+              "mirrorAxis": {
+                "enum": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "description": "Hull-local mirror plane normal for the port side; defaults to the first cross-section axis perpendicular to the hull loft axis (x unless the hull axis is x, then y). Must not equal the hull loft axis."
+              },
+              "mountingBasis": {
+                "$ref": "#/$defs/quaternion",
+                "description": "Hull-local mounting basis rotation for the starboard mount group; the port mount uses the mirrored rotation. Defaults to identity."
+              },
+              "idPrefix": {
+                "$ref": "#/$defs/stableId"
+              },
+              "parentGroupId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              },
+              "baseColor": {
+                "$ref": "#/$defs/color"
+              },
+              "scale": {
+                "$ref": "#/$defs/positiveScale"
+              },
+              "points": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 32,
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number",
+                      "minimum": -1000000,
+                      "maximum": 1000000
+                    }
+                  }
+                },
+                "description": "Rectangular starboard control net points[u][v] of finite [x, y, z] triples in part-local space: 2-32 rows and columns. The port net reflects the mirror-axis coordinate and reverses winding."
+              },
+              "uSegments": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256
+              },
+              "vSegments": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256
+              },
+              "wrapU": {
+                "type": "boolean"
+              },
+              "wrapV": {
+                "type": "boolean"
+              },
+              "interpolation": {
+                "enum": [
+                  "linear",
+                  "catmull-rom"
+                ]
+              },
+              "smoothShading": {
+                "type": "boolean"
+              }
+            },
+            "description": "Creates a paired-control-surface assembly bound to one normalized station of an editable longitudinal-loft hull. Generates stable ids `${idPrefix}-root` (static root group), `${idPrefix}-port-mount` and `${idPrefix}-starboard-mount` (owned static attachment groups), plus `${idPrefix}-port-surface` and `${idPrefix}-starboard-surface` (resolved control-surface parts built through the S01 controlSurface builder). The hull section at the normalized station is evaluated with the hull loft interpolation; offset is hull-local with cross-section components as fractions of the sampled station half-width/half-height and the loft-axis component as metres, mirrored across mirrorAxis for port; mountingBasis is a hull-local rotation, reflected for port; mount poses compose the hull rest transform and decompose into the root space. The recipe is persisted as a paired-control-surfaces record owning the root, both mount poses and both surface part ids plus the normalized net. Hull updates through update-longitudinal-loft recompute only these owned mount transforms; descendant transforms, paint and sliding/twisting animation tracks below the mount groups survive. Unsafe keyed owned static groups, pose drift, missing children and cyclic/duplicate ownership reject before mutation. Detach with bake-recipe sourceGroupId (the root id) keeps every resolved group, part and mesh. One undo step; expansion budgets count both parts and worst-case faces."
           },
           "deleteGroup": {
             "type": "object",

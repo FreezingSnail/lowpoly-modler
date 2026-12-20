@@ -525,6 +525,7 @@ const ROLE_GEOMETRY_COMMANDS: &[&str] = &[
     "connect-points",
     "create-arc",
     "create-group",
+    "create-paired-control-surfaces",
     "create-shape",
     "create-socket",
     "create-surface",

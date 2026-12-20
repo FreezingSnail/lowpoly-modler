@@ -506,7 +506,15 @@ export function deleteNode(
                 recipe.ownership.slots.every((slot) =>
                   slot.nodes.every((node) => !deletedNodeIds.has(node.nodeId)),
                 )
-              : !deletedPartIds.has(recipe.partId),
+              : recipe.kind === 'paired-control-surfaces'
+                ? !deletedNodeIds.has(recipe.sourceGroupId) &&
+                  !deletedNodeIds.has(recipe.params.hullPartId) &&
+                  recipe.ownership.mounts.every(
+                    (mount) =>
+                      !deletedNodeIds.has(mount.mountGroupId) &&
+                      !deletedNodeIds.has(mount.surfacePartId),
+                  )
+                : !deletedPartIds.has(recipe.partId),
           ),
         }),
   }

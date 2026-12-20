@@ -250,6 +250,7 @@
                     "bake-recipe",
                     "update-radial-assembly",
                     "create-surface",
+                    "create-paired-control-surfaces",
                     "delete-group",
                     "bulk-edit-parts",
                     "detail-preset",

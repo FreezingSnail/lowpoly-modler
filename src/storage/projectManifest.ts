@@ -104,7 +104,8 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * and reject those fields explicitly. Version 24 adds opt-in procedural
  * recipe records (`recipes`, VUB.4), the radial-assembly recipe kind
  * (VUB.5, same field) and the longitudinal-loft recipe kind (editable
- * parametric lofts, same field); older versions omit and reject the field
+ * parametric lofts, same field) plus paired-control-surface bindings
+ * (4m0.14, same field); older versions omit and reject the field
  * explicitly, so ordinary projects stay byte-identical below it. Version 25 adds
  * per-instance paint overrides (`paintOverrides` inside link records, I09);
  * older versions omit and reject the field explicitly, so projects without
@@ -216,8 +217,9 @@ export interface ProjectManifest {
    */
   instanceLinks?: InstanceLinkRecord[]
   /**
-   * Opt-in procedural generator records (VUB.4/VUB.5 and editable
-   * longitudinal lofts). Only version 24+ manifests written by this codec
+   * Opt-in procedural generator records (VUB.4/VUB.5, editable
+   * longitudinal lofts and paired control surfaces). Only version 24+
+   * manifests written by this codec
    * carry it; older versions reject the field explicitly. Absence means
    * ordinary editable geometry.
    */

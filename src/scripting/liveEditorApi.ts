@@ -409,6 +409,26 @@ import {
   normalizeControlSurfaceSpec,
 } from '../editor/procedural/controlSurface'
 import {
+  PAIRED_CONTROL_SURFACES_RECIPE_KIND,
+  clonePairedControlSurfaceOwnership,
+  clonePairedControlSurfaceParams,
+  findPairedControlSurfacesRecipe,
+  findPairedControlSurfacesRecipesForHull,
+  mirrorControlSurfacePoints,
+  pairedControlSurfacesSignature,
+  planPairedControlSurfacesBake,
+  planPairedControlSurfacesForHullUpdate,
+  resolvePairedControlSurfaceMountTargets,
+  type PairedControlSurfacesPlanError,
+  type PairedControlSurfacesRecipeParamsNormalized,
+} from '../editor/procedural/pairedControlSurfaceRecipe'
+import {
+  PAIRED_CONTROL_SURFACES_RECIPE_VERSION,
+  type PairedControlSurfaceSide,
+  type PairedControlSurfacesOwnership,
+  type PairedControlSurfacesRecipeRecord,
+} from '../editor/document'
+import {
   ParametricLoftError,
   buildParametricLoftIndexedMesh,
   countParametricLoftGeometry,
@@ -1661,6 +1681,7 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'bake-recipe',
   'update-radial-assembly',
   'create-surface',
+  'create-paired-control-surfaces',
   'lathe-profile',
   'sweep-profile',
   'extrude-profile',
@@ -9763,6 +9784,14 @@ function failAnnularRecipePlan(
   fail(issue(error.code, `${commandPath}.${error.field}`, index, error.field, error.message))
 }
 
+function failPairedControlSurfacesPlan(
+  error: PairedControlSurfacesPlanError,
+  commandPath: string,
+  index: number,
+): never {
+  fail(issue(error.code, `${commandPath}.${error.field}`, index, error.field, error.message))
+}
+
 /**
  * Id namespace for regenerating `targetPartId` in place: every document id
  * and every element id of the other parts. The target's own element ids are
@@ -9888,6 +9917,22 @@ function applyUpdateLongitudinalLoft(
     index,
     'partId',
   )
+  for (const paired of findPairedControlSurfacesRecipesForHull(working, part.id)) {
+    for (const nodeId of [
+      paired.sourceGroupId,
+      ...paired.ownership.mounts.flatMap((mount) => [
+        mount.mountGroupId,
+        mount.surfacePartId,
+      ]),
+    ]) {
+      requireUnlocked(
+        nodeLockedBlock(working, nodeId, viewState),
+        commandPath,
+        index,
+        'partId',
+      )
+    }
+  }
   const result = planLongitudinalLoftRecipeUpdate(
     working,
     command.partId,
@@ -9914,8 +9959,24 @@ function applyUpdateLongitudinalLoft(
   if (!result.changed) {
     return working
   }
+  const paired = planPairedControlSurfacesForHullUpdate(
+    result.document,
+    command.partId,
+  )
+  if (!paired.ok) {
+    failPairedControlSurfacesPlan(paired, commandPath, index)
+  }
   recordAffected(affected, 'part', command.partId)
-  return result.document
+  for (const groupId of paired.affected.groupIds) {
+    recordAffected(affected, 'group', groupId)
+  }
+  for (const partId of paired.affected.partIds) {
+    recordAffected(affected, 'part', partId)
+  }
+  for (const faceId of paired.affected.faceIds) {
+    recordAffected(affected, 'face', faceId)
+  }
+  return paired.document
 }
 
 /**
@@ -9983,15 +10044,47 @@ function applyBakeRecipe(
   const sourceGroupId = command.sourceGroupId as string
   const recipe = findRadialAssemblyRecipe(working, sourceGroupId)
   if (recipe === undefined) {
-    fail(
-      issue(
-        'unknown-recipe',
-        `${commandPath}.sourceGroupId`,
+    const paired = findPairedControlSurfacesRecipe(working, sourceGroupId)
+    if (paired === undefined) {
+      fail(
+        issue(
+          'unknown-recipe',
+          `${commandPath}.sourceGroupId`,
+          index,
+          'sourceGroupId',
+          `group "${sourceGroupId}" has no persisted radial assembly or paired control surface recipe`,
+        ),
+      )
+    }
+    const ownedNodes = [
+      paired.sourceGroupId,
+      paired.params.hullPartId,
+      ...paired.ownership.mounts.flatMap((mount) => [
+        mount.mountGroupId,
+        mount.surfacePartId,
+      ]),
+    ]
+    for (const nodeId of ownedNodes) {
+      requireUnlocked(
+        nodeLockedBlock(working, nodeId, viewState),
+        commandPath,
         index,
         'sourceGroupId',
-        `group "${sourceGroupId}" has no persisted radial assembly recipe`,
-      ),
-    )
+      )
+    }
+    const pairedResult = planPairedControlSurfacesBake(working, sourceGroupId)
+    if (!pairedResult.ok) {
+      failPairedControlSurfacesPlan(pairedResult, commandPath, index)
+    }
+    if (!pairedResult.changed) {
+      return working
+    }
+    recordAffected(affected, 'group', paired.sourceGroupId)
+    for (const mount of paired.ownership.mounts) {
+      recordAffected(affected, 'group', mount.mountGroupId)
+      recordAffected(affected, 'part', mount.surfacePartId)
+    }
+    return pairedResult.document
   }
   for (const slot of recipe.ownership.slots) {
     for (const node of slot.nodes) {
@@ -10242,6 +10335,452 @@ function applyCreateSurface(
   return {
     ...working,
     parts: [...working.parts, part],
+  }
+}
+
+/**
+ * `create-paired-control-surfaces` (4m0.14): build two mirrored control
+ * surface parts under owned static attachment groups bound to a normalized
+ * station of an editable longitudinal-loft hull. Planning preflights both
+ * surfaces against the expansion budgets and resolves mount poses on a
+ * detached document; failures publish nothing.
+ */
+function applyCreatePairedControlSurfaces(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-paired-control-surfaces' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const hull = working.parts.find((part) => part.id === command.hullPartId)
+  if (hull === undefined) {
+    const isGroup = working.groups.some((group) => group.id === command.hullPartId)
+    fail(
+      issue(
+        isGroup ? 'unknown-recipe' : 'unknown-part',
+        `${commandPath}.hullPartId`,
+        index,
+        'hullPartId',
+        isGroup
+          ? `"${command.hullPartId}" is a group, not a hull part with a longitudinal-loft recipe`
+          : `unknown hull part "${command.hullPartId}"`,
+      ),
+    )
+  }
+  requireUnlocked(
+    partLockedBlock(working, hull.id, viewState),
+    commandPath,
+    index,
+    'hullPartId',
+  )
+  const hullRecipe = (working.recipes ?? []).find(
+    (candidate) =>
+      candidate.kind === 'longitudinal-loft' && candidate.partId === hull.id,
+  )
+  if (hullRecipe === undefined || hullRecipe.kind !== 'longitudinal-loft') {
+    fail(
+      issue(
+        'unknown-recipe',
+        `${commandPath}.hullPartId`,
+        index,
+        'hullPartId',
+        `part "${hull.id}" has no persisted longitudinal-loft recipe to bind at a station`,
+      ),
+    )
+  }
+  let hullSpec: ReturnType<typeof normalizeParametricLoftSpec>
+  try {
+    hullSpec = normalizeParametricLoftSpec({
+      stations: hullRecipe.params.stations,
+      segments: hullRecipe.params.segments,
+      axis: hullRecipe.params.axis,
+      interpolation: hullRecipe.params.interpolation,
+      subdivisions: hullRecipe.params.subdivisions,
+      caps: hullRecipe.params.caps,
+      smoothShading: hullRecipe.params.smoothShading,
+    })
+  } catch (error) {
+    fail(
+      issue(
+        'recipe-malformed',
+        `${commandPath}.hullPartId`,
+        index,
+        'hullPartId',
+        error instanceof Error
+          ? error.message
+          : 'invalid longitudinal-loft recipe on the hull part',
+      ),
+    )
+  }
+  const mirrorAxis =
+    command.mirrorAxis !== undefined
+      ? command.mirrorAxis
+      : hullSpec.axis === 'x'
+        ? 'y'
+        : 'x'
+  if (mirrorAxis === hullSpec.axis) {
+    fail(
+      issue(
+        'invalid-axis',
+        `${commandPath}.mirrorAxis`,
+        index,
+        'mirrorAxis',
+        `mirrorAxis must be a cross-section axis, not the hull loft axis "${hullSpec.axis}"`,
+      ),
+    )
+  }
+  let spec: ReturnType<typeof normalizeControlSurfaceSpec>
+  try {
+    spec = normalizeControlSurfaceSpec({
+      points: command.points,
+      uSegments: command.uSegments,
+      vSegments: command.vSegments,
+      wrapU: command.wrapU,
+      wrapV: command.wrapV,
+      interpolation: command.interpolation,
+    })
+  } catch (error) {
+    fail(
+      issue(
+        'invalid-surface-points',
+        `${commandPath}.points`,
+        index,
+        'points',
+        error instanceof Error ? error.message : 'invalid control surface points',
+      ),
+    )
+  }
+  const counts = countControlSurfaceGeometry(spec)
+  const twoFaces = counts.faces * 2
+  const twoVertices = counts.vertices * 2
+  const ledger = affected.expansion
+  const batchParts = ledger.generatedParts + 2
+  const batchFaces = ledger.generatedFaces + twoFaces
+  const batchWork =
+    ledger.generatedParts +
+    ledger.generatedFaces +
+    ledger.generatedVertices +
+    2 +
+    twoFaces +
+    twoVertices
+  const exceeded =
+    twoFaces > MAX_EXPANSION_FACES_PER_COMMAND
+      ? `create-paired-control-surfaces would generate up to ${twoFaces} faces (worst-case cell splits), exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
+      : batchParts > MAX_GENERATED_PARTS_PER_BATCH
+        ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
+        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
+          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+          : batchWork > MAX_EXPANSION_WORK_PER_BATCH
+            ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
+            : null
+  if (exceeded !== null) {
+    fail(
+      issue(
+        'expansion-budget-exceeded',
+        `${commandPath}.uSegments`,
+        index,
+        'uSegments',
+        exceeded,
+      ),
+    )
+  }
+  const idPrefix = command.idPrefix
+  const nodeIds = [
+    `${idPrefix}-root`,
+    `${idPrefix}-port-mount`,
+    `${idPrefix}-starboard-mount`,
+    `${idPrefix}-port-surface`,
+    `${idPrefix}-starboard-surface`,
+  ]
+  const usedNodeIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((part) => part.id),
+  ])
+  for (const nodeId of nodeIds) {
+    if (nodeId.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(nodeId)) {
+      fail(
+        issue(
+          'invalid-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `generated id "${nodeId}" is not a valid stable id of at most 128 characters`,
+        ),
+      )
+    }
+    if (usedNodeIds.has(nodeId)) {
+      fail(
+        issue(
+          'duplicate-id',
+          `${commandPath}.idPrefix`,
+          index,
+          'idPrefix',
+          `generated id "${nodeId}" is already used by another node`,
+        ),
+      )
+    }
+  }
+  const [rootId, portMountId, starboardMountId, portSurfaceId, starboardSurfaceId] =
+    nodeIds
+  let parentGroupId: string | null
+  if (command.parentGroupId === undefined) {
+    parentGroupId = hull.parentGroupId
+  } else {
+    parentGroupId = resolveParentGroupId(
+      working,
+      command.parentGroupId,
+      commandPath,
+      index,
+    )
+  }
+  if (parentGroupId !== hull.parentGroupId) {
+    fail(
+      issue(
+        'invalid-parent',
+        `${commandPath}.parentGroupId`,
+        index,
+        'parentGroupId',
+        `paired control surface root must share the hull part's parent group so hull-local stations map into that parent space`,
+      ),
+    )
+  }
+  const offset = cloneVec3(command.offset)
+  const mountingBasis = command.mountingBasis
+    ? normalizeQuaternion(command.mountingBasis)
+    : cloneQuaternion(IDENTITY_ROTATION)
+  const surfaceScale = command.scale
+    ? cloneVec3(command.scale)
+    : cloneVec3(UNIT_SCALE)
+  const params: PairedControlSurfacesRecipeParamsNormalized = {
+    hullPartId: hull.id,
+    station: command.station,
+    mirrorAxis,
+    offset,
+    mountingBasis,
+    idPrefix,
+    surface: {
+      points: spec.points.map((row) =>
+        row.map((point) => [point[0], point[1], point[2]] as [number, number, number]),
+      ),
+      uSegments: spec.uSegments,
+      vSegments: spec.vSegments,
+      wrapU: spec.wrapU,
+      wrapV: spec.wrapV,
+      interpolation: spec.interpolation,
+      smoothShading: command.smoothShading === true,
+      scale: surfaceScale,
+      ...(command.baseColor === undefined
+        ? {}
+        : {
+            baseColor: [
+              command.baseColor[0],
+              command.baseColor[1],
+              command.baseColor[2],
+              command.baseColor[3],
+            ] as [number, number, number, number],
+          }),
+    },
+  }
+  let targets: ReturnType<typeof resolvePairedControlSurfaceMountTargets>
+  try {
+    targets = resolvePairedControlSurfaceMountTargets(hull, hullSpec, params)
+  } catch (error) {
+    fail(
+      issue(
+        'recipe-rebuild-failed',
+        `${commandPath}.station`,
+        index,
+        'station',
+        error instanceof Error
+          ? error.message
+          : 'failed to resolve paired control surface mounts',
+      ),
+    )
+  }
+  // Validate both control nets through the shared sampling check before
+  // creating anything; the port net mirrors one axis and reverses winding.
+  const portPoints = mirrorControlSurfacePoints(spec.points, mirrorAxis)
+  for (const net of [portPoints, spec.points]) {
+    try {
+      buildControlSurfaceIndexedMesh(
+        { ...spec, points: net },
+        { smoothShading: command.smoothShading === true },
+      )
+    } catch (error) {
+      if (error instanceof ControlSurfaceError) {
+        const code: EditDslIssueCode =
+          error.code === 'collapsed-surface-cell'
+            ? 'collapsed-surface-cell'
+            : error.code === 'reversed-surface-cell'
+              ? 'reversed-surface-cell'
+              : error.code === 'expansion-budget-exceeded'
+                ? 'expansion-budget-exceeded'
+                : 'invalid-mesh'
+        const field = error.code === 'expansion-budget-exceeded' ? 'uSegments' : 'points'
+        fail(issue(code, `${commandPath}.${field}`, index, field, error.message))
+      }
+      throw error
+    }
+  }
+  const baseName = command.name ?? 'Paired Control Surfaces'
+  const occupiedIds = new Set<string>([
+    ...working.groups.map((group) => group.id),
+    ...working.parts.map((part) => part.id),
+    rootId,
+    portMountId,
+    starboardMountId,
+    ...working.textures.map((texture) => texture.id),
+    ...(working.materials ?? []).map((material) => material.id),
+    ...working.clips.map((clip) => clip.id),
+  ])
+  for (const part of working.parts) {
+    for (const vertex of part.mesh.vertices) occupiedIds.add(vertex.id)
+    for (const face of part.mesh.faces) occupiedIds.add(face.id)
+  }
+  const buildSurface = (
+    partId: string,
+    side: PairedControlSurfaceSide,
+    parentId: string,
+    points: [number, number, number][][],
+  ): PartRecord => {
+    const built = createControlSurfacePart({
+      id: partId,
+      name: `${baseName} ${side}`,
+      parentGroupId: parentId,
+      position: cloneVec3(ZERO_PIVOT),
+      rotation: cloneQuaternion(IDENTITY_ROTATION),
+      scale: cloneVec3(surfaceScale),
+      baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
+      points,
+      uSegments: spec.uSegments,
+      vSegments: spec.vSegments,
+      wrapU: spec.wrapU,
+      wrapV: spec.wrapV,
+      interpolation: spec.interpolation,
+      smoothShading: command.smoothShading === true,
+      occupiedIds,
+      path: commandPath,
+    })
+    if (!built.ok) {
+      const first = built.issues[0]
+      const code =
+        first.reason === 'invalid-topology'
+          ? 'invalid-topology'
+          : first.reason === 'expansion-budget-exceeded'
+            ? 'expansion-budget-exceeded'
+            : 'invalid-mesh'
+      const field =
+        first.path === commandPath
+          ? 'points'
+          : first.path.startsWith(`${commandPath}.`)
+            ? first.path.slice(commandPath.length + 1)
+            : first.path
+      fail(issue(code, first.path, index, field, first.message))
+    }
+    for (const vertex of built.part.mesh.vertices) occupiedIds.add(vertex.id)
+    for (const face of built.part.mesh.faces) occupiedIds.add(face.id)
+    occupiedIds.add(built.part.id)
+    return built.part
+  }
+  const portPart = buildSurface(portSurfaceId, 'port', portMountId, portPoints)
+  const starboardPart = buildSurface(
+    starboardSurfaceId,
+    'starboard',
+    starboardMountId,
+    spec.points,
+  )
+  const portTarget = targets.mounts.find((candidate) => candidate.side === 'port')!
+  const starboardTarget = targets.mounts.find(
+    (candidate) => candidate.side === 'starboard',
+  )!
+  const createMount = (
+    mountGroupId: string,
+    side: PairedControlSurfaceSide,
+    target: { position: Vec3; rotation: Quaternion; scale: Vec3 },
+  ) =>
+    createGroup({
+      id: mountGroupId,
+      name: `${baseName} ${side} mount`,
+      parentGroupId: rootId,
+      transform: {
+        position: cloneVec3(target.position),
+        rotation: cloneQuaternion(target.rotation),
+        scale: cloneVec3(target.scale),
+        pivot: cloneVec3(ZERO_PIVOT),
+      },
+    })
+  const rootGroup = createGroup({
+    id: rootId,
+    name: `${baseName} root`,
+    parentGroupId,
+    transform: {
+      position: cloneVec3(ZERO_PIVOT),
+      rotation: cloneQuaternion(IDENTITY_ROTATION),
+      scale: cloneVec3(UNIT_SCALE),
+      pivot: cloneVec3(ZERO_PIVOT),
+    },
+  })
+  const portMountGroup = createMount(portMountId, 'port', portTarget)
+  const starboardMountGroup = createMount(
+    starboardMountId,
+    'starboard',
+    starboardTarget,
+  )
+  const ownership: PairedControlSurfacesOwnership = {
+    root: {
+      position: cloneVec3(rootGroup.position),
+      rotation: cloneQuaternion(rootGroup.rotation),
+      scale: cloneVec3(rootGroup.scale),
+    },
+    mounts: [
+      {
+        side: 'port',
+        mountGroupId: portMountId,
+        surfacePartId: portPart.id,
+        position: cloneVec3(portMountGroup.position),
+        rotation: cloneQuaternion(portMountGroup.rotation),
+        scale: cloneVec3(portMountGroup.scale),
+      },
+      {
+        side: 'starboard',
+        mountGroupId: starboardMountId,
+        surfacePartId: starboardPart.id,
+        position: cloneVec3(starboardMountGroup.position),
+        rotation: cloneQuaternion(starboardMountGroup.rotation),
+        scale: cloneVec3(starboardMountGroup.scale),
+      },
+    ],
+  }
+  const cloneOwnership = clonePairedControlSurfaceOwnership(ownership)
+  const recipe: PairedControlSurfacesRecipeRecord = {
+    kind: PAIRED_CONTROL_SURFACES_RECIPE_KIND,
+    version: PAIRED_CONTROL_SURFACES_RECIPE_VERSION,
+    sourceGroupId: rootId,
+    params: clonePairedControlSurfaceParams(params),
+    ownership: cloneOwnership,
+    signature: pairedControlSurfacesSignature(params, ownership),
+  }
+  recordAffected(affected, 'group', rootId)
+  recordAffected(affected, 'group', portMountId)
+  recordAffected(affected, 'group', starboardMountId)
+  if (parentGroupId !== null) {
+    recordAffected(affected, 'group', parentGroupId)
+  }
+  for (const part of [portPart, starboardPart]) {
+    recordAffected(affected, 'part', part.id)
+    for (const face of part.mesh.faces) recordAffected(affected, 'face', face.id)
+  }
+  return {
+    ...working,
+    groups: [
+      ...working.groups,
+      rootGroup,
+      portMountGroup,
+      starboardMountGroup,
+    ],
+    parts: [...working.parts, portPart, starboardPart],
+    recipes: [...(working.recipes ?? []), recipe],
   }
 }
 
@@ -28480,12 +29019,16 @@ function linkedInstanceGuard(
     case 'create-arc':
     case 'create-shape':
     case 'create-surface':
+    case 'create-paired-control-surfaces':
     case 'lathe-profile':
     case 'sweep-profile':
     case 'loft-profile':
     case 'add-mesh':
     case 'extrude-profile':
       checkParent(command.parentGroupId)
+      if (command.type === 'create-paired-control-surfaces') {
+        checkNode(command.hullPartId, 'hullPartId', true)
+      }
       return
     case 'transform-parts':
       checkNodes(command.partIds, 'partIds', false)
@@ -29792,6 +30335,14 @@ function applyPlannedCommand(
       )
     case 'create-surface':
       return applyCreateSurface(working, command, index, baseRevision, affected)
+    case 'create-paired-control-surfaces':
+      return applyCreatePairedControlSurfaces(
+        working,
+        command,
+        index,
+        viewState,
+        affected,
+      )
     case 'lathe-profile':
       return applyCreateLathe(working, command, index, baseRevision, affected)
     case 'sweep-profile':

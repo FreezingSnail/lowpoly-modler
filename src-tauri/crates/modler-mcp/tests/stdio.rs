@@ -419,7 +419,7 @@ fn detached_server_initializes_and_lists_tools() {
         assert_text_matches_structured(&page);
         let structured = &page["structuredContent"];
         assert_eq!(structured["topic"], "index");
-        assert_eq!(structured["total"], 128);
+        assert_eq!(structured["total"], 129);
         for row in structured["commands"].as_array().unwrap() {
             names.push(row["name"].as_str().unwrap().to_owned());
             assert!(!row["category"].as_str().unwrap().is_empty());
@@ -430,7 +430,7 @@ fn detached_server_initializes_and_lists_tools() {
             None => break,
         }
     }
-    assert_eq!(names.len(), 128);
+    assert_eq!(names.len(), 129);
     assert!(names.iter().any(|name| name == "animate-rotation"));
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len(), "each command must appear once");
@@ -4926,7 +4926,7 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     // Snapshot the measured role tools/list UTF-8 wire bytes.
     assert_eq!(tools_bytes["director"], 34600);
     assert_eq!(tools_bytes["blockout"], 51091);
-    assert_eq!(tools_bytes["geometry"], 61825);
+    assert_eq!(tools_bytes["geometry"], 61858);
     assert_eq!(tools_bytes["surface"], 44545);
     assert_eq!(tools_bytes["animation"], 36573);
     assert_eq!(tools_bytes["reviewer"], 32853);
@@ -7834,7 +7834,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 74_819);
+    assert_eq!(initial_list_bytes, 74_852);
     assert_eq!(initial_brief_line_bytes, 24_004);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 10_560);
@@ -7891,7 +7891,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     assert_eq!(geometry_prompt["nextStage"], "surface");
     assert!(geometry_prompt["sections"].get("formDevelopment").is_some());
     assert_eq!(geometry_prompt["truncated"], false);
-    assert_eq!(geometry_prompt["textBytes"], 3_996);
+    assert_eq!(geometry_prompt["textBytes"], 4_028);
 
     // Geometry stage with its own executable batch and approved views.
     let geometry_batch: Value = fixture("specialist-kiosk-geometry-batch.json");

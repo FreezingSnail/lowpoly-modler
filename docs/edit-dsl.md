@@ -508,14 +508,77 @@ update publishes nothing.
 | `subdivisions` | Optional per-gap positive integer or list; the resulting total interval count must equal the stored topology, otherwise the update rejects with corrective guidance. |
 | `smoothShading` | Optional boolean re-tagging regenerated side faces while caps remain flat and paint/materials are preserved. |
 
+### `create-paired-control-surfaces`
+
+Create a paired-control-surface assembly bound to one normalized station of
+an editable longitudinal-loft hull. The command builds two mirrored
+control-surface parts through the `create-surface` builder, wraps them in two
+owned static attachment groups under a new static root group, and persists a
+`paired-control-surfaces` recipe. `update-longitudinal-loft` later recomputes
+only those two owned mount transforms from the hull's new section.
+
+```json
+{
+  "type": "create-paired-control-surfaces",
+  "hullPartId": "hull",
+  "station": 0.5,
+  "offset": { "x": 1, "y": 0, "z": 0 },
+  "mountingBasis": { "x": 0, "y": 0, "z": 0, "w": 1 },
+  "idPrefix": "foils",
+  "points": [
+    [[0, 0, 0], [0, 0.6, 0]],
+    [[2, 0.2, 0], [2, 0.6, 0]]
+  ],
+  "uSegments": 2,
+  "vSegments": 2
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `hullPartId` | Exact stored id of an existing part that owns a longitudinal-loft recipe; a limb part without such a recipe rejects `unknown-recipe`, an unknown part `unknown-part`. Locked hulls reject `part-locked`. |
+| `station` | Required normalized axial station in the inclusive `0..1` range (`0` = first authored loft station, `1` = last). The hull section at that station is evaluated with the hull's exact interpolation mode, including Bézier handles. |
+| `offset` | Required hull-local `{x, y, z}` offset. Components on the loft cross-section axes are fractions of the sampled station half-width/half-height (so beam and taper changes move the mounts); the component along the loft axis is metres. Starboard uses the offset as given and port reflects it across `mirrorAxis`. |
+| `mirrorAxis` | Optional hull-local mirror-plane normal (`x`, `y` or `z`); must be a cross-section axis, not the hull loft axis (`invalid-axis`). Defaults to `x`, or `y` when the hull axis is `x`. |
+| `mountingBasis` | Optional hull-local mounting-basis rotation quaternion; defaults to identity. The port mount uses the reflected rotation (negated quaternion components on the two axes not equal to `mirrorAxis`). |
+| `idPrefix` | Required stable id base. Generates `${idPrefix}-root` (static root group), `${idPrefix}-port-mount`, `${idPrefix}-starboard-mount` (owned static attachment groups), `${idPrefix}-port-surface` and `${idPrefix}-starboard-surface`. Generated ids longer than 128 characters reject `invalid-id`, existing ids reject `duplicate-id`. |
+| `parentGroupId` | Optional; defaults to the hull part's parent and must stay that same parent so hull-local station coordinates map into the root's parent space (`invalid-parent` otherwise). |
+| `points` / `uSegments` / `vSegments` / `wrapU` / `wrapV` / `interpolation` / `smoothShading` | Same control-net contract as `create-surface`. The port net reflects the mirror-axis coordinate and reverses row order so face winding stays outward. |
+| `name` / `baseColor` / `scale` | Optional display-name base (`Paired Control Surfaces`), solid colour and positive local scale for both surface parts. |
+
+Mounts compose the hull rest transform around its pivot and decompose into
+the root parent space; hull position, rotation and scale are carried onto
+both mount transforms. Both surfaces are preflighted together against the
+shared expansion budgets (`2` generated parts and `2 ×` worst-case faces).
+The recipe owns the root group, both mount group poses and both surface part
+ids. Detach with `bake-recipe { "sourceGroupId": "<idPrefix>-root" }` keeps
+every resolved group, part and mesh.
+
+**Contract and limitations.** The recipe follows hull profile updates from
+`update-longitudinal-loft`; it recomputes only the two owned mount group
+transforms and updates their recorded poses and signature. Descendant
+transforms, paint and animation tracks below the mount groups (including
+sliding/twisting tracks on the child surfaces or nested descendants) survive
+unchanged. Unsafe keyed owned static groups (root or mounts), pose drift on
+the root or a mount, missing owned mount/surface children, reparented mounts
+or surfaces and duplicate/cyclic ownership across paired or radial recipes
+reject `recipe-conflict`/`recipe-stale` before mutation, leaving the
+document, revision and history untouched. The mount transform follows the
+hull part's rest transform and profile only: animating the hull part itself
+does not move sibling mounts, so animate below the mount groups instead.
+Each recipe binds one pair at one station; create another recipe with a
+distinct `idPrefix` for additional stations. The paired record stores the
+normalized control net for provenance; hull updates do not regenerate the
+surface meshes, so artist edits to either surface mesh are preserved.
+
 ### `bake-recipe`
 
 Drop (detach) one persisted recipe while keeping the current resolved
 geometry exactly. The part id, every vertex/face, paint, material bindings,
 transform and keyed tracks are untouched; only the recipe record and ownership
 are removed. One undo step restores the recipe. Exactly one of `partId`
-(annular-sector or longitudinal-loft) or `sourceGroupId` (radial-assembly) is
-required.
+(annular-sector or longitudinal-loft) or `sourceGroupId` (radial-assembly or
+paired-control-surfaces, using the pair root group id) is required.
 
 ```json
 { "type": "bake-recipe", "partId": "ring-habitat" }
@@ -524,7 +587,7 @@ required.
 | Field | Contract |
 | --- | --- |
 | `partId` | Exact stored id of a part that owns an annular-sector or longitudinal-loft recipe; otherwise `unknown-recipe`. |
-| `sourceGroupId` | Exact stored id of a group that owns a radial-assembly recipe (VUB.5); otherwise `unknown-recipe`. |
+| `sourceGroupId` | Exact stored id of a group that owns a radial-assembly or paired-control-surfaces recipe; otherwise `unknown-recipe`. |
 
 ### `radius`-driven radial assemblies (VUB.5)
 
@@ -2692,13 +2755,19 @@ creators. Its faces are ordinary editable faces: allocate paint with
 `make-face-paintable` and paint with `fill-face` / `draw-face-shape`
 in later commands, exactly like primitive faces.
 
-**Recipes (annular-sector, longitudinal-loft and radial-assembly).**
+**Recipes (annular-sector, longitudinal-loft, paired-control-surfaces
+and radial-assembly).**
 `"recipe": true` on `create-shape`/`annular-sector` or parametric
 `loft-profile` stores a versioned declarative record beside the ordinary
 resolved mesh: normalized dimensions/stations, a canonical contour when
 present, owned vertex/face ids and an FNV-1a 64-bit geometry signature.
 `radial-group-array` with `recipe: true` stores radial-assembly slot
-ownership in the same array. The resolved mesh remains the only source
+ownership in the same array. `create-paired-control-surfaces` stores a
+paired-control-surfaces record owning a static root, two mirrored mount
+groups and their child surfaces (see its section above).
+`update-longitudinal-loft` also recomputes the owned mount transforms of
+paired recipes bound to that hull, keeping tracks below the mounts intact.
+The resolved geometry remains the only source
 for display, paint, render and export. `update-annular-recipe` and
 `update-longitudinal-loft` merge parameter overrides, verify the stored
 ownership and signature first (an authored mesh edit or topology change
@@ -2707,7 +2776,8 @@ id, parent, transform, pivot, extras and authored keys. Faces whose
 corner vertex ids survive keep their texture/material/UV/colour
 appearance; a mapped or material-bearing face the new topology would drop
 rejects `recipe-conflict`. `bake-recipe` detaches only the recipe
-ownership and leaves the resolved geometry and appearance exact. Both
+ownership and leaves the resolved geometry and appearance exact (for
+paired recipes, `sourceGroupId` names the pair root). Both
 commands are one undo step; a failed update publishes nothing. Archive
 manifests write `formatVersion: 24` only when at least one recipe exists,
 and old archives without the field remain readable.
@@ -3196,7 +3266,12 @@ face corner order differs rejects `recipe-conflict`. Manual geometry
 edits or ownership drift reject `recipe-stale` with guidance to detach
 and rebuild. `bake-recipe` detaches the record while leaving the
 resolved mesh, paint and keys exact. One undo restores both update and
-detach.
+detach. Paired-control-surface recipes bound to this hull
+(`create-paired-control-surfaces`) are refreshed in the same transaction:
+only their owned mount group transforms are recomputed from the updated
+station section, while descendant transforms and local slide/pitch tracks
+below the mounts stay byte-identical; keyed mounts, drift, missing
+children or cyclic/duplicate ownership reject the whole update atomically.
 
 **Outline variant (S03).** With `"profileMode": "outline"` the same
 command blends authored custom outlines and rounded rectangles

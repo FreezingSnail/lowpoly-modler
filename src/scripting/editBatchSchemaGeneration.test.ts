@@ -630,7 +630,7 @@ describe('generated MCP apply_edits schema', () => {
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
     const commands = apply.inputSchema.properties as Record<string, any>
-    expect(commands.commands.items.properties.type.enum).toHaveLength(128)
+    expect(commands.commands.items.properties.type.enum).toHaveLength(129)
     expect(commands.commands.items.properties.type.enum).toContain(
       'create-shape',
     )
@@ -654,7 +654,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 134 defs', () => {    const schema = generatedSchema()
+  it('is the full published apply schema, envelope and all 135 defs', () => {    const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
     // The published catalog's apply_edits.inputSchema is exactly the
@@ -677,7 +677,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 107 command defs, in declaration order after the shared set.
+    // 12 shared defs + 123 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -810,6 +810,7 @@ describe('generated MCP apply_edits schema', () => {
       'bake-recipe',
       'update-radial-assembly',
       'create-surface',
+      'create-paired-control-surfaces',
       'delete-group',
       'bulk-edit-parts',
       'detail-preset',
@@ -2270,6 +2271,28 @@ describe('generated MCP apply_edits schema', () => {
           smoothShading: true,
         },
         {
+          type: 'create-paired-control-surfaces',
+          hullPartId: 'part-loft',
+          station: 0.5,
+          offset: { x: 1, y: 0, z: 0 },
+          mirrorAxis: 'x',
+          mountingBasis: { x: 0, y: 0, z: 0, w: 1 },
+          idPrefix: 'paired-foils',
+          points: [
+            [
+              [0, 0, 0],
+              [0, 0.6, 0],
+            ],
+            [
+              [2, 0.2, 0],
+              [2, 0.6, 0],
+            ],
+          ],
+          uSegments: 2,
+          vSegments: 2,
+          smoothShading: true,
+        },
+        {
           type: 'bulk-edit-parts',
           scope: {
             groupId: 'district',
@@ -2393,7 +2416,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 128
+    // The generated catalog describes the same batch: the demo covers all 129
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

@@ -191,11 +191,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 405_097;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 408_727;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 65_507;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 65_540;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -1242,7 +1242,11 @@ fn reference_category(name: &str) -> &'static str {
         | "set-relief-strength"
         | "set-relief-enabled"
         | "remove-relief" => "paint",
-        "set-edge-length" | "set-face-shading" | "cut-face" | "bevel-edge" => "geometry",
+        "set-edge-length"
+        | "set-face-shading"
+        | "cut-face"
+        | "bevel-edge"
+        | "create-paired-control-surfaces" => "geometry",
         "linear-array"
         | "radial-array"
         | "radial-group-array"
@@ -9949,6 +9953,7 @@ mod tests {
                 "bake-recipe",
                 "update-radial-assembly",
                 "create-surface",
+                "create-paired-control-surfaces",
                 "delete-group",
                 "bulk-edit-parts",
                 "detail-preset",
@@ -9979,13 +9984,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 128 commands (140 $defs entries).
+        // envelope and all 129 commands (141 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 140);
+        assert_eq!(generated_defs.len(), 141);
 
         // Bounded relief commands (7t3.8): generation scope, height
         // shapes, strength/enabled/remove on one page; no PNG fields.
@@ -13236,7 +13241,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 128);
+        assert_eq!(expected.len(), 129);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -16752,7 +16757,7 @@ mod tests {
         let compact_caps = diagnose::extract_capabilities(apply_schema);
         assert_eq!(compact_caps.command_types, full_caps.command_types);
         assert_eq!(compact_caps.command_count, full_caps.command_count);
-        assert_eq!(full_caps.command_count, 128);
+        assert_eq!(full_caps.command_count, 129);
     }
 
     #[test]

@@ -1845,6 +1845,7 @@ describe('MCP scene tool schema', () => {
       'bakeRecipe',
       'updateRadialAssembly',
       'createSurface',
+      'createPairedControlSurfaces',
       'deleteGroup',
       'bulkEditParts',
       'detailPreset',

@@ -136,6 +136,11 @@
  *   planar cells stay quads, nonplanar cells split along the
  *   first-to-third diagonal, with worst-case counts preflighted before
  *   interpolation.
+ * - `create-paired-control-surfaces` builds two mirrored control-surface
+ *   parts under owned static attachment groups bound to one normalized
+ *   station of an editable longitudinal-loft hull, persisting the paired
+ *   recipe; hull profile updates recompute only those owned mount transforms
+ *   while tracks below the mount groups survive.
  * - `lathe-profile` revolves one `(radius, height)` profile polyline
  *   about local +Y into a single editable lathed part (stepped tubular
  *   silhouettes and hollow cups), with axis-pole fans, optional closure
@@ -334,6 +339,7 @@ import {
   UPDATE_RADIAL_ASSEMBLY_DECLARATION,
   CREATE_SHAPE_VALUES,
   CREATE_SURFACE_DECLARATION,
+  CREATE_PAIRED_CONTROL_SURFACES_DECLARATION,
   MAX_SURFACE_CONTROL_AXIS,
   MAX_SURFACE_SEGMENTS,
   MIN_SURFACE_CONTROL_AXIS,
@@ -3998,6 +4004,53 @@ export interface CreateSurfaceCommand {
 }
 
 /**
+ * Create one pair of mirrored control-surface parts under owned static
+ * attachment groups bound to a normalized station of an editable
+ * longitudinal-loft hull. Persists a `paired-control-surfaces` recipe so
+ * `update-longitudinal-loft` recomputes only the mount transforms.
+ */
+export interface CreatePairedControlSurfacesCommand {
+  type: 'create-paired-control-surfaces'
+  /** Existing part that owns a persisted longitudinal-loft recipe. */
+  hullPartId: string
+  /** Normalized station in the inclusive 0..1 range along the hull span. */
+  station: number
+  /**
+   * Hull-local offset: cross-section components are fractions of the sampled
+   * station half-width/half-height; the loft-axis component is metres.
+   */
+  offset: Vec3
+  /** Hull-local mirror plane normal; defaults to a cross-section axis. */
+  mirrorAxis?: 'x' | 'y' | 'z'
+  /** Hull-local mounting basis rotation; defaults to identity. */
+  mountingBasis?: Quaternion
+  /** Stable id base for the generated root, mounts and surface parts. */
+  idPrefix: string
+  /** Optional parent group; defaults to the hull part's parent. */
+  parentGroupId?: string | null
+  /** Optional display name base; defaults to "Paired Control Surfaces". */
+  name?: string
+  /** Optional solid RGBA base colour for every generated face. */
+  baseColor?: Rgba
+  /** Optional positive local scale for both generated surface parts. */
+  scale?: Vec3
+  /** Rectangular starboard control net points[u][v] of finite triples. */
+  points: [number, number, number][][]
+  /** Sample intervals along U: integer 1..256 (>= 3 when wrapU). */
+  uSegments: number
+  /** Sample intervals along V: integer 1..256 (>= 3 when wrapV). */
+  vSegments: number
+  /** Join U by index modulo the sample count; defaults to open. */
+  wrapU?: boolean
+  /** Join V by index modulo the sample count; defaults to open. */
+  wrapV?: boolean
+  /** `linear` or `catmull-rom`; defaults to `linear`. */
+  interpolation?: 'linear' | 'catmull-rom'
+  /** Tags every face smooth when true; defaults to flat. */
+  smoothShading?: boolean
+}
+
+/**
  * Create one editable lathed part: a `(radius, height)` profile polyline
  * revolved about local +Y through the part origin, as a single part.
  *
@@ -4865,6 +4918,7 @@ export type EditCommand =
   | BakeRecipeCommand
   | UpdateRadialAssemblyCommand
   | CreateSurfaceCommand
+  | CreatePairedControlSurfacesCommand
   | LatheProfileCommand
   | SweepProfileCommand
   | ExtrudeProfileCommand
@@ -9910,6 +9964,8 @@ const UPDATE_RADIAL_ASSEMBLY_FIELDS =
 const CREATE_SURFACE_FIELDS = CREATE_SURFACE_DECLARATION.fields.map(
   (field) => field.name,
 )
+const CREATE_PAIRED_CONTROL_SURFACES_FIELDS =
+  CREATE_PAIRED_CONTROL_SURFACES_DECLARATION.fields.map((field) => field.name)
 const WRAP_AROUND_FIELDS = WRAP_AROUND_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -20824,6 +20880,322 @@ function validateCreateSurface(
   }
 }
 
+function validateCreatePairedControlSurfaces(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    CREATE_PAIRED_CONTROL_SURFACES_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+  validateRequiredReferenceId(command, path, commandIndex, 'hullPartId', issues)
+  if (!('station' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.station`, commandIndex, 'station', 'missing station'),
+    )
+  } else if (
+    !isFiniteNumber(command.station) ||
+    command.station < 0 ||
+    command.station > 1
+  ) {
+    issues.push(
+      issue(
+        'invalid-recipe',
+        `${path}.station`,
+        commandIndex,
+        'station',
+        'expected station to be a finite number in the inclusive 0..1 range',
+      ),
+    )
+  }
+  if (!('offset' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.offset`, commandIndex, 'offset', 'missing offset'),
+    )
+  } else {
+    validatePosition(command.offset, `${path}.offset`, commandIndex, issues)
+  }
+  if ('mirrorAxis' in command) {
+    if (
+      typeof command.mirrorAxis !== 'string' ||
+      !(EDIT_AXIS_VALUES as readonly string[]).includes(command.mirrorAxis)
+    ) {
+      issues.push(
+        issue(
+          'invalid-axis',
+          `${path}.mirrorAxis`,
+          commandIndex,
+          'mirrorAxis',
+          `expected mirrorAxis to be one of ${EDIT_AXIS_VALUES.join(', ')}`,
+        ),
+      )
+    }
+  }
+  if ('mountingBasis' in command) {
+    validateRotation(
+      command.mountingBasis,
+      `${path}.mountingBasis`,
+      commandIndex,
+      issues,
+    )
+  }
+  if (!('idPrefix' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.idPrefix`, commandIndex, 'idPrefix', 'missing idPrefix'),
+    )
+  } else {
+    validateStableId(
+      command.idPrefix,
+      `${path}.idPrefix`,
+      commandIndex,
+      'idPrefix',
+      issues,
+    )
+  }
+  if ('parentGroupId' in command) {
+    validateNullableParentId(
+      command.parentGroupId,
+      `${path}.parentGroupId`,
+      commandIndex,
+      'parentGroupId',
+      issues,
+    )
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('baseColor' in command) {
+    validateColor(
+      command.baseColor,
+      `${path}.baseColor`,
+      commandIndex,
+      issues,
+      'baseColor',
+    )
+  }
+  if ('scale' in command) {
+    validateScale(command.scale, `${path}.scale`, commandIndex, issues)
+  }
+
+  let rowCount: number | null = null
+  let columnCount: number | null = null
+  if (!('points' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.points`, commandIndex, 'points', 'missing points'),
+    )
+  } else if (!Array.isArray(command.points)) {
+    issues.push(
+      issue(
+        'invalid-surface-points',
+        `${path}.points`,
+        commandIndex,
+        'points',
+        `expected points to be an array of ${MIN_SURFACE_CONTROL_AXIS}-${MAX_SURFACE_CONTROL_AXIS} rows`,
+      ),
+    )
+  } else {
+    const rows = command.points
+    rowCount = rows.length
+    if (rows.length < MIN_SURFACE_CONTROL_AXIS || rows.length > MAX_SURFACE_CONTROL_AXIS) {
+      issues.push(
+        issue(
+          'invalid-surface-points',
+          `${path}.points`,
+          commandIndex,
+          'points',
+          `expected points to hold ${MIN_SURFACE_CONTROL_AXIS}-${MAX_SURFACE_CONTROL_AXIS} rows; got ${rows.length}`,
+        ),
+      )
+    }
+    for (let u = 0; u < rows.length; u += 1) {
+      const row: unknown = rows[u]
+      if (
+        !Array.isArray(row) ||
+        row.length < MIN_SURFACE_CONTROL_AXIS ||
+        row.length > MAX_SURFACE_CONTROL_AXIS
+      ) {
+        issues.push(
+          issue(
+            'invalid-surface-points',
+            `${path}.points[${u}]`,
+            commandIndex,
+            `points[${u}]`,
+            `expected points[${u}] to hold ${MIN_SURFACE_CONTROL_AXIS}-${MAX_SURFACE_CONTROL_AXIS} columns; got ${Array.isArray(row) ? row.length : typeof row}`,
+          ),
+        )
+        continue
+      }
+      if (columnCount === null) {
+        columnCount = row.length
+      } else if (row.length !== columnCount) {
+        issues.push(
+          issue(
+            'invalid-surface-points',
+            `${path}.points[${u}]`,
+            commandIndex,
+            `points[${u}]`,
+            `ragged control net: expected ${columnCount} columns like the first row; got ${row.length}`,
+          ),
+        )
+        continue
+      }
+      for (let v = 0; v < row.length; v += 1) {
+        const point: unknown = row[v]
+        if (!Array.isArray(point) || point.length !== 3) {
+          issues.push(
+            issue(
+              'invalid-surface-points',
+              `${path}.points[${u}][${v}]`,
+              commandIndex,
+              `points[${u}][${v}]`,
+              `expected points[${u}][${v}] to be an [x, y, z] triple`,
+            ),
+          )
+          continue
+        }
+        for (let k = 0; k < 3; k += 1) {
+          if (!isFiniteNumber(point[k])) {
+            issues.push(
+              issue(
+                'invalid-surface-points',
+                `${path}.points[${u}][${v}][${k}]`,
+                commandIndex,
+                `points[${u}][${v}][${k}]`,
+                `expected points[${u}][${v}][${k}] to be a finite number`,
+              ),
+            )
+            break
+          }
+        }
+      }
+    }
+  }
+  const segmentValue = (field: 'uSegments' | 'vSegments'): number | null => {
+    if (!(field in command)) {
+      issues.push(
+        issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`),
+      )
+      return null
+    }
+    const value = command[field]
+    if (
+      typeof value !== 'number' ||
+      !Number.isSafeInteger(value) ||
+      value < MIN_SURFACE_SEGMENTS ||
+      value > MAX_SURFACE_SEGMENTS
+    ) {
+      issues.push(
+        issue(
+          'invalid-segments',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be a safe integer in the ${MIN_SURFACE_SEGMENTS}-${MAX_SURFACE_SEGMENTS} range`,
+        ),
+      )
+      return null
+    }
+    return value as number
+  }
+  const uSegments = segmentValue('uSegments')
+  const vSegments = segmentValue('vSegments')
+  const wrapValue = (field: 'wrapU' | 'wrapV'): boolean => {
+    if (!(field in command)) return false
+    if (typeof command[field] !== 'boolean') {
+      issues.push(
+        issue(
+          'invalid-surface-wrap',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `expected ${field} to be a boolean`,
+        ),
+      )
+      return false
+    }
+    return command[field] as boolean
+  }
+  const wrapU = wrapValue('wrapU')
+  const wrapV = wrapValue('wrapV')
+  if (wrapU && rowCount !== null && rowCount < 3) {
+    issues.push(
+      issue(
+        'invalid-surface-wrap',
+        `${path}.wrapU`,
+        commandIndex,
+        'wrapU',
+        'a wrapped U axis needs at least 3 controls',
+      ),
+    )
+  }
+  if (wrapU && uSegments !== null && uSegments < 3) {
+    issues.push(
+      issue(
+        'invalid-surface-wrap',
+        `${path}.wrapU`,
+        commandIndex,
+        'wrapU',
+        'a wrapped U axis needs at least 3 samples',
+      ),
+    )
+  }
+  if (wrapV && columnCount !== null && columnCount < 3) {
+    issues.push(
+      issue(
+        'invalid-surface-wrap',
+        `${path}.wrapV`,
+        commandIndex,
+        'wrapV',
+        'a wrapped V axis needs at least 3 controls',
+      ),
+    )
+  }
+  if (wrapV && vSegments !== null && vSegments < 3) {
+    issues.push(
+      issue(
+        'invalid-surface-wrap',
+        `${path}.wrapV`,
+        commandIndex,
+        'wrapV',
+        'a wrapped V axis needs at least 3 samples',
+      ),
+    )
+  }
+  if ('interpolation' in command) {
+    const value = command.interpolation
+    if (
+      typeof value !== 'string' ||
+      !(SURFACE_INTERPOLATION_VALUES as readonly string[]).includes(value)
+    ) {
+      issues.push(
+        issue(
+          'invalid-surface-interpolation',
+          `${path}.interpolation`,
+          commandIndex,
+          'interpolation',
+          `expected interpolation to be one of ${SURFACE_INTERPOLATION_VALUES.join(', ')}`,
+        ),
+      )
+    }
+  }
+  if ('smoothShading' in command && typeof command.smoothShading !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-smooth-shading',
+        `${path}.smoothShading`,
+        commandIndex,
+        'smoothShading',
+        'expected a boolean smoothShading value',
+      ),
+    )
+  }
+}
+
 function validateCreateShape(
   command: Record<string, unknown>,
   path: string,
@@ -25005,6 +25377,9 @@ function validateCommand(
       return
     case 'create-surface':
       validateCreateSurface(value, path, index, issues)
+      return
+    case 'create-paired-control-surfaces':
+      validateCreatePairedControlSurfaces(value, path, index, issues)
       return
     case 'lathe-profile':
       validateLatheProfile(value, path, index, issues)

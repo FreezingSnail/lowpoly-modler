@@ -4062,6 +4062,89 @@ export const CREATE_SURFACE_DECLARATION: EditCommandDeclaration = {
     'Creates one editable parametric surface part by sampling a rectangular control net points[u][v] (2-32 finite triples per axis) rows then columns with the D02 profile helpers: "linear" is piecewise bilinear, "catmull-rom" is tensor-product cubic Hermite. Open axes include both endpoints (segments+1 samples, both boundary rows/columns retained); wrapped axes (wrapU/wrapV, each needing at least 3 controls and 3 samples) omit the repeated endpoint and join by index modulo the sample counts, so a wrapped sleeve has exactly one seam and no duplicated seam ring. Cells wind in increasing U then V order; planar cells stay native quads and nonplanar cells split deterministically along the first-to-third diagonal into two triangles. Counts are charged worst-case before any interpolation: samples (wrapU ? uSegments : uSegments+1) * (wrapV ? vSegments : vSegments+1), cells uSegments*vSegments, faces 2*cells, corners 6*cells. Collapsed cells (zero-length edge or near-zero area) reject as collapsed-surface-cell and reversed bow-tie cells as reversed-surface-cell on points. Part id is the optional caller-supplied partId when present, otherwise generated exactly as add-part (`part-surface-r{baseRevision}-{index}`, collision-suffixed deterministically); element ids derive from it via the generated-mesh builder (`${partId}-vN` / `${partId}-fN`). Position/rotation/scale follow add-part exactly (position required; rotation defaults identity, scale unit, name "Surface"). Generation is preflighted with worst-case arithmetic counts before anything is allocated: this command\'s worst-case faces against MAX_EXPANSION_FACES_PER_COMMAND and its parts/faces/work summed with earlier batch commands against MAX_GENERATED_PARTS_PER_BATCH, MAX_GENERATED_FACES_PER_BATCH and MAX_EXPANSION_WORK_PER_BATCH; over-budget rejects with expansion-budget-exceeded on uSegments and leaves the document unchanged. The whole surface is one undo step.',
 }
 
+/**
+ * `create-paired-control-surfaces`: build two mirrored control-surface parts
+ * under owned static attachment groups (port/starboard) bound to one
+ * normalized station of an editable longitudinal-loft hull. The recipe
+ * recomputes only those owned mount transforms when the hull updates.
+ */
+export const CREATE_PAIRED_CONTROL_SURFACES_DECLARATION: EditCommandDeclaration = {
+  type: 'create-paired-control-surfaces',
+  schemaName: 'createPairedControlSurfaces',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-paired-control-surfaces' },
+    {
+      name: 'hullPartId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Existing part that owns a persisted longitudinal-loft recipe; its sampled section at `station` positions both mount groups.',
+    },
+    {
+      name: 'station',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      maximum: 1,
+      description:
+        'Normalized station in the inclusive 0..1 range along the hull loft axial span (0 = first authored station, 1 = last). Must be a finite number; station positions follow the hull interpolation mode.',
+    },
+    { name: 'offset', required: true, kind: 'vec3' },
+    {
+      name: 'mirrorAxis',
+      required: false,
+      kind: 'enum',
+      values: EDIT_AXIS_VALUES,
+      description:
+        'Hull-local mirror plane normal for the port side; defaults to the first cross-section axis perpendicular to the hull loft axis (x unless the hull axis is x, then y). Must not equal the hull loft axis.',
+    },
+    {
+      name: 'mountingBasis',
+      required: false,
+      kind: 'quaternion',
+      description:
+        'Hull-local mounting basis rotation for the starboard mount group; the port mount uses the mirrored rotation. Defaults to identity.',
+    },
+    { name: 'idPrefix', required: true, kind: 'stableId' },
+    { name: 'parentGroupId', required: false, kind: 'nullableReferenceId' },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'baseColor', required: false, kind: 'color' },
+    { name: 'scale', required: false, kind: 'positiveScale' },
+    {
+      name: 'points',
+      required: true,
+      kind: 'surfaceControlGrid',
+      description:
+        'Rectangular starboard control net points[u][v] of finite [x, y, z] triples in part-local space: 2-32 rows and columns. The port net reflects the mirror-axis coordinate and reverses winding.',
+    },
+    {
+      name: 'uSegments',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_SURFACE_SEGMENTS,
+      maximum: MAX_SURFACE_SEGMENTS,
+    },
+    {
+      name: 'vSegments',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_SURFACE_SEGMENTS,
+      maximum: MAX_SURFACE_SEGMENTS,
+    },
+    { name: 'wrapU', required: false, kind: 'boolean' },
+    { name: 'wrapV', required: false, kind: 'boolean' },
+    {
+      name: 'interpolation',
+      required: false,
+      kind: 'enum',
+      values: SURFACE_INTERPOLATION_VALUES,
+    },
+    { name: 'smoothShading', required: false, kind: 'boolean' },
+  ],
+  description:
+    'Creates a paired-control-surface assembly bound to one normalized station of an editable longitudinal-loft hull. Generates stable ids `${idPrefix}-root` (static root group), `${idPrefix}-port-mount` and `${idPrefix}-starboard-mount` (owned static attachment groups), plus `${idPrefix}-port-surface` and `${idPrefix}-starboard-surface` (resolved control-surface parts built through the S01 controlSurface builder). The hull section at the normalized station is evaluated with the hull loft interpolation; offset is hull-local with cross-section components as fractions of the sampled station half-width/half-height and the loft-axis component as metres, mirrored across mirrorAxis for port; mountingBasis is a hull-local rotation, reflected for port; mount poses compose the hull rest transform and decompose into the root space. The recipe is persisted as a paired-control-surfaces record owning the root, both mount poses and both surface part ids plus the normalized net. Hull updates through update-longitudinal-loft recompute only these owned mount transforms; descendant transforms, paint and sliding/twisting animation tracks below the mount groups survive. Unsafe keyed owned static groups, pose drift, missing children and cyclic/duplicate ownership reject before mutation. Detach with bake-recipe sourceGroupId (the root id) keeps every resolved group, part and mesh. One undo step; expansion budgets count both parts and worst-case faces.',
+}
+
 /** `sweep-profile`: one editable section swept along a bounded 3D polyline path. */
 export const SWEEP_PROFILE_DECLARATION: EditCommandDeclaration = {
   type: 'sweep-profile',
@@ -6231,6 +6314,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   BAKE_RECIPE_DECLARATION,
   UPDATE_RADIAL_ASSEMBLY_DECLARATION,
   CREATE_SURFACE_DECLARATION,
+  CREATE_PAIRED_CONTROL_SURFACES_DECLARATION,
   DELETE_GROUP_DECLARATION,
   BULK_EDIT_PARTS_DECLARATION,
   DETAIL_PRESET_DECLARATION,
@@ -6508,7 +6592,11 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'bake-recipe',
-    rule: 'Exactly one of partId or sourceGroupId is required (invalid-recipe when both or neither). partId must name an existing part that owns a persisted annular-sector or longitudinal-loft recipe, and sourceGroupId an existing group that owns a persisted radial-assembly recipe (unknown-recipe). Locked owned nodes reject with part-locked. Baking detaches only the recipe record and ownership; the resolved mesh/layout, appearance, transforms, parents, pivots, extras and authored keys stay byte-identical. One undo step restores the recipe.',
+    rule: 'Exactly one of partId or sourceGroupId is required (invalid-recipe when both or neither). partId must name an existing part that owns a persisted annular-sector or longitudinal-loft recipe; sourceGroupId an existing group that owns a persisted radial-assembly or paired-control-surfaces recipe (unknown-recipe). Locked owned nodes reject with part-locked. Baking detaches only the recipe record and ownership; the resolved mesh/layout/groups/parts, appearance, transforms, parents, pivots, extras and authored keys stay byte-identical. One undo step restores the recipe.',
+  },
+  {
+    command: 'create-paired-control-surfaces',
+    rule: 'hullPartId must name an existing part that owns a persisted longitudinal-loft recipe (unknown-recipe/recipe-stale); all owned static nodes and the hull reject part-locked when locked. station is a finite number in the inclusive 0..1 range; mirrorAxis, when present, is x, y or z and must not equal the hull loft axis (invalid-axis); offset is a finite vec3; mountingBasis, when present, is a finite non-zero quaternion; idPrefix is a stable id whose generated ids `${idPrefix}-root`, `${idPrefix}-port-mount`, `${idPrefix}-starboard-mount`, `${idPrefix}-port-surface`, `${idPrefix}-starboard-surface` must be unused across groups and parts and at most 128 characters (duplicate-id/invalid-id on idPrefix); parentGroupId follows creation parent rules, defaulting to the hull part parent; name/baseColor/scale follow add-part; points/uSegments/vSegments/wrapU/wrapV/interpolation/smoothShading follow create-surface (invalid-surface-points/invalid-segments/invalid-surface-wrap/invalid-surface-interpolation/invalid-smooth-shading). The hull section at the normalized station is evaluated through the hull\'s exact loft interpolation; cross-section offset components are fractions of the sampled station half-width/half-height and the loft-axis component is metres, mirrored across mirrorAxis for port; mountingBasis is reflected for port; mount poses compose the hull rest transform around its pivot and decompose into the root group space. Collapsed stations, singular/sheared hull transforms or nonpositive determinants reject recipe-rebuild-failed. Both control-surface parts are built through controlSurface.ts (port net mirrors the axis coordinate and reverses winding) and preflighted together against the shared expansion budgets (2 parts and 2x worst-case faces; expansion-budget-exceeded on uSegments). The recipe owns the root group, both mount group poses and both surface part ids; resolved groups and parts remain ordinary editable nodes. One undo step.',
   },
   {
     command: 'update-radial-assembly',

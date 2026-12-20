@@ -2107,7 +2107,7 @@ mod tests {
             )
         );
         let capabilities = extract_capabilities(&embedded.apply_edits_schema);
-        assert_eq!(capabilities.command_count, 128);
+        assert_eq!(capabilities.command_count, 129);
         assert_eq!(capabilities.command_count, capabilities.command_types.len());
         assert!(capabilities
             .command_types
