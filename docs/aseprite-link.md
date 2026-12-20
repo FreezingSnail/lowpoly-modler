@@ -4,9 +4,10 @@ Status: the real two-app round trip, secure desktop endpoint, Paint pairing
 panel, extension Connect/Disconnect commands, native connect-code handshake,
 seed staged before Aseprite connects, Save As, wrong-token and wrong-dimension
 teardown, dropped-connection teardown, unrelated-document isolation, close/quit
-cleanup, multi-page/shared-page pinning, and the update apply coordinator with
-pause/coalesce protections are implemented. Remaining acceptance gaps are
-listed under Open verification.
+cleanup, multi-page/shared-page pinning, the update apply coordinator with
+pause/coalesce protections, and a 1024 x 1024 texture at the exact 4 MiB
+protocol cap are implemented. Remaining acceptance gaps are listed under Open
+verification.
 
 ## Public protocol v1 (61z)
 
@@ -255,6 +256,85 @@ Packaged real-app evidence (`npm run desktop:test:build` then
   271,360-byte 256 x 265 RGBA buffer). This is an accounting measurement, not a
   heap profile.
 
+## Large texture at the 4 MiB cap (verified 2026-12-20)
+
+`test/aseprite/large-texture.e2e.mjs` (real Aseprite 1.3.6-arm64, API 27,
+installed at `/Applications/Aseprite.app`, development extension 0.2.0) ran a
+1024 x 1024 RGBA sprite at the exact protocol cap: 4,194,304 bytes
+(`maxPixelBytes == 4 * 1024 * 1024`). It is a permanent harness alongside
+`roundtrip.e2e.mjs`; `npm run test:aseprite` remains the separate 64 x 48
+suite (44/44 still passing) and package scripts were not changed.
+
+Command and result:
+
+```sh
+node test/aseprite/large-texture.e2e.mjs
+# 19/19 checks pass; evidence/lowpoly-modler-d1c/large-texture.json
+```
+
+Observed results (`evidence/lowpoly-modler-d1c/large-texture.json`,
+`large-texture-fixture.json`, `aseprite-large-texture.log`,
+`extension-large-texture.log`, `save-as-large.aseprite`):
+
+- The deterministic asymmetric fixture has 1024 x 1024 RGBA bytes
+  (sha256 `7180089b95d95725a18042a5775d8aaf49005b34ce04673feffa1e8cbd14d7e4`)
+  with corner and mid-edge markers, a partial-alpha gradient, hidden RGB under
+  transparent pixels and a 64 x 64 fully transparent block. The seed composite
+  matched byte-for-byte: RGBA channel order, compact `rowStride` 4096,
+  top-left origin and straight alpha all preserved.
+- A completed normal `app.useTool` pencil stroke from `(8,8)` to `(1015,1015)`
+  produced a 4,194,304-byte composite with 12,086 changed bytes across 3,026
+  pixels (host-measured diff against the seed). Stroke dispatch to received
+  composite was 155 ms (155.42 ms precise) end to end, inside the 250 ms target
+  for this large atlas; the extension reported `composeMs` 1.49 ms and
+  `settleMs` 0 using its `os.clock` timing. On 1.3.6 these frames arrived
+  through the extension's 10 Hz poll fallback; the 100 ms poll + 50 ms debounce
+  and 4 MiB socket transfer dominate the observed wall latency. This is one
+  measured run, not a latency distribution.
+- Aseprite undo restored the exact seed bytes; redo restored the exact stroke
+  composite. Layer hide produced zero non-transparent alpha bytes; show, and
+  layer opacity 128 -> 255, restored the exact stroke composite (opaque
+  top-left marker alpha read 128 at opacity 128).
+- Save As wrote `save-as-large.aseprite` (2,484,683 bytes, sha256
+  `8fd85f8d0a355e45368fc229fd197292621632fd5b8c43a7128a992913795be9`), kept
+  the link on the same document, and a `run-script` socket command was rejected
+  as `unknown-command` without creating its marker file.
+- Closing the linked 1024 x 1024 sprite sent `disconnect`, closed the socket,
+  logged `link stopped: sprite-closed`, and the harness stopped the Aseprite
+  process. The installed development extension copy was removed and one
+  quarantined Lowpoly extension was restored; Aseprite launched with no user
+  documents.
+
+`src/paint/asepriteCoordinatorLarge.test.ts` (5 tests, run with
+`npx vitest run src/paint/asepriteCoordinatorLarge.test.ts`, 5/5 pass) covers
+the coordinator at the same 1024 x 1024 cap: exact changed bytes and
+changed-pixel preservation, unchanged/stale sequences, deferred and coalesced
+gesture frames as one undo step, undo/redo, protected-part and locked-view
+policy, local-edit pause, wrong-size/truncated pause, and retained immutable
+buffer accounting. Four applied steps retain five snapshot pixel buffers
+(seed + 4 steps): 5 x 4,194,304 = 20,971,520 bytes; the coordinator also holds
+one 4,194,304-byte baseline clone, so the live accounting is six buffers =
+25,165,824 bytes.
+
+A deterministic GC Node measurement was recorded in
+`evidence/lowpoly-modler-d1c/large-texture-heap.json` (Node v26.0.0,
+darwin-arm64; reproducible with
+`LOWPOLY_ASEPRITE_LARGE_HEAP_EVIDENCE=evidence/lowpoly-modler-d1c/large-texture-heap.json npx vitest run src/paint/asepriteCoordinatorLarge.test.ts`).
+Method: `v8.setFlagsFromString('--expose_gc')` plus
+`vm.runInNewContext('gc')` run three times before each `process.memoryUsage()`
+sample. From the linked baseline (seed + coordinator clone) to after four
+applied steps, `arrayBuffers` grew by 16,777,216 bytes (exactly four new
+4,194,304-byte immutable buffers), `external` by 16,777,216 bytes, `heapUsed`
+by 32,872 bytes and RSS by 4,292,608 bytes; from before setup to retained the
+`arrayBuffers` growth was 25,165,824 bytes (six buffers). These are
+process-wide Vitest-worker measurements; `heapUsed` includes engine/test
+overhead, `arrayBuffers` tracks backing stores, RSS includes allocator
+retention, and this is not a production heap profile.
+
+No user documents, Aseprite preferences, privacy/security settings or
+permissions were changed or bypassed by these runs; the harness used the
+existing extension install/quarantine path only.
+
 ## Open verification
 
 - Manual typing/pasting into the Aseprite `Connect to Lowpoly Modler` dialog
@@ -280,8 +360,14 @@ Packaged real-app evidence (`npm run desktop:test:build` then
   real-app run exercised 3D/2D refresh, undo, local-edit pause and project
   replacement. A fully interactive edge-case pass remains open.
 - Retained undo memory is an accounting measurement (one immutable RGBA buffer
-  per applied step), not a heap profile. Large imported textures remain
-  unmeasured.
+  per applied step), not a production heap profile. The 1024 x 1024 accounting
+  and deterministic-GC Node `memoryUsage()` measurement are now recorded (see
+  the 4 MiB cap section); textures above the 4 MiB protocol cap remain outside
+  the protocol and unmeasured.
+- The 1024 x 1024 large-texture run used the Node protocol-v1 loopback harness
+  against real Aseprite, not the packaged Tauri desktop app. Packaged desktop
+  IPC and 2D/3D GPU refresh at large imported texture sizes remain unmeasured;
+  the packaged desktop smoke covers a 256 x 265 atlas.
 - Aseprite 1.3.17+ is not installed on this host; only 1.3.6-arm64 is available
   locally. The design note's minimum supported build remains unproven until a
   stable 1.3.17 or newer build runs this harness. The extension already guards
