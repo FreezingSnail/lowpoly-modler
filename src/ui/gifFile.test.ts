@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NamedCameraRecord } from '../editor/document'
 import { buildGifQueueItems } from './gifQueue'
-import { downloadApng, downloadGif, downloadWebp, gifExportFileName } from './gifFile'
+import { downloadApng, downloadGif, downloadWebm, downloadWebp, gifExportFileName } from './gifFile'
 
 describe('gifExportFileName', () => {
   it('builds sanitized project-clip .gif names', () => {
@@ -102,6 +102,22 @@ describe('downloadGif', () => {
     expect(part).not.toBe(bytes.buffer)
     expect(stubs.blobs[0].options).toEqual({ type: 'image/apng' })
     expect(stubs.anchor.download).toBe('Storefront-Walk Cycle.apng')
+    expect(stubs.events).toEqual(['click', 'remove'])
+    expect(stubs.revokeObjectURL).toHaveBeenCalledWith('blob:test-gif')
+  })
+
+  it('saves an independently owned copy as a video/webm download', () => {
+    const stubs = installBrowserStubs()
+    const bytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])
+
+    downloadWebm(bytes, 'Storefront-Walk Cycle.webm')
+
+    expect(stubs.blobs).toHaveLength(1)
+    const part = (stubs.blobs[0].parts as ArrayBuffer[])[0]
+    expect(Array.from(new Uint8Array(part))).toEqual([0x1a, 0x45, 0xdf, 0xa3])
+    expect(part).not.toBe(bytes.buffer)
+    expect(stubs.blobs[0].options).toEqual({ type: 'video/webm' })
+    expect(stubs.anchor.download).toBe('Storefront-Walk Cycle.webm')
     expect(stubs.events).toEqual(['click', 'remove'])
     expect(stubs.revokeObjectURL).toHaveBeenCalledWith('blob:test-gif')
   })

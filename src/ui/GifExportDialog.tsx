@@ -63,6 +63,17 @@ import {
   type WebpAnimationCapability,
   type WebpCanvasHost,
 } from '../export/webpAnimationEncoder'
+import {
+  exportAnimationWebm,
+  validateWebmDimensions,
+  type WebmRenderOptions,
+} from '../export/webmVideoRenderer'
+import {
+  probeWebmVideoSupport,
+  type WebmCapabilityProbeOptions,
+  type WebmVideoCapability,
+  type WebmVideoRuntime,
+} from '../export/webmVideoEncoder'
 import type { ShotCameraPose } from '../export/shotResolution'
 import { planShotSeamReport, type ShotSeamReport } from '../export/shotSeam'
 import { GifSeamReportPanel } from './GifSeamReport'
@@ -110,6 +121,8 @@ import {
   gifSettingsKey,
   gifSourceOptions,
   gifEncodedPreviewIsCurrent,
+  gifWebmCapabilityStatus,
+  gifWebmDimensionError,
   gifWebpCapabilityStatus,
   initialGifSourceValue,
   nextGifPreviewSample,
@@ -176,9 +189,9 @@ export interface GifExportDialogProps {
   onClose: () => void
   onStatus: (message: string) => void
   /**
-   * Save finished animated bytes (GIF `.gif`, APNG `.apng` or WebP `.webp`)
-   * under `filename`; null means the user cancelled. The filename extension
-   * selects the desktop/browser save route.
+   * Save finished animated bytes (GIF `.gif`, APNG `.apng`, WebP `.webp` or
+   * WebM video `.webm`) under `filename`; null means the user cancelled. The
+   * filename extension selects the desktop/browser save route.
    */
   saveGif: (bytes: Uint8Array, filename: string) => Promise<string | null>
   /** Test seam for the GIF capture+encode pipeline. */
@@ -196,6 +209,11 @@ export interface GifExportDialogProps {
     snapshot: GifCaptureSnapshot,
     options?: WebpRenderOptions,
   ) => Promise<Uint8Array>
+  /** Test seam for the WebM video capture+encode pipeline. */
+  renderWebm?: (
+    snapshot: GifCaptureSnapshot,
+    options?: WebmRenderOptions,
+  ) => Promise<Uint8Array>
   /**
    * Test seam for the asynchronous WebP runtime capability probe. Omitted
    * probes the host canvas (`OffscreenCanvas` / `HTMLCanvasElement`).
@@ -210,6 +228,20 @@ export interface GifExportDialogProps {
    * dialog skips its asynchronous probe and reports this capability.
    */
   webpCapability?: WebpAnimationCapability
+  /**
+   * Test seam for the asynchronous WebCodecs WebM capability probe. Omitted
+   * probes the host WebCodecs runtime (`VideoEncoder` / `VideoFrame`).
+   */
+  probeWebm?: (
+    options?: WebmCapabilityProbeOptions,
+  ) => Promise<WebmVideoCapability>
+  /** Injectable WebCodecs runtime forwarded to the default WebM probe/render. */
+  webmRuntime?: WebmVideoRuntime
+  /**
+   * Injected capability result (test/controlled seam). When supplied the
+   * dialog skips its asynchronous probe and reports this capability.
+   */
+  webmCapability?: WebmVideoCapability
   /** Initial container choice; defaults to GIF for all existing callers. */
   initialFormat?: GifExportFormat
   /** Test seam for the bounded approximate size estimator. */
@@ -233,6 +265,17 @@ export interface GifExportDialogProps {
    * document order). Defaults to none, keeping single-view export unchanged.
    */
   initialQueueCameraIds?: readonly string[]
+}
+
+const WEBM_PROBE_FAILED_CAPABILITY: WebmVideoCapability = {
+  supported: false,
+  container: 'webm',
+  mimeType: 'video/webm',
+  extension: '.webm',
+  reason: 'webm-probe-failed',
+  fallback: 'Export an animated GIF instead.',
+  message:
+    'WebM video export is unavailable on this target: the WebCodecs runtime probe failed. Export an animated GIF instead.',
 }
 
 const WEBP_PROBE_FAILED_CAPABILITY: WebpAnimationCapability = {
@@ -373,6 +416,47 @@ export function GifGuideOverlay({
   )
 }
 
+/**
+ * Encoded preview media element. GIF/APNG/WebP use an image; WebM video uses a
+ * native `<video controls>` element over the actual muxed bytes, without loop
+ * or autoplay (single non-looping pass).
+ */
+export function GifEncodedPreviewMedia({
+  format,
+  url,
+  filename,
+}: {
+  readonly format: GifExportFormat
+  readonly url: string
+  readonly filename: string
+}): ReactElement {
+  const label = gifExportFormatLabel(format)
+  if (format === 'webm') {
+    return (
+      <video
+        className="turntable-preview-canvas"
+        data-gif-preview=""
+        data-gif-preview-video=""
+        data-gif-preview-mime={gifPreviewMimeType(format)}
+        src={url}
+        controls
+        playsInline
+        preload="metadata"
+        aria-label={`Encoded ${label} preview of ${filename}`}
+      />
+    )
+  }
+  return (
+    <img
+      className="turntable-preview-canvas"
+      data-gif-preview=""
+      data-gif-preview-mime={gifPreviewMimeType(format)}
+      src={url}
+      alt={`Encoded ${label} preview of ${filename}`}
+    />
+  )
+}
+
 export default function GifExportDialog({
   snapshot,
   shotPlan,
@@ -382,9 +466,13 @@ export default function GifExportDialog({
   renderGif = exportAnimationGif,
   renderApng = exportAnimationApng,
   renderWebp = exportAnimationWebp,
+  renderWebm = exportAnimationWebm,
   probeWebp = probeWebpAnimationCapability,
   webpRuntimeHost,
   webpCapability,
+  probeWebm = probeWebmVideoSupport,
+  webmRuntime,
+  webmCapability,
   initialFormat = DEFAULT_GIF_EXPORT_FORMAT,
   estimateGif = estimateAnimationGifBytes,
   openPreviewSession = openGifCaptureSession,
@@ -467,6 +555,10 @@ export default function GifExportDialog({
     useState<WebpAnimationCapability | null>(() =>
       webpCapability ?? null,
     )
+  const [probedWebmCapability, setProbedWebmCapability] =
+    useState<WebmVideoCapability | null>(() =>
+      webmCapability ?? null,
+    )
   const formatOption = gifExportFormatOption(format)
   const formatLabel = gifExportFormatLabel(format)
   const [widthText, setWidthText] = useState(() => String(planWidth))
@@ -548,6 +640,10 @@ export default function GifExportDialog({
           probedWebpCapability,
           backgroundKind === 'transparent',
         )
+      : null
+  const webmCapabilityStatus =
+    format === 'webm'
+      ? gifWebmCapabilityStatus(probedWebmCapability)
       : null
 
   const selectedClip = useMemo(
@@ -786,7 +882,12 @@ export default function GifExportDialog({
     snapshot.hiddenPartIds,
   ])
 
-  const dialogError = plan.error ?? sourceResolution.error
+  const webmFormatError =
+    format === 'webm' && plan.plan !== null
+      ? gifWebmDimensionError(plan.plan.width, plan.plan.height)
+      : null
+  const dialogError =
+    plan.error ?? sourceResolution.error ?? webmFormatError
   const currentPreview = gifEncodedPreviewIsCurrent(preview, settingsKey)
     ? preview
     : null
@@ -817,10 +918,12 @@ export default function GifExportDialog({
   const canRun =
     plan.plan !== null &&
     sourceResolution.source !== null &&
+    webmFormatError === null &&
     !running &&
     !saving &&
     !queueRunning &&
-    (format !== 'webp' || webpCapabilityStatus?.available === true)
+    (format !== 'webp' || webpCapabilityStatus?.available === true) &&
+    (format !== 'webm' || webmCapabilityStatus?.available === true)
   const canSave = canSaveGifEncodedPreview({
     preview: currentPreview,
     settingsKey,
@@ -928,6 +1031,63 @@ export default function GifExportDialog({
       cancelled = true
     }
   }, [format, probeWebp, webpRuntimeHost, webpCapability])
+
+  // Probe WebCodecs VP8/VP9 support asynchronously whenever WebM video is
+  // selected so an unavailable target is explained and run is disabled
+  // before any capture/render allocation.
+  useEffect(() => {
+    if (webmCapability !== undefined) {
+      setProbedWebmCapability(webmCapability)
+      return
+    }
+    if (format !== 'webm') {
+      setProbedWebmCapability(null)
+      return
+    }
+    let cancelled = false
+    setProbedWebmCapability(null)
+    const activePlan = plan.plan
+    let probeDimensions: { width: number; height: number } | null = null
+    if (activePlan !== null) {
+      try {
+        validateWebmDimensions(activePlan.width, activePlan.height)
+        probeDimensions = {
+          width: activePlan.width,
+          height: activePlan.height,
+        }
+      } catch {
+        probeDimensions = null
+      }
+    }
+    void probeWebm({
+      ...(webmRuntime === undefined ? {} : { runtime: webmRuntime }),
+      ...(probeDimensions === null ? {} : probeDimensions),
+      ...(activePlan === null
+        ? {}
+        : { frameRate: activePlan.effectiveFps }),
+    })
+      .then((capability) => {
+        if (!cancelled) {
+          setProbedWebmCapability(capability)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProbedWebmCapability(WEBM_PROBE_FAILED_CAPABILITY)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    format,
+    probeWebm,
+    webmRuntime,
+    webmCapability,
+    plan.plan?.width,
+    plan.plan?.height,
+    plan.plan?.effectiveFps,
+  ])
 
   const handlePresetSave = (): void => {
     if (
@@ -1494,9 +1654,9 @@ export default function GifExportDialog({
     let latestMetrics: GifExportPhaseMetrics | null = null
 
     try {
-      const renderOptions: GifRenderOptions & WebpRenderOptions = {
+      const renderOptions = {
         signal: controller.signal,
-        onProgress: (next) => {
+        onProgress: (next: GifExportProgress) => {
           if (
             !controller.signal.aborted &&
             requestRef.current.isCurrent(token)
@@ -1504,19 +1664,32 @@ export default function GifExportDialog({
             setProgress(next)
           }
         },
-        onPhaseMetrics: (metrics) => {
+        onPhaseMetrics: (metrics: GifExportPhaseMetrics) => {
           latestMetrics = metrics
         },
-        ...(runFormat === 'webp' && probedWebpCapability !== null
-          ? { capability: probedWebpCapability }
+      }
+      const webpRenderOptions: WebpRenderOptions = {
+        ...renderOptions,
+        ...(probedWebpCapability === null
+          ? {}
+          : { capability: probedWebpCapability }),
+      }
+      const webmRenderOptions: WebmRenderOptions = {
+        ...renderOptions,
+        ...(webmRuntime === undefined ? {} : { runtime: webmRuntime }),
+        ...(probedWebmCapability !== null &&
+        probedWebmCapability.supported
+          ? { capability: probedWebmCapability }
           : {}),
       }
       const bytes =
         runFormat === 'apng'
           ? await renderApng(activeSnapshot, renderOptions)
           : runFormat === 'webp'
-            ? await renderWebp(activeSnapshot, renderOptions)
-            : await renderGif(activeSnapshot, renderOptions)
+            ? await renderWebp(activeSnapshot, webpRenderOptions)
+            : runFormat === 'webm'
+              ? await renderWebm(activeSnapshot, webmRenderOptions)
+              : await renderGif(activeSnapshot, renderOptions)
       const canPublish = gifEncodeCanPublish({
         aborted: controller.signal.aborted,
         tokenCurrent: requestRef.current.isCurrent(token),
@@ -1660,13 +1833,19 @@ export default function GifExportDialog({
       <div className="turntable-dialog-body">
         <header className="turntable-dialog-header">
           <div>
-            <h2 id="gif-dialog-title">Export Animated {formatLabel}</h2>
+            <h2 id="gif-dialog-title">
+              {format === 'webm'
+                ? `Export ${formatOption.title}`
+                : `Export Animated ${formatLabel}`}
+            </h2>
             <p className="turntable-dialog-subtitle">
-              {format === 'apng'
-                ? 'Active clip at 24 fps · lossless RGBA alpha or solid background'
-                : format === 'webp'
-                  ? 'Active clip at 24 fps · full-color WebP alpha or solid background'
-                  : 'Active clip at 24 fps · transparent edges or solid background'}
+              {format === 'webm'
+                ? 'Active clip at 24 fps · VP8/VP9 video, single non-looping pass, opaque background'
+                : format === 'apng'
+                  ? 'Active clip at 24 fps · lossless RGBA alpha or solid background'
+                  : format === 'webp'
+                    ? 'Active clip at 24 fps · full-color WebP alpha or solid background'
+                    : 'Active clip at 24 fps · transparent edges or solid background'}
             </p>
           </div>
           <button
@@ -1693,12 +1872,13 @@ export default function GifExportDialog({
                 <div
                   className="gif-preview-media"
                   data-gif-preview-media="encoded"
+                  data-gif-preview-format={currentPreview.format}
+                  data-gif-preview-mime={gifPreviewMimeType(currentPreview.format)}
                 >
-                  <img
-                    className="turntable-preview-canvas"
-                    data-gif-preview=""
-                    src={currentPreview.url}
-                    alt={`Encoded ${gifExportFormatLabel(currentPreview.format)} preview of ${currentPreview.filename}`}
+                  <GifEncodedPreviewMedia
+                    format={currentPreview.format}
+                    url={currentPreview.url}
+                    filename={currentPreview.filename}
                   />
                   <GifGuideOverlay guides={guides} />
                 </div>
@@ -1891,9 +2071,34 @@ export default function GifExportDialog({
                   ? `Lossless full RGBA alpha (${formatOption.mimeType}, ${formatOption.extension}) · solid backgrounds composite opaque`
                   : format === 'webp'
                     ? `Full-color WebP with alpha on supported targets (${formatOption.mimeType}, ${formatOption.extension}) · solid backgrounds composite opaque`
-                    : `Indexed color with optional dithering (${formatOption.mimeType}, ${formatOption.extension})`}
+                    : format === 'webm'
+                      ? `Playable VP8/VP9 video, single pass, opaque (${formatOption.mimeType}, ${formatOption.extension})`
+                      : `Indexed color with optional dithering (${formatOption.mimeType}, ${formatOption.extension})`}
               </small>
             </label>
+
+            {format === 'webm' && webmCapabilityStatus !== null && (
+              <p
+                className={`turntable-message${
+                  webmCapabilityStatus.state === 'unavailable'
+                    ? ' turntable-message--error'
+                    : ''
+                }`}
+                data-gif-webm-capability={webmCapabilityStatus.state}
+                data-gif-webm-codec={webmCapabilityStatus.codec ?? ''}
+                data-gif-webm-message=""
+                data-gif-webm-mime={webmCapabilityStatus.mimeType}
+                data-gif-webm-extension={webmCapabilityStatus.extension}
+                role={
+                  webmCapabilityStatus.state === 'unavailable'
+                    ? 'alert'
+                    : 'status'
+                }
+                aria-live="polite"
+              >
+                {webmCapabilityStatus.message}
+              </p>
+            )}
 
             {format === 'webp' && webpCapabilityStatus !== null && (
               <p
@@ -2541,6 +2746,18 @@ export default function GifExportDialog({
               )}
             </fieldset>
 
+            {format === 'webm' && (
+              <p
+                className="turntable-message"
+                data-gif-webm-background=""
+                role="status"
+              >
+                {background.kind === 'solid'
+                  ? 'WebM video is always opaque: transparent pixels composite onto the selected solid background color.'
+                  : 'WebM video is always opaque: transparent pixels composite onto black (#000000).'}
+              </p>
+            )}
+
             <label className="turntable-field turntable-field--inline">
               <input
                 type="checkbox"
@@ -2553,7 +2770,11 @@ export default function GifExportDialog({
                 }}
               />
               <span>Repeat (loop)</span>
-              <small>Defaults to the clip loop setting</small>
+              <small>
+                {format === 'webm'
+                  ? 'WebM plays one non-looping pass; this only controls whether the loop endpoint is sampled'
+                  : 'Defaults to the clip loop setting'}
+              </small>
             </label>
 
             {dialogError !== null && (

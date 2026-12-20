@@ -5,6 +5,7 @@ import { createProject, type ProjectDocument } from '../editor/document'
 import type { AnimationClip } from '../editor/animationTypes'
 import { createPrimitivePart } from '../editor/primitives'
 import GifExportDialog, {
+  GifEncodedPreviewMedia,
   GifGuideOverlay,
   type GifExportDialogSnapshot,
 } from './GifExportDialog'
@@ -39,6 +40,8 @@ import {
   gifEstimateSizeText,
   gifExactSizeText,
   gifGuideGeometry,
+  gifWebmCapabilityStatus,
+  gifWebmDimensionError,
   gifWebpCapabilityStatus,
   gifPlanSummary,
   gifPresetSelectionValue,
@@ -93,6 +96,12 @@ import type {
   GifSizeEstimate,
 } from '../export/gifRenderer'
 import type { WebpAnimationCapability } from '../export/webpAnimationEncoder'
+import {
+  WEBM_VIDEO_EXTENSION,
+  WEBM_VIDEO_FALLBACK_MESSAGE,
+  WEBM_VIDEO_MIME_TYPE,
+  type WebmVideoCapability,
+} from '../export/webmVideoEncoder'
 
 function loopingClip(): AnimationClip {
   return {
@@ -162,8 +171,9 @@ function renderDialog(
     presetStorage?: GifPresetStorage | null
     shotPlan?: GifDialogShotPlanSettings
     initialQueueCameraIds?: readonly string[]
-    initialFormat?: 'gif' | 'apng' | 'webp'
+    initialFormat?: 'gif' | 'apng' | 'webp' | 'webm'
     webpCapability?: WebpAnimationCapability
+    webmCapability?: WebmVideoCapability
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -190,6 +200,9 @@ function renderDialog(
       ...(overrides.webpCapability === undefined
         ? {}
         : { webpCapability: overrides.webpCapability }),
+      ...(overrides.webmCapability === undefined
+        ? {}
+        : { webmCapability: overrides.webmCapability }),
     }),
   )
 }
@@ -2316,6 +2329,7 @@ describe('APNG format choice and request identity (FL8.21)', () => {
       'gif',
       'apng',
       'webp',
+      'webm',
     ])
     expect(gifExportFormatLabel('gif')).toBe('GIF')
     expect(gifExportFormatLabel('apng')).toBe('APNG')
@@ -2485,8 +2499,8 @@ describe('animated WebP format choice, capability reporting and request identity
     expect(animationExportFileName('webp', '  ../my:project  ', '...')).toBe(
       '-my-project-clip.webp',
     )
-    expect(() => gifExportFormatLabel('webm' as never)).toThrow(
-      /gif, apng or webp/,
+    expect(() => gifExportFormatLabel('mp4' as never)).toThrow(
+      /gif, apng, webp or webm/,
     )
   })
 
@@ -2685,5 +2699,327 @@ describe('animated WebP format choice, capability reporting and request identity
       'data-gif-webp-capability-status="opaque-only"',
     )
     expect(alphaMarkup).toMatch(/data-gif-export=""[^>]*disabled/)
+  })
+})
+
+function testWebmCapability(
+  overrides: Partial<WebmVideoCapability> = {},
+): WebmVideoCapability {
+  return {
+    supported: true,
+    container: 'webm',
+    mimeType: WEBM_VIDEO_MIME_TYPE,
+    extension: WEBM_VIDEO_EXTENSION,
+    codec: 'vp8',
+    codecString: 'vp8',
+    codecId: 'V_VP8',
+    fallback: WEBM_VIDEO_FALLBACK_MESSAGE,
+    message:
+      'WebM video export is supported (VP8, video/webm, 512 x 512).',
+    ...overrides,
+  }
+}
+
+describe('WebM video format choice, preview, capability and save identity (FL8.23)', () => {
+  it('keeps GIF as the default and reports WebM label, MIME, extension and filename', () => {
+    expect(DEFAULT_GIF_EXPORT_FORMAT).toBe('gif')
+    expect(gifExportFormatLabel('webm')).toBe('WebM video')
+    expect(gifExportFormatOption('webm')).toEqual({
+      id: 'webm',
+      label: 'WebM video',
+      title: 'WebM video (VP8/VP9)',
+      mimeType: 'video/webm',
+      extension: '.webm',
+    })
+    expect(gifPreviewMimeType('webm')).toBe('video/webm')
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.webm')).toBe(
+      'webm',
+    )
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.WEBM')).toBe(
+      'webm',
+    )
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.webp')).toBe(
+      'webp',
+    )
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.apng')).toBe(
+      'apng',
+    )
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.gif')).toBe('gif')
+    expect(animationExportFileName('webm', 'Storefront', 'Walk Cycle')).toBe(
+      'Storefront-Walk Cycle.webm',
+    )
+    expect(animationExportFileName('webm', '  ../my:project  ', '...')).toBe(
+      '-my-project-clip.webm',
+    )
+    expect(() => gifExportFormatLabel('mp4' as never)).toThrow(
+      /gif, apng, webp or webm/,
+    )
+    expect(() =>
+      gifSettingsKey({
+        clipId: 'clip-walk',
+        width: 512,
+        height: 512,
+        background: { kind: 'transparent' },
+        repeat: true,
+        frameStep: 1,
+        format: 'mp4' as never,
+      }),
+    ).toThrow(/gif, apng, webp or webm/)
+  })
+
+  it('includes WebM in settings identity so stale previews and publishes cannot cross formats', () => {
+    const base = {
+      clipId: 'clip-walk',
+      width: 512,
+      height: 512,
+      background: { kind: 'transparent' as const },
+      repeat: true,
+      frameStep: 1,
+      paletteBudget: 'high' as const,
+      dither: false,
+      alphaPolicy: 'binary' as const,
+    }
+    const gifKey = gifSettingsKey({ ...base, format: 'gif' })
+    const apngKey = gifSettingsKey({ ...base, format: 'apng' })
+    const webpKey = gifSettingsKey({ ...base, format: 'webp' })
+    const webmKey = gifSettingsKey({ ...base, format: 'webm' })
+    expect(new Set([gifKey, apngKey, webpKey, webmKey]).size).toBe(4)
+    expect(webmKey).toContain('format:webm')
+    expect(gifSettingsKey(base)).not.toContain('format:')
+
+    const webmPreview = { key: webmKey, bytes: new Uint8Array([0x1a, 0x45]) }
+    expect(gifEncodedPreviewIsCurrent(webmPreview, webmKey)).toBe(true)
+    for (const other of [gifKey, apngKey, webpKey]) {
+      expect(gifEncodedPreviewIsCurrent(webmPreview, other)).toBe(false)
+      expect(
+        canSaveGifEncodedPreview({
+          preview: webmPreview,
+          settingsKey: other,
+          running: false,
+          saving: false,
+        }),
+      ).toBe(false)
+      expect(
+        gifEncodeCanPublish({
+          aborted: false,
+          tokenCurrent: true,
+          encodedKey: webmKey,
+          settingsKey: other,
+        }),
+      ).toBe(false)
+    }
+    expect(
+      gifEncodeCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        encodedKey: webmKey,
+        settingsKey: webmKey,
+      }),
+    ).toBe(true)
+
+    const document = documentWith([loopingClip()])
+    const plan = planGifExport(document, 'clip-walk')
+    expect(gifPlanSummary(plan, 'webm')).toMatch(/^WebM video · /)
+    expect(gifPlanSummary(plan, 'webm')).toContain('single pass (non-looping)')
+    expect(gifPlanSummary(plan, 'gif')).toBe(gifPlanSummary(plan))
+    expect(
+      gifDisplayedSizeInfo({
+        plan,
+        settingsKey: webmKey,
+        preview: { key: webmKey, bytes: new Uint8Array(12) },
+        estimate: null,
+        format: 'webm',
+      }).text,
+    ).toContain('Exact encoded WebM video size: 12 bytes')
+    expect(
+      gifDisplayedSizeInfo({
+        plan,
+        settingsKey: webmKey,
+        preview: null,
+        estimate: null,
+        format: 'webm',
+      }).text,
+    ).toContain('Approximate WebM video size pending')
+  })
+
+  it('reports WebM capability status and odd-dimension errors before capture', () => {
+    expect(gifWebmCapabilityStatus(null)).toMatchObject({
+      state: 'checking',
+      available: false,
+      codec: null,
+      mimeType: 'video/webm',
+      extension: '.webm',
+    })
+    expect(gifWebmCapabilityStatus(null).message).toContain(
+      'Checking WebM video encoding support',
+    )
+
+    const ready = gifWebmCapabilityStatus(testWebmCapability())
+    expect(ready).toMatchObject({
+      state: 'ready',
+      available: true,
+      codec: 'vp8',
+      codecId: 'V_VP8',
+    })
+    expect(ready.message).toContain('video/webm')
+
+    const unavailable = gifWebmCapabilityStatus(
+      testWebmCapability({
+        supported: false,
+        codec: undefined,
+        codecString: undefined,
+        codecId: undefined,
+        reason: 'no vp8/vp9',
+        message: `WebM video export is unavailable on this target (no vp8/vp9). ${WEBM_VIDEO_FALLBACK_MESSAGE}`,
+      }),
+    )
+    expect(unavailable).toMatchObject({
+      state: 'unavailable',
+      available: false,
+      codec: null,
+    })
+    expect(unavailable.message).toContain('animated GIF')
+
+    expect(gifWebmDimensionError(512, 512)).toBeNull()
+    expect(gifWebmDimensionError(960, 540)).toBeNull()
+    expect(gifWebmDimensionError(513, 512)).toMatch(/even/i)
+    expect(gifWebmDimensionError(512, 3)).toMatch(/even/i)
+    expect(gifWebmDimensionError(0, 512)).toMatch(/integer/i)
+  })
+
+  it('renders WebM summary, preview markup, format metadata and hides the GIF queue', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document), {
+      initialFormat: 'webm',
+      webmCapability: testWebmCapability(),
+    })
+    expect(markup).toContain('data-gif-format="webm"')
+    expect(markup).toMatch(
+      /data-gif-format-select=""[^>]*>[\s\S]*?value="webm"[^>]*selected/,
+    )
+    expect(markup).toContain('WebM video (VP8/VP9)')
+    expect(markup).toContain('WebM video · 512 × 512 px · 24 frames')
+    expect(markup).toContain('single pass (non-looping)')
+    expect(markup).toContain('Save WebM video')
+    expect(markup).toContain('Export WebM video (VP8/VP9)')
+    expect(markup).toContain('video/webm')
+    expect(markup).toContain('.webm')
+    expect(markup).toContain('Approximate WebM video size pending')
+    expect(markup).toContain('data-gif-webm-capability="ready"')
+    expect(markup).toContain('data-gif-webm-codec="vp8"')
+    expect(markup).toContain('data-gif-webm-mime="video/webm"')
+    expect(markup).toContain('data-gif-webm-extension=".webm"')
+    expect(markup).toContain('WebM video export is supported (VP8')
+    expect(markup).toContain('data-gif-webm-background=""')
+    expect(markup).toContain('transparent pixels composite onto black')
+    expect(markup).not.toContain('data-gif-queue=""')
+    expect(markup).toContain('data-gif-export=""')
+    expect(markup).not.toMatch(/data-gif-export=""[^>]*disabled/)
+    expect(markup).toContain('data-gif-save=""')
+
+    const videoMarkup = renderToStaticMarkup(
+      createElement(GifEncodedPreviewMedia, {
+        format: 'webm',
+        url: 'blob:muxed-webm',
+        filename: 'Gif test-Walk Cycle.webm',
+      }),
+    )
+    expect(videoMarkup).toContain('<video')
+    expect(videoMarkup).toContain('src="blob:muxed-webm"')
+    expect(videoMarkup).toContain('data-gif-preview=""')
+    expect(videoMarkup).toContain('data-gif-preview-video=""')
+    expect(videoMarkup).toContain('data-gif-preview-mime="video/webm"')
+    expect(videoMarkup).toMatch(/controls=""/)
+    expect(videoMarkup).toContain('playsInline')
+    expect(videoMarkup).not.toContain('autoplay')
+    expect(videoMarkup).not.toMatch(/\sloop=/)
+    expect(videoMarkup).toContain(
+      'aria-label="Encoded WebM video preview of Gif test-Walk Cycle.webm"',
+    )
+
+    const imageMarkup = renderToStaticMarkup(
+      createElement(GifEncodedPreviewMedia, {
+        format: 'gif',
+        url: 'blob:gif',
+        filename: 'Gif test-Walk Cycle.gif',
+      }),
+    )
+    expect(imageMarkup).toContain('<img')
+    expect(imageMarkup).toContain('data-gif-preview-mime="image/gif"')
+    expect(imageMarkup).not.toContain('data-gif-preview-video')
+  })
+
+  it('shows checking and unavailable-target fallback messages and disables run before capture', () => {
+    const document = documentWith([loopingClip()])
+
+    const checkingMarkup = renderDialog(snapshotFor(document), {
+      initialFormat: 'webm',
+    })
+    expect(checkingMarkup).toContain('data-gif-webm-capability="checking"')
+    expect(checkingMarkup).toContain('Checking WebM video encoding support')
+    expect(checkingMarkup).toMatch(/data-gif-export=""[^>]*disabled/)
+
+    const unavailableMessage = `WebM video export is unavailable on this target (no supported VP8/VP9 WebCodecs encoder). ${WEBM_VIDEO_FALLBACK_MESSAGE}`
+    const unavailableMarkup = renderDialog(snapshotFor(document), {
+      initialFormat: 'webm',
+      webmCapability: testWebmCapability({
+        supported: false,
+        codec: undefined,
+        codecString: undefined,
+        codecId: undefined,
+        reason: 'no supported VP8/VP9 WebCodecs encoder',
+        message: unavailableMessage,
+      }),
+    })
+    expect(unavailableMarkup).toContain('data-gif-webm-capability="unavailable"')
+    expect(unavailableMarkup).toContain(unavailableMessage)
+    expect(unavailableMarkup).toContain('Export an animated GIF instead.')
+    expect(unavailableMarkup).toContain('data-gif-webm-message=""')
+    expect(unavailableMarkup).toMatch(/data-gif-export=""[^>]*disabled/)
+  })
+
+  it('surfaces odd WebM dimensions as an invalid plan and disables run', () => {
+    const document = documentWith([loopingClip()])
+    const plan = planGifExport(document, 'clip-walk', {
+      width: 513,
+      height: 512,
+    })
+    const settings: GifDialogShotPlanSettings = {
+      clipId: plan.clipId,
+      width: plan.width,
+      height: plan.height,
+      background: plan.background,
+      repeat: plan.repeat,
+      frameStep: plan.frameStep,
+      fps: plan.fps,
+      effectiveFps: plan.effectiveFps,
+      startFrame: plan.startFrame,
+      endFrame: plan.endFrame,
+      speed: plan.speed,
+      direction: plan.direction,
+      paletteBudget: plan.paletteBudget,
+      paletteColors: plan.paletteColors,
+      dither: plan.dither,
+      alphaPolicy: plan.alphaPolicy,
+      frameCount: plan.frameCount,
+      durationSeconds: plan.durationSeconds,
+      totalDelayCs: plan.totalDelayCs,
+      filename: plan.filename,
+    }
+    const markup = renderDialog(snapshotFor(document), {
+      initialFormat: 'webm',
+      webmCapability: testWebmCapability(),
+      shotPlan: settings,
+    })
+    expect(markup).toContain('data-gif-error=""')
+    expect(markup).toContain('WebM video dimensions must be even')
+    expect(markup).toMatch(/data-gif-export=""[^>]*disabled/)
+
+    // GIF keeps accepting the same odd clip dimensions (WebM-only gate).
+    const gifMarkup = renderDialog(snapshotFor(document), {
+      initialFormat: 'gif',
+      shotPlan: settings,
+    })
+    expect(gifMarkup).not.toContain('WebM video dimensions must be even')
   })
 })

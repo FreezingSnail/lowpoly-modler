@@ -85,6 +85,7 @@ pub fn run() {
             files::save_gif_file,
             files::save_apng_file,
             files::save_webp_file,
+            files::save_webm_file,
             mcp_setup::mcp_setup_command,
             mcp_setup::mcp_setup_capabilities,
             scene::scene_subscribe,

@@ -387,6 +387,11 @@ export interface SavedWebpFile {
   bytes: Uint8Array
 }
 
+export interface SavedWebmFile {
+  filename: string
+  bytes: Uint8Array
+}
+
 /**
  * Shared non-overwriting native save route for animated-export formats
  * (GIF, APNG, WebP and later video commands). The Rust command refuses an
@@ -462,6 +467,24 @@ export async function saveWebpFileDesktop(
     filename,
     bytes,
     'Could not save WebP',
+  )
+}
+
+/**
+ * Let the native WebM video save dialog write finished video bytes under the
+ * planner's suggested `.webm` filename. Shares the non-overwriting
+ * animated-export route: cancel returns null, existing destinations are
+ * rejected without overwriting, and native failures stay path-free.
+ */
+export async function saveWebmFileDesktop(
+  filename: string,
+  bytes: Uint8Array,
+): Promise<SavedWebmFile | null> {
+  return saveAnimatedExportFileDesktop(
+    'save_webm_file',
+    filename,
+    bytes,
+    'Could not save WebM video',
   )
 }
 

@@ -26,6 +26,7 @@ import {
   saveActiveProjectFileDesktop,
   saveApngFileDesktop,
   saveGifFileDesktop,
+  saveWebmFileDesktop,
   saveWebpFileDesktop,
   saveGlbFileDesktop,
   saveProjectFileDesktop,
@@ -968,6 +969,75 @@ describe('saveWebpFileDesktop', () => {
   it('rejects invalid suggested names before native dispatch', async () => {
     await expect(
       saveWebpFileDesktop('../evil.webp', webp),
+    ).rejects.toThrow('Could not use the suggested file name:')
+    expect(invokeMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('saveWebmFileDesktop', () => {
+  const webm = new Uint8Array([
+    0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3,
+  ])
+
+  it('suggests the planner .webm filename and returns the written file', async () => {
+    invokeMock.mockResolvedValue('Crate project-Walk.webm')
+
+    const saved = await saveWebmFileDesktop('Crate project-Walk.webm', webm)
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_webm_file',
+      webm,
+      displayHeaders('Crate%20project-Walk.webm'),
+    )
+    expect(saved?.filename).toBe('Crate project-Walk.webm')
+    expect(saved?.bytes).toBe(webm)
+  })
+
+  it('keeps the export available for retry when the dialog is cancelled', async () => {
+    invokeMock.mockResolvedValue(null)
+
+    await expect(
+      saveWebmFileDesktop('Crate project-Walk.webm', webm),
+    ).resolves.toBeNull()
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_webm_file',
+      webm,
+      displayHeaders('Crate%20project-Walk.webm'),
+    )
+  })
+
+  it('rejects an existing destination without overwriting or false success', async () => {
+    invokeMock.mockRejectedValue(
+      'Could not write the selected file: the destination already exists',
+    )
+
+    await expect(
+      saveWebmFileDesktop('Crate project-Walk.webm', webm),
+    ).rejects.toThrow(
+      'Could not write the selected file: the destination already exists',
+    )
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_webm_file',
+      webm,
+      displayHeaders('Crate%20project-Walk.webm'),
+    )
+  })
+
+  it('propagates native failures intact and wraps non-text failures', async () => {
+    invokeMock.mockRejectedValue('Could not write the selected file: denied')
+    await expect(
+      saveWebmFileDesktop('Crate project-Walk.webm', webm),
+    ).rejects.toThrow('Could not write the selected file: denied')
+
+    invokeMock.mockRejectedValue({ unexpected: true })
+    await expect(
+      saveWebmFileDesktop('Crate project-Walk.webm', webm),
+    ).rejects.toThrow('Could not save WebM video')
+  })
+
+  it('rejects invalid suggested names before native dispatch', async () => {
+    await expect(
+      saveWebmFileDesktop('../evil.webm', webm),
     ).rejects.toThrow('Could not use the suggested file name:')
     expect(invokeMock).not.toHaveBeenCalled()
   })

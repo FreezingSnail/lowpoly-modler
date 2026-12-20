@@ -471,6 +471,86 @@ formats share framing and timing.
 - **Queue scope** — The multi-camera queue remains GIF-only and is hidden
   while WebP is selected; switching formats invalidates queued work.
 
+## Playable WebM video (VP8/VP9)
+
+The **Format** selector also offers **WebM video (VP8/VP9)** beside GIF, APNG
+and WebP. **GIF remains the default**; existing callers, presets, settings
+keys, previews and the GIF queue behave identically unless WebM is selected.
+WebM reuses the same frozen capture snapshot, private capture session,
+shot/source resolution, planned rectangle and format-neutral rational sample
+schedule as GIF/APNG/WebP, so one capture pipeline feeds every format and
+timing never depends on scene or source-frame order.
+
+- **Codec, container and licensing** — WebM (Matroska subset, DocType
+  `webm`) is paired with WebCodecs `VideoEncoder` VP8 (`vp8`, Matroska
+  `V_VP8`) preferred and VP9 (`vp09.00.10.08`, `V_VP9`) as runtime fallback.
+  Both codecs are royalty-free (VP8: RFC 6386; VP9: open bitstream
+  specification) and both are defined in WebM, so no per-file codec license
+  obligation is added. The muxer and adapter are pure TypeScript with **zero
+  new package dependencies**; production uses the host/browser WebCodecs
+  implementation and never spawns ffmpeg or another external binary (ffmpeg
+  and ffprobe appear only in disposable evidence demos). The muxer writes
+  EBML header (`webm`), known-size Segment, SeekHead, Info
+  (`TimestampScale 1,000,000`, duration), Tracks (`V_VP8`/`V_VP9`, pixel size,
+  default duration), Clusters of SimpleBlocks and Cues, and always returns one
+  completed `.webm` file — never a raw encoded-chunk stream.
+- **Runtime capability checks before capture** — Selecting WebM probes the
+  runtime WebCodecs support asynchronously (`VideoEncoder`/`VideoFrame` and
+  `isConfigSupported` for VP8 then VP9) at the planned dimensions and cadence.
+  Missing WebCodecs globals, missing support for every codec, rejected
+  configs and failed probes are reported with the probe's clear reason and
+  the fallback **`Export an animated GIF instead.`**; while checking or
+  unavailable, **Capture & Encode** is disabled and the message is shown
+  before any capture session or renderer is allocated. The renderer probes
+  (or accepts an injected capability) and validates dimensions, timing and
+  bounds before opening capture, so direct callers get the same failure
+  without GPU work.
+- **Opaque background and single pass** — WebM video has no alpha channel, so
+  every captured RGBA frame is alpha-composited onto an explicit opaque
+  background before encoding (`compositeOpaqueRgba`). A solid dialog background
+  uses the chosen color; the dialog's transparent choice composites onto fixed
+  opaque black (`#000000`), stated in the dialog (`WebM video is always opaque:
+  transparent pixels composite onto black (#000000).`) and in the summary.
+  Output is one non-looping presentation pass in ascending output time; WebM
+  carries no loop metadata and the preview `<video controls>` element is not
+  looping or auto-playing. The plan's repeat choice still decides whether the
+  loop endpoint is sampled, matching the shared schedule.
+- **Timing, streaming and bounds** — Timestamps come only from the shared
+  rational schedule (`webmFrameTiming`): cumulative millisecond boundaries
+  from `startSeconds`, quantized once and always ascending even for reverse or
+  speed-scaled plans. Frame sides must be even integers from 2 to 1024 px and
+  at most 1,048,576 pixels per frame (odd sides are rejected before capture);
+  jobs are bounded to 14,400 frames, 600 s duration, 256 MiB encoded bytes and
+  at most 1–2 outstanding WebCodecs frames (default 2), with one keyframe per
+  second by default. Each captured RGBA buffer is consumed one frame at a
+  time; `VideoFrame` objects are closed per frame, the encoder queue is
+  drained with `flush()` and closed once on success, error or cancellation,
+  buffered chunk bytes are zeroed on failure, and the private capture session
+  is disposed on every outcome. Cancellation rejects with `AbortError`;
+  encoder callbacks, flush failures, missing/extra/wrong-timestamp chunks and
+  missing first keyframes fail explicitly with cleanup.
+- **Preview, MIME and filename** — The dialog preview is an object URL over
+  the actual muxed WebM bytes with MIME `video/webm`, rendered as a `<video
+  controls playsinline preload="metadata">` element (no `loop`), with framing
+  guides overlaid as UI only. The suggested filename is the sanitized
+  `<project>-<clip>.webm` (`webmVideoFileName`). Format is part of the dialog
+  settings/request identity, so switching formats aborts in-flight work and
+  prevents a GIF/APNG/WebP/WebM preview from being saved or published as
+  another format. Preview bytes and saved bytes are the same buffer; summary
+  and size copy label WebM (`WebM video · …`, `single pass (non-looping)`,
+  `Approximate WebM video size`, `Exact encoded WebM video size`).
+- **Save adapters** — Browser downloads use MIME `video/webm` and the `.webm`
+  filename (`downloadWebm`). Desktop saves dispatch `.webm` files to the
+  native `save_webm_file` command (`saveWebmFileDesktop`), which reuses the
+  shared non-overwriting `write_export_file` route, uses the native **WebM
+  video** filter/extension, maps to the `LOWPOLY_WDIO_WEBM_PATH` WDIO path in
+  test builds, and returns path-free errors. Dialog cancel keeps the preview
+  available for retry; native failure never reports success and never
+  overwrites an existing destination. Existing `saveGif` callbacks keep
+  working because the filename extension selects the route.
+- **Queue scope** — The multi-camera queue remains GIF-only and is hidden
+  while WebM is selected; switching formats invalidates queued work.
+
 ## Multi-camera GIF queue
 
 The dialog's **Multi-camera queue** fieldset can export one GIF per chosen
@@ -590,11 +670,11 @@ static preview calls keep their existing shape.
   resolve against the target project's own clip and camera selections and
   explain unresolved choices.
 - Packaged desktop save flows use the existing native file chooser; browser
-  builds download the encoded GIF, APNG or WebP. The displayed preview bytes
-  and saved bytes are the same encoded payload. Native GIF, APNG and WebP
-  saves refuse an existing destination rather than overwriting it; browser
-  downloads cannot check an existing file and keep normal download
-  naming/deduplication behavior.
+  builds download the encoded GIF, APNG, WebP or WebM video. The displayed
+  preview bytes and saved bytes are the same encoded payload. Native GIF,
+  APNG, WebP and WebM saves refuse an existing destination rather than
+  overwriting it; browser downloads cannot check an existing file and keep
+  normal download naming/deduplication behavior.
 - APNG exports are square/rectangular full frames within the shared
   `1–1024` px / `1,048,576`-pixel gate; delta frames, sub-rectangles and
   per-frame color filtering are intentionally out of scope. The multi-camera
@@ -606,6 +686,16 @@ static preview calls keep their existing shape.
   (`background` + `source`). WebP quality/disposal/blend options are adapter
   controls not yet exposed in the dialog UI; GIF palette/dither controls do
   not affect WebP output. The multi-camera queue is hidden for WebP.
+- WebM video exports use the host WebCodecs runtime for VP8/VP9 encoding and
+  require even integer frame sides (2–1024 px, at most 1,048,576 pixels/frame)
+  within the shared gate; odd sides, unsupported runtimes, oversized jobs and
+  non-representable millisecond schedules are rejected before capture. WebM is
+  always opaque (the transparent dialog choice composites onto black), plays
+  one non-looping pass and hides the GIF-only queue. Production WebCodecs
+  support depends on the host browser/WebView; the pure TypeScript muxer and
+  adapter were verified with independently ffmpeg-encoded VP8/VP9 chunks in
+  the disposable evidence demo, while live browser/desktop GUI playback is
+  outside the automated Node suite.
 
 ## Responsive encoding, phase data and bounded handoff
 

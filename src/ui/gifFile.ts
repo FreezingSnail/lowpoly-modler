@@ -1,5 +1,5 @@
 /**
- * Thin browser adapters for animated GIF, APNG and WebP downloads.
+ * Thin browser adapters for animated GIF, APNG, WebP and WebM video downloads.
  *
  * The encoders own format correctness; this module only moves finished bytes
  * into a browser download under the planner's sanitized filename. MIME and
@@ -9,6 +9,7 @@
 import { gifExportFileName } from '../export/gifPlan'
 import { APNG_MIME_TYPE } from '../export/apngEncoder'
 import { WEBP_ANIMATION_MIME_TYPE } from '../export/webpAnimationEncoder'
+import { WEBM_VIDEO_MIME_TYPE } from '../export/webmVideoEncoder'
 
 export { gifExportFileName }
 
@@ -44,4 +45,9 @@ export function downloadApng(bytes: Uint8Array, filename: string): void {
 /** Save encoded animated WebP bytes as an `image/webp` download. */
 export function downloadWebp(bytes: Uint8Array, filename: string): void {
   downloadAnimationBytes(bytes, filename, WEBP_ANIMATION_MIME_TYPE)
+}
+
+/** Save encoded WebM video bytes as a `video/webm` download. */
+export function downloadWebm(bytes: Uint8Array, filename: string): void {
+  downloadAnimationBytes(bytes, filename, WEBM_VIDEO_MIME_TYPE)
 }

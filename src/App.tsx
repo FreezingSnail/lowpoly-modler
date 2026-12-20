@@ -325,6 +325,7 @@ import {
   saveGifFileDesktop,
   saveApngFileDesktop,
   saveWebpFileDesktop,
+  saveWebmFileDesktop,
   saveGlbFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './desktop/projectIo'
@@ -393,7 +394,7 @@ import {
 import GifExportDialog, {
   type GifExportDialogSnapshot,
 } from './ui/GifExportDialog'
-import { downloadApng, downloadGif, downloadWebp } from './ui/gifFile'
+import { downloadApng, downloadGif, downloadWebm, downloadWebp } from './ui/gifFile'
 import { gifExportFormatFromFilename } from './ui/gifDialogModel'
 import { GIF_EXPORT_PRESETS } from './export/gifPlan'
 import { openGifCaptureSession } from './export/gifRenderer'
@@ -6751,14 +6752,18 @@ export default function App() {
     const format = gifExportFormatFromFilename(filename)
     if (desktopRuntime) {
       const saved =
-        format === 'webp'
-          ? await saveWebpFileDesktop(filename, bytes)
-          : format === 'apng'
-            ? await saveApngFileDesktop(filename, bytes)
-            : await saveGifFileDesktop(filename, bytes)
+        format === 'webm'
+          ? await saveWebmFileDesktop(filename, bytes)
+          : format === 'webp'
+            ? await saveWebpFileDesktop(filename, bytes)
+            : format === 'apng'
+              ? await saveApngFileDesktop(filename, bytes)
+              : await saveGifFileDesktop(filename, bytes)
       return saved?.filename ?? null
     }
-    if (format === 'webp') {
+    if (format === 'webm') {
+      downloadWebm(bytes, filename)
+    } else if (format === 'webp') {
       downloadWebp(bytes, filename)
     } else if (format === 'apng') {
       downloadApng(bytes, filename)

@@ -29,6 +29,13 @@ import {
   webpExportFileName,
   type WebpAnimationCapability,
 } from '../export/webpAnimationEncoder'
+import {
+  WEBM_VIDEO_EXTENSION,
+  WEBM_VIDEO_MIME_TYPE,
+  validateWebmDimensions,
+  webmVideoFileName,
+  type WebmVideoCapability,
+} from '../export/webmVideoEncoder'
 import type {
   GifExportPhaseMetrics,
   GifSizeEstimate,
@@ -46,7 +53,7 @@ export interface GifDimensions {
 }
 
 /** Animated export container choice. GIF stays the default everywhere. */
-export type GifExportFormat = 'gif' | 'apng' | 'webp'
+export type GifExportFormat = 'gif' | 'apng' | 'webp' | 'webm'
 
 export interface GifExportFormatOption {
   readonly id: GifExportFormat
@@ -78,14 +85,21 @@ export const GIF_EXPORT_FORMATS: readonly GifExportFormatOption[] = [
     mimeType: WEBP_ANIMATION_MIME_TYPE,
     extension: WEBP_ANIMATION_EXTENSION,
   },
+  {
+    id: 'webm',
+    label: 'WebM video',
+    title: 'WebM video (VP8/VP9)',
+    mimeType: WEBM_VIDEO_MIME_TYPE,
+    extension: WEBM_VIDEO_EXTENSION,
+  },
 ]
 
 export const DEFAULT_GIF_EXPORT_FORMAT: GifExportFormat = 'gif'
 
 const FORMAT_VALIDATION_MESSAGE =
-  'Export format must be gif, apng or webp; received '
+  'Export format must be gif, apng, webp or webm; received '
 
-/** Short format label used in dialog copy (`GIF` / `APNG` / `WebP`). */
+/** Short format label used in dialog copy (`GIF` / `APNG` / `WebP` / `WebM video`). */
 export function gifExportFormatLabel(format: GifExportFormat = 'gif'): string {
   const option = GIF_EXPORT_FORMATS.find((candidate) => candidate.id === format)
   if (option === undefined) {
@@ -107,9 +121,12 @@ export function gifExportFormatOption(
 
 /**
  * Infer the save format from a finished filename (`.apng` => APNG,
- * `.webp` => WebP, else GIF).
+ * `.webp` => WebP, `.webm` => WebM video, else GIF).
  */
 export function gifExportFormatFromFilename(filename: string): GifExportFormat {
+  if (/\.webm$/i.test(filename)) {
+    return 'webm'
+  }
   if (/\.webp$/i.test(filename)) {
     return 'webp'
   }
@@ -135,7 +152,89 @@ export function animationExportFileName(
   if (format === 'webp') {
     return webpExportFileName(projectName, clipName)
   }
+  if (format === 'webm') {
+    return webmVideoFileName(projectName, clipName)
+  }
   return gifExportFileName(projectName, clipName)
+}
+
+/**
+ * WebM video capability status for the dialog. A null capability means the
+ * asynchronous WebCodecs probe has not resolved yet; unsupported targets show
+ * the probe's clear reason and GIF fallback before capture and disable run.
+ */
+export type GifWebmCapabilityState = 'checking' | 'ready' | 'unavailable'
+
+export interface GifWebmCapabilityStatus {
+  readonly state: GifWebmCapabilityState
+  readonly available: boolean
+  /** Actionable status/unavailable copy; never an empty string. */
+  readonly message: string
+  /** Codec/container capabilities reported by the probe, when resolved. */
+  readonly codec: WebmVideoCapability['codec'] | null
+  readonly codecId: WebmVideoCapability['codecId'] | null
+  readonly mimeType: typeof WEBM_VIDEO_MIME_TYPE
+  readonly extension: typeof WEBM_VIDEO_EXTENSION
+}
+
+export function gifWebmCapabilityStatus(
+  capability: WebmVideoCapability | null,
+): GifWebmCapabilityStatus {
+  if (capability === null) {
+    return {
+      state: 'checking',
+      available: false,
+      message: 'Checking WebM video encoding support on this target…',
+      codec: null,
+      codecId: null,
+      mimeType: WEBM_VIDEO_MIME_TYPE,
+      extension: WEBM_VIDEO_EXTENSION,
+    }
+  }
+  if (!capability.supported) {
+    return {
+      state: 'unavailable',
+      available: false,
+      message:
+        capability.message.length > 0
+          ? capability.message
+          : 'WebM video export is unavailable on this target. Export an animated GIF instead.',
+      codec: null,
+      codecId: null,
+      mimeType: capability.mimeType,
+      extension: capability.extension,
+    }
+  }
+  return {
+    state: 'ready',
+    available: true,
+    message:
+      capability.message.length > 0
+        ? capability.message
+        : `WebM video export is supported (${String(capability.codec).toUpperCase()}, ${capability.mimeType}, ${capability.extension}).`,
+    codec: capability.codec ?? null,
+    codecId: capability.codecId ?? null,
+    mimeType: capability.mimeType,
+    extension: capability.extension,
+  }
+}
+
+/**
+ * WebM requires even integer frame dimensions within the shared output gate.
+ * Returns a user-facing message, or null when the plan is representable.
+ */
+export function gifWebmDimensionError(
+  width: number,
+  height: number,
+): string | null {
+  try {
+    validateWebmDimensions(width, height)
+    return null
+  } catch (error) {
+    return error instanceof Error
+      ? error.message
+      : 'WebM video dimensions must be even integers within the output gate.'
+  }
 }
 
 export type GifWebpCapabilityState = 'checking' | 'ready' | 'unavailable'
@@ -633,7 +732,8 @@ export function gifSettingsKey(input: {
     input.format !== undefined &&
     input.format !== 'gif' &&
     input.format !== 'apng' &&
-    input.format !== 'webp'
+    input.format !== 'webp' &&
+    input.format !== 'webm'
   ) {
     throw new Error(
       `${FORMAT_VALIDATION_MESSAGE}${String(input.format)}.`,
@@ -841,7 +941,12 @@ export function gifPlanSummary(
   plan: GifExportPlan,
   format: GifExportFormat = 'gif',
 ): string {
-  const repeatText = plan.repeat ? 'loops' : 'plays once'
+  const repeatText =
+    format === 'webm'
+      ? 'single pass (non-looping)'
+      : plan.repeat
+        ? 'loops'
+        : 'plays once'
   const stepText =
     plan.frameStep > 1
       ? ` · every ${plan.frameStep}${ordinalSuffix(plan.frameStep)} frame`

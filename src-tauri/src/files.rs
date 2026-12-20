@@ -16,6 +16,7 @@ const SPRITE_SHEET_EXTENSION: &str = "png";
 const GIF_EXTENSION: &str = "gif";
 const APNG_EXTENSION: &str = "apng";
 const WEBP_EXTENSION: &str = "webp";
+const WEBM_EXTENSION: &str = "webm";
 
 /// Bounded, ASCII-safe metadata headers for raw binary write requests.
 const DISPLAY_NAME_HEADER: &str = "x-lowpoly-display-name";
@@ -545,6 +546,7 @@ async fn save_file(
                 GIF_EXTENSION => "LOWPOLY_WDIO_GIF_PATH",
                 APNG_EXTENSION => "LOWPOLY_WDIO_APNG_PATH",
                 WEBP_EXTENSION => "LOWPOLY_WDIO_WEBP_PATH",
+                WEBM_EXTENSION => "LOWPOLY_WDIO_WEBM_PATH",
                 _ => "LOWPOLY_WDIO_SAVE_PATH",
             };
             let path = wdio_path(variable)?;
@@ -741,6 +743,25 @@ pub async fn save_webp_file(
         "Export WebP",
         "WebP image",
         WEBP_EXTENSION,
+        &suggested_name,
+        bytes,
+        false,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn save_webm_file(
+    app: tauri::AppHandle,
+    request: Request<'_>,
+) -> Result<Option<String>, String> {
+    let bytes = request_bytes(&request)?;
+    let suggested_name = request_display_name(&request)?;
+    save_file(
+        app,
+        "Export WebM",
+        "WebM video",
+        WEBM_EXTENSION,
         &suggested_name,
         bytes,
         false,
@@ -994,6 +1015,70 @@ mod tests {
         let path = dir.0.join("missing").join("model-walk.webp");
 
         let result = write_export_file(WEBP_EXTENSION, &path, b"RIFF");
+        let message = result.unwrap_err();
+
+        assert!(
+            message.starts_with("Could not write the selected file:"),
+            "unexpected message: {message}"
+        );
+        assert!(!message.contains(dir.0.to_string_lossy().as_ref()));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn keeps_a_suggested_webm_name_and_adds_the_extension_when_missing() {
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/model-walk.webm"), WEBM_EXTENSION),
+            PathBuf::from("/tmp/model-walk.webm")
+        );
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/model-walk"), WEBM_EXTENSION),
+            PathBuf::from("/tmp/model-walk.webm")
+        );
+    }
+
+    #[test]
+    fn webm_export_write_creates_a_new_file_with_exact_bytes() {
+        let dir = TestDir::new("webm export create");
+        let path = dir.0.join("model-walk.webm");
+        let bytes: &[u8] = b"\x1a\x45\xdf\xa3webm";
+
+        assert_eq!(
+            write_export_file(WEBM_EXTENSION, &path, bytes).unwrap(),
+            "model-walk.webm"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(dir.entries(), vec!["model-walk.webm".to_string()]);
+    }
+
+    #[test]
+    fn webm_export_write_rejects_an_existing_destination_without_overwriting() {
+        let dir = TestDir::new("webm export existing");
+        let path = dir.0.join("model-walk.webm");
+        let old_bytes: Vec<u8> = vec![0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3];
+        std::fs::write(&path, &old_bytes).unwrap();
+
+        let result = write_export_file(WEBM_EXTENSION, &path, b"new webm bytes");
+        let message = result.unwrap_err();
+
+        assert!(
+            message.contains("already exists"),
+            "unexpected message: {message}"
+        );
+        assert!(
+            !message.contains(dir.0.to_string_lossy().as_ref()),
+            "error must stay path-free: {message}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), old_bytes);
+        assert_eq!(dir.entries(), vec!["model-walk.webm".to_string()]);
+    }
+
+    #[test]
+    fn webm_export_failure_reports_a_path_free_error_and_leaves_no_file() {
+        let dir = TestDir::new("webm export failure");
+        let path = dir.0.join("missing").join("model-walk.webm");
+
+        let result = write_export_file(WEBM_EXTENSION, &path, b"\x1a\x45\xdf\xa3");
         let message = result.unwrap_err();
 
         assert!(
