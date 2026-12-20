@@ -194,6 +194,7 @@ import {
   type SheetRegionRect,
   type TextureLayout,
   type AmbientPresentationLight,
+  type CameraBindingRecord,
   type CameraFramingShift,
   type DirectionalPresentationLight,
   type GrainRecord,
@@ -395,6 +396,14 @@ import {
   SNAP_SOCKETS_DECLARATION,
   SAVE_CAMERA_DECLARATION,
   SET_PRESENTATION_DECLARATION,
+  SET_CAMERA_KEY_DECLARATION,
+  REPLACE_CAMERA_KEYS_DECLARATION,
+  MOVE_CAMERA_KEY_DECLARATION,
+  DELETE_CAMERA_KEY_DECLARATION,
+  BIND_CAMERA_DECLARATION,
+  DETACH_CAMERA_DECLARATION,
+  MAX_CAMERA_KEYS_PER_COMMAND,
+  CAMERA_KEY_COORDINATE_SPACE_VALUES,
   DELETE_CLIP_DECLARATION,
   DELETE_KEY_DECLARATION,
   DELETE_PART_DECLARATION,
@@ -650,6 +659,8 @@ export {
   MAX_EXPANSION_STEPS_PER_COMMAND,
   MAX_EXPANSION_WORK_PER_BATCH,
   MAX_GENERATED_PARTS_PER_BATCH,
+  MAX_CAMERA_KEYS_PER_COMMAND,
+  CAMERA_KEY_COORDINATE_SPACE_VALUES,
   MAX_MOVE_VERTICES,
   MAX_RADIAL_SWEEP_DEGREES,
   MAX_RECOLORED_FACES_PER_COMMAND,
@@ -1451,6 +1462,118 @@ export interface SaveCameraCommand {
    * `camera-in-use` and `affectedClipIds`.
    */
   remove?: boolean
+}
+
+/** Coordinate space of authored camera key pose fields (FL8.15). */
+export type CameraKeyCoordinateSpace = 'world' | 'binding'
+
+/** One typed full camera pose key for DSL key operations (FL8.15). */
+export interface CameraKeyInput {
+  /** Nonnegative authored frame within the clip endFrame. */
+  frame: number
+  /** World-space eye, or binding-space eye when coordinateSpace is binding. */
+  eye: Vec3
+  /** World-space unit XYZW orientation, or binding-space when binding. */
+  rotation: Quaternion
+  /** Focus distance along local forward (-Z); finite and > 0. */
+  focus: number
+  /** Perspective vertical FOV; required for perspective cameras. */
+  fovDegrees?: number
+  /** Orthographic frustum height; required for orthographic cameras. */
+  orthoHeight?: number
+  /** Normalized framing shift, omitted when unshifted. */
+  shift?: CameraFramingShift
+  /** Outgoing hold frames (default 0). */
+  hold?: number
+  /** Outgoing easing (default linear). */
+  easing?: 'linear' | 'eased'
+}
+
+/** `set-camera-key`: upsert one typed camera pose key on a clip camera lane. */
+export interface SetCameraKeyCommand extends CameraKeyInput {
+  type: 'set-camera-key'
+  /** Exact stored saved-camera id. */
+  cameraId: string
+  /** Exact stored clip id. */
+  clipId: string
+  /** Authored coordinate space: world (default) or binding. */
+  coordinateSpace?: CameraKeyCoordinateSpace
+}
+
+/** `replace-camera-keys`: explicit key batch for one inclusive frame range. */
+export interface ReplaceCameraKeysCommand {
+  type: 'replace-camera-keys'
+  cameraId: string
+  clipId: string
+  coordinateSpace?: CameraKeyCoordinateSpace
+  startFrame: number
+  endFrame: number
+  /** Explicit 1-256 full keys with distinct frames inside the range. */
+  keys: CameraKeyInput[]
+}
+
+/** `move-camera-key`: move one existing camera key frame. */
+export interface MoveCameraKeyCommand {
+  type: 'move-camera-key'
+  cameraId: string
+  clipId: string
+  fromFrame: number
+  toFrame: number
+}
+
+/** `delete-camera-key`: delete one existing camera key frame. */
+export interface DeleteCameraKeyCommand {
+  type: 'delete-camera-key'
+  cameraId: string
+  clipId: string
+  frame: number
+}
+
+/** `bind-camera`: bind a saved camera to ride/aim nodes (FL8.15). */
+export interface BindCameraCommand {
+  type: 'bind-camera'
+  cameraId: string
+  attachmentNodeId?: string
+  attachmentOffset?: Vec3
+  attachmentSpace?: 'local' | 'world'
+  aimNodeId?: string
+  aimOffset?: Vec3
+  aimSpace?: 'local' | 'world'
+  aimRollDegrees?: number
+  clipId?: string
+  frame?: number
+}
+
+/** `detach-camera`: bake a bound camera back to world-space record/keys. */
+export interface DetachCameraCommand {
+  type: 'detach-camera'
+  cameraId: string
+  clipId?: string
+  frame?: number
+}
+
+/**
+ * Receipt describing one applied camera key/binding operation (FL8.15).
+ * Returned on successful apply/preflight replies only for batches that
+ * actually changed camera data; always names the camera, clip, selected key
+ * frames and coordinate space.
+ */
+export interface CameraEditReceipt {
+  type:
+    | 'set-camera-key'
+    | 'replace-camera-keys'
+    | 'move-camera-key'
+    | 'delete-camera-key'
+    | 'bind-camera'
+    | 'detach-camera'
+  cameraId: string
+  clipId: string | null
+  /** Affected/selected key frames in ascending order (empty for binding ops). */
+  keySelection: number[]
+  /** Coordinate space of authored key coordinates (world or binding). */
+  coordinateSpace: CameraKeyCoordinateSpace
+  attachmentSpace?: 'local' | 'world'
+  aimSpace?: 'local' | 'world'
 }
 
 /**
@@ -4685,6 +4808,12 @@ export type EditCommand =
   | SnapSocketsCommand
   | SaveCameraCommand
   | SetPresentationCommand
+  | SetCameraKeyCommand
+  | ReplaceCameraKeysCommand
+  | MoveCameraKeyCommand
+  | DeleteCameraKeyCommand
+  | BindCameraCommand
+  | DetachCameraCommand
   | SetPivotCommand
   | DeletePartCommand
   | DeleteGroupCommand
@@ -4865,8 +4994,13 @@ export interface EditBatchAffectedIds {
   textureIds?: string[]
   /** Material ids created, updated or deleted, omitted when none changed. */
   materialIds?: string[]
-  /** Camera ids saved by save-camera, omitted when none changed. */
+  /** Camera ids saved by save-camera or camera edits, omitted when none changed. */
   cameraIds?: string[]
+  /**
+   * Applied camera key/binding operation receipts (FL8.15), in command order.
+   * Present only when camera key or binding commands changed the document.
+   */
+  cameraEdits?: CameraEditReceipt[]
   /**
    * Vertex ids edited or newly allocated by the discrete modeling commands,
    * in first-effective-command order. Omitted for legacy commands and for
@@ -6590,6 +6724,8 @@ export interface EditBatchPreflightSuccess {
   /** Cumulative modifier work charged by iterative commands. */
   modifierWork: number
   affected: EditBatchPreflightAffectedCounts
+  /** Applied camera key/binding receipts the batch would report (FL8.15). */
+  cameraEdits?: CameraEditReceipt[]
 }
 
 /** Rejected preflight; issues match the apply path for the same envelope. */
@@ -7061,6 +7197,8 @@ export interface ClipsInspectionQuery {
 /** List named camera records with an optional next-page cursor (R15). */
 export interface CamerasInspectionQuery {
   kind: 'cameras'
+  /** Exact stored saved-camera id scope; omitted pages every camera. */
+  cameraId?: string
   cursor?: SceneInspectionCursor
 }
 
@@ -7282,6 +7420,7 @@ export type SceneInspectionQuery =
   | ChangesInspectionQuery
   | ClipsInspectionQuery
   | CamerasInspectionQuery
+  | CameraKeysInspectionQuery
   | LightingInspectionQuery
   | KeysInspectionQuery
   | FacePaintInspectionQuery
@@ -7336,6 +7475,78 @@ export interface CamerasInspectionResult {
   kind: 'cameras'
   revision: ProjectRevision
   items: SceneInspectionCameraRow[]
+  nextCursor: SceneInspectionCursor | null
+}
+
+/**
+ * Scoped read of one saved camera's node binding and clip camera-key lane
+ * (FL8.15). cameraId is required; clipId scopes the key lane (omitted returns
+ * no keys). Optional frame requires clipId and adds the resolved sampled world
+ * pose for that frame. Keys page at the shared 64-row cursor cap; each page
+ * names cameraId, clipId, selected frames and coordinate space.
+ */
+export interface CameraKeysInspectionQuery {
+  kind: 'camera-keys'
+  cameraId: string
+  clipId?: string
+  /** Nonnegative frame inside the clip; requires clipId. */
+  frame?: number
+  cursor?: SceneInspectionCursor
+}
+
+/** One stored camera key row in its stored coordinate space. */
+export interface SceneInspectionCameraKey {
+  cameraId: string
+  clipId: string
+  frame: number
+  coordinateSpace: CameraKeyCoordinateSpace
+  eye: Vec3
+  rotation: Quaternion
+  focus: number
+  fovDegrees: number | null
+  orthoHeight: number | null
+  shift: CameraFramingShift | null
+  hold: number
+  easing: 'linear' | 'eased'
+}
+
+/** Resolved world-space camera sample at an inspected clip/frame. */
+export interface SceneInspectionCameraSample {
+  cameraId: string
+  clipId: string
+  frame: number
+  coordinateSpace: 'world'
+  source: 'keys' | 'record'
+  eye: Vec3
+  rotation: Quaternion
+  target: Vec3
+  up: Vec3
+  focus: number
+  projection: 'perspective' | 'orthographic'
+  fovDegrees: number | null
+  orthoHeight: number | null
+  shift: CameraFramingShift
+}
+
+/** Result of a camera-keys scoped inspection query. */
+export interface CameraKeysInspectionResult {
+  kind: 'camera-keys'
+  revision: ProjectRevision
+  cameraId: string
+  clipId: string | null
+  /** Coordinate space stored keys use for this camera. */
+  coordinateSpace: CameraKeyCoordinateSpace
+  /** Stored node binding cloned, or null when unbound. */
+  binding: CameraBindingRecord | null
+  /** Selected key frames on this page, plus scope ids. */
+  keySelection: {
+    cameraId: string
+    clipId: string | null
+    frames: number[]
+  }
+  items: SceneInspectionCameraKey[]
+  /** Resolved world sample when clipId and frame were supplied, else null. */
+  sampled: SceneInspectionCameraSample | null
   nextCursor: SceneInspectionCursor | null
 }
 
@@ -8647,6 +8858,7 @@ export type SceneInspectionQueryResult =
   | ChangesInspectionResult
   | ClipsInspectionResult
   | CamerasInspectionResult
+  | CameraKeysInspectionResult
   | LightingInspectionResult
   | KeysInspectionResult
   | FacePaintInspectionResult
@@ -8776,6 +8988,7 @@ export type EditDslIssueCode =
   | 'camera-locked'
   | 'camera-in-use'
   | 'camera-projection-incompatible'
+  | 'invalid-lens'
   | 'unknown-group'
   | 'group-not-empty'
   | 'invalid-parent'
@@ -9367,6 +9580,24 @@ const SAVE_CAMERA_FIELDS = SAVE_CAMERA_DECLARATION.fields.map(
   (field) => field.name,
 )
 const SET_PRESENTATION_FIELDS = SET_PRESENTATION_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const SET_CAMERA_KEY_FIELDS = SET_CAMERA_KEY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const REPLACE_CAMERA_KEYS_FIELDS = REPLACE_CAMERA_KEYS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const MOVE_CAMERA_KEY_FIELDS = MOVE_CAMERA_KEY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DELETE_CAMERA_KEY_FIELDS = DELETE_CAMERA_KEY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const BIND_CAMERA_FIELDS = BIND_CAMERA_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DETACH_CAMERA_FIELDS = DETACH_CAMERA_DECLARATION.fields.map(
   (field) => field.name,
 )
 const REPARENT_NODE_FIELDS = REPARENT_NODE_DECLARATION.fields.map(
@@ -12449,6 +12680,437 @@ function validateSaveCamera(
         ),
       )
     }
+  }
+}
+
+const CAMERA_KEY_FIELDS = [
+  'frame',
+  'eye',
+  'rotation',
+  'focus',
+  'fovDegrees',
+  'orthoHeight',
+  'shift',
+  'hold',
+  'easing',
+] as const
+
+function validateCameraKeyFields(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+  checkKnownFields = true,
+): void {
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        path,
+        commandIndex,
+        'keys',
+        'expected a camera key object',
+      ),
+    )
+    return
+  }
+  if (checkKnownFields) {
+    validateKnownFields(value, CAMERA_KEY_FIELDS, path, commandIndex, issues)
+  }
+  if (!('frame' in value)) {
+    issues.push(
+      issue('missing-field', `${path}.frame`, commandIndex, 'frame', 'missing frame'),
+    )
+  } else {
+    validateFrameValue(value.frame, `${path}.frame`, commandIndex, 'frame', false, issues)
+  }
+  if (!('eye' in value)) {
+    issues.push(
+      issue('missing-field', `${path}.eye`, commandIndex, 'eye', 'missing eye'),
+    )
+  } else {
+    validateStrictVec3(value.eye, `${path}.eye`, commandIndex, 'eye', issues)
+  }
+  if (!('rotation' in value)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.rotation`,
+        commandIndex,
+        'rotation',
+        'missing rotation',
+      ),
+    )
+  } else {
+    validateStrictQuaternion(
+      value.rotation,
+      `${path}.rotation`,
+      commandIndex,
+      'rotation',
+      issues,
+    )
+  }
+  if (!('focus' in value)) {
+    issues.push(
+      issue('missing-field', `${path}.focus`, commandIndex, 'focus', 'missing focus'),
+    )
+  } else if (!isFiniteNumber(value.focus) || (value.focus as number) <= 0) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        `${path}.focus`,
+        commandIndex,
+        'focus',
+        'focus must be a finite number > 0',
+      ),
+    )
+  }
+  let hasLens = false
+  if ('fovDegrees' in value) {
+    hasLens = true
+    const fov = value.fovDegrees
+    if (
+      typeof fov !== 'number' ||
+      !Number.isFinite(fov) ||
+      fov <= 0 ||
+      fov >= 180
+    ) {
+      issues.push(
+        issue(
+          'invalid-lens',
+          `${path}.fovDegrees`,
+          commandIndex,
+          'fovDegrees',
+          'fovDegrees must be a finite number > 0 and < 180',
+        ),
+      )
+    }
+  }
+  if ('orthoHeight' in value) {
+    hasLens = true
+    const height = value.orthoHeight
+    if (typeof height !== 'number' || !Number.isFinite(height) || height <= 0) {
+      issues.push(
+        issue(
+          'invalid-lens',
+          `${path}.orthoHeight`,
+          commandIndex,
+          'orthoHeight',
+          'orthoHeight must be a finite number > 0',
+        ),
+      )
+    }
+  }
+  if ('fovDegrees' in value && 'orthoHeight' in value) {
+    issues.push(
+      issue(
+        'invalid-lens',
+        `${path}.orthoHeight`,
+        commandIndex,
+        'orthoHeight',
+        'fovDegrees and orthoHeight are mutually exclusive camera lenses',
+      ),
+    )
+  }
+  if (!hasLens) {
+    issues.push(
+      issue(
+        'invalid-lens',
+        `${path}.fovDegrees`,
+        commandIndex,
+        'fovDegrees',
+        'camera key requires fovDegrees (perspective) or orthoHeight (orthographic)',
+      ),
+    )
+  }
+  if ('shift' in value) {
+    const shift = value.shift
+    if (
+      !isRecord(shift) ||
+      !isFiniteNumber(shift.x) ||
+      !isFiniteNumber(shift.y) ||
+      Object.keys(shift).some((key) => key !== 'x' && key !== 'y')
+    ) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.shift`,
+          commandIndex,
+          'shift',
+          'shift must be a finite { x, y } normalized shift',
+        ),
+      )
+    }
+  }
+  if ('hold' in value) {
+    const hold = value.hold
+    if (typeof hold !== 'number' || !Number.isFinite(hold) || hold < 0) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.hold`,
+          commandIndex,
+          'hold',
+          'hold must be a finite number >= 0',
+        ),
+      )
+    }
+  }
+  if ('easing' in value && value.easing !== 'linear' && value.easing !== 'eased') {
+    issues.push(
+      issue(
+        'invalid-transform',
+        `${path}.easing`,
+        commandIndex,
+        'easing',
+        "easing must be 'linear' or 'eased'",
+      ),
+    )
+  }
+}
+
+function validateCameraCoordinateSpace(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (
+    'coordinateSpace' in command &&
+    command.coordinateSpace !== 'world' &&
+    command.coordinateSpace !== 'binding'
+  ) {
+    issues.push(
+      issue(
+        'invalid-coordinate-space',
+        `${path}.coordinateSpace`,
+        commandIndex,
+        'coordinateSpace',
+        "coordinateSpace must be 'world' or 'binding'",
+      ),
+    )
+  }
+}
+
+function validateSetCameraKey(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_CAMERA_KEY_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'cameraId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateCameraCoordinateSpace(command, path, commandIndex, issues)
+  validateCameraKeyFields(command, path, commandIndex, issues, false)
+}
+
+function validateReplaceCameraKeys(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(
+    command,
+    REPLACE_CAMERA_KEYS_FIELDS,
+    path,
+    commandIndex,
+    issues,
+  )
+  validateRequiredReferenceId(command, path, commandIndex, 'cameraId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateCameraCoordinateSpace(command, path, commandIndex, issues)
+  for (const field of ['startFrame', 'endFrame'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `missing ${field}`,
+        ),
+      )
+    } else {
+      validateFrameValue(command[field], `${path}.${field}`, commandIndex, field, false, issues)
+    }
+  }
+  if (!('keys' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.keys`, commandIndex, 'keys', 'missing keys'),
+    )
+    return
+  }
+  const keys = command.keys
+  if (
+    !Array.isArray(keys) ||
+    keys.length === 0 ||
+    keys.length > MAX_CAMERA_KEYS_PER_COMMAND
+  ) {
+    issues.push(
+      issue(
+        'invalid-transform',
+        `${path}.keys`,
+        commandIndex,
+        'keys',
+        `keys must hold 1-${MAX_CAMERA_KEYS_PER_COMMAND} camera key objects`,
+      ),
+    )
+    return
+  }
+  keys.forEach((key, keyIndex) => {
+    validateCameraKeyFields(
+      key,
+      `${path}.keys[${keyIndex}]`,
+      commandIndex,
+      issues,
+    )
+  })
+}
+
+function validateMoveCameraKey(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, MOVE_CAMERA_KEY_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'cameraId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  for (const field of ['fromFrame', 'toFrame'] as const) {
+    if (!(field in command)) {
+      issues.push(
+        issue(
+          'missing-field',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `missing ${field}`,
+        ),
+      )
+    } else {
+      validateFrameValue(command[field], `${path}.${field}`, commandIndex, field, false, issues)
+    }
+  }
+}
+
+function validateDeleteCameraKey(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_CAMERA_KEY_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'cameraId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  if (!('frame' in command)) {
+    issues.push(
+      issue('missing-field', `${path}.frame`, commandIndex, 'frame', 'missing frame'),
+    )
+  } else {
+    validateFrameValue(command.frame, `${path}.frame`, commandIndex, 'frame', false, issues)
+  }
+}
+
+function validateBindCamera(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BIND_CAMERA_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'cameraId', issues)
+  const hasAttachment = 'attachmentNodeId' in command
+  const hasAim = 'aimNodeId' in command
+  if (!hasAttachment && !hasAim) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.attachmentNodeId`,
+        commandIndex,
+        'attachmentNodeId',
+        'bind-camera requires attachmentNodeId or aimNodeId',
+      ),
+    )
+  }
+  const validateNode = (
+    nodeField: 'attachmentNodeId' | 'aimNodeId',
+    offsetField: 'attachmentOffset' | 'aimOffset',
+    spaceField: 'attachmentSpace' | 'aimSpace',
+    rollField?: 'aimRollDegrees',
+  ): void => {
+    const hasNode = nodeField in command
+    if (hasNode) {
+      validateReferenceId(command[nodeField], `${path}.${nodeField}`, commandIndex, nodeField, issues)
+    }
+    const nodeOnly: string[] = [offsetField, spaceField]
+    if (rollField !== undefined) nodeOnly.push(rollField)
+    if (!hasNode) {
+      for (const field of nodeOnly) {
+        if (field in command) {
+          issues.push(
+            issue(
+              'invalid-transform',
+              `${path}.${field}`,
+              commandIndex,
+              field,
+              `${field} requires ${nodeField}`,
+            ),
+          )
+        }
+      }
+      return
+    }
+    if (offsetField in command) {
+      validateStrictVec3(command[offsetField], `${path}.${offsetField}`, commandIndex, offsetField, issues)
+    }
+    if (spaceField in command && command[spaceField] !== 'local' && command[spaceField] !== 'world') {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${spaceField}`,
+          commandIndex,
+          spaceField,
+          `${spaceField} must be 'local' or 'world'`,
+        ),
+      )
+    }
+    if (rollField !== undefined && rollField in command && !isFiniteNumber(command[rollField])) {
+      issues.push(
+        issue(
+          'invalid-transform',
+          `${path}.${rollField}`,
+          commandIndex,
+          rollField,
+          `${rollField} must be a finite number`,
+        ),
+      )
+    }
+  }
+  validateNode('attachmentNodeId', 'attachmentOffset', 'attachmentSpace')
+  validateNode('aimNodeId', 'aimOffset', 'aimSpace', 'aimRollDegrees')
+  if ('clipId' in command) {
+    validateReferenceId(command.clipId, `${path}.clipId`, commandIndex, 'clipId', issues)
+  }
+  if ('frame' in command) {
+    validateFrameValue(command.frame, `${path}.frame`, commandIndex, 'frame', false, issues)
+  }
+}
+
+function validateDetachCamera(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DETACH_CAMERA_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'cameraId', issues)
+  if ('clipId' in command) {
+    validateReferenceId(command.clipId, `${path}.clipId`, commandIndex, 'clipId', issues)
+  }
+  if ('frame' in command) {
+    validateFrameValue(command.frame, `${path}.frame`, commandIndex, 'frame', false, issues)
   }
 }
 
@@ -24071,6 +24733,24 @@ function validateCommand(
     case 'save-camera':
       validateSaveCamera(value, path, index, issues)
       return
+    case 'set-camera-key':
+      validateSetCameraKey(value, path, index, issues)
+      return
+    case 'replace-camera-keys':
+      validateReplaceCameraKeys(value, path, index, issues)
+      return
+    case 'move-camera-key':
+      validateMoveCameraKey(value, path, index, issues)
+      return
+    case 'delete-camera-key':
+      validateDeleteCameraKey(value, path, index, issues)
+      return
+    case 'bind-camera':
+      validateBindCamera(value, path, index, issues)
+      return
+    case 'detach-camera':
+      validateDetachCamera(value, path, index, issues)
+      return
     case 'set-presentation':
       validateSetPresentation(value, path, index, issues)
       return
@@ -26484,12 +27164,65 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'cameras': {
       for (const field of Object.keys(value)) {
-        if (!['kind', 'cursor'].includes(field)) {
+        if (!['kind', 'cameraId', 'cursor'].includes(field)) {
           issues.push(
             inspectionQueryIssue(
               `${field}`,
               field,
               `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('cameraId' in value) {
+        validateInspectionReference(value.cameraId, 'cameraId', 'cameraId', issues)
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
+    case 'camera-keys': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'cameraId', 'clipId', 'frame', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('cameraId' in value)) {
+        issues.push(
+          inspectionQueryIssue('cameraId', 'cameraId', 'missing cameraId'),
+        )
+      } else {
+        validateInspectionReference(value.cameraId, 'cameraId', 'cameraId', issues)
+      }
+      if ('clipId' in value) {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      }
+      if ('frame' in value) {
+        if (
+          typeof value.frame !== 'number' ||
+          !Number.isSafeInteger(value.frame) ||
+          value.frame < 0
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              'frame',
+              'frame',
+              'expected a nonnegative safe integer frame',
+            ),
+          )
+        } else if (!('clipId' in value)) {
+          issues.push(
+            inspectionQueryIssue(
+              'frame',
+              'frame',
+              'frame requires clipId',
             ),
           )
         }
@@ -27603,7 +28336,8 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   summary: ['kind', 'cursor'],
   groups: ['kind', 'parentGroupId', 'includeDescendants', 'cursor'],
   clips: ['kind', 'cursor', 'includeLibraryEligibility'],
-  cameras: ['kind', 'cursor'],
+  cameras: ['kind', 'cameraId', 'cursor'],
+  'camera-keys': ['kind', 'cameraId', 'clipId', 'frame', 'cursor'],
   lighting: ['kind'],
   keys: ['kind', 'clipId', 'nodeId', 'includeDescendants', 'cursor'],
   'face-paint': ['kind', 'faceId', 'faceRef'],

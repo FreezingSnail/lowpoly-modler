@@ -19,6 +19,8 @@ import type {
   ChangesInspectionResult,
   ChangesInspectionTotals,
   ChangesResyncReason,
+  CameraEditReceipt,
+  CameraKeysInspectionResult,
   CamerasInspectionResult,
   ClipsInspectionResult,
   CompactEditBatchResult,
@@ -231,6 +233,7 @@ import type {
   InstanceLinkRecord,
   TextureRecord,
   CameraBindingRecord,
+  NamedCameraRecord,
 } from '../editor/document'
 import {
   MAX_POINT_LIGHTS,
@@ -549,6 +552,7 @@ import {
 import {
   ANIMATION_FPS,
   cameraProjectionFor,
+  type AnimationClip,
   type CameraPoseKey,
   type CameraProjectionKind,
 } from '../editor/animationTypes'
@@ -590,14 +594,23 @@ import {
 import {
   closeLoop,
   createClip,
+  deleteCameraKey,
   deleteClip,
   deleteKey,
+  moveCameraKey,
   moveKey,
   renameClip,
+  replaceCameraKeysInRange,
+  setCameraKey,
   setClipLength,
   setClipLoop,
   setKey,
 } from '../editor/animationEdits'
+import {
+  bindCameraToNodes,
+  detachCameraBinding,
+  encodeBoundCameraKey,
+} from '../editor/cameraBindingEdits'
 import {
   captureSharedRig,
   clearSharedRig,
@@ -618,8 +631,12 @@ import {
 import {
   evaluateLoopClosure,
   normalizeQuaternion as normalizePoseQuaternion,
+  resolveCameraTracks,
   resolveClipTracks,
+  sampleCameraTrack,
+  sampleClipCamera,
   sampleClipPose,
+  sampleSavedCamera,
   type ResolvedClipTrack,
 } from '../editor/animationPose'
 import {
@@ -1567,6 +1584,7 @@ interface MutableAffected {
   textureIds: Set<string>
   materialIds: Set<string>
   cameraIds: Set<string>
+  cameraEdits: CameraEditReceipt[]
   vertexIds: Set<string>
   sharedRigChanged: boolean
   /**
@@ -2413,7 +2431,15 @@ function inspectCameras(
 ): CamerasInspectionResult {
   const cursor = query.cursor
   requireCursorRevision(cursor, revision)
-  const cameras = namedCameras(document)
+  const allCameras = namedCameras(document)
+  let cameras: readonly NamedCameraRecord[] = allCameras
+  if (query.cameraId !== undefined) {
+    const scoped = allCameras.find((camera) => camera.id === query.cameraId)
+    if (scoped === undefined) {
+      failInspection('unknown-camera', `unknown camera "${query.cameraId}"`)
+    }
+    cameras = [scoped!]
+  }
   const defaultCameraId = document.presentation?.defaultCameraId
   const outputCameraId = document.presentation?.outputCameraId
   const offset = pageOffset(cursor, cameras.length)
@@ -2454,6 +2480,150 @@ function inspectCameras(
     items,
     nextCursor:
       nextOffset < cameras.length ? { revision, offset: nextOffset } : null,
+  }
+}
+
+/**
+ * Scoped camera binding + key-lane inspection (FL8.15). One existing saved
+ * camera named by required cameraId; optional clipId pages its authored camera
+ * key lane (64 rows per revision-pinned page) and optional frame requires
+ * clipId and resolves the sampled world pose through the shared animation
+ * sampler (keys + node bindings). Read-only; unknown camera/clip reject.
+ */
+function inspectCameraKeys(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'camera-keys' }>,
+): CameraKeysInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const camera = namedCameras(document).find(
+    (candidate) => candidate.id === query.cameraId,
+  )
+  if (camera === undefined) {
+    failInspection('unknown-camera', `unknown camera "${query.cameraId}"`)
+  }
+  let clip: AnimationClip | undefined
+  if (query.clipId !== undefined) {
+    clip = document.clips.find((candidate) => candidate.id === query.clipId)
+    if (clip === undefined) {
+      failInspection('unknown-clip', `unknown clip "${query.clipId}"`)
+    }
+  }
+  const coordinateSpace: 'world' | 'binding' =
+    camera!.binding?.attachment === undefined ? 'world' : 'binding'
+  if (
+    query.frame !== undefined &&
+    clip !== undefined &&
+    query.frame > clip.endFrame
+  ) {
+    failInspection(
+      'invalid-arguments',
+      `frame ${query.frame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+    )
+  }
+  const track = clip === undefined
+    ? undefined
+    : (clip.cameraTracks ?? []).find(
+        (candidate) => candidate.cameraId === camera!.id,
+      )
+  const keys = track?.keys ?? []
+  const offset = pageOffset(query.cursor, keys.length)
+  const page = keys.slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
+  const items = page.map((key) => ({
+    cameraId: camera!.id,
+    clipId: clip!.id,
+    frame: key.frame,
+    coordinateSpace,
+    eye: cloneVec3(key.eye),
+    rotation: cloneQuaternion(key.rotation),
+    focus: key.focus,
+    fovDegrees: key.fovDegrees ?? null,
+    orthoHeight: key.orthoHeight ?? null,
+    shift:
+      key.shift === undefined
+        ? null
+        : { x: key.shift.x, y: key.shift.y },
+    hold: key.hold ?? 0,
+    easing: key.easing ?? 'linear',
+  }))
+  const nextOffset = offset + items.length
+  let sampled: CameraKeysInspectionResult['sampled'] = null
+  if (
+    clip !== undefined &&
+    query.frame !== undefined
+  ) {
+    try {
+      const projection = cameraProjectionFor(camera!)
+      if (track !== undefined) {
+        const resolvedTrack = resolveCameraTracks(document, clip).find(
+          (candidate) => candidate.cameraId === camera!.id,
+        )
+        if (resolvedTrack !== undefined) {
+          const raw = sampleCameraTrack(resolvedTrack, camera!.id, query.frame)
+          const resolved = sampleClipCamera(document, clip, camera!.id, query.frame)!
+          sampled = {
+            cameraId: camera!.id,
+            clipId: clip.id,
+            frame: query.frame,
+            coordinateSpace: 'world',
+            source: 'keys',
+            eye: { ...resolved.eye },
+            rotation: { ...resolved.rotation },
+            target: { ...resolved.target },
+            up: { ...resolved.up },
+            focus: resolved.focus,
+            projection,
+            fovDegrees: resolved.fovDegrees,
+            orthoHeight: resolved.orthoHeight,
+            shift: { x: raw.shift.x, y: raw.shift.y },
+          }
+        }
+      } else {
+        const resolved = sampleSavedCamera(document, camera!, {
+          clip,
+          frame: query.frame,
+        })
+        sampled = {
+          cameraId: camera!.id,
+          clipId: clip.id,
+          frame: query.frame,
+          coordinateSpace: 'world',
+          source: 'record',
+          eye: { ...resolved.eye },
+          rotation: { ...resolved.rotation },
+          target: { ...resolved.target },
+          up: { ...resolved.up },
+          focus: resolved.focus,
+          projection,
+          fovDegrees: resolved.fovDegrees,
+          orthoHeight: resolved.orthoHeight,
+          shift: { x: resolved.shift.x, y: resolved.shift.y },
+        }
+      }
+    } catch (error) {
+      failInspection(
+        'invalid-arguments',
+        error instanceof Error ? error.message : 'camera could not be sampled',
+      )
+    }
+  }
+  const binding = cloneNamedCameraRecord(camera!).binding ?? null
+  return {
+    kind: 'camera-keys',
+    revision,
+    cameraId: camera!.id,
+    clipId: clip?.id ?? null,
+    coordinateSpace,
+    binding,
+    keySelection: {
+      cameraId: camera!.id,
+      clipId: clip?.id ?? null,
+      frames: items.map((item) => item.frame),
+    },
+    items,
+    sampled,
+    nextCursor:
+      nextOffset < keys.length ? { revision, offset: nextOffset } : null,
   }
 }
 
@@ -7159,6 +7329,9 @@ function inspectEditBatchPreflight(
       planned.expansion,
       planned.modifierWork,
     ),
+    ...(planned.affected.cameraEdits.length > 0
+      ? { cameraEdits: planned.affected.cameraEdits }
+      : {}),
   }
 }
 
@@ -8237,6 +8410,9 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
   }
   if (affected.cameraIds.length > 0) {
     result.cameraIds = affected.cameraIds
+  }
+  if (affected.cameraEdits.length > 0) {
+    result.cameraEdits = affected.cameraEdits
   }
   if (affected.vertexIds.length > 0) {
     result.vertexIds = affected.vertexIds
@@ -18740,6 +18916,729 @@ function applySaveCamera(
   }
 }
 
+/** Resolve one existing saved camera for a camera edit (FL8.15). */
+function requireExistingCameraRecord(
+  working: ProjectDocument,
+  cameraId: string,
+  commandPath: string,
+  index: number,
+  requireUnlocked: boolean,
+): NamedCameraRecord {
+  const camera = namedCameras(working).find(
+    (candidate) => candidate.id === cameraId,
+  )
+  if (camera === undefined) {
+    fail(
+      issue(
+        'unknown-camera',
+        `${commandPath}.cameraId`,
+        index,
+        'cameraId',
+        `unknown camera "${cameraId}"`,
+      ),
+    )
+  }
+  if (requireUnlocked && camera!.locked === true) {
+    fail(
+      issue(
+        'camera-locked',
+        `${commandPath}.cameraId`,
+        index,
+        'cameraId',
+        `camera "${cameraId}" is locked; unlock it before editing`,
+      ),
+    )
+  }
+  return camera!
+}
+
+/** Require one existing clip for a camera edit (FL8.15). */
+function requireCameraEditClip(
+  working: ProjectDocument,
+  clipId: string,
+  commandPath: string,
+  index: number,
+  field = 'clipId',
+): AnimationClip {
+  const clip = working.clips.find((candidate) => candidate.id === clipId)
+  if (clip === undefined) {
+    fail(
+      issue(
+        'unknown-clip',
+        `${commandPath}.${field}`,
+        index,
+        field,
+        `unknown clip "${clipId}"`,
+      ),
+    )
+  }
+  return clip!
+}
+
+/** Build one typed camera pose key from a validated camera key input. */
+function cameraPoseKeyInput(command: {
+  frame: number
+  eye: Vec3
+  rotation: Quaternion
+  focus: number
+  fovDegrees?: number
+  orthoHeight?: number
+  shift?: { x: number; y: number }
+  hold?: number
+  easing?: 'linear' | 'eased'
+}): CameraPoseKey {
+  return {
+    frame: command.frame,
+    eye: cloneVec3(command.eye),
+    rotation: cloneQuaternion(command.rotation),
+    focus: command.focus,
+    ...(command.fovDegrees === undefined
+      ? {}
+      : { fovDegrees: command.fovDegrees }),
+    ...(command.orthoHeight === undefined
+      ? {}
+      : { orthoHeight: command.orthoHeight }),
+    ...(command.shift === undefined
+      ? {}
+      : { shift: { x: command.shift.x, y: command.shift.y } }),
+    ...(command.hold === undefined ? {} : { hold: command.hold }),
+    ...(command.easing === undefined ? {} : { easing: command.easing }),
+  }
+}
+
+/** Enforce projection-specific camera key lens fields with invalid-lens. */
+function assertCameraKeyLens(
+  camera: NamedCameraRecord,
+  key: CameraPoseKey,
+  commandPath: string,
+  index: number,
+  suffix = '',
+): void {
+  const projection = cameraProjectionFor(camera)
+  if (projection === 'perspective') {
+    if (key.orthoHeight !== undefined) {
+      fail(
+        issue(
+          'invalid-lens',
+          `${commandPath}${suffix}.orthoHeight`,
+          index,
+          'orthoHeight',
+          `camera "${camera.id}" is perspective and cannot use orthoHeight keys`,
+        ),
+      )
+    }
+    if (
+      key.fovDegrees === undefined ||
+      !Number.isFinite(key.fovDegrees) ||
+      key.fovDegrees <= 0 ||
+      key.fovDegrees >= 180
+    ) {
+      fail(
+        issue(
+          'invalid-lens',
+          `${commandPath}${suffix}.fovDegrees`,
+          index,
+          'fovDegrees',
+          `camera "${camera.id}" perspective key requires finite fovDegrees in (0, 180)`,
+        ),
+      )
+    }
+    return
+  }
+  if (key.fovDegrees !== undefined) {
+    fail(
+      issue(
+        'invalid-lens',
+        `${commandPath}${suffix}.fovDegrees`,
+        index,
+        'fovDegrees',
+        `camera "${camera.id}" is orthographic and cannot use fovDegrees keys`,
+      ),
+    )
+  }
+  if (
+    key.orthoHeight === undefined ||
+    !Number.isFinite(key.orthoHeight) ||
+    key.orthoHeight <= 0
+  ) {
+    fail(
+      issue(
+        'invalid-lens',
+        `${commandPath}${suffix}.orthoHeight`,
+        index,
+        'orthoHeight',
+        `camera "${camera.id}" orthographic key requires finite positive orthoHeight`,
+      ),
+    )
+  }
+}
+
+/** Convert one requested-space key to the camera's stored key space. */
+function prepareCameraKeyForStorage(
+  working: ProjectDocument,
+  camera: NamedCameraRecord,
+  clip: AnimationClip,
+  key: CameraPoseKey,
+  coordinateSpace: 'world' | 'binding',
+  commandPath: string,
+  index: number,
+  suffix = '',
+): CameraPoseKey {
+  if (coordinateSpace === 'binding') return key
+  try {
+    return encodeBoundCameraKey(working, camera, key, clip)
+  } catch (error) {
+    fail(
+      issue(
+        'invalid-transform',
+        `${commandPath}${suffix}.eye`,
+        index,
+        'eye',
+        error instanceof Error
+          ? error.message
+          : `camera "${camera.id}" key could not be converted to binding space`,
+      ),
+    )
+  }
+}
+
+/** Record one applied camera operation receipt and its affected ids. */
+function recordCameraEdit(
+  affected: MutableAffected,
+  receipt: CameraEditReceipt,
+): void {
+  recordAffected(affected, 'camera', receipt.cameraId)
+  if (receipt.clipId !== null) {
+    recordAffected(affected, 'clip', receipt.clipId)
+  }
+  affected.cameraEdits.push(receipt)
+}
+
+/** Coordinate space of stored keys after a binding change (FL8.15). */
+function storedCameraKeySpace(camera: NamedCameraRecord): 'world' | 'binding' {
+  return camera.binding?.attachment === undefined ? 'world' : 'binding'
+}
+
+/** `set-camera-key`: upsert one typed camera pose key (FL8.15). */
+function applySetCameraKey(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-camera-key' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const camera = requireExistingCameraRecord(
+    working,
+    command.cameraId,
+    commandPath,
+    index,
+    true,
+  )
+  const clip = requireCameraEditClip(
+    working,
+    command.clipId,
+    commandPath,
+    index,
+  )
+  if (command.frame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.frame`,
+        index,
+        'frame',
+        `frame ${command.frame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+  const requestedKey = cameraPoseKeyInput(command)
+  assertCameraKeyLens(camera, requestedKey, commandPath, index)
+  const coordinateSpace = command.coordinateSpace ?? 'world'
+  const storedKey = prepareCameraKeyForStorage(
+    working,
+    camera,
+    clip,
+    requestedKey,
+    coordinateSpace,
+    commandPath,
+    index,
+  )
+  let next: ProjectDocument
+  try {
+    next = setCameraKey(working, clip.id, camera.id, storedKey)
+  } catch (error) {
+    fail(
+      issue(
+        'invalid-transform',
+        `${commandPath}.cameraId`,
+        index,
+        'cameraId',
+        error instanceof Error ? error.message : 'camera key could not be set',
+      ),
+    )
+  }
+  if (next === working) return working
+  recordCameraEdit(affected, {
+    type: 'set-camera-key',
+    cameraId: camera.id,
+    clipId: clip.id,
+    keySelection: [command.frame],
+    coordinateSpace,
+  })
+  return next
+}
+
+/** `replace-camera-keys`: replace an explicit key batch in one range (FL8.15). */
+function applyReplaceCameraKeys(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'replace-camera-keys' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const camera = requireExistingCameraRecord(
+    working,
+    command.cameraId,
+    commandPath,
+    index,
+    true,
+  )
+  const clip = requireCameraEditClip(
+    working,
+    command.clipId,
+    commandPath,
+    index,
+  )
+  if (command.endFrame < command.startFrame) {
+    fail(
+      issue(
+        'invalid-frame',
+        `${commandPath}.endFrame`,
+        index,
+        'endFrame',
+        `endFrame ${command.endFrame} must be at or after startFrame ${command.startFrame}`,
+      ),
+    )
+  }
+  if (command.endFrame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.endFrame`,
+        index,
+        'endFrame',
+        `endFrame ${command.endFrame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+  const coordinateSpace = command.coordinateSpace ?? 'world'
+  const seenFrames = new Set<number>()
+  const storedKeys: CameraPoseKey[] = []
+  command.keys.forEach((keyInput, keyIndex) => {
+    const suffix = `.keys[${keyIndex}]`
+    if (
+      keyInput.frame < command.startFrame ||
+      keyInput.frame > command.endFrame
+    ) {
+      fail(
+        issue(
+          'frame-out-of-range',
+          `${commandPath}${suffix}.frame`,
+          index,
+          'frame',
+          `camera key frame ${keyInput.frame} is outside replacement range ${command.startFrame}-${command.endFrame}`,
+        ),
+      )
+    }
+    if (seenFrames.has(keyInput.frame)) {
+      fail(
+        issue(
+          'key-collision',
+          `${commandPath}${suffix}.frame`,
+          index,
+          'frame',
+          `camera "${camera.id}" keys repeat frame ${keyInput.frame}`,
+        ),
+      )
+    }
+    seenFrames.add(keyInput.frame)
+    const key = cameraPoseKeyInput(keyInput)
+    assertCameraKeyLens(camera, key, commandPath, index, suffix)
+    storedKeys.push(
+      prepareCameraKeyForStorage(
+        working,
+        camera,
+        clip,
+        key,
+        coordinateSpace,
+        commandPath,
+        index,
+        suffix,
+      ),
+    )
+  })
+  let next: ProjectDocument
+  try {
+    next = replaceCameraKeysInRange(
+      working,
+      clip.id,
+      camera.id,
+      command.startFrame,
+      command.endFrame,
+      storedKeys,
+    )
+  } catch (error) {
+    fail(
+      issue(
+        'invalid-transform',
+        `${commandPath}.cameraId`,
+        index,
+        'cameraId',
+        error instanceof Error
+          ? error.message
+          : 'camera keys could not be replaced',
+      ),
+    )
+  }
+  if (next === working) return working
+  const keySelection = command.keys
+    .map((key) => key.frame)
+    .sort((left, right) => left - right)
+  recordCameraEdit(affected, {
+    type: 'replace-camera-keys',
+    cameraId: camera.id,
+    clipId: clip.id,
+    keySelection,
+    coordinateSpace,
+  })
+  return next
+}
+
+/** `move-camera-key`: move one camera key between frames (FL8.15). */
+function applyMoveCameraKey(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'move-camera-key' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const camera = requireExistingCameraRecord(
+    working,
+    command.cameraId,
+    commandPath,
+    index,
+    true,
+  )
+  const clip = requireCameraEditClip(
+    working,
+    command.clipId,
+    commandPath,
+    index,
+  )
+  for (const field of ['fromFrame', 'toFrame'] as const) {
+    if (command[field] > clip.endFrame) {
+      fail(
+        issue(
+          'frame-out-of-range',
+          `${commandPath}.${field}`,
+          index,
+          field,
+          `${field} ${command[field]} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+        ),
+      )
+    }
+  }
+  const track = (clip.cameraTracks ?? []).find(
+    (candidate) => candidate.cameraId === camera.id,
+  )
+  if (
+    track === undefined ||
+    !track.keys.some((key) => key.frame === command.fromFrame)
+  ) {
+    fail(
+      issue(
+        'missing-key',
+        `${commandPath}.fromFrame`,
+        index,
+        'fromFrame',
+        `camera "${camera.id}" has no key at frame ${command.fromFrame} in clip "${clip.id}"`,
+      ),
+    )
+  }
+  if (command.fromFrame === command.toFrame) return working
+  if (track!.keys.some((key) => key.frame === command.toFrame)) {
+    fail(
+      issue(
+        'key-collision',
+        `${commandPath}.toFrame`,
+        index,
+        'toFrame',
+        `camera "${camera.id}" already has a key at frame ${command.toFrame}`,
+      ),
+    )
+  }
+  const next = moveCameraKey(
+    working,
+    clip.id,
+    camera.id,
+    command.fromFrame,
+    command.toFrame,
+  )
+  if (next === working) return working
+  recordCameraEdit(affected, {
+    type: 'move-camera-key',
+    cameraId: camera.id,
+    clipId: clip.id,
+    keySelection: [command.fromFrame, command.toFrame].sort(
+      (left, right) => left - right,
+    ),
+    coordinateSpace: storedCameraKeySpace(camera),
+  })
+  return next
+}
+
+/** `delete-camera-key`: delete one camera key frame (FL8.15). */
+function applyDeleteCameraKey(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-camera-key' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const camera = requireExistingCameraRecord(
+    working,
+    command.cameraId,
+    commandPath,
+    index,
+    true,
+  )
+  const clip = requireCameraEditClip(
+    working,
+    command.clipId,
+    commandPath,
+    index,
+  )
+  if (command.frame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.frame`,
+        index,
+        'frame',
+        `frame ${command.frame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+  const track = (clip.cameraTracks ?? []).find(
+    (candidate) => candidate.cameraId === camera.id,
+  )
+  if (track === undefined || !track.keys.some((key) => key.frame === command.frame)) {
+    fail(
+      issue(
+        'missing-key',
+        `${commandPath}.frame`,
+        index,
+        'frame',
+        `camera "${camera.id}" has no key at frame ${command.frame} in clip "${clip.id}"`,
+      ),
+    )
+  }
+  const next = deleteCameraKey(working, clip.id, camera.id, command.frame)
+  if (next === working) return working
+  recordCameraEdit(affected, {
+    type: 'delete-camera-key',
+    cameraId: camera.id,
+    clipId: clip.id,
+    keySelection: [command.frame],
+    coordinateSpace: storedCameraKeySpace(camera),
+  })
+  return next
+}
+
+/** `bind-camera`: bind a saved camera to ride/aim nodes (FL8.15). */
+function applyBindCamera(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bind-camera' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const camera = requireExistingCameraRecord(
+    working,
+    command.cameraId,
+    commandPath,
+    index,
+    true,
+  )
+  const hasNode = (nodeId: string): boolean =>
+    working.parts.some((part) => part.id === nodeId)
+    || working.groups.some((group) => group.id === nodeId)
+  if (
+    command.attachmentNodeId !== undefined &&
+    !hasNode(command.attachmentNodeId)
+  ) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.attachmentNodeId`,
+        index,
+        'attachmentNodeId',
+        `unknown attachment node "${command.attachmentNodeId}"`,
+      ),
+    )
+  }
+  if (command.aimNodeId !== undefined && !hasNode(command.aimNodeId)) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.aimNodeId`,
+        index,
+        'aimNodeId',
+        `unknown aim node "${command.aimNodeId}"`,
+      ),
+    )
+  }
+  const clip = command.clipId === undefined
+    ? undefined
+    : requireCameraEditClip(working, command.clipId, commandPath, index)
+  if (clip !== undefined && command.frame !== undefined && command.frame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.frame`,
+        index,
+        'frame',
+        `frame ${command.frame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+  let next: ProjectDocument
+  try {
+    next = bindCameraToNodes(working, camera.id, {
+      ...(command.attachmentNodeId === undefined
+        ? {}
+        : {
+            attachment: {
+              nodeId: command.attachmentNodeId,
+              ...(command.attachmentOffset === undefined
+                ? {}
+                : { offset: command.attachmentOffset }),
+              ...(command.attachmentSpace === undefined
+                ? {}
+                : { space: command.attachmentSpace }),
+            },
+          }),
+      ...(command.aimNodeId === undefined
+        ? {}
+        : {
+            aim: {
+              nodeId: command.aimNodeId,
+              ...(command.aimOffset === undefined
+                ? {}
+                : { offset: command.aimOffset }),
+              ...(command.aimSpace === undefined
+                ? {}
+                : { space: command.aimSpace }),
+            },
+          }),
+      ...(command.aimRollDegrees === undefined
+        ? {}
+        : { rollDegrees: command.aimRollDegrees }),
+      ...(clip === undefined ? {} : { clipId: clip.id }),
+      ...(command.frame === undefined ? {} : { frame: command.frame }),
+    })
+  } catch (error) {
+    const field =
+      command.attachmentNodeId !== undefined
+        ? 'attachmentNodeId'
+        : 'aimNodeId'
+    fail(
+      issue(
+        'invalid-transform',
+        `${commandPath}.${field}`,
+        index,
+        field,
+        error instanceof Error ? error.message : 'camera binding could not be applied',
+      ),
+    )
+  }
+  if (next === working) return working
+  const nextRecord = namedCameras(next).find(
+    (candidate) => candidate.id === camera.id,
+  )!
+  recordCameraEdit(affected, {
+    type: 'bind-camera',
+    cameraId: camera.id,
+    clipId: clip?.id ?? null,
+    keySelection: [],
+    coordinateSpace: storedCameraKeySpace(nextRecord),
+    ...(nextRecord.binding?.attachment === undefined
+      ? {}
+      : { attachmentSpace: nextRecord.binding.attachment.space }),
+    ...(nextRecord.binding?.aim === undefined
+      ? {}
+      : { aimSpace: nextRecord.binding.aim.space }),
+  })
+  return next
+}
+
+/** `detach-camera`: bake a bound camera back to world-space record/keys. */
+function applyDetachCamera(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'detach-camera' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const camera = requireExistingCameraRecord(
+    working,
+    command.cameraId,
+    commandPath,
+    index,
+    true,
+  )
+  const clip = command.clipId === undefined
+    ? undefined
+    : requireCameraEditClip(working, command.clipId, commandPath, index)
+  if (clip !== undefined && command.frame !== undefined && command.frame > clip.endFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.frame`,
+        index,
+        'frame',
+        `frame ${command.frame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      ),
+    )
+  }
+  let next: ProjectDocument
+  try {
+    next = detachCameraBinding(working, camera.id, {
+      ...(clip === undefined ? {} : { clipId: clip.id }),
+      ...(command.frame === undefined ? {} : { frame: command.frame }),
+    })
+  } catch (error) {
+    fail(
+      issue(
+        'invalid-transform',
+        `${commandPath}.cameraId`,
+        index,
+        'cameraId',
+        error instanceof Error ? error.message : 'camera binding could not be detached',
+      ),
+    )
+  }
+  if (next === working) return working
+  recordCameraEdit(affected, {
+    type: 'detach-camera',
+    cameraId: camera.id,
+    clipId: clip?.id ?? null,
+    keySelection: [],
+    coordinateSpace: 'world',
+  })
+  return next
+}
+
 /**
  * `set-presentation`: patch project presentation defaults (R12).
  * Omitted fields preserve; explicit null clears that field; clearing
@@ -28921,6 +29820,18 @@ function applyPlannedCommand(
       return applyCreateMaterial(working, command, index, affected)
     case 'save-camera':
       return applySaveCamera(working, command, index, affected)
+    case 'set-camera-key':
+      return applySetCameraKey(working, command, index, affected)
+    case 'replace-camera-keys':
+      return applyReplaceCameraKeys(working, command, index, affected)
+    case 'move-camera-key':
+      return applyMoveCameraKey(working, command, index, affected)
+    case 'delete-camera-key':
+      return applyDeleteCameraKey(working, command, index, affected)
+    case 'bind-camera':
+      return applyBindCamera(working, command, index, affected)
+    case 'detach-camera':
+      return applyDetachCamera(working, command, index, affected)
     case 'set-presentation':
       return applySetPresentation(working, command, index)
     case 'update-material':
@@ -29112,6 +30023,7 @@ function newMutableAffected(): MutableAffected {
     textureIds: new Set<string>(),
     materialIds: new Set<string>(),
     cameraIds: new Set<string>(),
+    cameraEdits: [],
     vertexIds: new Set<string>(),
     sharedRigChanged: false,
     expansion: { generatedParts: 0, generatedFaces: 0, generatedVertices: 0 },
@@ -29165,6 +30077,7 @@ function finishPlannedBatch(
       textureIds: [...affected.textureIds],
       materialIds: [...affected.materialIds],
       cameraIds: [...affected.cameraIds],
+      cameraEdits: [...affected.cameraEdits],
       vertexIds: [...affected.vertexIds],
       sharedRigChanged: affected.sharedRigChanged,
     },
@@ -31157,6 +32070,8 @@ export function createLiveEditorApi(
           return inspectClips(document, revision, query)
         case 'cameras':
           return inspectCameras(document, revision, query)
+        case 'camera-keys':
+          return inspectCameraKeys(document, revision, query)
         case 'lighting':
           return inspectLighting(document, revision)
         case 'keys':

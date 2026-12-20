@@ -122,7 +122,13 @@
     "draw-height-shape",
     "set-relief-strength",
     "set-relief-enabled",
-    "remove-relief"
+    "remove-relief",
+    "set-camera-key",
+    "replace-camera-keys",
+    "move-camera-key",
+    "delete-camera-key",
+    "bind-camera",
+    "detach-camera"
   ],
   "inputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -553,6 +559,24 @@
             },
             {
               "$ref": "#/$defs/removeRelief"
+            },
+            {
+              "$ref": "#/$defs/setCameraKey"
+            },
+            {
+              "$ref": "#/$defs/replaceCameraKeys"
+            },
+            {
+              "$ref": "#/$defs/moveCameraKey"
+            },
+            {
+              "$ref": "#/$defs/deleteCameraKey"
+            },
+            {
+              "$ref": "#/$defs/bindCamera"
+            },
+            {
+              "$ref": "#/$defs/detachCamera"
             }
           ]
         },
@@ -941,6 +965,24 @@
                   },
                   {
                     "$ref": "#/$defs/removeRelief"
+                  },
+                  {
+                    "$ref": "#/$defs/setCameraKey"
+                  },
+                  {
+                    "$ref": "#/$defs/replaceCameraKeys"
+                  },
+                  {
+                    "$ref": "#/$defs/moveCameraKey"
+                  },
+                  {
+                    "$ref": "#/$defs/deleteCameraKey"
+                  },
+                  {
+                    "$ref": "#/$defs/bindCamera"
+                  },
+                  {
+                    "$ref": "#/$defs/detachCamera"
                   }
                 ]
               },
@@ -9303,6 +9345,360 @@
           }
         },
         "description": "Removes the surface (relief) layer of one paint page entirely (colour paint untouched). Removing a page with no layer is a no-op; a page shared with a locked/hidden part rejects with part-locked. One undo step."
+      },
+      "setCameraKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "cameraId",
+          "clipId",
+          "frame",
+          "eye",
+          "rotation",
+          "focus"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-camera-key"
+          },
+          "cameraId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "coordinateSpace": {
+            "enum": [
+              "world",
+              "binding"
+            ],
+            "description": "Space of eye/rotation/focus: world (default) is absolute world space and converts into the saved camera binding space; binding is the stored camera-key space."
+          },
+          "frame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "eye": {
+            "$ref": "#/$defs/vec3",
+            "description": "World-space eye position, or binding-space eye when coordinateSpace is binding."
+          },
+          "rotation": {
+            "$ref": "#/$defs/poseRotation",
+            "description": "World-space unit orientation, or binding-space orientation when coordinateSpace is binding."
+          },
+          "focus": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Focus distance along local forward (-Z); finite and > 0."
+          },
+          "fovDegrees": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 180,
+            "description": "Perspective lens only; required for perspective cameras, finite 0<fov<180."
+          },
+          "orthoHeight": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Orthographic lens only; required for orthographic cameras, finite > 0."
+          },
+          "shift": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            }
+          },
+          "hold": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Outgoing hold length in frames, finite >= 0."
+          },
+          "easing": {
+            "enum": [
+              "linear",
+              "eased"
+            ]
+          }
+        },
+        "description": "Upserts one typed full camera pose key on an existing clip camera lane. cameraId must name an existing saved camera (unknown-camera) and clipId an existing clip (unknown-clip); locked cameras reject camera-locked; frames must lie within clip endFrame (frame-out-of-range). Lens fields must match the camera projection (invalid-lens): perspective requires fovDegrees in (0,180) and forbids orthoHeight; orthographic requires positive orthoHeight and forbids fovDegrees. coordinateSpace world (default) converts pose fields into the camera binding space; binding stores them directly. An identical key is a no-op. One undo step; never touches model tracks or scene objects."
+      },
+      "replaceCameraKeys": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "cameraId",
+          "clipId",
+          "startFrame",
+          "endFrame",
+          "keys"
+        ],
+        "properties": {
+          "type": {
+            "const": "replace-camera-keys"
+          },
+          "cameraId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "coordinateSpace": {
+            "enum": [
+              "world",
+              "binding"
+            ],
+            "description": "Space of every key eye/rotation/focus: world (default) converts each key into the saved camera binding space; binding stores keys directly."
+          },
+          "startFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "endFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "keys": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "frame",
+                "eye",
+                "rotation",
+                "focus"
+              ],
+              "properties": {
+                "frame": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "eye": {
+                  "$ref": "#/$defs/vec3"
+                },
+                "rotation": {
+                  "$ref": "#/$defs/poseRotation"
+                },
+                "focus": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "fovDegrees": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 180
+                },
+                "orthoHeight": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "shift": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "x",
+                    "y"
+                  ],
+                  "properties": {
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    }
+                  }
+                },
+                "hold": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "easing": {
+                  "type": "string",
+                  "enum": [
+                    "linear",
+                    "eased"
+                  ]
+                }
+              }
+            },
+            "description": "Explicit camera key batch: 1-256 full pose keys with distinct frames inside the inclusive replacement range."
+          }
+        },
+        "description": "Replaces all camera keys inside the inclusive frame range [startFrame,endFrame] with an explicit batch of full typed camera pose keys (1-256, distinct frames in range), independent of any motion preset. Existing keys outside the range and all model tracks are preserved untouched. Locked cameras reject camera-locked; range/keys errors reject frame-out-of-range or key-collision; invalid lenses reject invalid-lens; identical replacement is a no-op. One undo step."
+      },
+      "moveCameraKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "cameraId",
+          "clipId",
+          "fromFrame",
+          "toFrame"
+        ],
+        "properties": {
+          "type": {
+            "const": "move-camera-key"
+          },
+          "cameraId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "fromFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "toFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "description": "Moves one existing camera key on a clip camera lane to another frame without changing pose. cameraId/clipId must exist; locked cameras reject camera-locked; missing source rejects missing-key; occupied destination rejects key-collision; frames lie within clip endFrame. One undo step; model tracks untouched."
+      },
+      "deleteCameraKey": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "cameraId",
+          "clipId",
+          "frame"
+        ],
+        "properties": {
+          "type": {
+            "const": "delete-camera-key"
+          },
+          "cameraId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "frame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "description": "Deletes one existing camera key at frame from a clip camera lane; removing the final key removes the empty camera track. cameraId/clipId must exist; locked cameras reject camera-locked; missing key rejects missing-key. One undo step; model tracks untouched."
+      },
+      "bindCamera": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "cameraId"
+        ],
+        "properties": {
+          "type": {
+            "const": "bind-camera"
+          },
+          "cameraId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "attachmentNodeId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Ride/attachment node id; existing part or group."
+          },
+          "attachmentOffset": {
+            "$ref": "#/$defs/vec3",
+            "description": "Attachment offset in attachmentSpace; omitted derives it to preserve world placement."
+          },
+          "attachmentSpace": {
+            "enum": [
+              "local",
+              "world"
+            ]
+          },
+          "aimNodeId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Aim/target node id; existing part or group."
+          },
+          "aimOffset": {
+            "$ref": "#/$defs/vec3",
+            "description": "Aim target offset in aimSpace; omitted derives it to preserve world placement."
+          },
+          "aimSpace": {
+            "enum": [
+              "local",
+              "world"
+            ]
+          },
+          "aimRollDegrees": {
+            "type": "number",
+            "description": "Additive authored aim twist in degrees; finite."
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Committed clip supplying posed node matrices and key conversion."
+          },
+          "frame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "attachmentNodeId"
+            ]
+          },
+          {
+            "required": [
+              "aimNodeId"
+            ]
+          }
+        ],
+        "description": "Binds a saved camera to an attachment (ride) and/or aim node, preserving world placement at the reference frame and converting existing clip camera keys into binding space. At least one of attachmentNodeId/aimNodeId is required; offsets omitted derive pose-preserving values in the declared local (default) or world space. Unknown nodes reject unknown-node; locked cameras reject camera-locked; unknown clipId rejects unknown-clip; out-of-range frame rejects frame-out-of-range. One undo step; scene objects and model tracks are untouched."
+      },
+      "detachCamera": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "cameraId"
+        ],
+        "properties": {
+          "type": {
+            "const": "detach-camera"
+          },
+          "cameraId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "clipId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Committed clip whose keyed pose supplies the detach bake frame."
+          },
+          "frame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "description": "Detaches a bound saved camera, baking the resolved world pose at the reference frame into the saved record and converting every clip camera key back to world-space eye/rotation/focus so no frame jumps (inserting a key at the reference frame when detaching between existing keys). No binding is a no-op. Locked cameras reject camera-locked; unknown clipId rejects unknown-clip; out-of-range frame rejects frame-out-of-range. One undo step; scene objects and model tracks are untouched."
       }
     }
   }

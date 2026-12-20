@@ -477,6 +477,17 @@ export const MAX_RECOLORED_FACES_PER_COMMAND = 4096
 export const MAX_MOVE_VERTICES = 256
 
 /**
+ * `replace-camera-keys` explicit key-batch cap (FL8.15). One command replaces
+ * an inclusive frame range with 1-256 full camera pose keys in ascending or
+ * any order (the editor sorts and rejects duplicates). Independent of any
+ * camera motion preset or generator.
+ */
+export const MAX_CAMERA_KEYS_PER_COMMAND = 256
+
+/** Coordinate space of authored camera key pose fields (FL8.15). */
+export const CAMERA_KEY_COORDINATE_SPACE_VALUES = ['world', 'binding'] as const
+
+/**
  * `align-parts` member cap (lowpoly-modler-e9n.4). One command aligns 2-64
  * distinct parts (anchor included) on one world axis, bounding the wire
  * size and the affected-id list while fitting whole rigs (four wheels,
@@ -659,6 +670,7 @@ export type EditFieldSchemaKind =
   | 'clipName'
   | 'vec3'
   | 'cameraShift'
+  | 'cameraKeyList'
   | 'vec3Box'
   | 'vec3BoxList'
   | 'latheProfilePointList'
@@ -5974,6 +5986,137 @@ export const SNAP_SOCKETS_DECLARATION: EditCommandDeclaration = {
     'Mates the moving assembly root to a target socket by aligning the two authored socket frames with the documented mating convention (socket local +Y is the mating axis, axes anti-parallel at roll 0, optional roll about that normal, optional offset in target-socket axes). The moving root is translated and rotated rigidly in its own parent space, preserving its authored scale, pivot, descendants and unrelated keys. Both ids must be validated socket groups (unknown-socket); the moving socket must sit inside movingRootId (moving-socket-outside-root); the target must not sit inside the moving subtree (target-in-moving-subtree); roles must mate under mount/hitch or same-role placement/ground-contact (role-mismatch); keyed moving/socket/target frames reject animated-target; mirrored, sheared or singular frames reject transform-not-representable. fitRevision must match the batch baseRevision. One undo step; reports the moved assembly root.',
 }
 
+/**
+ * `set-camera-key` / `replace-camera-keys` / `move-camera-key` /
+ * `delete-camera-key`: revision-checked typed camera key operations (FL8.15).
+ * They author the camera lane of an existing clip through the shared editor
+ * camera key operations, preserving locks, validators and one-step undo.
+ */
+export const SET_CAMERA_KEY_DECLARATION: EditCommandDeclaration = {
+  type: 'set-camera-key',
+  schemaName: 'setCameraKey',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-camera-key' },
+    { name: 'cameraId', required: true, kind: 'referenceId' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    {
+      name: 'coordinateSpace',
+      required: false,
+      kind: 'enum',
+      values: CAMERA_KEY_COORDINATE_SPACE_VALUES,
+      description:
+        'Space of eye/rotation/focus: world (default) is absolute world space and converts into the saved camera binding space; binding is the stored camera-key space.',
+    },
+    {
+      name: 'frame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+    { name: 'eye', required: true, kind: 'vec3', description: 'World-space eye position, or binding-space eye when coordinateSpace is binding.' },
+    { name: 'rotation', required: true, kind: 'poseRotation', description: 'World-space unit orientation, or binding-space orientation when coordinateSpace is binding.' },
+    {
+      name: 'focus',
+      required: true,
+      kind: 'number',
+      minimum: 0,
+      description: 'Focus distance along local forward (-Z); finite and > 0.',
+    },
+    { name: 'fovDegrees', required: false, kind: 'number', minimum: 0, maximum: 180, description: 'Perspective lens only; required for perspective cameras, finite 0<fov<180.' },
+    { name: 'orthoHeight', required: false, kind: 'number', minimum: 0, description: 'Orthographic lens only; required for orthographic cameras, finite > 0.' },
+    { name: 'shift', required: false, kind: 'cameraShift' },
+    { name: 'hold', required: false, kind: 'number', minimum: 0, description: 'Outgoing hold length in frames, finite >= 0.' },
+    { name: 'easing', required: false, kind: 'enum', values: ['linear', 'eased'] },
+  ],
+  description:
+    'Upserts one typed full camera pose key on an existing clip camera lane. cameraId must name an existing saved camera (unknown-camera) and clipId an existing clip (unknown-clip); locked cameras reject camera-locked; frames must lie within clip endFrame (frame-out-of-range). Lens fields must match the camera projection (invalid-lens): perspective requires fovDegrees in (0,180) and forbids orthoHeight; orthographic requires positive orthoHeight and forbids fovDegrees. coordinateSpace world (default) converts pose fields into the camera binding space; binding stores them directly. An identical key is a no-op. One undo step; never touches model tracks or scene objects.',
+}
+
+export const REPLACE_CAMERA_KEYS_DECLARATION: EditCommandDeclaration = {
+  type: 'replace-camera-keys',
+  schemaName: 'replaceCameraKeys',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'replace-camera-keys' },
+    { name: 'cameraId', required: true, kind: 'referenceId' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    {
+      name: 'coordinateSpace',
+      required: false,
+      kind: 'enum',
+      values: CAMERA_KEY_COORDINATE_SPACE_VALUES,
+      description:
+        'Space of every key eye/rotation/focus: world (default) converts each key into the saved camera binding space; binding stores keys directly.',
+    },
+    { name: 'startFrame', required: true, kind: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+    { name: 'endFrame', required: true, kind: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+    { name: 'keys', required: true, kind: 'cameraKeyList', description: `Explicit camera key batch: 1-${MAX_CAMERA_KEYS_PER_COMMAND} full pose keys with distinct frames inside the inclusive replacement range.` },
+  ],
+  description:
+    'Replaces all camera keys inside the inclusive frame range [startFrame,endFrame] with an explicit batch of full typed camera pose keys (1-256, distinct frames in range), independent of any motion preset. Existing keys outside the range and all model tracks are preserved untouched. Locked cameras reject camera-locked; range/keys errors reject frame-out-of-range or key-collision; invalid lenses reject invalid-lens; identical replacement is a no-op. One undo step.',
+}
+
+export const MOVE_CAMERA_KEY_DECLARATION: EditCommandDeclaration = {
+  type: 'move-camera-key',
+  schemaName: 'moveCameraKey',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'move-camera-key' },
+    { name: 'cameraId', required: true, kind: 'referenceId' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'fromFrame', required: true, kind: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+    { name: 'toFrame', required: true, kind: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+  ],
+  description:
+    'Moves one existing camera key on a clip camera lane to another frame without changing pose. cameraId/clipId must exist; locked cameras reject camera-locked; missing source rejects missing-key; occupied destination rejects key-collision; frames lie within clip endFrame. One undo step; model tracks untouched.',
+}
+
+export const DELETE_CAMERA_KEY_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-camera-key',
+  schemaName: 'deleteCameraKey',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-camera-key' },
+    { name: 'cameraId', required: true, kind: 'referenceId' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'frame', required: true, kind: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+  ],
+  description:
+    'Deletes one existing camera key at frame from a clip camera lane; removing the final key removes the empty camera track. cameraId/clipId must exist; locked cameras reject camera-locked; missing key rejects missing-key. One undo step; model tracks untouched.',
+}
+
+export const BIND_CAMERA_DECLARATION: EditCommandDeclaration = {
+  type: 'bind-camera',
+  schemaName: 'bindCamera',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bind-camera' },
+    { name: 'cameraId', required: true, kind: 'referenceId' },
+    { name: 'attachmentNodeId', required: false, kind: 'referenceId', description: 'Ride/attachment node id; existing part or group.' },
+    { name: 'attachmentOffset', required: false, kind: 'vec3', description: 'Attachment offset in attachmentSpace; omitted derives it to preserve world placement.' },
+    { name: 'attachmentSpace', required: false, kind: 'enum', values: ['local', 'world'] },
+    { name: 'aimNodeId', required: false, kind: 'referenceId', description: 'Aim/target node id; existing part or group.' },
+    { name: 'aimOffset', required: false, kind: 'vec3', description: 'Aim target offset in aimSpace; omitted derives it to preserve world placement.' },
+    { name: 'aimSpace', required: false, kind: 'enum', values: ['local', 'world'] },
+    { name: 'aimRollDegrees', required: false, kind: 'number', description: 'Additive authored aim twist in degrees; finite.' },
+    { name: 'clipId', required: false, kind: 'referenceId', description: 'Committed clip supplying posed node matrices and key conversion.' },
+    { name: 'frame', required: false, kind: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+  ],
+  atLeastOneOf: [['attachmentNodeId'], ['aimNodeId']],
+  description:
+    'Binds a saved camera to an attachment (ride) and/or aim node, preserving world placement at the reference frame and converting existing clip camera keys into binding space. At least one of attachmentNodeId/aimNodeId is required; offsets omitted derive pose-preserving values in the declared local (default) or world space. Unknown nodes reject unknown-node; locked cameras reject camera-locked; unknown clipId rejects unknown-clip; out-of-range frame rejects frame-out-of-range. One undo step; scene objects and model tracks are untouched.',
+}
+
+export const DETACH_CAMERA_DECLARATION: EditCommandDeclaration = {
+  type: 'detach-camera',
+  schemaName: 'detachCamera',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'detach-camera' },
+    { name: 'cameraId', required: true, kind: 'referenceId' },
+    { name: 'clipId', required: false, kind: 'referenceId', description: 'Committed clip whose keyed pose supplies the detach bake frame.' },
+    { name: 'frame', required: false, kind: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+  ],
+  description:
+    'Detaches a bound saved camera, baking the resolved world pose at the reference frame into the saved record and converting every clip camera key back to world-space eye/rotation/focus so no frame jumps (inserting a key at the reference frame when detaching between existing keys). No binding is a no-op. Locked cameras reject camera-locked; unknown clipId rejects unknown-clip; out-of-range frame rejects frame-out-of-range. One undo step; scene objects and model tracks are untouched.',
+}
+
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ADD_PART_DECLARATION,
   TRANSFORM_PART_DECLARATION,
@@ -6097,6 +6240,12 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_RELIEF_STRENGTH_DECLARATION,
   SET_RELIEF_ENABLED_DECLARATION,
   REMOVE_RELIEF_DECLARATION,
+  SET_CAMERA_KEY_DECLARATION,
+  REPLACE_CAMERA_KEYS_DECLARATION,
+  MOVE_CAMERA_KEY_DECLARATION,
+  DELETE_CAMERA_KEY_DECLARATION,
+  BIND_CAMERA_DECLARATION,
+  DETACH_CAMERA_DECLARATION,
 ]
 
 /**
@@ -6624,6 +6773,30 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'detail-preset',
     rule: 'preset must be one of vent/access-cover/machinery/conduit (invalid-preset); groupId and idPrefix must be stable ids (groupId unused and every generated part id unused across parts and groups: duplicate-id, with invalid-id when a generated id would exceed 128 characters); groupName, when present, is nonblank and at most 120 code points. Exactly one target mode: faceIds (1..64 distinct stored ids) XOR selector; both rejects invalid-face-reference at selector, neither is missing-field. Resolved faces over 64 reject face-selector-too-large; unknown faces reject unknown-face at their index; faces on locked parts or locked ancestors reject part-locked. parentGroupId must name an existing group (unknown-group / invalid-parent) and a locked ancestor rejects part-locked. seed is a safe integer 0..4294967295 (invalid-seed) feeding the mulberry32 stream: per attempt draws a face-by-world-area triangle, then two barycentric samples, so equal seed+input reproduces identical anchors. density is finite in (0, 4096] (invalid-density); clearance, when present, is finite >= 0 (invalid-separation); maxCount is an integer 1..256 defaulting to 64 (invalid-count); scale is finite > 0 (invalid-dimensions); keepOuts is at most 32 strict { min, max } world boxes (invalid-bounds). Faces on hidden parts, degenerate/unsupported faces and faces whose best measured inward distance is below clearance + preset footprint are skipped and reported by the planner preview rather than mutating the surrounding district; when no face can host a copy the command rejects no-detail-faces on the target field. Plans ceil(eligibleArea*density) copies capped by maxCount; anchors stay clearance + footprint from face boundary edges and clearance + 2*footprint apart, and anchors inside any keep-out box (boundary inclusive) resample within 100 attempts per copy and 4096 per command; exhaustion rejects distribute-placement-failed on density leaving no parts. Presets build through the shared panel-plate and primitive builders; paired conduit copies add one connect-points-pose cylinder run each. Source parts are read-only (geometry, textures and transforms preserved); only the new output group and fresh flat parts are appended. Generation is preflighted against the shared expansion budgets (faces per command; generated parts, faces and work summed with earlier commands: expansion-budget-exceeded on density). One undo step.',
+  },
+  {
+    command: 'set-camera-key',
+    rule: 'cameraId must name an existing saved camera (unknown-camera) and clipId an existing clip (unknown-clip). Locked cameras reject camera-locked. frame must lie within the clip endFrame (frame-out-of-range). The key lens must match the camera projection: perspective requires finite fovDegrees in (0,180) and forbids orthoHeight; orthographic requires finite positive orthoHeight and forbids fovDegrees (invalid-lens). coordinateSpace world (default) converts eye/rotation/focus through the shared binding encoder into stored camera-key space; binding stores them directly. Identical key is a no-op. One undo step; model tracks and scene objects are untouched.',
+  },
+  {
+    command: 'replace-camera-keys',
+    rule: 'cameraId/clipId must exist (unknown-camera/unknown-clip) and the camera must be unlocked (camera-locked). startFrame <= endFrame <= clip endFrame (frame-out-of-range); keys must hold 1-256 full keys with distinct frames inside [startFrame,endFrame] (key-collision for duplicate frames, frame-out-of-range for out-of-range keys) and matching projection lenses (invalid-lens). coordinateSpace world converts every explicit key independently through the shared binding encoder; binding stores keys directly. Keys outside the range and all model tracks are preserved; identical replacement is a no-op. One undo step.',
+  },
+  {
+    command: 'move-camera-key',
+    rule: 'cameraId/clipId must exist and the camera must be unlocked (camera-locked). fromFrame must hold a key (missing-key) and toFrame must lie within the clip endFrame (frame-out-of-range) and be unoccupied (key-collision). Identical frame is a no-op. One undo step; model tracks are untouched.',
+  },
+  {
+    command: 'delete-camera-key',
+    rule: 'cameraId/clipId must exist and the camera must be unlocked (camera-locked). frame must hold a key (missing-key). Removing the last key removes the empty camera track. One undo step; model tracks are untouched.',
+  },
+  {
+    command: 'bind-camera',
+    rule: 'At least one of attachmentNodeId or aimNodeId is required; node ids must name existing parts or groups (unknown-node); offset/space/rotation/roll fields require their node. cameraId must exist (unknown-camera) and be unlocked (camera-locked); clipId when present must exist (unknown-clip) and frame must lie within the clip (frame-out-of-range). Omitted offsets are derived in the declared local (default) or world space to preserve world placement at frame; existing clip camera keys are converted into binding space so keyed placement is preserved. One undo step; scene objects and model tracks are untouched.',
+  },
+  {
+    command: 'detach-camera',
+    rule: 'cameraId must exist (unknown-camera) and be unlocked (camera-locked); optional clipId must exist (unknown-clip) and frame must lie within the clip (frame-out-of-range). Bakes the resolved world pose at frame into the saved record and converts every clip camera key to world space, inserting a key at frame when the camera lane is keyed between keys; a camera with no binding is a no-op. One undo step; scene objects and model tracks are untouched.',
   },
 ]
 
@@ -7276,6 +7449,42 @@ function surfaceControlGridSchema(): Record<string, unknown> {
   }
 }
 
+function cameraKeySchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['frame', 'eye', 'rotation', 'focus'],
+    properties: {
+      frame: { type: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+      eye: refSchema('vec3'),
+      rotation: refSchema('poseRotation'),
+      focus: { type: 'number', minimum: 0 },
+      fovDegrees: { type: 'number', minimum: 0, maximum: 180 },
+      orthoHeight: { type: 'number', minimum: 0 },
+      shift: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['x', 'y'],
+        properties: {
+          x: { type: 'number' },
+          y: { type: 'number' },
+        },
+      },
+      hold: { type: 'number', minimum: 0 },
+      easing: { type: 'string', enum: ['linear', 'eased'] },
+    },
+  }
+}
+
+function cameraKeyListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: 1,
+    maxItems: MAX_CAMERA_KEYS_PER_COMMAND,
+    items: cameraKeySchema(),
+  }
+}
+
 function meshFaceListSchema(): Record<string, unknown> {
   return {
     type: 'array',
@@ -7435,6 +7644,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
             y: { type: 'number' },
           },
         }
+        break
+      case 'cameraKeyList':
+        schema = cameraKeyListSchema()
         break
       case 'vec3Box':
         schema = vec3BoxSchema()

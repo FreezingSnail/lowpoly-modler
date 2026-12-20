@@ -761,6 +761,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/surfaceAnalysisQuery',
       '#/$defs/colorConsolidationProposalQuery',
       '#/$defs/camerasQuery',
+      '#/$defs/cameraKeysQuery',
       '#/$defs/screenLayoutQuery',
       '#/$defs/shotPlanQuery',
       '#/$defs/instancesQuery',
@@ -1322,13 +1323,47 @@ describe('MCP scene tool schema', () => {
     )
     expect(Object.keys(object(camerasQuery.properties))).toEqual([
       'kind',
+      'cameraId',
       'cursor',
     ])
+    expect(object(object(camerasQuery.properties).cameraId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
     expect(camerasQuery.description).toContain('isOutput')
     expect(camerasQuery.description).toContain('locked')
     expect(camerasQuery.description).toContain('shift')
     expect(camerasQuery.description).toContain('near')
     expect(camerasQuery.description).toContain('far')
+    expect(camerasQuery.description).toContain('cameraId')
+    const cameraKeysQuery = object(definitions.cameraKeysQuery)
+    expect(cameraKeysQuery.required).toEqual(['kind', 'cameraId'])
+    expect(cameraKeysQuery.additionalProperties).toBe(false)
+    expect(object(object(cameraKeysQuery.properties).kind).const).toBe(
+      'camera-keys',
+    )
+    expect(object(object(cameraKeysQuery.properties).cameraId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(cameraKeysQuery.properties).clipId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(object(object(cameraKeysQuery.properties).frame)).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+    })
+    expect(object(object(cameraKeysQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(Object.keys(object(cameraKeysQuery.properties))).toEqual([
+      'kind',
+      'cameraId',
+      'clipId',
+      'frame',
+      'cursor',
+    ])
+    expect(cameraKeysQuery.description).toContain('coordinateSpace')
+    expect(cameraKeysQuery.description).toContain('keySelection')
+    expect(cameraKeysQuery.description).toContain('sampled')
     const lightingQuery = object(definitions.lightingQuery)
     expect(lightingQuery.required).toEqual(['kind'])
     expect(lightingQuery.additionalProperties).toBe(false)
@@ -1817,6 +1852,12 @@ describe('MCP scene tool schema', () => {
       'setReliefStrength',
       'setReliefEnabled',
       'removeRelief',
+      'setCameraKey',
+      'replaceCameraKeys',
+      'moveCameraKey',
+      'deleteCameraKey',
+      'bindCamera',
+      'detachCamera',
     ])
 
     const definitions = schemaDefinitions()

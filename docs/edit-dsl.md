@@ -87,7 +87,7 @@ Constructions that exceed 64 commands may submit ordered `chunks` instead of
 
 ## Commands
 
-`type` is the required discriminant. V1 accepts these thirty command names.
+`type` is the required discriminant. V1 accepts the command names below.
 
 ### `add-part`
 
@@ -722,6 +722,68 @@ final key and retain the clip.
   "nodeId": "part-box-b3d25cde-7422-40cf-bf00-fa82660ba1cb",
   "frame": 12
 }
+```
+
+### Camera key and binding commands (FL8.15)
+
+Camera animation uses the clip's `cameraTracks` lane keyed by a saved camera
+id; these commands never modify scene objects or model (`clip.tracks`) motion.
+Every command is revision-checked through the batch `baseRevision` and shares
+the editor validators, locks and one-step undo. Successful replies report
+`affected.cameraIds`, `affected.clipIds` and `affected.cameraEdits` receipts
+naming `cameraId`, `clipId`, `keySelection` (affected frames) and
+`coordinateSpace`; `edit-batch-preflight` dry-runs include the same receipts.
+
+- `set-camera-key` — upsert one full typed key `{cameraId, clipId, frame, eye,
+  rotation, focus, fovDegrees? | orthoHeight?, shift?, hold?, easing?,
+  coordinateSpace?: "world" | "binding"}`. `coordinateSpace` defaults to
+  `"world"`: eye/rotation/focus are absolute world values and convert into the
+  camera's stored binding space when it has an attachment binding; `"binding"`
+  stores the stored key space directly. Perspective cameras require
+  `fovDegrees` in `(0,180)` and forbid `orthoHeight`; orthographic cameras
+  require positive `orthoHeight` and forbid `fovDegrees` (`invalid-lens`).
+  Unknown camera/clip reject `unknown-camera`/`unknown-clip`, locked cameras
+  `camera-locked`, out-of-range frames `frame-out-of-range`. Identical keys are
+  no-ops.
+- `replace-camera-keys` — replace every camera key in the inclusive
+  `[startFrame, endFrame]` range with 1–256 explicit full keys (`keys`), each
+  with a distinct in-range frame and matching projection lens; keys outside the
+  range and all model tracks stay untouched. Works without any motion preset.
+  Duplicate key frames reject `key-collision`, out-of-range keys
+  `frame-out-of-range`, invalid lenses `invalid-lens`; identical replacement is
+  a no-op.
+- `move-camera-key` — move an existing key `fromFrame` to `toFrame` without
+  changing its pose; missing source rejects `missing-key`, occupied destination
+  `key-collision`.
+- `delete-camera-key` — remove the existing key at `frame`; removing the last
+  key removes the empty camera track.
+- `bind-camera` — bind one saved camera to an attachment (ride) and/or aim
+  node `{cameraId, attachmentNodeId?, attachmentOffset?, attachmentSpace?,
+  aimNodeId?, aimOffset?, aimSpace?, aimRollDegrees?, clipId?, frame?}` with at
+  least one node id. Omitted offsets derive pose-preserving values in local
+  (default) or world space; existing clip camera keys convert into binding
+  space so keyed placement is preserved. Unknown nodes reject `unknown-node`,
+  locked cameras `camera-locked`, unknown clips `unknown-clip`, out-of-range
+  frames `frame-out-of-range`; receipt includes `coordinateSpace` and
+  `attachmentSpace`/`aimSpace`.
+- `detach-camera` — detach a bound camera `{cameraId, clipId?, frame?}`,
+  baking the resolved world pose into the record and converting clip keys back
+  to world space (inserting a key at the reference frame when already keyed
+  between keys) so no frame jumps. No binding is a no-op.
+
+```json
+{ "dslVersion": 1, "baseRevision": 7, "commands": [
+  { "type": "replace-camera-keys", "cameraId": "escort-cam",
+    "clipId": "clip-walk", "startFrame": 0, "endFrame": 24,
+    "keys": [
+      { "frame": 0, "eye": { "x": 0, "y": 2, "z": 12 },
+        "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+        "focus": 12, "fovDegrees": 50 },
+      { "frame": 24, "eye": { "x": 6, "y": 2, "z": 12 },
+        "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+        "focus": 12, "fovDegrees": 50 }
+    ] }
+] }
 ```
 
 ### `animate-rotation`
@@ -4739,6 +4801,8 @@ part is `unknown-part`.
 
 - `{ "kind": "summary", "cursor"?: { "revision": n, "offset": m } }` — compact scene totals and one bounded page of direct-child group counts; see [live-editor-api.md](./live-editor-api.md#summary).
 - `{ "kind": "groups", "parentGroupId"?: "...", "includeDescendants"?: boolean, "cursor"?: { ... } }` — read-only stored group rows in document order with parent-local `position`, `rotation`, `scale` and `pivot`; omit `parentGroupId` for every group, or scope to direct-child groups with optional descendant subgroups (`includeDescendants` requires `parentGroupId`); unknown parent ids reject `unknown-group`. See [live-editor-api.md](./live-editor-api.md#groups).
+- `{ "kind": "cameras", "cameraId"?: "...", "cursor"?: { ... } }` — paged saved camera records with effective pose/lens, default/output flags, lock, shift and manual near/far; optional `cameraId` scopes to one camera (unknown ids reject `unknown-camera`). See [live-editor-api.md](./live-editor-api.md#camera-keys).
+- `{ "kind": "camera-keys", "cameraId": "...", "clipId"?: "...", "frame"?: n, "cursor"?: { ... } }` — scoped read of one camera's stored binding, paged clip camera key rows (`cameraId`, `clipId`, `frame`, `coordinateSpace`, eye/rotation/focus/lens/shift/hold/easing) and optional world `sampled` pose when `frame` (requires `clipId`) is supplied; `keySelection` names the page frames. See [live-editor-api.md](./live-editor-api.md#camera-keys).
 - `{ "kind": "keys", "clipId": "...", "nodeId"?: "...", "includeDescendants"?: boolean, "cursor"?: { ... } }` — authored keys in stored track/frame order; optional `nodeId` filters to one part or group before counting and paging, `includeDescendants` (with `nodeId`) includes a group subtree, unknown filter ids reject `unknown-node`, and filtered rows add `authoredScale` while unfiltered rows keep the legacy shape. See [live-editor-api.md](./live-editor-api.md#keys).
 - `{ "kind": "motion-analysis", "clipId": "...", "targetIds": ["..."], "relativeTo"?: "...", "frameRange": { "start": n, "end": n, "step": n }, "pairs"?: [{ "partIds": ["a", "b"], "tolerance"?: n, "clearance"?: n }], "tolerance"?: n, "clearance"?: n }` — bounded sampled motion evidence for 1–16 target part/group nodes over one committed clip's inclusive integer range, optionally measured in a moving `relativeTo` node's frame, plus 1–16 independent explicit stored-part pairs. The endpoint is sampled exactly once (including a final short step); invalid ranges, unknown ids/pair ids, invalid pair specs/tolerances and singular references reject. Returns per-target sampled union bounds, axis extrema with attaining frames, first/last endpoint closure bounds/positions, world-metre `travelM` and delta distances, measured/evaluated frame counts and work counts. Explicit pairs measure exact world surface gaps per sampled frame through the shared editor distance kernel with conservative bounds pruning and report minimum gap, worst frame, separate designed contact (`gap <= tolerance`), clearance violation (`tolerance < gap < clearance`), surface intersection, AABB penetration candidate (`basis: "aabb-overlap-candidate"`, not a volume proof) and containment caveat when bounds overlap without a surface intersection; absence from a contact graph never infers a gap. Caps are 16 targets, 16 pairs, 256 poses, 250000 vertex samples, 250000 shared triangle-pair surface checks and 12288 result-row bytes; pose/vertex/work/result caps and cooperative cancellation return explicit `status: "partial"` with `unmeasuredFrames`/`unmeasuredTargetIds`/`unmeasuredPairIds`, `truncation.reason` (`pose-budget`, `vertex-budget`, `work-budget`, `result-budget`, `no-surface` or `cancelled`) and `sampling` finite-frame/containment caveats; mid-sampling revision/generation/project replacement rejects `stale-revision`. Bounds are reference-frame coordinates while distances are world metres. Read-only and never changes revision, selection, playhead, history or dirty state; finite samples never prove between-sample motion, continuous collision absence or volume containment. See [live-editor-api.md](./live-editor-api.md#motion-analysis).
 - `{ "kind": "parts", "groupId"?: "...", "partId"?: "...", "includeDescendants"?: boolean, "fields"?: ["id" | "name" | "parentGroupId" | "position" | "rotation" | "scale" | "pivot" | "bounds"], "cursor"?: { ... } }`

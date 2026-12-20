@@ -522,10 +522,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 393,818 | baseline |
-| compact | 63,298 | −330,520 bytes (−83.93%) |
+| full | 403,590 | baseline |
+| compact | 63,764 | −339,826 bytes (−84.20%) |
 
-The compact catalog artifact itself is 113,819 bytes vs 589,088 bytes for the
+The compact catalog artifact itself is 114,684 bytes vs 605,970 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2973,7 +2973,26 @@ The result carries additive `fixedCamera` metadata (`mode`, `projection`,
 `inspect_scene` `screen-layout` query resolves saved cameras and explicit poses
 through the same shared shot optics so projected rectangles match
 `render_scene` and GIF output; `kind: "cameras"` rows report `isDefault`,
-`isOutput`, `locked`, `shift`, `near` and `far`.
+`isOutput`, `locked`, `shift`, `near` and `far`, and accept an optional
+`cameraId` scope (unknown ids reject `unknown-camera`).
+
+Camera key and binding authoring is revision-checked through `apply_edits`
+(FL8.15): typed `set-camera-key` (single upsert), `replace-camera-keys`
+(explicit 1–256 key batch replacing an inclusive frame range, independent of
+presets), `move-camera-key`, `delete-camera-key`, `bind-camera` and
+`detach-camera`. They share the editor camera operations, locks, lens
+validation and one-step undo; `cameraId`, `clipId`, `keySelection` and
+`coordinateSpace` (`world` default or `binding`) are echoed in
+`affected.cameraEdits` and in successful `edit-batch-preflight` replies.
+`coordinateSpace: "world"` keys convert into the camera's stored binding space;
+`binding` stores them directly. Locked cameras reject `camera-locked`, missing
+nodes `unknown-node`, invalid projection lenses `invalid-lens`, and failed
+mixed batches roll back completely. `inspect_scene` `{kind:"camera-keys",
+cameraId, clipId?, frame?, cursor?}` is the scoped read of one camera's binding
+(cloned attachment/aim offsets and spaces), paged key rows (each naming
+cameraId, clipId, frame and coordinateSpace) and optional resolved world
+`sampled` pose; `frame` requires `clipId`. Legacy save-camera/cameras behavior
+and static render calls remain unchanged.
 
 `render_scene` contact-sheet `views` entries (and the compact `render_preview`
 `cells`) also accept per-cell `frame`, per-cell `clipId`, and `animated: true`

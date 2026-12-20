@@ -68,6 +68,8 @@ objects are:
 { kind: 'primitive-segments-preview', groupId?: string, partId?: string, includeDescendants?: boolean, segments: 8 | 16 | 32, batched?: boolean, cursor?: { revision: number, offset: number, token?: string } }
 { kind: 'changes', sinceRevision: number, generation?: string, cursor?: { revision: number, offset: number } }
 { kind: 'clips', cursor?: { revision: number, offset: number }, includeLibraryEligibility?: boolean }
+{ kind: 'cameras', cameraId?: string, cursor?: { revision: number, offset: number } }
+{ kind: 'camera-keys', cameraId: string, clipId?: string, frame?: number, cursor?: { revision: number, offset: number } }
 { kind: 'keys', clipId: string, nodeId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'motion-analysis', clipId: string, targetIds: string[], relativeTo?: string, frameRange: { start: number, end: number, step: number } }
 { kind: 'shot-plan', baseRevision?: number, clipId: string, views: Array<{ view?: string, cameraId?: string, frame?: number, clipId?: string, animated?: boolean }>, width?: number, height?: number, columns?: number, projection?: string, fovDegrees?: number, cameraMode?: string, padding?: number, zoom?: number, targetPartIds?: string[], targetGroupIds?: string[], repeat?: boolean, frameStep?: number, fps?: number, startFrame?: number, endFrame?: number, speed?: number, direction?: string, background?: string | number[], paletteBudget?: string, dither?: boolean, alphaPolicy?: string }
@@ -632,7 +634,9 @@ Success reports:
 - `expansion` (`generatedParts`, `generatedFaces`, `generatedVertices`,
   `work`) and cumulative `modifierWork`.
 - `affected` totals (`partCount`, `faceCount`, groups, clips, textures,
-  materials, cameras, vertices, `sharedRigChanged`).
+  materials, cameras, vertices, `sharedRigChanged`) and, when a batch edits
+  camera keys or bindings, `cameraEdits` receipts naming `cameraId`, `clipId`,
+  `keySelection` frames and `coordinateSpace`.
 
 The document, revision, selection, caches, undo/redo history and dirty
 state never move. Use it to diagnose an oversized request before
@@ -896,6 +900,74 @@ preserves the legacy unfiltered response and row shape exactly (no
 `authoredScale` property on rows). Filtering and paging are revision-pinned;
 a missing filter node rejects `unknown-node`, an unknown clip rejects
 `unknown-clip`, and a cursor from another revision rejects `stale-revision`.
+
+### camera-keys
+
+```json
+{
+  "kind": "camera-keys",
+  "revision": 7,
+  "cameraId": "escort-cam",
+  "clipId": "clip-walk",
+  "coordinateSpace": "world",
+  "binding": null,
+  "keySelection": { "cameraId": "escort-cam", "clipId": "clip-walk", "frames": [0, 24] },
+  "items": [
+    {
+      "cameraId": "escort-cam",
+      "clipId": "clip-walk",
+      "frame": 0,
+      "coordinateSpace": "world",
+      "eye": { "x": 0, "y": 2, "z": 12 },
+      "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+      "focus": 12,
+      "fovDegrees": 50,
+      "orthoHeight": null,
+      "shift": null,
+      "hold": 0,
+      "easing": "linear"
+    }
+  ],
+  "sampled": {
+    "cameraId": "escort-cam",
+    "clipId": "clip-walk",
+    "frame": 12,
+    "coordinateSpace": "world",
+    "source": "keys",
+    "eye": { "x": 3, "y": 2, "z": 12 },
+    "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+    "target": { "x": 3, "y": 2, "z": 0 },
+    "up": { "x": 0, "y": 1, "z": 0 },
+    "focus": 12,
+    "projection": "perspective",
+    "fovDegrees": 50,
+    "orthoHeight": null,
+    "shift": { "x": 0, "y": 0 }
+  },
+  "nextCursor": null
+}
+```
+
+Scoped camera detail (FL8.15): `cameraId` must name an existing saved camera
+(`unknown-camera`). Optional `clipId` selects a committed clip (`unknown-clip`)
+and pages that clip's `cameraTracks` lane for the camera at the shared 64-row
+revision-pinned cursor; omitted `clipId` returns `items: []`. Each row names
+`cameraId`, `clipId`, `frame` and `coordinateSpace` (`binding` when the camera
+has an attachment binding, otherwise `world`) plus stored eye, rotation, focus,
+lens, shift, hold and easing. `binding` clones the stored attachment/aim nodes,
+offsets and spaces (`null` when unbound), `keySelection` names the page
+camera/clip/frames, and optional `frame` (requires `clipId`, inside the clip's
+`endFrame`) adds `sampled`: the resolved world pose with `source` `keys` or
+`record`, `coordinateSpace: "world"`, eye, rotation, target, up, focus, lens and
+shift. Stale cursors reject `stale-revision`; out-of-range frames reject
+`invalid-arguments`. Read-only.
+
+### cameras
+
+`{ kind: "cameras", cameraId?, cursor? }` pages saved camera records with
+effective pose/lens, `isDefault`, `isOutput`, `locked`, `shift` and `near`/`far`.
+Optional `cameraId` scopes the page to one saved camera (unknown ids reject
+`unknown-camera`); legacy rows are unchanged.
 
 ### shot-plan
 
@@ -1582,6 +1654,21 @@ inherited scale out of the lens, rejects singular node matrices/missing nodes/
 zero aim direction, and uses a deterministic reference-up fallback at poles.
 Deleting a bound node clears its binding reference in the same undo step so no
 orphan survives deletion; remapping node ids rewrites matching references.
+
+Native camera key and binding operations (FL8.15) expose the same editor data
+and validators through the edit DSL without touching model tracks or scene
+objects: `set-camera-key` (single typed key), `replace-camera-keys` (explicit
+1–256 key batch replacing an inclusive range independent of presets),
+`move-camera-key`, `delete-camera-key`, `bind-camera` and `detach-camera`.
+Key commands accept `coordinateSpace: "world"` (default; converted through the
+shared binding encoder into stored camera-key space) or `"binding"` (stored
+directly). Each command shares the editor locks (`camera-locked` on locked
+cameras), lens rules (`invalid-lens` on projection mismatch), reference checks
+(`unknown-camera`, `unknown-clip`, `unknown-node`, missing/colliding keys,
+frame bounds) and one-step undo; mixed batches roll back atomically. Applied
+replies carry `affected.cameraEdits` receipts with `cameraId`, `clipId`,
+`keySelection` and `coordinateSpace` (plus `attachmentSpace`/`aimSpace` for
+bindings); preflight returns the same receipts for dry runs.
 
 `inspect_scene` with `{ "kind": "cameras" }` now reports `isDefault: true` on
 exactly the `camera-hero` row and `isOutput: true` on the explicit output row

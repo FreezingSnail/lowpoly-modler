@@ -419,7 +419,7 @@ fn detached_server_initializes_and_lists_tools() {
         assert_text_matches_structured(&page);
         let structured = &page["structuredContent"];
         assert_eq!(structured["topic"], "index");
-        assert_eq!(structured["total"], 122);
+        assert_eq!(structured["total"], 128);
         for row in structured["commands"].as_array().unwrap() {
             names.push(row["name"].as_str().unwrap().to_owned());
             assert!(!row["category"].as_str().unwrap().is_empty());
@@ -430,7 +430,7 @@ fn detached_server_initializes_and_lists_tools() {
             None => break,
         }
     }
-    assert_eq!(names.len(), 122);
+    assert_eq!(names.len(), 128);
     assert!(names.iter().any(|name| name == "animate-rotation"));
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len(), "each command must appear once");
@@ -1099,6 +1099,197 @@ fn inspect_bad_limit_returns_structured_details_over_stdio() {
         .unwrap()
         .contains("query.limit"));
     assert_text_matches_structured(&result);
+    client.finish();
+}
+
+#[test]
+fn fixture_transport_forwards_camera_key_binding_and_scoped_inspection_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-camera-mcp.json"));
+    client.initialize();
+
+    let cameras = client.call_tool(
+        "inspect_scene",
+        json!({ "query": { "kind": "cameras", "cameraId": "garden-view" } }),
+    );
+    assert_eq!(cameras["isError"], false);
+    assert_eq!(cameras["structuredContent"]["items"][0]["id"], "garden-view");
+    assert_text_matches_structured(&cameras);
+
+    let camera_keys = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "camera-keys",
+                "cameraId": "garden-view",
+                "clipId": "clip-walk",
+                "frame": 12
+            }
+        }),
+    );
+    assert_eq!(camera_keys["isError"], false);
+    assert_eq!(camera_keys["structuredContent"]["cameraId"], "garden-view");
+    assert_eq!(camera_keys["structuredContent"]["clipId"], "clip-walk");
+    assert_eq!(
+        camera_keys["structuredContent"]["keySelection"]["frames"],
+        json!([0, 24])
+    );
+    assert_eq!(
+        camera_keys["structuredContent"]["coordinateSpace"],
+        "world"
+    );
+    assert_eq!(
+        camera_keys["structuredContent"]["sampled"]["eye"],
+        json!({ "x": 3, "y": 2, "z": 10 })
+    );
+    assert_text_matches_structured(&camera_keys);
+
+    let two_keys = json!([
+        {
+            "type": "set-camera-key",
+            "cameraId": "garden-view",
+            "clipId": "clip-walk",
+            "frame": 0,
+            "eye": { "x": 0, "y": 2, "z": 10 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "focus": 10,
+            "fovDegrees": 50
+        },
+        {
+            "type": "set-camera-key",
+            "cameraId": "garden-view",
+            "clipId": "clip-walk",
+            "frame": 24,
+            "eye": { "x": 6, "y": 2, "z": 10 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "focus": 10,
+            "fovDegrees": 60
+        }
+    ]);
+    let preflight = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "edit-batch-preflight",
+                "baseRevision": 1,
+                "commands": two_keys
+            }
+        }),
+    );
+    assert_eq!(preflight["isError"], false);
+    assert_eq!(preflight["structuredContent"]["ok"], true);
+    assert_eq!(
+        preflight["structuredContent"]["affected"]["cameraCount"],
+        1
+    );
+    assert_eq!(
+        preflight["structuredContent"]["cameraEdits"][0]["keySelection"],
+        json!([0])
+    );
+    assert_text_matches_structured(&preflight);
+
+    let applied = client.call_tool(
+        "apply_edits",
+        json!({ "dslVersion": 1, "baseRevision": 1, "commands": two_keys }),
+    );
+    assert_eq!(applied["isError"], false);
+    assert_eq!(applied["structuredContent"]["revision"], 2);
+    assert_eq!(
+        applied["structuredContent"]["affected"]["cameraEdits"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        applied["structuredContent"]["affected"]["cameraEdits"][1]["coordinateSpace"],
+        "world"
+    );
+    assert_text_matches_structured(&applied);
+
+    let stale = client.call_tool(
+        "apply_edits",
+        json!({
+            "dslVersion": 1,
+            "baseRevision": 1,
+            "commands": [{ "type": "detach-camera", "cameraId": "garden-view" }]
+        }),
+    );
+    assert_eq!(stale["isError"], true);
+    assert_eq!(stale["structuredContent"]["code"], "stale-revision");
+
+    let rejected_cases = [
+        (
+            json!([{ "type": "bind-camera", "cameraId": "garden-view", "attachmentNodeId": "missing-node" }]),
+            "unknown-node",
+        ),
+        (
+            json!([{
+                "type": "set-camera-key",
+                "cameraId": "ortho-cam",
+                "clipId": "clip-walk",
+                "frame": 0,
+                "eye": { "x": 0, "y": 2, "z": 10 },
+                "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                "focus": 10,
+                "fovDegrees": 50
+            }]),
+            "invalid-lens",
+        ),
+        (
+            json!([{
+                "type": "move-camera-key",
+                "cameraId": "locked-cam",
+                "clipId": "clip-walk",
+                "fromFrame": 0,
+                "toFrame": 12
+            }]),
+            "camera-locked",
+        ),
+        (
+            json!([
+                { "type": "save-camera", "cameraId": "camera-new", "name": "New",
+                  "position": { "x": 0, "y": 1, "z": 5 }, "target": { "x": 0, "y": 0, "z": 0 } },
+                { "type": "delete-camera-key", "cameraId": "locked-cam", "clipId": "clip-walk", "frame": 0 }
+            ]),
+            "camera-locked",
+        ),
+        (
+            json!([{
+                "type": "save-camera",
+                "cameraId": "garden-view",
+                "name": "Duplicate",
+                "position": { "x": 0, "y": 1, "z": 5 },
+                "target": { "x": 0, "y": 0, "z": 0 }
+            }]),
+            "duplicate-id",
+        ),
+    ];
+    for (commands, code) in rejected_cases {
+        let rejected = client.call_tool(
+            "apply_edits",
+            json!({ "dslVersion": 1, "baseRevision": 2, "commands": commands }),
+        );
+        assert_eq!(rejected["isError"], true, "{code}");
+        assert_eq!(rejected["structuredContent"]["code"], "invalid-batch");
+        assert_eq!(rejected["structuredContent"]["issues"][0]["code"], code);
+        assert_text_matches_structured(&rejected);
+    }
+
+    let next_page = client.call_tool(
+        "inspect_scene",
+        json!({
+            "query": {
+                "kind": "camera-keys",
+                "cameraId": "garden-view",
+                "clipId": "clip-walk",
+                "cursor": { "revision": 1, "offset": 64 }
+            }
+        }),
+    );
+    assert_eq!(next_page["isError"], false);
+    assert_eq!(
+        next_page["structuredContent"]["keySelection"]["frames"],
+        json!([64, 65])
+    );
+    assert_eq!(next_page["structuredContent"]["nextCursor"], Value::Null);
+    assert_text_matches_structured(&next_page);
     client.finish();
 }
 
@@ -4640,12 +4831,12 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 6);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 32_498);
-    assert_eq!(tools_bytes["blockout"], 48_989);
-    assert_eq!(tools_bytes["geometry"], 59_723);
-    assert_eq!(tools_bytes["surface"], 42_443);
-    assert_eq!(tools_bytes["animation"], 34_471);
-    assert_eq!(tools_bytes["reviewer"], 30_751);
+    assert_eq!(tools_bytes["director"], 32857);
+    assert_eq!(tools_bytes["blockout"], 49348);
+    assert_eq!(tools_bytes["geometry"], 60082);
+    assert_eq!(tools_bytes["surface"], 42802);
+    assert_eq!(tools_bytes["animation"], 34830);
+    assert_eq!(tools_bytes["reviewer"], 31110);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -7550,7 +7741,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 72_610);
+    assert_eq!(initial_list_bytes, 73_076);
     assert_eq!(initial_brief_line_bytes, 24_004);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 10_560);

@@ -173,7 +173,7 @@ fn compact_real_helper_matches_compact_expected_contract() {
     assert_eq!(report.schema_status, "match");
     assert!(report.matches_expected());
     assert!(report.capability_mismatches.is_empty());
-    assert_eq!(report.expected_capabilities.command_count, 122);
+    assert_eq!(report.expected_capabilities.command_count, 128);
     assert_eq!(
         report.expected_capabilities.command_types,
         report.advertised_capabilities.as_ref().unwrap().command_types
@@ -337,7 +337,7 @@ fn full_specialist_role_and_legacy_specialist_diagnostics_keep_base_catalogs() {
     assert_eq!(role_full.advertised_tools.len(), 17);
     assert_eq!(role_full.extra_tools.len(), 4);
     assert_eq!(role_full.schema_status, "match");
-    assert_eq!(role_full.expected_capabilities.command_count, 122);
+    assert_eq!(role_full.expected_capabilities.command_count, 128);
     let specialist = role_full.specialist.as_ref().unwrap();
     assert_eq!(specialist.role, "geometry");
     assert!(!specialist.catalog_filtered);

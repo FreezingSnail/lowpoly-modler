@@ -50,6 +50,7 @@ const PAGINATED = new Set([
   'spatial',
   'surface-analysis',
   'cameras',
+  'camera-keys',
   'instances',
 ])
 
@@ -165,6 +166,20 @@ function seededDocument(): ProjectDocument {
         ],
       },
     ],
+    cameraTracks: [
+      {
+        cameraId: 'camera-front',
+        keys: [
+          {
+            frame: 0,
+            eye: { x: 0, y: 2, z: 10 },
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+            focus: 10,
+            fovDegrees: 50,
+          },
+        ],
+      },
+    ],
   }
   const partWall = createPrimitivePart({
     id: 'part-wall',
@@ -235,6 +250,16 @@ function seededDocument(): ProjectDocument {
     ],
     textures: [texture],
     clips: [clip],
+    cameras: [
+      {
+        id: 'camera-front',
+        name: 'Front',
+        position: { x: 0, y: 2, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        projection: 'perspective',
+        fovDegrees: 50,
+      },
+    ],
     materials: [
       {
         id: 'material-main',
@@ -266,7 +291,7 @@ const examples = (
 describe('published inspection query recipes', () => {
   it('covers every advertised kind with parser-valid examples and next pages', () => {
     const kinds = advertisedKinds()
-    expect(kinds.length).toBe(38)
+    expect(kinds.length).toBe(39)
     expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
     for (const kind of kinds) {
       const example = examples[kind]

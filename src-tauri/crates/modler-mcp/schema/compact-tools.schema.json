@@ -37,6 +37,22 @@
                 "type": "string",
                 "minLength": 1
               },
+              "cameraId": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Saved camera id scope (cameras) or required target (camera-keys)."
+              },
+              "clipId": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Committed clip id scope (keys, camera-keys, spatial)."
+              },
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Non-negative frame sampling with clipId."
+              },
               "includeDescendants": {
                 "type": "boolean"
               },
@@ -242,7 +258,13 @@
                     "draw-height-shape",
                     "set-relief-strength",
                     "set-relief-enabled",
-                    "remove-relief"
+                    "remove-relief",
+                    "set-camera-key",
+                    "replace-camera-keys",
+                    "move-camera-key",
+                    "delete-camera-key",
+                    "bind-camera",
+                    "detach-camera"
                   ],
                   "description": "Canonical edit command type. Fetch get_modeling_reference topic=index, topic=command or topic=intent for that command's fields, constraints and a minimal valid example."
                 },

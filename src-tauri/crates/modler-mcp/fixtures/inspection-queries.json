@@ -1087,9 +1087,38 @@
       }
     },
     {
+      "name": "recipe-cameras-scoped",
+      "query": {
+        "kind": "cameras",
+        "cameraId": "camera-front"
+      }
+    },
+    {
       "name": "recipe-cameras-next-page",
       "query": {
         "kind": "cameras",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-camera-keys-example",
+      "query": {
+        "kind": "camera-keys",
+        "cameraId": "camera-front",
+        "clipId": "clip-idle",
+        "frame": 0
+      }
+    },
+    {
+      "name": "recipe-camera-keys-next-page",
+      "query": {
+        "kind": "camera-keys",
+        "cameraId": "camera-front",
+        "clipId": "clip-idle",
+        "frame": 0,
         "cursor": {
           "revision": 3,
           "offset": 64

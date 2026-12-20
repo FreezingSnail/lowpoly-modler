@@ -191,11 +191,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 393_818;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 403_590;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 63_298;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 63_764;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -1219,6 +1219,8 @@ fn reference_category(name: &str) -> &'static str {
         | "attach-to-node"
         | "delete-group" => "group",
         "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key" | "delete-key"
+        | "set-camera-key" | "replace-camera-keys" | "move-camera-key"
+        | "delete-camera-key" | "bind-camera" | "detach-camera"
         | "close-loop" | "animate-rotation" | "animate-orbit" | "animate-oscillate"
         | "animate-pulse" => "animation",
         "fill-face"
@@ -3328,7 +3330,12 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     ReferenceQueryIntent {
         kind: "cameras",
         phrases: &["named cameras", "saved cameras", "camera list", "output camera", "locked camera"],
-        keywords: &["cameras", "saved", "named", "list", "view", "isoutput", "isdefault", "locked", "shift", "near", "far"],
+        keywords: &["cameras", "saved", "named", "list", "view", "isoutput", "isdefault", "locked", "shift", "near", "far", "scope"],
+    },
+    ReferenceQueryIntent {
+        kind: "camera-keys",
+        phrases: &["camera keys", "camera binding", "camera track", "sampled camera pose", "camera lane"],
+        keywords: &["camera", "keys", "binding", "track", "sampled", "pose", "coordinateSpace", "clip", "frame"],
     },
     ReferenceQueryIntent {
         kind: "screen-layout",
@@ -5276,6 +5283,18 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "blockers",
         ],
         "cameras" => vec!["kind", "revision", "items", "nextCursor"],
+        "camera-keys" => vec![
+            "kind",
+            "revision",
+            "cameraId",
+            "clipId",
+            "coordinateSpace",
+            "binding",
+            "keySelection",
+            "items",
+            "sampled",
+            "nextCursor",
+        ],
         "screen-layout" => vec![
             "kind",
             "revision",
@@ -5727,9 +5746,21 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
         "cameras" => ReferenceQueryMeta {
             title: "Page saved named cameras",
             units: "position/target/up are world-space meters; fovDegrees is degrees >0 and <180; orthoHeight is meters; near/far are manual clip distances in meters (positive, near < far); shift is a normalized framing shift in full frame widths (x) and heights (y), positive moving the subject right/up; lens and shift fields are null when inapplicable or absent.",
-            scope: "Whole project saved camera records in stable order; a fresh project returns an empty page. Each row reports id, name, position, target, up, projection (perspective or orthographic), fovDegrees/orthoHeight, isDefault (startup presentation.defaultCameraId match; false until designated), isOutput (explicit presentation.outputCameraId match), locked (authored FL8.4 lock), shift ({x,y} or null) and near/far (numbers or null).",
-            continuation: "Reuse nextCursor verbatim as cursor with the same kind until nextCursor is null; cursors are pinned to revision and reject stale-revision when expired.",
-            notes: &["No scope or field-projection fields. isOutput mirrors presentation.outputCameraId independently of isDefault; locked protects replacement/removal/shot edits with camera-locked until an explicit replace with locked:false; shift and paired manual near/far match render_scene, GIF and shared shot optics."],
+            scope: "Whole project saved camera records in stable order; optional cameraId scopes the page to one exact saved camera (unknown-camera when missing); a fresh project returns an empty page. Each row reports id, name, position, target, up, projection (perspective or orthographic), fovDegrees/orthoHeight, isDefault (startup presentation.defaultCameraId match; false until designated), isOutput (explicit presentation.outputCameraId match), locked (authored FL8.4 lock), shift ({x,y} or null) and near/far (numbers or null).",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind and cameraId scope until nextCursor is null; cursors are pinned to revision and reject stale-revision when expired.",
+            notes: &["cameraId scopes to one saved camera; field projection is not supported. isOutput mirrors presentation.outputCameraId independently of isDefault; locked protects replacement/removal/shot edits with camera-locked until an explicit replace with locked:false; shift and paired manual near/far match render_scene, GIF and shared shot optics."],
+            paginated: true,
+            projection: None,
+        },
+        "camera-keys" => ReferenceQueryMeta {
+            title: "Inspect one camera binding, key lane and sampled pose",
+            units: "eye/rotation/focus/target/up/shift are in the named coordinate space (world meters for world, or declared attachment space for binding); focus and orthoHeight are meters; fovDegrees is degrees; hold is frames; frame is an integer 0..clip endFrame.",
+            scope: "Required cameraId names an existing saved camera (unknown-camera). Optional clipId names a committed clip (unknown-clip) whose cameraTracks lane for this camera is paged; omitted clipId returns no key rows. Optional frame requires clipId and resolves the sampled world pose through the shared camera lane and node binding sampler (invalid-arguments when outside the clip). coordinateSpace is binding when the camera has an attachment binding and world otherwise; each item row carries cameraId, clipId, frame, coordinateSpace, eye, rotation, focus, fovDegrees/orthoHeight, shift, hold and easing. keySelection lists the page cameraId/clipId/frames, binding clones the stored attachment/aim offsets and spaces or null, and sampled reports source keys/record, coordinateSpace world and eye/rotation/target/up/focus/lens/shift or null.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same cameraId, clipId and frame until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 key rows; keySelection covers only the returned page.",
+            notes: &[
+                "Read-only; never mutates camera records, clip lanes, model tracks or undo history. Sampled poses resolve node poses first, then camera keys, attachment, aim/roll and lens.",
+                "coordinateSpace reports the stored key space (binding only for attachment-bound cameras); sampled is always resolved world space. Model tracks and scene objects are untouched.",
+            ],
             paginated: true,
             projection: None,
         },
@@ -9112,6 +9143,7 @@ mod tests {
                 "#/$defs/surfaceAnalysisQuery",
                 "#/$defs/colorConsolidationProposalQuery",
                 "#/$defs/camerasQuery",
+                "#/$defs/cameraKeysQuery",
                 "#/$defs/screenLayoutQuery",
                 "#/$defs/shotPlanQuery",
                 "#/$defs/instancesQuery",
@@ -9551,7 +9583,40 @@ mod tests {
             .map(String::as_str)
             .collect();
         cameras_property_keys.sort_unstable();
-        assert_eq!(cameras_property_keys, vec!["cursor", "kind"]);
+        assert_eq!(
+            cameras_property_keys,
+            vec!["cameraId", "cursor", "kind"]
+        );
+        assert_eq!(
+            cameras_query["properties"]["cameraId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        let camera_keys_query = &defs["cameraKeysQuery"];
+        assert_eq!(
+            camera_keys_query["properties"]["kind"]["const"],
+            "camera-keys"
+        );
+        assert_eq!(camera_keys_query["additionalProperties"], false);
+        assert_eq!(
+            camera_keys_query["required"].as_array().unwrap(),
+            &vec![json!("kind"), json!("cameraId")]
+        );
+        assert_eq!(
+            camera_keys_query["properties"]["cameraId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            camera_keys_query["properties"]["clipId"]["$ref"],
+            "#/$defs/referenceId"
+        );
+        assert_eq!(
+            camera_keys_query["properties"]["frame"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            camera_keys_query["properties"]["cursor"]["$ref"],
+            "#/$defs/inspectionCursor"
+        );
         let lighting_query = &defs["lightingQuery"];
         assert_eq!(lighting_query["properties"]["kind"]["const"], "lighting");
         assert_eq!(lighting_query["additionalProperties"], false);
@@ -9892,7 +9957,13 @@ mod tests {
                 "draw-height-shape",
                 "set-relief-strength",
                 "set-relief-enabled",
-                "remove-relief"
+                "remove-relief",
+                "set-camera-key",
+                "replace-camera-keys",
+                "move-camera-key",
+                "delete-camera-key",
+                "bind-camera",
+                "detach-camera"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -9908,13 +9979,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 122 commands (134 $defs entries).
+        // envelope and all 128 commands (140 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 134);
+        assert_eq!(generated_defs.len(), 140);
 
         // Bounded relief commands (7t3.8): generation scope, height
         // shapes, strength/enabled/remove on one page; no PNG fields.
@@ -9956,6 +10027,76 @@ mod tests {
             generated_defs["setReliefStrength"]["properties"]["strength"]["maximum"],
             json!(4)
         );
+
+        // Camera key and binding commands (FL8.15): typed keys, explicit key
+        // batches, move/delete and binding apply/detach with strict fields.
+        let set_camera_key = &generated_defs["setCameraKey"];
+        assert_eq!(
+            set_camera_key["properties"]["type"]["const"],
+            "set-camera-key"
+        );
+        assert_eq!(
+            set_camera_key["required"].as_array().unwrap(),
+            &vec![
+                json!("type"),
+                json!("cameraId"),
+                json!("clipId"),
+                json!("frame"),
+                json!("eye"),
+                json!("rotation"),
+                json!("focus")
+            ]
+        );
+        assert_eq!(
+            set_camera_key["properties"]["coordinateSpace"]["enum"],
+            json!(["world", "binding"])
+        );
+        assert_eq!(
+            set_camera_key["properties"]["rotation"]["$ref"],
+            "#/$defs/poseRotation"
+        );
+        let replace_camera_keys = &generated_defs["replaceCameraKeys"];
+        assert_eq!(
+            replace_camera_keys["properties"]["type"]["const"],
+            "replace-camera-keys"
+        );
+        assert_eq!(
+            replace_camera_keys["properties"]["keys"]["maxItems"],
+            json!(256)
+        );
+        assert_eq!(
+            replace_camera_keys["properties"]["keys"]["items"]["required"]
+                .as_array()
+                .unwrap(),
+            &vec![
+                json!("frame"),
+                json!("eye"),
+                json!("rotation"),
+                json!("focus")
+            ]
+        );
+        for name in [
+            "moveCameraKey",
+            "deleteCameraKey",
+            "bindCamera",
+            "detachCamera",
+        ] {
+            assert!(
+                generated_defs[name]["properties"]["cameraId"].is_object(),
+                "{name} must target one saved camera id"
+            );
+        }
+        assert_eq!(
+            generated_defs["bindCamera"]["anyOf"],
+            json!([
+                { "required": ["attachmentNodeId"] },
+                { "required": ["aimNodeId"] }
+            ])
+        );
+        assert!(generated_defs["setCameraKey"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("invalid-lens"));
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -12900,6 +13041,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn camera_key_binding_batches_and_scoped_queries_forward_unchanged() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+
+        for query in [
+            json!({ "kind": "cameras", "cameraId": "garden-view" }),
+            json!({
+                "kind": "camera-keys",
+                "cameraId": "garden-view",
+                "clipId": "clip-walk",
+                "frame": 12
+            }),
+            json!({
+                "kind": "camera-keys",
+                "cameraId": "garden-view",
+                "clipId": "clip-walk",
+                "cursor": { "revision": 1, "offset": 64 }
+            }),
+        ] {
+            let arguments = Map::from_iter([("query".to_owned(), query.clone())]);
+            let result = server.inspect_value(arguments).await;
+            assert_eq!(result.is_error, Some(false));
+            assert_eq!(*transport.query.lock().unwrap(), Some(Some(query)));
+        }
+
+        let batch = json!({
+            "dslVersion": 1,
+            "baseRevision": 7,
+            "label": "camera key/binding batch",
+            "commands": [
+                {
+                    "type": "set-camera-key",
+                    "cameraId": "garden-view",
+                    "clipId": "clip-walk",
+                    "frame": 0,
+                    "eye": { "x": 0, "y": 2, "z": 10 },
+                    "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                    "focus": 10,
+                    "fovDegrees": 50
+                },
+                {
+                    "type": "replace-camera-keys",
+                    "cameraId": "garden-view",
+                    "clipId": "clip-walk",
+                    "startFrame": 0,
+                    "endFrame": 24,
+                    "keys": [{
+                        "frame": 24,
+                        "eye": { "x": 6, "y": 2, "z": 10 },
+                        "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+                        "focus": 10,
+                        "fovDegrees": 60
+                    }]
+                },
+                {
+                    "type": "move-camera-key",
+                    "cameraId": "garden-view",
+                    "clipId": "clip-walk",
+                    "fromFrame": 24,
+                    "toFrame": 12
+                },
+                {
+                    "type": "delete-camera-key",
+                    "cameraId": "garden-view",
+                    "clipId": "clip-walk",
+                    "frame": 0
+                },
+                {
+                    "type": "bind-camera",
+                    "cameraId": "garden-view",
+                    "attachmentNodeId": "nereid",
+                    "attachmentOffset": { "x": 0, "y": 1, "z": 2 }
+                },
+                {
+                    "type": "detach-camera",
+                    "cameraId": "garden-view",
+                    "clipId": "clip-walk",
+                    "frame": 12
+                }
+            ]
+        });
+        let result = complete_result(
+            server
+                .dispatch(APPLY_EDITS, batch.as_object().unwrap().clone())
+                .await
+                .expect("camera batch dispatches"),
+        );
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(transport.batch.lock().unwrap().as_ref(), Some(&batch));
+    }
+
+    #[tokio::test]
     async fn inspect_rejects_extra_or_non_object_arguments_without_transport_call() {
         let transport = Arc::new(RecordingTransport::default());
         let server = SceneServer::new(transport.clone());
@@ -13003,7 +13236,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 122);
+        assert_eq!(expected.len(), 128);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -13679,7 +13912,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 38, "every advertised query kind is covered");
+        assert_eq!(available.len(), 39, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -15417,7 +15650,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 38);
+        assert_eq!(query_rows.len(), 39);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),
@@ -16519,7 +16752,7 @@ mod tests {
         let compact_caps = diagnose::extract_capabilities(apply_schema);
         assert_eq!(compact_caps.command_types, full_caps.command_types);
         assert_eq!(compact_caps.command_count, full_caps.command_count);
-        assert_eq!(full_caps.command_count, 122);
+        assert_eq!(full_caps.command_count, 128);
     }
 
     #[test]

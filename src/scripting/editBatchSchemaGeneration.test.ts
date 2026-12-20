@@ -630,7 +630,7 @@ describe('generated MCP apply_edits schema', () => {
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
     const commands = apply.inputSchema.properties as Record<string, any>
-    expect(commands.commands.items.properties.type.enum).toHaveLength(122)
+    expect(commands.commands.items.properties.type.enum).toHaveLength(128)
     expect(commands.commands.items.properties.type.enum).toContain(
       'create-shape',
     )
@@ -654,7 +654,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 119 defs', () => {    const schema = generatedSchema()
+  it('is the full published apply schema, envelope and all 134 defs', () => {    const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
     // The published catalog's apply_edits.inputSchema is exactly the
@@ -819,6 +819,12 @@ describe('generated MCP apply_edits schema', () => {
       'set-relief-strength',
       'set-relief-enabled',
       'remove-relief',
+      'set-camera-key',
+      'replace-camera-keys',
+      'move-camera-key',
+      'delete-camera-key',
+      'bind-camera',
+      'detach-camera',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -2318,16 +2324,76 @@ describe('generated MCP apply_edits schema', () => {
           type: 'remove-relief',
           textureId: 'texture-main',
         },
+        {
+          type: 'set-camera-key',
+          cameraId: 'camera-front',
+          clipId: 'clip-idle',
+          frame: 0,
+          eye: { x: 0, y: 2, z: 10 },
+          rotation: { x: 0, y: 0, z: 0, w: 1 },
+          focus: 10,
+          fovDegrees: 50,
+        },
+        {
+          type: 'replace-camera-keys',
+          cameraId: 'camera-front',
+          clipId: 'clip-idle',
+          startFrame: 0,
+          endFrame: 24,
+          keys: [
+            {
+              frame: 0,
+              eye: { x: 0, y: 2, z: 10 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+              focus: 10,
+              fovDegrees: 50,
+            },
+            {
+              frame: 24,
+              eye: { x: 0, y: 3, z: 9 },
+              rotation: { x: 0, y: 0, z: 0, w: 1 },
+              focus: 9,
+              fovDegrees: 55,
+            },
+          ],
+        },
+        {
+          type: 'move-camera-key',
+          cameraId: 'camera-front',
+          clipId: 'clip-idle',
+          fromFrame: 0,
+          toFrame: 12,
+        },
+        {
+          type: 'delete-camera-key',
+          cameraId: 'camera-front',
+          clipId: 'clip-idle',
+          frame: 24,
+        },
+        {
+          type: 'bind-camera',
+          cameraId: 'camera-front',
+          attachmentNodeId: 'part-sign',
+          attachmentOffset: { x: 0, y: 1, z: 2 },
+          attachmentSpace: 'local',
+        },
+        {
+          type: 'detach-camera',
+          cameraId: 'camera-front',
+          clipId: 'clip-idle',
+          frame: 12,
+        },
       ],
     }
     // The demo assemblage exceeds the 64-command envelope (one entry per
     // command family plus draw-face-shape variants), so validate it in
     // envelope-sized chunks; coverage assertions below use the whole list.
-    for (const chunk of [batch.commands.slice(0, 64), batch.commands.slice(64)]) {
+    for (let start = 0; start < batch.commands.length; start += 64) {
+      const chunk = batch.commands.slice(start, start + 64)
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 122
+    // The generated catalog describes the same batch: the demo covers all 128
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

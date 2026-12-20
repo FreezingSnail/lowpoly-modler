@@ -1,0 +1,378 @@
+{
+  "inspect": "scene-inspection.json",
+  "inspectScript": [
+    {
+      "query": { "kind": "cameras", "cameraId": "garden-view" },
+      "result": {
+        "data": {
+          "kind": "cameras",
+          "revision": 1,
+          "items": [
+            {
+              "id": "garden-view",
+              "name": "Garden View",
+              "position": { "x": 0, "y": 2, "z": 10 },
+              "target": { "x": 0, "y": 0, "z": 0 },
+              "up": { "x": 0, "y": 1, "z": 0 },
+              "projection": "perspective",
+              "fovDegrees": 50,
+              "orthoHeight": null,
+              "isDefault": false,
+              "isOutput": false,
+              "locked": false,
+              "shift": null,
+              "near": null,
+              "far": null
+            }
+          ],
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "query": {
+        "kind": "camera-keys",
+        "cameraId": "garden-view",
+        "clipId": "clip-walk",
+        "frame": 12
+      },
+      "result": {
+        "data": {
+          "kind": "camera-keys",
+          "revision": 1,
+          "cameraId": "garden-view",
+          "clipId": "clip-walk",
+          "coordinateSpace": "world",
+          "binding": null,
+          "keySelection": {
+            "cameraId": "garden-view",
+            "clipId": "clip-walk",
+            "frames": [0, 24]
+          },
+          "items": [
+            {
+              "cameraId": "garden-view",
+              "clipId": "clip-walk",
+              "frame": 0,
+              "coordinateSpace": "world",
+              "eye": { "x": 0, "y": 2, "z": 10 },
+              "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+              "focus": 10,
+              "fovDegrees": 50,
+              "orthoHeight": null,
+              "shift": null,
+              "hold": 0,
+              "easing": "linear"
+            },
+            {
+              "cameraId": "garden-view",
+              "clipId": "clip-walk",
+              "frame": 24,
+              "coordinateSpace": "world",
+              "eye": { "x": 6, "y": 2, "z": 10 },
+              "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+              "focus": 10,
+              "fovDegrees": 60,
+              "orthoHeight": null,
+              "shift": null,
+              "hold": 0,
+              "easing": "linear"
+            }
+          ],
+          "sampled": {
+            "cameraId": "garden-view",
+            "clipId": "clip-walk",
+            "frame": 12,
+            "coordinateSpace": "world",
+            "source": "keys",
+            "eye": { "x": 3, "y": 2, "z": 10 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "target": { "x": 3, "y": 2, "z": 0 },
+            "up": { "x": 0, "y": 1, "z": 0 },
+            "focus": 10,
+            "projection": "perspective",
+            "fovDegrees": 55,
+            "orthoHeight": null,
+            "shift": { "x": 0, "y": 0 }
+          },
+          "nextCursor": null
+        }
+      }
+    },
+    {
+      "query": {
+        "kind": "edit-batch-preflight",
+        "baseRevision": 1,
+        "commands": [
+          {
+            "type": "set-camera-key",
+            "cameraId": "garden-view",
+            "clipId": "clip-walk",
+            "frame": 0,
+            "eye": { "x": 0, "y": 2, "z": 10 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "focus": 10,
+            "fovDegrees": 50
+          },
+          {
+            "type": "set-camera-key",
+            "cameraId": "garden-view",
+            "clipId": "clip-walk",
+            "frame": 24,
+            "eye": { "x": 6, "y": 2, "z": 10 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "focus": 10,
+            "fovDegrees": 60
+          }
+        ]
+      },
+      "result": {
+        "data": {
+          "kind": "edit-batch-preflight",
+          "ok": true,
+          "complete": true,
+          "revision": 1,
+          "commandCount": 2,
+          "limits": {
+            "maxCommands": 64,
+            "maxChunks": 4,
+            "maxExpansionFacesPerCommand": 4096,
+            "maxGeneratedParts": 512,
+            "maxGeneratedFaces": 8192,
+            "maxExpansionWork": 32768,
+            "maxSmoothWork": 32768,
+            "maxConformWork": 32768
+          },
+          "before": {
+            "partCount": 2,
+            "groupCount": 1,
+            "faceCount": 12,
+            "vertexCount": 16,
+            "clipCount": 1,
+            "textureCount": 1,
+            "materialCount": 0,
+            "textureBytes": 256
+          },
+          "planned": {
+            "partCount": 2,
+            "groupCount": 1,
+            "faceCount": 12,
+            "vertexCount": 16,
+            "clipCount": 1,
+            "textureCount": 1,
+            "materialCount": 0,
+            "textureBytes": 256
+          },
+          "expansion": {
+            "generatedParts": 0,
+            "generatedFaces": 0,
+            "generatedVertices": 0,
+            "work": 0
+          },
+          "modifierWork": 0,
+          "affected": {
+            "partCount": 0,
+            "faceCount": 0,
+            "groupCount": 0,
+            "clipCount": 1,
+            "textureCount": 0,
+            "materialCount": 0,
+            "cameraCount": 1,
+            "vertexCount": 0,
+            "sharedRigChanged": false
+          },
+          "cameraEdits": [
+            {
+              "type": "set-camera-key",
+              "cameraId": "garden-view",
+              "clipId": "clip-walk",
+              "keySelection": [0],
+              "coordinateSpace": "world"
+            },
+            {
+              "type": "set-camera-key",
+              "cameraId": "garden-view",
+              "clipId": "clip-walk",
+              "keySelection": [24],
+              "coordinateSpace": "world"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "query": {
+        "kind": "camera-keys",
+        "cameraId": "garden-view",
+        "clipId": "clip-walk",
+        "cursor": { "revision": 1, "offset": 64 }
+      },
+      "result": {
+        "data": {
+          "kind": "camera-keys",
+          "revision": 1,
+          "cameraId": "garden-view",
+          "clipId": "clip-walk",
+          "coordinateSpace": "world",
+          "binding": null,
+          "keySelection": {
+            "cameraId": "garden-view",
+            "clipId": "clip-walk",
+            "frames": [64, 65]
+          },
+          "items": [
+            {
+              "cameraId": "garden-view",
+              "clipId": "clip-walk",
+              "frame": 64,
+              "coordinateSpace": "world",
+              "eye": { "x": 6.4, "y": 2, "z": 10 },
+              "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+              "focus": 10,
+              "fovDegrees": 50,
+              "orthoHeight": null,
+              "shift": null,
+              "hold": 0,
+              "easing": "linear"
+            },
+            {
+              "cameraId": "garden-view",
+              "clipId": "clip-walk",
+              "frame": 65,
+              "coordinateSpace": "world",
+              "eye": { "x": 6.5, "y": 2, "z": 10 },
+              "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+              "focus": 10,
+              "fovDegrees": 50,
+              "orthoHeight": null,
+              "shift": null,
+              "hold": 0,
+              "easing": "linear"
+            }
+          ],
+          "sampled": null,
+          "nextCursor": null
+        }
+      }
+    }
+  ],
+  "apply": "apply-success-result.json",
+  "applyScript": [
+    {
+      "data": {
+        "ok": true,
+        "revision": 2,
+        "affected": {
+          "partIds": [],
+          "faceIds": [],
+          "clipIds": ["clip-walk"],
+          "cameraIds": ["garden-view"],
+          "cameraEdits": [
+            {
+              "type": "set-camera-key",
+              "cameraId": "garden-view",
+              "clipId": "clip-walk",
+              "keySelection": [0],
+              "coordinateSpace": "world"
+            },
+            {
+              "type": "set-camera-key",
+              "cameraId": "garden-view",
+              "clipId": "clip-walk",
+              "keySelection": [24],
+              "coordinateSpace": "world"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "data": {
+        "ok": false,
+        "code": "stale-revision",
+        "revision": 2,
+        "issues": []
+      }
+    },
+    {
+      "data": {
+        "ok": false,
+        "code": "invalid-batch",
+        "revision": 2,
+        "issues": [
+          {
+            "code": "unknown-node",
+            "path": "commands[0].attachmentNodeId",
+            "commandIndex": 0,
+            "field": "attachmentNodeId",
+            "message": "unknown attachment node \"missing-node\""
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "ok": false,
+        "code": "invalid-batch",
+        "revision": 2,
+        "issues": [
+          {
+            "code": "invalid-lens",
+            "path": "commands[0].fovDegrees",
+            "commandIndex": 0,
+            "field": "fovDegrees",
+            "message": "camera \"garden-view\" perspective key requires finite fovDegrees in (0, 180)"
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "ok": false,
+        "code": "invalid-batch",
+        "revision": 2,
+        "issues": [
+          {
+            "code": "camera-locked",
+            "path": "commands[0].cameraId",
+            "commandIndex": 0,
+            "field": "cameraId",
+            "message": "camera \"locked-cam\" is locked; unlock it before editing"
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "ok": false,
+        "code": "invalid-batch",
+        "revision": 2,
+        "issues": [
+          {
+            "code": "camera-locked",
+            "path": "commands[1].cameraId",
+            "commandIndex": 1,
+            "field": "cameraId",
+            "message": "camera \"locked-cam\" is locked; unlock it before editing"
+          }
+        ]
+      }
+    },
+    {
+      "data": {
+        "ok": false,
+        "code": "invalid-batch",
+        "revision": 2,
+        "issues": [
+          {
+            "code": "duplicate-id",
+            "path": "commands[0].cameraId",
+            "commandIndex": 0,
+            "field": "cameraId",
+            "message": "duplicate camera id \"garden-view\""
+          }
+        ]
+      }
+    }
+  ]
+}

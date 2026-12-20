@@ -1168,6 +1168,60 @@
         "nextCursor": null
       }
     },
+    "camera-keys": {
+      "query": {
+        "kind": "camera-keys",
+        "cameraId": "camera-front",
+        "clipId": "clip-idle",
+        "frame": 0
+      },
+      "result": {
+        "kind": "camera-keys",
+        "revision": 3,
+        "cameraId": "camera-front",
+        "clipId": "clip-idle",
+        "coordinateSpace": "world",
+        "binding": null,
+        "keySelection": {
+          "cameraId": "camera-front",
+          "clipId": "clip-idle",
+          "frames": [0]
+        },
+        "items": [
+          {
+            "cameraId": "camera-front",
+            "clipId": "clip-idle",
+            "frame": 0,
+            "coordinateSpace": "world",
+            "eye": { "x": 0, "y": 2, "z": 10 },
+            "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+            "focus": 10,
+            "fovDegrees": 50,
+            "orthoHeight": null,
+            "shift": null,
+            "hold": 0,
+            "easing": "linear"
+          }
+        ],
+        "sampled": {
+          "cameraId": "camera-front",
+          "clipId": "clip-idle",
+          "frame": 0,
+          "coordinateSpace": "world",
+          "source": "keys",
+          "eye": { "x": 0, "y": 2, "z": 10 },
+          "rotation": { "x": 0, "y": 0, "z": 0, "w": 1 },
+          "target": { "x": 0, "y": 2, "z": 0 },
+          "up": { "x": 0, "y": 1, "z": 0 },
+          "focus": 10,
+          "projection": "perspective",
+          "fovDegrees": 50,
+          "orthoHeight": null,
+          "shift": { "x": 0, "y": 0 }
+        },
+        "nextCursor": null
+      }
+    },
     "screen-layout": {
       "query": {
         "kind": "screen-layout",

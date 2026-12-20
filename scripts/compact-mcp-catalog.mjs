@@ -985,6 +985,16 @@ function inspectSceneSchema() {
           },
           groupId: string(),
           partId: string(),
+          cameraId: string({
+            description:
+              'Saved camera id scope (cameras) or required target (camera-keys).',
+          }),
+          clipId: string({
+            description: 'Committed clip id scope (keys, camera-keys, spatial).',
+          }),
+          frame: int({
+            description: 'Non-negative frame sampling with clipId.',
+          }),
           includeDescendants: { type: 'boolean' },
           fields: {
             type: 'array',
