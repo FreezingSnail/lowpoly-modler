@@ -18,6 +18,14 @@ visibility remain explicitly `unknown` (`observationLayer: provider-unknown`,
 `evidenceSource: unavailable` in the C2 disposition, read-only local binary
 inspection, zero provider calls).
 
+Status update (2026-12-19): the support decision remains **HOLD**; OpenCode
+v2.5.1 is still unsupported, no real matched Terra/stronger-model task or
+token/latency evidence exists (lowpoly-modler-xzvi.8 open), and canonical JSON
+stays production/default. Hierarchy/filtered-key and surface/material TOON
+families are not enabled while held. Prerequisite to revisit: complete the
+matched C8 measurement on a verified per-result host, apply per-model/client
+thresholds and publish rollback evidence per lowpoly-modler-xzvi.9.
+
 The only verified path is the disposable synthetic V2-hook host
 (`synthetic-host.mjs`, `VERIFIED_HOST_QUALIFICATION`) used to prove enabled
 and disabled behavior against the loopback local model sink. Unsupported,

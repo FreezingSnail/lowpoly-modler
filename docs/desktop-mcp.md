@@ -566,6 +566,25 @@ the external setup panel defaults to the full configuration and offers the
 explicit compact example above. The server catalog profile selection is
 independent of any optional model-context/TOON host plugin.
 
+#### TOON opt-in support status (held, 2026-12-19)
+
+Canonical JSON remains the production and default result representation.
+TOON is the only candidate alternate representation (no tabular JSON view).
+The optional package under `integrations/opencode-context/` stays outside
+automatic discovery and disabled by default; **production TOON is off**.
+OpenCode v2.5.1 remains unsupported for verified per-MCP-result outgoing
+request copies (`integrations/opencode-context/opencode-2.5.1-unsupported-report.json`,
+checked by the CLI `--check`), and no real Terra/stronger matched task or
+token/latency evidence is available (lowpoly-modler-xzvi.8 remains open). The
+support decision is therefore **HOLD** per model/client; hierarchy/filtered
+keys and surface/material families remain on JSON until C8/C9 are qualified.
+Unblock requirement: complete at least 30 matched real JSON/TOON pairs across
+Terra and a named stronger model on a verified per-result host, apply the
+design thresholds independently per model/client, then publish evidence and
+rollback steps here. Removal remains the explicit CLI `remove --profile`
+command or deleting the optional package; ordinary helper setup and external
+defaults are unchanged.
+
 ### Compact modeling workflow
 
 A compact-profile agent can build, check and deliver a named model using one
