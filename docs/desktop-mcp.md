@@ -4314,12 +4314,11 @@ hashes at 512px and is `partial`/`unavailable` when any view is missing.
   are the published redacted paired report. All four Terra/stronger-model arms
   are explicitly `status: "unavailable"` with `attemptedRealCalls: 0` and
   `evidenceStatus: "unavailable"` because no verified model sessions were
-  configured. Helper identity probes are recorded separately: full and compact
-  are served by the same release binary SHA-256, and both full and compact
-  initialize identities match this checkout (compact catalog fingerprint
-  `f38d2856950f87ba`, 21 tools / 54,692 wire bytes; full `66893884372bd2af`,
-  13 tools / 361,195 wire bytes). No real model runs were available, so no
-  profile effect is claimed.
+  configured. On 2026-12-20, both probes used the same release binary
+  (SHA-256 prefix `9250051e`). The compact catalog had 21 tools and 65,799
+  wire bytes (build `d481a18341690ae2`, fingerprint `fbd74137e733888e`).
+  The full catalog had 13 tools and 409,977 wire bytes (build
+  `3ef13f6f49d4665f`, fingerprint `4a0df70abaaeaa5e`).
 - Reproducible paired commands:
 
 ```sh
@@ -4332,7 +4331,7 @@ node scripts/benchmark/five-prompt-paired.mjs \
 node scripts/benchmark/five-prompt-paired.mjs --probe <helper> \
   --label release-bundle-compact --catalog-profile compact \
   --helper-arg --profile --helper-arg compact \
-  --expected-catalog-fingerprint f38d2856950f87ba
+  --expected-catalog-fingerprint fbd74137e733888e
 npx vitest run scripts/benchmark/event-recorder.test.mjs \
   scripts/benchmark/five-prompt-benchmark.test.mjs \
   scripts/benchmark/five-prompt-paired.test.mjs
