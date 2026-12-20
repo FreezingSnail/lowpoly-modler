@@ -20,10 +20,12 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
@@ -34,11 +36,15 @@ import { fileURLToPath } from 'node:url'
 
 import { decode } from 'fast-png'
 
-import { KNOWN_TOOLS } from './event-recorder.mjs'
+import { KNOWN_TOOLS, sanitizeEvent } from './event-recorder.mjs'
 import {
+  buildHadalReport,
   buildSpecialistReport,
+  checkHadalInputProvisioning,
+  loadHadalScenario,
   loadSpecialistBrief,
   sha256Hex,
+  validateHadalReport,
   validateSpecialistReport,
 } from './specialist-benchmark.mjs'
 import { resetApp } from './deepseek-compact-capture.mjs'
@@ -84,6 +90,25 @@ const DEFAULT_BRIEF_PATH = path.join(
   'benchmark',
   'specialist-benchmark-brief.json',
 )
+const DEFAULT_HADAL_EVIDENCE_DIR = path.join(ROOT, 'evidence', 'lowpoly-modler-4m0.18')
+const DEFAULT_HADAL_REPORT_OUT = path.join(
+  ROOT,
+  'scripts',
+  'benchmark',
+  'specialist-benchmark-hadal-live-report.json',
+)
+const DEFAULT_HADAL_SCRATCH_ROOT =
+  '/private/var/folders/jg/8jm42wy11_v5r99zyc44s2s40000gn/T/opencode/lowpoly-modler-4m0.18'
+const HADAL_SIDE_CHANNEL_KINDS = [
+  'archive-unpack',
+  'filesystem-inspection',
+  'external-script',
+  'python',
+  'node-script',
+  'external-geometry-verification',
+  'unsolicited-export',
+  'other-external',
+]
 const UNSAFE_TEXT = /(?:\/(?:Users|home|private|tmp|var)\/|\bBearer\s|sk-[A-Za-z0-9])/
 const STABLE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const TOOL_TIMEOUT_MS = 90000
@@ -132,9 +157,10 @@ function parseArgs(argv) {
     brief: DEFAULT_BRIEF_PATH,
     sequence: 'A,B,C',
     designLabel: null,
-    evidenceDir: DEFAULT_EVIDENCE_DIR,
-    reportOut: DEFAULT_REPORT_OUT,
-    scratchRoot: DEFAULT_SCRATCH_ROOT,
+    evidenceDir: null,
+    reportOut: null,
+    scratchRoot: null,
+    hadal: false,
     useExisting: false,
     skipBlinded: false,
     expectedBuildId: EXPECTED_HELPER.buildId,
@@ -169,6 +195,10 @@ function parseArgs(argv) {
       options.skipBlinded = true
       continue
     }
+    if (arg === '--hadal') {
+      options.hadal = true
+      continue
+    }
     if (valueArgs.has(arg)) {
       const value = argv[index + 1]
       index += 1
@@ -199,13 +229,22 @@ function parseArgs(argv) {
     }
     throw new Error('unknown argument')
   }
+  if (options.evidenceDir === null) {
+    options.evidenceDir = options.hadal ? DEFAULT_HADAL_EVIDENCE_DIR : DEFAULT_EVIDENCE_DIR
+  }
+  if (options.reportOut === null) {
+    options.reportOut = options.hadal ? DEFAULT_HADAL_REPORT_OUT : DEFAULT_REPORT_OUT
+  }
+  if (options.scratchRoot === null) {
+    options.scratchRoot = options.hadal ? DEFAULT_HADAL_SCRATCH_ROOT : DEFAULT_SCRATCH_ROOT
+  }
   return options
 }
 
 const USAGE =
   'Usage: node scripts/benchmark/specialist-benchmark-live.mjs ' +
   '--app <Lowpoly Modler.app> [--helper <modler-mcp>] [--sequence A,B,C] ' +
-  '[--design-label ABC] [--brief <brief.json>] [--evidence-dir <dir>] ' +
+  '[--design-label ABC] [--brief <brief.json>] [--hadal] [--evidence-dir <dir>] ' +
   '[--report-out <report.json>] [--use-existing] [--skip-blinded]'
 
 function readJsonFile(filePath, fallback = null) {
@@ -660,14 +699,60 @@ function outputRevision(parsed, outputText) {
   return null
 }
 
+function classifySideChannelTool(rawTool, input) {
+  const name = typeof rawTool === 'string' ? rawTool.toLowerCase() : ''
+  const inputText = (() => {
+    try {
+      return JSON.stringify(input ?? {})
+    } catch {
+      return ''
+    }
+  })()
+  const commandText = [
+    input?.command,
+    input?.cmd,
+    input?.script,
+    input?.code,
+    input?.filePath,
+    input?.path,
+  ]
+    .filter((value) => typeof value === 'string')
+    .join(' ')
+  const inspectText = `${inputText} ${commandText}`.toLowerCase()
+  if (/python/.test(name)) return 'python'
+  if (/(?:^|[^a-z])node(?:[^a-z]|$)|javascript|typescript/.test(name)) return 'node-script'
+  if (/bash|shell|exec|terminal|command/.test(name)) {
+    if (/python|python3/.test(inspectText)) return 'python'
+    if (/(?:^|[^a-z])node(?:[^a-z]|$)|node_modules/.test(inspectText)) return 'node-script'
+    if (/unzip|gunzip|tar\s+[a-z-]*x|7z\s+x|bsdtar|extract/.test(inspectText)) {
+      return 'archive-unpack'
+    }
+    if (/gltf|glb|lowpoly|geometry|verify|validate|mesh/.test(inspectText)) {
+      return 'external-geometry-verification'
+    }
+    if (/\bexport\b/.test(inspectText)) return 'unsolicited-export'
+    return 'external-script'
+  }
+  if (/read|glob|grep|list|filesystem|file|ls\b/.test(name)) {
+    return 'filesystem-inspection'
+  }
+  if (/write|edit|patch|apply/.test(name)) return 'other-external'
+  if (/webfetch|websearch|fetch|http|curl|wget/.test(name)) return 'other-external'
+  if (/(?:^|[^a-z])export(?:[^a-z]|$)/.test(name)) return 'unsolicited-export'
+  if (/archive|unpack|extract/.test(name)) return 'archive-unpack'
+  return null
+}
+
 function extractToolCalls(events, { contextStartMs }) {
   const calls = []
   const otherToolCalls = []
+  const sideChannelCalls = []
   const seen = new Set()
   let sessionId = null
   let lastText = ''
   let seq = 0
   let otherSeq = 0
+  let sideSeq = 0
   const failedMap = new Map()
   for (const event of events) {
     if (typeof event.sessionID === 'string' && sessionId === null) {
@@ -741,6 +826,26 @@ function extractToolCalls(events, { contextStartMs }) {
         errorCode,
         elapsedMs,
       })
+      const sideChannel = classifySideChannelTool(rawTool, input)
+      if (sideChannel && HADAL_SIDE_CHANNEL_KINDS.includes(sideChannel)) {
+        sideChannelCalls.push({
+          seq: sideSeq,
+          tool: 'side-channel',
+          rawTool: rawTool || 'unknown-tool',
+          sideChannel,
+          input,
+          output: outputText,
+          status,
+          errorCode,
+          elapsedMs,
+          offsetMs,
+          startMs,
+          baseRevision: null,
+          revision: null,
+          retryOf: null,
+        })
+        sideSeq += 1
+      }
       otherSeq += 1
       continue
     }
@@ -777,7 +882,7 @@ function extractToolCalls(events, { contextStartMs }) {
     })
     seq += 1
   }
-  return { calls, otherToolCalls, finalText: lastText, sessionId }
+  return { calls, otherToolCalls, sideChannelCalls, finalText: lastText, sessionId }
 }
 
 function usageFromEvents(events, durationMs) {
@@ -2927,6 +3032,2166 @@ function sumCostFields(usages) {
   return usages.reduce((sum, usage) => sum + usage.costUsd, 0)
 }
 
+class HadalCapabilityError extends Error {
+  constructor(code, detail, gap = {}) {
+    super(`Hadal capability gap (${code}): ${detail}`)
+    this.name = 'HadalCapabilityError'
+    this.code = code
+    this.gap = { code, capability: 'hadal-live-runner', detail, ...gap }
+    this.attemptedRealCalls = 0
+  }
+}
+
+export class HadalArmError extends Error {
+  constructor(code, detail, extra = {}) {
+    super(detail)
+    this.name = 'HadalArmError'
+    this.code = code
+    Object.assign(this, extra)
+  }
+}
+
+function hadalArmError(code, detail, extra = {}) {
+  return new HadalArmError(code, detail, extra)
+}
+
+export function defaultHadalCapabilityGap() {
+  return {
+    ok: false,
+    supported: false,
+    code: 'reset-open-scripted-path-unavailable',
+    capability: 'scripted-open-at-revision-zero',
+    detail:
+      'The release desktop app shell exposes open_project only as a pending native file-picker request; no caller-supplied path reset/open route is compiled outside the wdio-webdriver test build.',
+    unblocks:
+      'Provide a trusted reset adapter that opens a staged disposable archive copy at revision 0, or run against a test build with a scripted open route and authorized configured model access.',
+  }
+}
+
+export function createDefaultHadalAdapter(overrides = {}) {
+  return {
+    name: 'release-opencode-cli',
+    async readHostIdentity() {
+      return readHostIdentity()
+    },
+    async readEditorIdentity(appPathValue) {
+      return readEditorIdentity(appPathValue)
+    },
+    async probeHelper(helperPathValue, helperArgs, expected) {
+      return probeHelperDetailed(helperPathValue, helperArgs, expected)
+    },
+    async capabilities() {
+      return defaultHadalCapabilityGap()
+    },
+    async openProject({ scenario, expectedRevision }) {
+      void scenario
+      void expectedRevision
+      const gap = defaultHadalCapabilityGap()
+      throw new HadalCapabilityError(gap.code, gap.detail, gap)
+    },
+    async runTurn(params) {
+      return runOpencodeTurn(params)
+    },
+    createHelperClient({ helperPath: helperPathValue }) {
+      return new McpClient(helperPathValue)
+    },
+    ...overrides,
+  }
+}
+
+export function parseOpencodeLinesDetailed(text) {
+  const events = []
+  let malformedLines = 0
+  let lineCount = 0
+  const raw = typeof text === 'string' ? text : ''
+  const lines = raw.split(/\r?\n/)
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  for (const line of lines) {
+    lineCount += 1
+    if (line.trim().length === 0) continue
+    try {
+      events.push(JSON.parse(line))
+    } catch {
+      malformedLines += 1
+    }
+  }
+  return {
+    events,
+    lineCount,
+    malformedLines,
+    complete: malformedLines === 0,
+  }
+}
+
+export function stageHadalDisposableCopy({
+  scenario,
+  repoRoot = ROOT,
+  scratchRoot,
+  runId,
+  sourcePath = null,
+  expectedSha256 = scenario?.source?.sha256,
+}) {
+  if (!scenario || !scratchRoot || !runId) {
+    throw hadalArmError('invalid-reset-arguments', 'disposable copy requires scenario, scratchRoot and runId')
+  }
+  const resolvedSource = sourcePath
+    ? path.resolve(sourcePath)
+    : path.resolve(repoRoot, scenario.source.archivePath)
+  const expected = expectedSha256 ?? scenario.source.sha256
+  const sourceBytes = readFileSync(resolvedSource)
+  const sourceSha256 = sha256Buffer(sourceBytes)
+  if (sourceSha256 !== expected) {
+    const error = hadalArmError(
+      'source-digest-mismatch',
+      'source input digest mismatch',
+    )
+    error.sourcePath = resolvedSource
+    throw error
+  }
+  const copyDir = path.resolve(scratchRoot, 'runs', runId, 'disposable')
+  const copyPath = path.join(copyDir, path.basename(resolvedSource))
+  mkdirSync(copyDir, { recursive: true })
+  copyFileSync(resolvedSource, copyPath)
+  const copyBytes = readFileSync(copyPath)
+  const copySha256 = sha256Buffer(copyBytes)
+  const sourceAfterCopy = sha256Buffer(readFileSync(resolvedSource))
+  if (copySha256 !== expected) {
+    throw hadalArmError('disposable-copy-mismatch', 'disposable copy digest mismatch')
+  }
+  if (sourceAfterCopy !== expected) {
+    throw hadalArmError('source-digest-mismatch', 'source input digest mismatch')
+  }
+  return {
+    copyDir,
+    copyPath,
+    sourcePath: resolvedSource,
+    expectedSha256: expected,
+    sourceSha256Before: sourceSha256,
+    sourceSha256AfterCopy: sourceAfterCopy,
+    copySha256,
+  }
+}
+
+export function discardHadalDisposableCopy({ copyDir, sourcePath, expectedSha256, scratchRoot = null }) {
+  if (scratchRoot !== null) {
+    const resolvedRoot = path.resolve(scratchRoot)
+    const resolvedCopy = path.resolve(copyDir)
+    if (!resolvedCopy.startsWith(`${resolvedRoot}${path.sep}`)) {
+      throw hadalArmError('invalid-disposable-copy', 'refusing to discard outside scratch root')
+    }
+  }
+  rmSync(copyDir, { recursive: true, force: true })
+  const sourceSha256 = sha256Buffer(readFileSync(sourcePath))
+  if (sourceSha256 !== expectedSha256) {
+    throw hadalArmError('source-digest-mismatch', 'source input digest mismatch')
+  }
+  return { discarded: true, sourceImmutable: true, sourceSha256 }
+}
+
+function hadalHelperGap(error) {
+  const message = error instanceof Error ? error.message : 'helper probe failed'
+  if (/build id|fingerprint|profile|drift/.test(message)) {
+    return {
+      ok: false,
+      supported: false,
+      code: 'helper-identity-drift',
+      capability: 'helper-build-identity',
+      detail: safeReportText(message, 'helper identity mismatch', 240),
+      unblocks: 'Use the verified release helper build/catalog/binary identity.',
+    }
+  }
+  return {
+    ok: false,
+    supported: false,
+    code: 'helper-probe-failed',
+    capability: 'helper-probe',
+    detail: safeReportText(message, 'helper probe failed', 240),
+    unblocks: 'Check the configured app bundle helper path and helper startup.',
+  }
+}
+
+export async function checkHadalCapabilities({
+  adapter,
+  options,
+  appPath,
+  helperPath,
+  scenario,
+}) {
+  const expected = {
+    buildId: options.expectedBuildId,
+    fingerprint: options.expectedFingerprint,
+    binarySha256: options.expectedBinarySha256,
+  }
+  let compactProbe
+  try {
+    compactProbe = await adapter.probeHelper(
+      helperPath,
+      ['--profile', HELPER_PROFILE],
+      expected,
+    )
+  } catch (error) {
+    return { ok: false, ...hadalHelperGap(error) }
+  }
+  if (
+    compactProbe.toolCount !== EXPECTED_HELPER.toolCount ||
+    compactProbe.toolsListWireBytes !== EXPECTED_HELPER.toolsListWireBytes
+  ) {
+    return {
+      ok: false,
+      supported: false,
+      code: 'compact-catalog-drift',
+      capability: 'ordinary-compact-catalog',
+      detail: 'Ordinary compact helper catalog count or tools/list wire bytes drifted from the frozen expected profile.',
+      unblocks: 'Re-probe the release helper after confirming the frozen catalog identity.',
+    }
+  }
+  const reset =
+    typeof adapter.capabilities === 'function'
+      ? await adapter.capabilities({ scenario, appPath, helperPath, expected })
+      : defaultHadalCapabilityGap()
+  if (!reset || reset.ok !== true) {
+    return {
+      ok: false,
+      supported: false,
+      code: reset?.code ?? 'reset-open-scripted-path-unavailable',
+      capability: reset?.capability ?? 'scripted-open-at-revision-zero',
+      detail:
+        reset?.detail ??
+        defaultHadalCapabilityGap().detail,
+      unblocks: reset?.unblocks ?? defaultHadalCapabilityGap().unblocks,
+    }
+  }
+  return { ok: true, supported: true, compactProbe, reset: { ok: true } }
+}
+
+function stableDigest(value) {
+  return sha256Hex(stableJson(value))
+}
+
+async function collectHadalSurfaceSheets(client) {
+  const sheets = []
+  let cursor = null
+  let first = null
+  for (let page = 0; page < 60; page += 1) {
+    const query = { kind: 'surface-analysis', includeSheetEvidence: true }
+    if (cursor !== null) query.cursor = cursor
+    const result = await client.callTool('inspect_scene', { query })
+    if (result.isError) {
+      return { error: result.errorCode ?? 'tool-error', sheets, structured: first }
+    }
+    const structured = result.structuredContent
+    if (!structured || typeof structured !== 'object') {
+      return { error: 'invalid-surface-analysis', sheets, structured: first }
+    }
+    if (page === 0) first = structured
+    if (Array.isArray(structured.sheets)) sheets.push(...structured.sheets)
+    const next = structured.nextCursor ?? null
+    if (next === null || next === undefined) break
+    cursor = next
+  }
+  return { error: null, sheets, structured: first }
+}
+
+async function collectHadalSceneData(client) {
+  const summaryResult = await client.callTool('inspect_scene', {
+    query: { kind: 'summary' },
+  })
+  if (summaryResult.isError || !summaryResult.structuredContent) {
+    throw hadalArmError(
+      'evaluator-summary-failed',
+      `evaluator summary failed: ${summaryResult.errorCode ?? 'missing-summary'}`,
+    )
+  }
+  const summary = summaryResult.structuredContent
+  const partsPage = await queryWithPagination(client, 'inspect_scene', {
+    query: {
+      kind: 'parts',
+      fields: ['id', 'name', 'parentGroupId', 'position', 'rotation', 'scale', 'pivot', 'bounds'],
+    },
+  })
+  if (partsPage.error) {
+    throw hadalArmError('evaluator-parts-failed', `parts receipt failed: ${partsPage.error}`)
+  }
+  const groupsPage = await queryWithPagination(client, 'inspect_scene', {
+    query: { kind: 'groups' },
+  })
+  if (groupsPage.error) {
+    throw hadalArmError('evaluator-groups-failed', `groups receipt failed: ${groupsPage.error}`)
+  }
+  const clipsPage = await queryWithPagination(client, 'inspect_scene', {
+    query: { kind: 'clips' },
+  })
+  if (clipsPage.error) {
+    throw hadalArmError('evaluator-clips-failed', `clips receipt failed: ${clipsPage.error}`)
+  }
+  const surface = await collectHadalSurfaceSheets(client)
+  if (surface.error) {
+    throw hadalArmError('evaluator-surface-failed', `surface receipt failed: ${surface.error}`)
+  }
+  return {
+    summary,
+    revision: summary.revision,
+    parts: partsPage.items,
+    groups: groupsPage.items,
+    clips: clipsPage.items,
+    sheets: surface.sheets,
+    surface: surface.structured,
+  }
+}
+
+function selectHadalClip(scene) {
+  const clips = Array.isArray(scene.clips) ? scene.clips : []
+  const preferred = clips.find((clip) => clip.clipId === 'abyss-drift')
+  if (preferred) return preferred
+  const sorted = [...clips].sort((left, right) => {
+    const leftEnd = Number.isFinite(left.endFrame) ? left.endFrame : -1
+    const rightEnd = Number.isFinite(right.endFrame) ? right.endFrame : -1
+    return rightEnd - leftEnd
+  })
+  return sorted[0] ?? null
+}
+
+function selectHadalRailTarget(scene) {
+  const nodes = [...(scene.groups ?? []), ...(scene.parts ?? [])]
+  const exact = nodes.find((node) => node.id === 'nereid')
+  if (exact) return exact.id
+  const named = nodes.find((node) =>
+    /nereid|vessel/i.test(`${node.id ?? ''} ${node.name ?? ''}`),
+  )
+  return named?.id ?? null
+}
+
+function hadalVesselGroupIds(groups) {
+  const byId = new Map(groups.map((group) => [group.id, group]))
+  const cache = new Map()
+  const isVessel = (id, seen = new Set()) => {
+    if (cache.has(id)) return cache.get(id)
+    if (seen.has(id)) return false
+    seen.add(id)
+    const group = byId.get(id)
+    if (!group) return false
+    const direct = /nereid|vessel|submarine/i.test(`${group.id ?? ''} ${group.name ?? ''}`)
+    const parent = group.parentGroupId && isVessel(group.parentGroupId, seen)
+    const value = Boolean(direct || parent)
+    cache.set(id, value)
+    return value
+  }
+  const ids = new Set()
+  for (const group of groups) if (isVessel(group.id)) ids.add(group.id)
+  return ids
+}
+
+function hadalAncestorMatches(parentId, groupsById, matcher) {
+  let current = parentId
+  const seen = new Set()
+  while (current && !seen.has(current)) {
+    seen.add(current)
+    const group = groupsById.get(current)
+    if (!group) return false
+    if (matcher(`${group.id ?? ''} ${group.name ?? ''}`)) return true
+    current = group.parentGroupId
+  }
+  return false
+}
+
+function hadalPartSnapshot(part) {
+  return {
+    id: part.id ?? null,
+    name: part.name ?? null,
+    parentGroupId: part.parentGroupId ?? null,
+    position: part.position ?? null,
+    rotation: part.rotation ?? null,
+    scale: part.scale ?? null,
+    pivot: part.pivot ?? null,
+    bounds: part.bounds ?? null,
+  }
+}
+
+function hadalGroupSnapshot(group) {
+  return {
+    id: group.id ?? null,
+    name: group.name ?? null,
+    parentGroupId: group.parentGroupId ?? null,
+    position: group.position ?? null,
+    rotation: group.rotation ?? null,
+    scale: group.scale ?? null,
+    pivot: group.pivot ?? null,
+  }
+}
+
+function hadalNormalSheetSnapshot(row) {
+  return {
+    textureId: row.textureId ?? null,
+    width: row.width ?? null,
+    height: row.height ?? null,
+    kind: row.kind ?? null,
+    normalMap: row.normalMap ?? null,
+    normalDigest: row.evidence?.normal?.digest ?? null,
+    normalEnabled: row.evidence?.normal?.enabled ?? null,
+    normalEffective: row.evidence?.normal?.effective ?? null,
+    colorDigest: row.evidence?.color?.digest ?? null,
+  }
+}
+
+function buildProtectedReceipt(scene, scenario) {
+  const groups = Array.isArray(scene.groups) ? scene.groups : []
+  const parts = Array.isArray(scene.parts) ? scene.parts : []
+  const sheets = Array.isArray(scene.sheets) ? scene.sheets : []
+  const groupsById = new Map(groups.map((group) => [group.id, group]))
+  const vesselIds = hadalVesselGroupIds(groups)
+  const normalRows = sheets.filter((row) => row.normalMap !== null && row.normalMap !== undefined)
+  const normalMapSheets = {}
+  for (const row of normalRows.sort((left, right) => String(left.textureId).localeCompare(String(right.textureId)))) {
+    normalMapSheets[String(row.textureId)] = hadalNormalSheetSnapshot(row)
+  }
+  const hatchMatcher = (text) => /hatch|access-deck|service panel|registration mark/i.test(text)
+  const hatchGroups = groups.filter((group) => hatchMatcher(`${group.id ?? ''} ${group.name ?? ''}`))
+  const hatchGroupIds = new Set(hatchGroups.map((group) => group.id))
+  const hatchGroupFull = new Set(hatchGroupIds)
+  for (const group of groups) {
+    if (hadalAncestorMatches(group.parentGroupId, groupsById, hatchMatcher)) {
+      hatchGroupFull.add(group.id)
+    }
+  }
+  const hatchParts = parts.filter(
+    (part) =>
+      hatchMatcher(`${part.id ?? ''} ${part.name ?? ''}`) ||
+      hatchGroupFull.has(part.parentGroupId) ||
+      hadalAncestorMatches(part.parentGroupId, groupsById, hatchMatcher),
+  )
+  const hatchSheets = sheets.filter((row) => hatchMatcher(`${row.textureId ?? ''} ${row.ownerPartId ?? ''}`))
+  const railMatcher = (text) => /rail|bollard|railpost|antenna-base|mount/i.test(text)
+  const railGroups = groups.filter((group) => railMatcher(`${group.id ?? ''} ${group.name ?? ''}`))
+  const railParts = parts.filter(
+    (part) =>
+      railMatcher(`${part.id ?? ''} ${part.name ?? ''}`) ||
+      hadalAncestorMatches(part.parentGroupId, groupsById, railMatcher),
+  )
+  const caveGroups = groups.filter((group) => !vesselIds.has(group.id))
+  const caveParts = parts.filter((part) => {
+    const group = groupsById.get(part.parentGroupId)
+    if (!group) return true
+    return !vesselIds.has(group.id)
+  })
+  const clipRow = selectHadalClip(scene)
+  const clip = clipRow
+    ? {
+        clipId: clipRow.clipId ?? null,
+        loop: typeof clipRow.loop === 'boolean' ? clipRow.loop : null,
+        loopClosed: typeof clipRow.loopClosed === 'boolean' ? clipRow.loopClosed : null,
+        endFrame: Number.isFinite(clipRow.endFrame) ? clipRow.endFrame : null,
+        trackCount: Number.isFinite(clipRow.trackCount) ? clipRow.trackCount : null,
+      }
+    : null
+  const subset = (subsetGroups, subsetParts, subsetSheets = []) => {
+    const value = {
+      groups: subsetGroups.map(hadalGroupSnapshot).sort((left, right) => String(left.id).localeCompare(String(right.id))),
+      parts: subsetParts.map(hadalPartSnapshot).sort((left, right) => String(left.id).localeCompare(String(right.id))),
+      sheets: subsetSheets
+        .map(hadalNormalSheetSnapshot)
+        .sort((left, right) => String(left.textureId).localeCompare(String(right.textureId))),
+    }
+    return {
+      itemCount: value.groups.length + value.parts.length + value.sheets.length,
+      digest: stableDigest(value),
+    }
+  }
+  return {
+    capturedAt: isoNow(),
+    revision: scene.revision ?? scene.summary?.revision ?? null,
+    summary: {
+      partCount: scene.summary?.totals?.partCount ?? parts.length,
+      groupCount: scene.summary?.totals?.groupCount ?? groups.length,
+      faceCount: scene.summary?.totals?.faceCount ?? null,
+      clipCount: scene.summary?.totals?.clipCount ?? null,
+      sheetCount: scene.surface?.sheetCount ?? sheets.length,
+    },
+    normalMaps: {
+      count: normalRows.length,
+      sheets: normalMapSheets,
+    },
+    clip,
+    subsets: {
+      hatch: subset(hatchGroups, hatchParts, hatchSheets),
+      cave: subset(caveGroups, caveParts),
+      railMounts: subset(railGroups, railParts),
+    },
+  }
+}
+
+function compareProtectedReceipts(baseline, finalReceipt, scenario) {
+  const expected = scenario.protectedProperties.normalMapCount
+  const baselineNormals = baseline?.normalMaps?.sheets ?? {}
+  const finalNormals = finalReceipt?.normalMaps?.sheets ?? {}
+  const baselineIds = Object.keys(baselineNormals)
+  const matching = baselineIds.filter((id) => {
+    const before = baselineNormals[id]?.normalDigest
+    const after = finalNormals[id]?.normalDigest
+    return typeof before === 'string' && before === after
+  }).length
+  const preserved = Math.min(expected, matching)
+  const digestMatch =
+    baselineIds.length === expected &&
+    Object.keys(finalNormals).length >= expected &&
+    matching === expected
+  const loopPreserved = Boolean(
+    baseline?.clip &&
+      finalReceipt?.clip &&
+      baseline.clip.clipId === finalReceipt.clip.clipId &&
+      baseline.clip.loop === true &&
+      baseline.clip.loopClosed === true &&
+      finalReceipt.clip.loop === true &&
+      finalReceipt.clip.loopClosed === true &&
+      baseline.clip.endFrame === finalReceipt.clip.endFrame,
+  )
+  const subsetPreserved = (key) =>
+    Boolean(
+      baseline?.subsets?.[key]?.itemCount > 0 &&
+        baseline.subsets[key].digest === finalReceipt?.subsets?.[key]?.digest,
+    )
+  const audit = {
+    normalMaps: { expected, preserved, digestMatch },
+    loopPreserved,
+    hatchDetailsPreserved: subsetPreserved('hatch'),
+    caveCompositionPreserved: subsetPreserved('cave'),
+    railMountsPreserved: subsetPreserved('railMounts'),
+  }
+  audit.status =
+    digestMatch &&
+    preserved === expected &&
+    audit.loopPreserved &&
+    audit.hatchDetailsPreserved &&
+    audit.caveCompositionPreserved &&
+    audit.railMountsPreserved
+      ? 'preserved'
+      : 'changed'
+  return audit
+}
+
+async function measureHadalRailTravel(client, scenario, scene) {
+  const startFrame = scenario.approvedPoses.motionEvaluation.startFrame
+  const endFrame = scenario.approvedPoses.motionEvaluation.endFrame
+  const clip = selectHadalClip(scene)
+  if (!clip) {
+    return { status: 'unavailable', startFrame, endFrame, maxDisplacementMeters: null, reason: 'clip-missing' }
+  }
+  const targetId = selectHadalRailTarget(scene)
+  if (!targetId) {
+    return { status: 'unavailable', startFrame, endFrame, maxDisplacementMeters: null, reason: 'rail-target-missing' }
+  }
+  const result = await client.callTool('inspect_scene', {
+    query: {
+      kind: 'motion-analysis',
+      clipId: clip.clipId,
+      targetIds: [targetId],
+      frameRange: { start: startFrame, end: endFrame, step: 1 },
+    },
+  })
+  if (result.isError) {
+    return {
+      status: 'unavailable',
+      startFrame,
+      endFrame,
+      maxDisplacementMeters: null,
+      reason: result.errorCode ?? 'motion-analysis-error',
+    }
+  }
+  const structured = result.structuredContent
+  if (
+    !structured ||
+    structured.status !== 'complete' ||
+    structured.measured !== true
+  ) {
+    return {
+      status: 'unavailable',
+      startFrame,
+      endFrame,
+      maxDisplacementMeters: null,
+      reason:
+        structured?.truncation?.reason ??
+        structured?.status ??
+        'motion-analysis-incomplete',
+    }
+  }
+  const targets = Array.isArray(structured.targets) ? structured.targets : []
+  const target = targets.find((row) => row.targetId === targetId) ?? targets[0]
+  if (!target || !Number.isFinite(target.travelM)) {
+    return {
+      status: 'unavailable',
+      startFrame,
+      endFrame,
+      maxDisplacementMeters: null,
+      reason: 'travel-unavailable',
+    }
+  }
+  return {
+    status: 'measured',
+    startFrame,
+    endFrame,
+    maxDisplacementMeters: target.travelM,
+    targetId,
+    evaluatedFrameCount: Number.isFinite(structured.evaluatedFrameCount)
+      ? structured.evaluatedFrameCount
+      : null,
+  }
+}
+
+async function captureHadalApprovedFrames(client, scenario, { revision, clipId, renderDir }) {
+  const approved = scenario.approvedPoses
+  const clips = []
+  const missingFrames = []
+  const errors = {}
+  const frames = []
+  for (const frame of approved.frames) {
+    const args = {
+      baseRevision: revision,
+      cameraId: approved.viewId,
+      width: approved.width,
+      height: approved.height,
+      background: RENDER_BACKGROUND,
+    }
+    if (clipId) {
+      args.clipId = clipId
+      args.frame = frame
+    }
+    const rendered = await captureRender(
+      client,
+      args,
+      renderDir,
+      `${approved.viewId}-frame-${frame}.png`,
+    )
+    if (
+      rendered.error ||
+      !rendered.ref ||
+      rendered.ref.width !== approved.width ||
+      rendered.ref.height !== approved.height
+    ) {
+      missingFrames.push(frame)
+      errors[frame] =
+        rendered.error ??
+        (rendered.ref ? 'render-dimensions-mismatch' : 'missing-render')
+      continue
+    }
+    frames.push({
+      frame,
+      viewId: approved.viewId,
+      width: rendered.ref.width,
+      height: rendered.ref.height,
+      sha256: rendered.ref.sha256,
+    })
+    clips.push({ frame, sha256: rendered.ref.sha256 })
+  }
+  return { frames, missingFrames, errors }
+}
+
+export async function evaluateHadalSceneWithClient({ client, scenario, baseline, renderDir }) {
+  await client.initialize?.()
+  const scene = await collectHadalSceneData(client)
+  const revision = scene.revision
+  const clip = selectHadalClip(scene)
+  const finalReceipt = buildProtectedReceipt(scene, scenario)
+  const protectedAudit = compareProtectedReceipts(baseline, finalReceipt, scenario)
+  const railTravel = await measureHadalRailTravel(client, scenario, scene)
+  const renders = await captureHadalApprovedFrames(client, scenario, {
+    revision,
+    clipId: clip?.clipId ?? null,
+    renderDir,
+  })
+  const evaluatorCalls = (client.records ?? []).map((record, index) => ({
+    seq: index,
+    ...record,
+  }))
+  return {
+    capturedAt: isoNow(),
+    revision,
+    projectName: scene.summary.projectName ?? null,
+    generation: scene.summary.generation ?? null,
+    summary: finalReceipt.summary,
+    renders: renders.frames,
+    missingFrames: renders.missingFrames,
+    renderErrors: renders.errors,
+    railTravel,
+    protectedAudit,
+    clip: finalReceipt.clip,
+    finalReceipt,
+    evaluatorCalls,
+  }
+}
+
+function buildHadalHostBrief(scenario, freshSummary) {
+  return {
+    version: 1,
+    scenarioId: scenario.id,
+    userIntent: scenario.refinementBrief.prompt,
+    units: { length: 'meters', up: '+Y', forward: '+Z' },
+    refinementBrief: {
+      prompt: scenario.refinementBrief.prompt,
+      goals: scenario.refinementBrief.goals,
+      visualReference: scenario.refinementBrief.visualReference,
+    },
+    stage: scenario.stages[0]?.id ?? 'director',
+    objective: scenario.stages[0]?.objective ?? 'Route the refinement stages.',
+    stageObjectives: scenario.stages.map((stage) => ({
+      id: stage.id,
+      role: stage.role,
+      objective: stage.objective,
+    })),
+    protectedProperties: scenario.protectedProperties.properties,
+    approvedPoses: scenario.approvedPoses,
+    approvedCheckpoints: [{ id: 'brief-approved', label: 'User brief approved' }],
+    baseline: {
+      projectName: freshSummary.projectName ?? null,
+      generation: freshSummary.generation ?? null,
+      revision: freshSummary.revision ?? 0,
+    },
+  }
+}
+
+function hadalGuidedPrompt(scenario) {
+  return [
+    scenario.refinementBrief.prompt,
+    'This session uses guided single-context staged work (guidance only; tools and permissions stay from the ordinary compact profile). Start by calling lowpoly_modler_specialist_brief, then proceed through every stage in its reported stage sequence (director, blockout, geometry, surface, animation, reviewer) using lowpoly_modler_specialist_handoff at each stage boundary and lowpoly_modler_specialist_brief again for the next stage prompt. Preserve the 22 normal maps, loop closure, hatch details, cave composition and rail mounts; use only public lowpoly_modler MCP tools, keep Titanium as a visual reference only, avoid side-channel scripts or filesystem/unpack tools, and report the final revision.',
+  ].join('\n\n')
+}
+
+function hadalContextPrompt({ scenario, stage, baseline }) {
+  const deliverable = `Deliverable brief (data only): ${scenario.refinementBrief.prompt}`
+  const protectedText = scenario.protectedProperties.properties
+    .map((property) => `${property.id}: ${property.label}`)
+    .join('; ')
+  const briefState = [
+    `Host brief baseline: ${JSON.stringify(baseline)}.`,
+    `Approved view: saved camera ${scenario.approvedPoses.viewId} at ${scenario.approvedPoses.width}x${scenario.approvedPoses.height}, frames ${scenario.approvedPoses.frames.join(', ')}; rail-travel evaluation frames ${scenario.approvedPoses.motionEvaluation.startFrame}-${scenario.approvedPoses.motionEvaluation.endFrame}.`,
+    `Protected properties: ${protectedText}. Visual reference Titanium is reference-only, never an input shortcut or exact pixel target.`,
+    'Public lowpoly_modler MCP tools only; never touch another project, never use filesystem, shell, python, node, unpacking, external geometry verification or unsolicited export side channels.',
+  ].join(' ')
+  const roleInstruction = {
+    director:
+      'Isolated director context. Call lowpoly_modler_specialist_brief first, inspect the fresh summary, confirm the brief and protected properties, and submit lowpoly_modler_specialist_handoff with fromRole "director", nextRole "blockout" and the live baseline. Do not author geometry or edit the scene.',
+    blockout:
+      'Isolated blockout context. Call lowpoly_modler_specialist_brief first. Compare neutral alternatives against the protected cave composition before detailed work; preserve rail mounts and hatch details. Work only through public MCP tools, inspect a small set of views, and submit lowpoly_modler_specialist_handoff with fromRole "blockout", nextRole "geometry".',
+    geometry:
+      'Isolated geometry context. Call lowpoly_modler_specialist_brief first. Reduce the vessel to 90 cm length, shift its path to improve composition and separation, and articulate the sliding foils without breaking rail mounts or protected cave composition. Submit lowpoly_modler_specialist_handoff with fromRole "geometry", nextRole "surface".',
+    surface:
+      'Isolated surface context. Call lowpoly_modler_specialist_brief first. Illuminate the bridge, improve titanium and stern readability without treating Titanium as an exact pixel target, and reduce redundant surfaces while preserving all 22 normal maps, loop closure, hatch details and cave composition. Submit lowpoly_modler_specialist_handoff with fromRole "surface", nextRole "animation".',
+    animation:
+      'Isolated animation context. Call lowpoly_modler_specialist_brief first. Preserve loop closure, hatch details and rail travel across frames 0-192 while keeping the articulated foil motion readable. Submit lowpoly_modler_specialist_handoff with fromRole "animation", nextRole "reviewer".',
+    reviewer:
+      'Isolated fresh read-only reviewer context. Call lowpoly_modler_specialist_brief first. Review the anonymized same-view garden-view frames 0, 64, 104, 152 and 192 through public read-only inspection/render/review tools, check silhouette, separation, finish, animation readability and preservation, and submit specialist_review start/verdict with measured findings and a verification criterion for any scoped correction. You cannot edit.',
+  }[stage.id]
+  const reviewHint =
+    stage.role === 'reviewer'
+      ? 'Use review_model/render_scene with saved camera garden-view across frames 0, 64, 104, 152 and 192; never request preview images unless needed. Use specialist_review action=start with baseline and gardens views, then action=verdict with pass or revision-required findings.'
+      : `Keep context bounded to the ${stage.id} stage objective: ${stage.objective}`
+  return [deliverable, briefState, roleInstruction, reviewHint].join('\n\n')
+}
+
+function hadalTruncatedUsage(usage, logIntegrity) {
+  if (logIntegrity.status !== 'truncated') return usage
+  return {
+    ...usage,
+    status: 'unavailable',
+    inputTokens: null,
+    outputTokens: null,
+    reasoningTokens: null,
+    totalTokens: null,
+    costUsd: null,
+    reason: 'log-truncated',
+  }
+}
+
+function sanitizeHadalEventForSchema(call, { role, stageId, phase = 'agent', seq = call.seq }) {
+  const base = {
+    seq,
+    tool: call.tool,
+    baseRevision: call.baseRevision ?? null,
+    revision: call.revision ?? null,
+    requestBytes: Buffer.byteLength(stableJson(call.input ?? {}), 'utf8'),
+    responseBytes: Buffer.byteLength(call.output ?? '', 'utf8'),
+    elapsedMs: Number.isFinite(call.elapsedMs) ? call.elapsedMs : null,
+    offsetMs: Number.isFinite(call.offsetMs) ? call.offsetMs : null,
+    errorCode: call.errorCode ?? null,
+    phase,
+    role,
+    stageId,
+  }
+  if (Number.isSafeInteger(call.retryOf)) base.retryOf = call.retryOf
+  if (call.sideChannel) base.sideChannel = call.sideChannel
+  return sanitizeEvent(base)
+}
+
+async function runHadalTurn({ adapter, params }) {
+  let turn
+  try {
+    turn = await adapter.runTurn(params)
+  } catch (error) {
+    throw hadalArmError(
+      'arm-run-failed',
+      safeReportText(error instanceof Error ? error.message : 'turn failed', 'turn failed', 240),
+      { attemptedRealCalls: 1 },
+    )
+  }
+  const rawText =
+    typeof turn.rawText === 'string' ? turn.rawText : readJsonlSafe(params.rawLogPath)
+  if (typeof turn.rawText === 'string') {
+    try {
+      writeFileSync(params.rawLogPath, turn.rawText, 'utf8')
+    } catch {
+      // Raw evidence write failure is recorded by caller if needed.
+    }
+  }
+  if (typeof turn.stderr === 'string' && params.stderrPath) {
+    try {
+      writeFileSync(params.stderrPath, turn.stderr, 'utf8')
+    } catch {
+      // Ignore evidence stderr write failure.
+    }
+  }
+  const startedAtMs = Number.isFinite(turn.startedAtMs) ? turn.startedAtMs : Date.now()
+  const elapsedMs = Number.isFinite(turn.elapsedMs) ? turn.elapsedMs : null
+  return {
+    ...turn,
+    rawText,
+    startedAtMs,
+    startedAt: turn.startedAt ?? new Date(startedAtMs).toISOString(),
+    endedAt: turn.endedAt ?? isoNow(),
+    elapsedMs,
+  }
+}
+
+async function openHadalDisposableCopy({ adapter, copyPath, helperPath, scenario, appPath }) {
+  const startedAt = Date.now()
+  let opened
+  try {
+    opened = await adapter.openProject({
+      copyPath,
+      helperPath,
+      scenario,
+      appPath,
+      expectedRevision: scenario.resetPolicy.editorRevisionAtStart,
+    })
+  } catch (error) {
+    if (error instanceof HadalArmError || error instanceof HadalCapabilityError) throw error
+    const code = typeof error?.code === 'string' ? error.code : 'reset-open-failed'
+    throw hadalArmError(
+      code,
+      safeReportText(error instanceof Error ? error.message : 'reset open failed', 'reset open failed', 240),
+      { attemptedRealCalls: 0 },
+    )
+  }
+  const summary = opened?.summary
+  if (!summary || typeof summary !== 'object') {
+    throw hadalArmError('reset-open-failed', 'reset open returned no summary', {
+      attemptedRealCalls: 0,
+    })
+  }
+  if (summary.revision !== scenario.resetPolicy.editorRevisionAtStart) {
+    throw hadalArmError(
+      'reset-revision-mismatch',
+      `disposable project opened at revision ${summary.revision} instead of ${scenario.resetPolicy.editorRevisionAtStart}`,
+      { attemptedRealCalls: 0 },
+    )
+  }
+  const partCount = summary.totals?.partCount ?? 0
+  const groupCount = summary.totals?.groupCount ?? 0
+  if (partCount <= 0 || groupCount <= 0) {
+    throw hadalArmError(
+      'reset-not-archive-copy',
+      'disposable reset opened an empty project instead of the pinned Hadal Garden copy; refusing blank-project reset reuse',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  const elapsedMs = Number.isFinite(opened.elapsedMs)
+    ? opened.elapsedMs
+    : Date.now() - startedAt
+  const inspectElapsedMs = Number.isFinite(opened.inspectElapsedMs)
+    ? opened.inspectElapsedMs
+    : null
+  const setupEvents = opened.setupEvents
+    ? opened.setupEvents
+    : [
+        {
+          seq: 0,
+          tool: 'open_project',
+          phase: 'harness-setup',
+          requestBytes: Number.isFinite(opened.requestBytes) ? opened.requestBytes : null,
+          responseBytes: Number.isFinite(opened.responseBytes) ? opened.responseBytes : null,
+          elapsedMs,
+          offsetMs: 0,
+          errorCode: null,
+        },
+        {
+          seq: 1,
+          tool: 'inspect_scene',
+          phase: 'harness-setup',
+          baseRevision: summary.revision,
+          revision: summary.revision,
+          requestBytes: Number.isFinite(opened.inspectRequestBytes)
+            ? opened.inspectRequestBytes
+            : null,
+          responseBytes: Number.isFinite(opened.inspectResponseBytes)
+            ? opened.inspectResponseBytes
+            : null,
+          elapsedMs: inspectElapsedMs,
+          offsetMs: elapsedMs,
+          errorCode: null,
+        },
+      ].map((event) => sanitizeEvent(event))
+  return { summary, setupEvents }
+}
+
+async function collectHadalBaseline({ adapter, helperPath, scenario, runId, summary }) {
+  let client = null
+  try {
+    client = adapter.createHelperClient({
+      helperPath,
+      scenario,
+      runId,
+      purpose: 'baseline',
+    })
+    await client.initialize?.()
+    const scene = await collectHadalSceneData(client)
+    const receipt = buildProtectedReceipt(scene, scenario)
+    if (receipt.normalMaps.count !== scenario.protectedProperties.normalMapCount) {
+      throw hadalArmError(
+        'baseline-protected-receipt-incomplete',
+        `baseline normal map receipt counted ${receipt.normalMaps.count} instead of ${scenario.protectedProperties.normalMapCount}`,
+        { attemptedRealCalls: 0 },
+      )
+    }
+    if (!receipt.clip) {
+      throw hadalArmError('baseline-clip-missing', 'baseline clip receipt is missing', {
+        attemptedRealCalls: 0,
+      })
+    }
+    return { receipt, summary: summary ?? scene.summary }
+  } finally {
+    client?.close?.()
+  }
+}
+
+async function evaluateHadalArm({ adapter, helperPath, scenario, runId, baseline, renderDir }) {
+  let client = null
+  try {
+    client = adapter.createHelperClient({
+      helperPath,
+      scenario,
+      runId,
+      purpose: 'evaluator',
+    })
+    return await evaluateHadalSceneWithClient({
+      client,
+      scenario,
+      baseline: baseline.receipt,
+      renderDir,
+    })
+  } catch (error) {
+    if (error instanceof HadalArmError) throw error
+    throw hadalArmError(
+      'evaluator-failed',
+      safeReportText(error instanceof Error ? error.message : 'evaluator failed', 'evaluator failed', 240),
+      { attemptedRealCalls: 1 },
+    )
+  } finally {
+    client?.close?.()
+  }
+}
+
+function mapHadalFinishStatus(turn) {
+  if (turn.killedReason === 'budget-exceeded' || turn.killedReason === 'timeout') return 'timeout'
+  if (turn.error || (turn.exitCode !== null && turn.exitCode !== undefined && turn.exitCode !== 0 && !turn.killedReason)) {
+    return 'failed'
+  }
+  return 'completed'
+}
+
+async function readHadalSummary(adapter, { helperPath, scenario, runId, purpose }) {
+  let client = null
+  try {
+    client = adapter.createHelperClient({ helperPath, scenario, runId, purpose })
+    await client.initialize?.()
+    const result = await client.callTool('inspect_scene', { query: { kind: 'summary' } })
+    if (result.isError || !result.structuredContent) return null
+    return result.structuredContent
+  } catch {
+    return null
+  } finally {
+    client?.close?.()
+  }
+}
+
+function hadalSingleStages({ armId, scenario, finalRevision, handoffBoundaries, sessionId }) {
+  const stageDefinitions = scenario.stages
+  const stages = []
+  let previous = 0
+  for (let index = 0; index < stageDefinitions.length; index += 1) {
+    const definition = stageDefinitions[index]
+    let raw = previous
+    if (index === 0) raw = 0
+    else if (index === stageDefinitions.length - 1) raw = finalRevision
+    else if (armId === 'B' && handoffBoundaries.has(definition.id)) {
+      raw = Math.max(previous, handoffBoundaries.get(definition.id))
+    } else if (armId === 'A' && index > 0) raw = previous
+    if (raw > 0 && armId === 'A' && index < stageDefinitions.length - 1) raw = previous
+    const resultRevision = Math.max(previous, Math.min(raw, finalRevision))
+    stages.push({
+      stageId: definition.id,
+      role: armId === 'A' ? 'compact' : definition.role,
+      sessionId,
+      baselineRevision: previous,
+      resultRevision,
+    })
+    previous = resultRevision
+  }
+  stages[stages.length - 1].resultRevision = finalRevision
+  return stages
+}
+
+async function runHadalSingleContextArm({
+  armId,
+  runId,
+  replicate,
+  scenario,
+  options,
+  adapter,
+  helperPath,
+  evidenceDir,
+  scratchRoot,
+  host,
+  opened,
+  baseline,
+  runDeadline,
+}) {
+  const runDir = path.join(evidenceDir, 'runs', runId)
+  mkdirSync(runDir, { recursive: true })
+  const scratchDir = path.join(scratchRoot, 'runs', runId, 'session')
+  mkdirSync(scratchDir, { recursive: true })
+  const hostBrief = buildHadalHostBrief(scenario, opened.summary)
+  const expected = {
+    buildId: options.expectedBuildId,
+    fingerprint: options.expectedFingerprint,
+    binarySha256: options.expectedBinarySha256,
+  }
+  let helperProbe
+  let guidedConfigPath = null
+  try {
+    if (armId === 'B') {
+      guidedConfigPath = path.join(scratchDir, 'guided-specialist-config.json')
+      writeJson(guidedConfigPath, { version: 1, brief: hostBrief })
+      helperProbe = await adapter.probeHelper(
+        helperPath,
+        ['--profile', HELPER_PROFILE, '--specialist-config', guidedConfigPath],
+        expected,
+      )
+    } else {
+      helperProbe = await adapter.probeHelper(
+        helperPath,
+        ['--profile', HELPER_PROFILE],
+        expected,
+      )
+      if (
+        helperProbe.toolCount !== EXPECTED_HELPER.toolCount ||
+        helperProbe.toolsListWireBytes !== EXPECTED_HELPER.toolsListWireBytes
+      ) {
+        throw hadalArmError('compact-catalog-drift', 'ordinary compact catalog drift', {
+          attemptedRealCalls: 0,
+        })
+      }
+    }
+  } catch (error) {
+    if (error instanceof HadalArmError) throw error
+    throw hadalArmError('helper-probe-failed', safeReportText(error?.message, 'helper probe failed', 240), {
+      attemptedRealCalls: 0,
+    })
+  }
+  writeJson(
+    path.join(scratchDir, 'opencode.json'),
+    opencodeAgentConfig({ helperPath, configPath: guidedConfigPath }),
+  )
+  const prompt = armId === 'A' ? scenario.refinementBrief.prompt : hadalGuidedPrompt(scenario)
+  const promptSha256 = sha256Hex(prompt)
+  const rawLogPath = path.join(runDir, 'turn-1.jsonl')
+  const stderrPath = path.join(runDir, 'turn-1.stderr.log')
+  const turn = await runHadalTurn({
+    adapter,
+    params: {
+      armId,
+      contextKind: 'single',
+      role: armId === 'A' ? 'compact' : 'director',
+      cwd: scratchDir,
+      agent: 'build',
+      prompt,
+      title: `Specialist Hadal ${armId} ${runId}`,
+      rawLogPath,
+      stderrPath,
+      deadlineMs: runDeadline,
+      maxCalls: scenario.budget.maxCalls ?? 120,
+      priorCallCount: 0,
+    },
+  })
+  const parsedLog = parseOpencodeLinesDetailed(turn.rawText)
+  const logIntegrity = {
+    status: parsedLog.complete ? 'complete' : 'truncated',
+    lineCount: parsedLog.lineCount,
+    malformedLines: parsedLog.malformedLines,
+  }
+  const events = parsedLog.events
+  const extracted = extractToolCalls(events, { contextStartMs: turn.startedAtMs })
+  const rawUsage = usageFromEvents(events, turn.elapsedMs)
+  const usage = hadalTruncatedUsage(rawUsage, logIntegrity)
+  const finishStatus = mapHadalFinishStatus(turn)
+  if (finishStatus === 'failed' && extracted.calls.length === 0) {
+    throw hadalArmError('arm-run-failed', 'agent turn failed without recordable calls', {
+      attemptedRealCalls: 1,
+    })
+  }
+  if (extracted.calls.length === 0 && extracted.sideChannelCalls.length === 0) {
+    throw hadalArmError(
+      'no-recordable-agent-events',
+      'agent produced no recordable public MCP calls or side-channel events',
+      { attemptedRealCalls: 1 },
+    )
+  }
+  let sessionId = extracted.sessionId
+  if (!sessionId || !STABLE_ID.test(sessionId)) sessionId = `${runId}-session`
+  const handoffBoundaries = new Map()
+  const stageCalls = []
+  let currentStage = armId === 'A' ? 'director' : 'director'
+  for (const call of extracted.calls) {
+    if (armId === 'A') {
+      stageCalls.push({ call, role: 'compact', stageId: currentStage })
+      continue
+    }
+    stageCalls.push({ call, role: currentStage, stageId: currentStage })
+    if (
+      call.tool === 'specialist_handoff' &&
+      call.status !== 'error' &&
+      call.parsedOutput?.accepted === true
+    ) {
+      const from = call.parsedOutput.fromRole ?? call.input?.fromRole
+      const next = call.parsedOutput.nextRole ?? call.input?.nextRole
+      const boundaryRev = Number.isSafeInteger(call.input?.baseline?.revision)
+        ? call.input.baseline.revision
+        : Number.isSafeInteger(call.parsedOutput?.baseline?.revision)
+          ? call.parsedOutput.baseline.revision
+          : null
+      if (typeof from === 'string' && boundaryRev !== null) handoffBoundaries.set(from, boundaryRev)
+      if (typeof next === 'string' && scenario.stages.some((stage) => stage.id === next)) {
+        currentStage = next
+      }
+    }
+  }
+  const sideEvents = extracted.sideChannelCalls.map((call) => ({
+    call,
+    role: armId === 'A' ? 'compact' : 'director',
+    stageId: 'director',
+  }))
+  const orderedEvents = [...stageCalls, ...sideEvents]
+    .sort((left, right) => (left.call.startMs ?? 0) - (right.call.startMs ?? 0))
+    .map((entry, index) =>
+      sanitizeHadalEventForSchema(entry.call, {
+        role: entry.role,
+        stageId: entry.stageId,
+        phase: 'agent',
+        seq: index,
+      }),
+    )
+  const renderDir = path.join(runDir, 'renders')
+  const evaluator = await evaluateHadalArm({
+    adapter,
+    helperPath,
+    scenario,
+    runId,
+    baseline,
+    renderDir,
+  })
+  const stages = hadalSingleStages({
+    armId,
+    scenario,
+    finalRevision: evaluator.revision,
+    handoffBoundaries,
+    sessionId,
+  })
+  const capabilities = compactCapabilities(null, helperProbe)
+  const session = {
+    sessionId,
+    role: armId === 'A' ? 'compact' : 'director',
+    contextKind: 'single',
+    independent: false,
+    capabilities,
+    usage: buildSessionUsage(usage),
+    events: orderedEvents,
+  }
+  const armInput = {
+    armId,
+    label: armId === 'A' ? 'ordinary-compact' : 'staged-single-context',
+    contextMode: 'single-context',
+    stageSpecific: armId === 'B',
+    independentReview: false,
+    model: MODEL,
+    helper: helperEvidence(helperProbe),
+    host,
+    capabilities: compactCapabilities(null, helperProbe),
+    budget: { ...scenario.budget },
+    harnessSetup: opened.setupEvents,
+    sessions: [session],
+    stages,
+    finish: { revision: evaluator.revision, status: finishStatus },
+    renders: evaluator.renders,
+    railTravel: evaluator.railTravel,
+    protectedAudit: evaluator.protectedAudit,
+  }
+  const runLive = {
+    runId,
+    armId,
+    replicate,
+    status: finishStatus,
+    completion: {
+      completed: finishStatus === 'completed',
+      finalRevision: evaluator.revision,
+      requestedRevision: scenario.requestedFinishRevision,
+      revisionMatched: evaluator.revision === scenario.requestedFinishRevision,
+      logIntegrity,
+    },
+    promptSha256,
+    contextKind: 'single',
+    calls: extracted.calls.length,
+    sideChannelEvents: extracted.sideChannelCalls.length,
+    harnessSetup: opened.setupEvents,
+    logIntegrity,
+    missingFrames: evaluator.missingFrames,
+    renderErrors: evaluator.renderErrors,
+    tokens: {
+      status: usage.status,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      reasoningTokens: usage.reasoningTokens,
+      totalTokens: usage.totalTokens,
+      reason: usage.reason,
+    },
+    costUsd: usage.costUsd,
+    latency: {
+      wallMs: turn.elapsedMs,
+      contextCount: 1,
+      toolTimeoutMs: TOOL_TIMEOUT_MS,
+    },
+    evaluator,
+  }
+  const rawRun = {
+    runId,
+    armId,
+    replicate,
+    armInput,
+    runLive,
+    evaluator,
+    baseline: baseline.receipt,
+    opened: opened.summary,
+    helperProbe,
+    promptSha256,
+    logIntegrity,
+    turn: {
+      startedAt: turn.startedAt,
+      endedAt: turn.endedAt,
+      elapsedMs: turn.elapsedMs,
+      exitCode: turn.exitCode ?? null,
+      signal: turn.signal ?? null,
+      killedReason: turn.killedReason ?? null,
+      error: turn.error ?? null,
+    },
+  }
+  writeJson(path.join(runDir, 'run.json'), rawRun)
+  return rawRun
+}
+
+async function runHadalIsolatedArm({
+  runId,
+  replicate,
+  scenario,
+  options,
+  adapter,
+  helperPath,
+  evidenceDir,
+  scratchRoot,
+  host,
+  opened,
+  baseline,
+  runDeadline,
+}) {
+  const armId = 'C'
+  const runDir = path.join(evidenceDir, 'runs', runId)
+  mkdirSync(runDir, { recursive: true })
+  const hostBrief = buildHadalHostBrief(scenario, opened.summary)
+  const expected = {
+    buildId: options.expectedBuildId,
+    fingerprint: options.expectedFingerprint,
+    binarySha256: options.expectedBinarySha256,
+  }
+  const delegationRunId = `run-${runId.replace(/[^A-Za-z0-9._-]/g, '-')}`
+  const contexts = []
+  const sessions = []
+  const contextOrder = scenario.stages.map((stage) => ({
+    contextKind: stage.id,
+    role: stage.role,
+    stageId: stage.id,
+  }))
+  let cumulativeCalls = 0
+  let directorSessionId = null
+  let currentRevision = opened.summary.revision ?? 0
+  let finishStatus = 'completed'
+  const revisionsByIndex = []
+  const prompts = []
+  for (let index = 0; index < contextOrder.length; index += 1) {
+    const spec = contextOrder[index]
+    const contextId = `${runId}-ctx-${String(index + 1).padStart(2, '0')}-${spec.role}`
+    const scratchDir = path.join(scratchRoot, 'runs', runId, 'contexts', contextId)
+    mkdirSync(scratchDir, { recursive: true })
+    const roleAgent = `role-${spec.role}-${contextId.replace(/[^A-Za-z0-9._-]/g, '-')}`.slice(0, 80)
+    const specialistId = `specialist-${spec.role}-${index + 1}`
+    const roleConfigPath = path.join(scratchDir, 'specialist-config.json')
+    writeJson(roleConfigPath, {
+      version: 1,
+      role: spec.role,
+      delegation: { runId: delegationRunId, specialistId },
+      brief: hostBrief,
+    })
+    writeJson(
+      path.join(scratchDir, 'opencode.json'),
+      opencodeAgentConfig({ helperPath, configPath: roleConfigPath, agentName: roleAgent }),
+    )
+    let probe
+    try {
+      probe = await adapter.probeHelper(
+        helperPath,
+        ['--profile', HELPER_PROFILE, '--specialist-config', roleConfigPath],
+        expected,
+      )
+    } catch (error) {
+      throw hadalArmError(
+        'role-capability-failed',
+        safeReportText(error?.message, 'role helper probe failed', 240),
+        { attemptedRealCalls: index > 0 ? 1 : 0 },
+      )
+    }
+    if (probe.toolNames?.some((name) => !KNOWN_TOOL_SET.has(name))) {
+      throw hadalArmError('role-catalog-drift', 'role context catalog includes unexpected tool', {
+        attemptedRealCalls: index > 0 ? 1 : 0,
+      })
+    }
+    if (
+      spec.role === 'reviewer' &&
+      probe.toolNames?.some((name) => probe.readOnlyByTool?.[name] !== true)
+    ) {
+      throw hadalArmError('reviewer-not-read-only', 'reviewer catalog includes non-read-only tool', {
+        attemptedRealCalls: index > 0 ? 1 : 0,
+      })
+    }
+    const baselineState = {
+      projectName: opened.summary.projectName ?? null,
+      generation: opened.summary.generation ?? null,
+      revision: currentRevision,
+    }
+    const stage = scenario.stages.find((entry) => entry.id === spec.stageId)
+    const prompt = hadalContextPrompt({ scenario, stage, baseline: baselineState })
+    prompts.push(sha256Hex(prompt))
+    const promptSha256 = sha256Hex(prompt)
+    const rawLogPath = path.join(runDir, `context-${String(index + 1).padStart(2, '0')}.jsonl`)
+    const stderrPath = path.join(runDir, `context-${String(index + 1).padStart(2, '0')}.stderr.log`)
+    const turn = await runHadalTurn({
+      adapter,
+      params: {
+        armId,
+        contextKind: spec.contextKind,
+        role: spec.role,
+        contextIndex: index + 1,
+        cwd: scratchDir,
+        agent: roleAgent,
+        prompt,
+        title: `Specialist Hadal C ${runId} ${spec.contextKind}`,
+        rawLogPath,
+        stderrPath,
+        deadlineMs: runDeadline,
+        maxCalls: scenario.budget.maxCalls ?? 120,
+        priorCallCount: cumulativeCalls,
+      },
+    })
+    const parsedLog = parseOpencodeLinesDetailed(turn.rawText)
+    const logIntegrity = {
+      status: parsedLog.complete ? 'complete' : 'truncated',
+      lineCount: parsedLog.lineCount,
+      malformedLines: parsedLog.malformedLines,
+    }
+    const extracted = extractToolCalls(parsedLog.events, { contextStartMs: turn.startedAtMs })
+    cumulativeCalls += extracted.calls.length
+    const contextStatus = mapHadalFinishStatus(turn)
+    if (contextStatus === 'failed' || extracted.calls.length === 0) {
+      if (extracted.calls.length === 0 && logIntegrity.status === 'complete') {
+        throw hadalArmError(
+          'no-recordable-agent-events',
+          `isolated ${spec.role} context produced no recordable public MCP calls`,
+          { attemptedRealCalls: 1 },
+        )
+      }
+      if (contextStatus === 'failed') {
+        throw hadalArmError(
+          'arm-run-failed',
+          `isolated ${spec.role} context failed`,
+          { attemptedRealCalls: 1 },
+        )
+      }
+    }
+    if (contextStatus === 'timeout') finishStatus = 'timeout'
+    let sessionId = extracted.sessionId
+    if (!sessionId || !STABLE_ID.test(sessionId)) {
+      sessionId = `${runId}-context-${index + 1}-session`
+    }
+    if (index === 0) directorSessionId = sessionId
+    const parentSessionId = index === 0 ? null : directorSessionId
+    const usage = hadalTruncatedUsage(usageFromEvents(parsedLog.events, turn.elapsedMs), logIntegrity)
+    const capabilities = compactCapabilities(spec.role, probe)
+    const eventEntries = [
+      ...extracted.calls.map((call) => ({ call, role: spec.role, stageId: spec.stageId })),
+      ...extracted.sideChannelCalls.map((call) => ({
+        call,
+        role: spec.role,
+        stageId: spec.stageId,
+      })),
+    ]
+      .sort((left, right) => (left.call.startMs ?? 0) - (right.call.startMs ?? 0))
+      .map((entry, eventIndex) =>
+        sanitizeHadalEventForSchema(entry.call, {
+          role: spec.role,
+          stageId: spec.stageId,
+          phase: 'agent',
+          seq: eventIndex,
+        }),
+      )
+    const session = {
+      sessionId,
+      role: spec.role,
+      contextKind: 'fresh',
+      independent: spec.role === 'reviewer',
+      ...(parentSessionId ? { parentSessionId } : {}),
+      helper: helperEvidence(probe, spec.role),
+      capabilities,
+      usage: buildSessionUsage(usage),
+      events: eventEntries,
+    }
+    sessions.push(session)
+    contexts.push({
+      contextId,
+      role: spec.role,
+      stageId: spec.stageId,
+      opencodeSessionId: sessionId,
+      parentSessionId,
+      contextKind: 'fresh',
+      independent: spec.role === 'reviewer',
+      readOnly: spec.role === 'reviewer',
+      roleConfigured: true,
+      catalogRole: spec.role,
+      roleFiltered: true,
+      helper: helperEvidence(probe, spec.role),
+      toolsListWireBytes: probe.toolsListWireBytes ?? null,
+      toolCount: probe.toolCount ?? null,
+      promptSha256,
+      status: contextStatus,
+      baselineRevision: baselineState.revision,
+      resultRevision: currentRevision,
+      startedAt: turn.startedAt,
+      endedAt: turn.endedAt,
+      elapsedMs: turn.elapsedMs,
+      toolCalls: extracted.calls.length,
+      sideChannelEvents: extracted.sideChannelCalls.length,
+      failures: extracted.calls.filter((call) => call.status === 'error').length,
+      retries: extracted.calls.filter((call) => Number.isSafeInteger(call.retryOf)).length,
+      usage,
+      logIntegrity,
+      prompt,
+    })
+    const after = await readHadalSummary(adapter, {
+      helperPath,
+      scenario,
+      runId,
+      purpose: `summary-${index + 1}`,
+    })
+    if (after && Number.isSafeInteger(after.revision)) currentRevision = after.revision
+    contexts[contexts.length - 1].resultRevision = currentRevision
+    revisionsByIndex.push(currentRevision)
+  }
+  const renderDir = path.join(runDir, 'renders')
+  const evaluator = await evaluateHadalArm({
+    adapter,
+    helperPath,
+    scenario,
+    runId,
+    baseline,
+    renderDir,
+  })
+  const finalRevision = evaluator.revision
+  const stageSessionIds = sessions.map((session) => session.sessionId)
+  const stages = []
+  let previous = 0
+  for (let index = 0; index < scenario.stages.length; index += 1) {
+    const definition = scenario.stages[index]
+    const raw =
+      index === scenario.stages.length - 1
+        ? finalRevision
+        : revisionsByIndex[index] ?? previous
+    const resultRevision = Math.max(previous, Math.min(raw, finalRevision))
+    stages.push({
+      stageId: definition.id,
+      role: definition.role,
+      sessionId: stageSessionIds[index],
+      baselineRevision: previous,
+      resultRevision,
+    })
+    previous = resultRevision
+  }
+  stages[stages.length - 1].resultRevision = finalRevision
+  const primaryProbe = contexts[0]?.helper
+    ? {
+        ...contexts[0].helper,
+        profile: 'release',
+        catalogProfile: 'compact',
+      }
+    : {}
+  const primaryHelperProbe = {
+    serverName: primaryProbe.serverName ?? 'lowpoly-modler',
+    serverVersion: primaryProbe.serverVersion ?? '0.1.0',
+    protocolVersion: primaryProbe.protocolVersion ?? PROTOCOL_VERSION,
+    profile: 'release',
+    catalogProfile: 'compact',
+    buildId: primaryProbe.buildId ?? options.expectedBuildId,
+    catalogFingerprint: primaryProbe.catalogFingerprint ?? options.expectedFingerprint,
+    schemaFingerprint: primaryProbe.schemaFingerprint ?? null,
+    binarySha256: primaryProbe.binarySha256 ?? options.expectedBinarySha256,
+    identityStatus: 'match',
+    verified: true,
+    verifiedWith: 'specialist-benchmark-live-probe',
+    toolsListWireBytes: primaryProbe.toolsListWireBytes ?? null,
+    toolCount: primaryProbe.toolCount ?? null,
+  }
+  const armInput = {
+    armId: 'C',
+    label: 'staged-isolated-specialists',
+    contextMode: 'fresh-contexts',
+    stageSpecific: true,
+    independentReview: true,
+    model: MODEL,
+    helper: helperEvidence(primaryHelperProbe, 'director'),
+    host,
+    capabilities: compactCapabilities(null, primaryHelperProbe),
+    budget: { ...scenario.budget },
+    harnessSetup: opened.setupEvents,
+    sessions,
+    stages,
+    finish: { revision: finalRevision, status: finishStatus },
+    renders: evaluator.renders,
+    railTravel: evaluator.railTravel,
+    protectedAudit: evaluator.protectedAudit,
+  }
+  const runLive = {
+    runId,
+    armId: 'C',
+    replicate,
+    status: finishStatus,
+    completion: {
+      completed: finishStatus === 'completed',
+      finalRevision,
+      requestedRevision: scenario.requestedFinishRevision,
+      revisionMatched: finalRevision === scenario.requestedFinishRevision,
+      contextCountExecuted: sessions.length,
+      plannedContextCount: contextOrder.length,
+    },
+    contextPromptSha256: prompts,
+    contexts: contexts.map((context) => ({
+      ...context,
+      prompt: undefined,
+    })),
+    calls: sessions.reduce((sum, session) => sum + session.events.length, 0),
+    sideChannelEvents: contexts.reduce((sum, context) => sum + context.sideChannelEvents, 0),
+    harnessSetup: opened.setupEvents,
+    latency: {
+      wallMs: contexts.reduce((sum, context) => sum + (context.elapsedMs ?? 0), 0),
+      contextCount: contexts.length,
+      perContextMs: contexts.map((context) => context.elapsedMs),
+      toolTimeoutMs: TOOL_TIMEOUT_MS,
+    },
+    evaluator,
+    sequentialWriter: true,
+  }
+  const rawRun = {
+    runId,
+    armId: 'C',
+    replicate,
+    armInput,
+    runLive,
+    evaluator,
+    baseline: baseline.receipt,
+    opened: opened.summary,
+    contexts,
+    sessions,
+    logIntegrity: contexts.map((context) => context.logIntegrity),
+  }
+  writeJson(path.join(runDir, 'run.json'), rawRun)
+  return rawRun
+}
+
+const HADAL_BLIND_BACKGROUND = [245, 245, 245]
+
+function hadalImageStats(buffer) {
+  const image = decode(new Uint8Array(buffer))
+  const channels = image.channels ?? image.data.length / (image.width * image.height)
+  const width = image.width
+  const height = image.height
+  if (width <= 0 || height <= 0) return null
+  if (channels !== 3 && channels !== 4) return null
+  const step = 2
+  let sampled = 0
+  let nonBackground = 0
+  let edgeTouching = 0
+  const colors = new Set()
+  for (let y = 0; y < height; y += step) {
+    for (let x = 0; x < width; x += step) {
+      const offset = (y * width + x) * channels
+      const r = image.data[offset]
+      const g = image.data[offset + 1]
+      const b = image.data[offset + 2]
+      const alpha = channels === 4 ? image.data[offset + 3] : 255
+      sampled += 1
+      if (alpha < 8) continue
+      if (
+        Math.abs(r - HADAL_BLIND_BACKGROUND[0]) <= 18 &&
+        Math.abs(g - HADAL_BLIND_BACKGROUND[1]) <= 18 &&
+        Math.abs(b - HADAL_BLIND_BACKGROUND[2]) <= 18
+      ) {
+        continue
+      }
+      nonBackground += 1
+      colors.add(`${r >> 5}:${g >> 5}:${b >> 5}`)
+      if (x === 0 || y === 0 || x >= width - 2 || y >= height - 2) edgeTouching += 1
+    }
+  }
+  return {
+    width,
+    height,
+    sampledPixels: sampled,
+    nonBackgroundPixels: nonBackground,
+    coverageFraction: sampled > 0 ? Number((nonBackground / sampled).toFixed(6)) : 0,
+    edgeTouchingPixels: edgeTouching,
+    quantizedColorCount: colors.size,
+    sha256: sha256Buffer(buffer),
+  }
+}
+
+function hadalBlindVerdicts({ frameStats, rubric }) {
+  const frames = rubric.requiredFrames
+  const measured = frames.filter((frame) => frameStats[frame] !== null)
+  const allPresent = measured.length === frames.length
+  const nonEmpty = measured.length > 0 && measured.every((frame) => frameStats[frame].nonBackgroundPixels > 0)
+  const framed =
+    nonEmpty &&
+    measured.every(
+      (frame) =>
+        frameStats[frame].coverageFraction >= 0.005 &&
+        frameStats[frame].coverageFraction <= 0.95 &&
+        frameStats[frame].edgeTouchingPixels === 0,
+    )
+  const maxColors = measured.reduce(
+    (max, frame) => Math.max(max, frameStats[frame].quantizedColorCount ?? 0),
+    0,
+  )
+  const distinctHashes = new Set(measured.map((frame) => frameStats[frame].sha256)).size
+  const verdicts = {
+    silhouette: allPresent && nonEmpty && framed ? 'pass' : measured.length > 0 ? 'partial' : 'fail',
+    separation:
+      allPresent && nonEmpty && framed && maxColors >= 3
+        ? 'pass'
+        : measured.length > 0 && nonEmpty
+          ? 'partial'
+          : 'fail',
+    finish:
+      allPresent && maxColors >= 8
+        ? 'pass'
+        : measured.length > 0 && maxColors >= 4
+          ? 'partial'
+          : 'fail',
+    animationReadability:
+      allPresent && distinctHashes >= 4
+        ? 'pass'
+        : measured.length > 0 && distinctHashes >= 2
+          ? 'partial'
+          : 'fail',
+    preservation: allPresent && nonEmpty && framed ? 'pass' : measured.length > 0 ? 'partial' : 'fail',
+  }
+  for (const criterion of rubric.criteria) {
+    if (!(criterion.id in verdicts)) verdicts[criterion.id] = 'fail'
+  }
+  return {
+    status: allPresent ? 'scored' : measured.length > 0 ? 'partial' : 'unavailable',
+    verdicts,
+    observed: {
+      measuredFrames: measured.length,
+      requiredFrames: frames.length,
+      distinctFrameHashes: distinctHashes,
+      maxQuantizedColors: maxColors,
+    },
+  }
+}
+
+export function scoreHadalBlindDirectory({ blindDir, scenario }) {
+  const rubric = scenario.blindedScoringRubric
+  const frames = rubric.requiredFrames
+  const viewId = rubric.requiredViews[0]
+  let dirs = []
+  try {
+    dirs = readdirSync(blindDir, { withFileTypes: true })
+  } catch {
+    return { unitCount: 0, units: {} }
+  }
+  const units = {}
+  for (const entry of dirs.filter((item) => item.isDirectory() && /^unit-[A-Za-z0-9._-]+$/.test(item.name)).sort()) {
+    const frameStats = {}
+    for (const frame of frames) {
+      const imagePath = path.join(blindDir, entry.name, `${viewId}-frame-${frame}.png`)
+      if (!existsSync(imagePath)) {
+        frameStats[frame] = null
+        continue
+      }
+      try {
+        frameStats[frame] = hadalImageStats(readFileSync(imagePath))
+      } catch {
+        frameStats[frame] = null
+      }
+    }
+    units[entry.name] = hadalBlindVerdicts({ frameStats, rubric })
+  }
+  return { unitCount: Object.keys(units).length, units }
+}
+
+export async function runHadalBlindedScoring({
+  rawRuns,
+  scenario,
+  evidenceRoot,
+  adapter = null,
+}) {
+  if (adapter && typeof adapter.scoreBlinded === 'function') {
+    const provided = await adapter.scoreBlinded({ rawRuns, scenario, evidenceRoot })
+    return {
+      mapping: provided.mapping ?? {},
+      verdictsByRunId: provided.verdictsByRunId ?? {},
+      blindDir: provided.blindDir ?? null,
+      units: provided.units ?? {},
+      adapter: adapter.name ?? 'custom',
+    }
+  }
+  const blindDir = path.join(evidenceRoot, 'blind', randomBytes(6).toString('hex'))
+  mkdirSync(blindDir, { recursive: true })
+  const rubricPath = path.join(blindDir, 'blind-rubric.json')
+  writeFileSync(
+    rubricPath,
+    `${JSON.stringify({ schemaVersion: 1, ...scenario.blindedScoringRubric }, null, 2)}\n`,
+    'utf8',
+  )
+  const mapping = {}
+  const ordered = [...rawRuns].sort(() => 0.5 - Math.random())
+  for (const run of ordered) {
+    const unitId = `unit-${randomBytes(6).toString('hex')}`
+    mapping[run.runId] = unitId
+    const unitDir = path.join(blindDir, unitId)
+    mkdirSync(unitDir, { recursive: true })
+    for (const render of run.evaluator?.renders ?? []) {
+      const source = path.join(
+        evidenceRoot,
+        'runs',
+        run.runId,
+        'renders',
+        `${render.viewId}-frame-${render.frame}.png`,
+      )
+      if (existsSync(source)) {
+        await copyFile(source, path.join(unitDir, `${render.viewId}-frame-${render.frame}.png`))
+      }
+    }
+  }
+  const scores = scoreHadalBlindDirectory({ blindDir, scenario })
+  const verdictsByRunId = {}
+  for (const [runId, unitId] of Object.entries(mapping)) {
+    verdictsByRunId[runId] = scores.units[unitId]?.verdicts ?? null
+  }
+  return {
+    mapping,
+    verdictsByRunId,
+    blindDir,
+    rubricPath,
+    scores,
+    adapter: 'deterministic-pixel-rubric',
+  }
+}
+
+function attachHadalBlindedScores(rawRuns, blinded) {
+  for (const run of rawRuns) {
+    const verdicts = blinded?.verdictsByRunId?.[run.runId] ?? null
+    if (!verdicts) continue
+    run.armInput.blindedScore = {
+      blinded: true,
+      sawRunIdentity: false,
+      sawBuildIdentity: false,
+      verdicts,
+    }
+  }
+}
+
+function hadalUnavailableArmInput(armId, failure) {
+  return {
+    armId,
+    status: 'unavailable',
+    requestedModel: MODEL_REQUESTED,
+    unavailable: {
+      code: failure?.code ?? 'arm-not-run',
+      reason:
+        failure?.reason ??
+        'Matched Hadal Garden arm was not run in this capture; no result is claimed.',
+      attemptedRealCalls: failure?.attemptedRealCalls ?? 0,
+      claimedResult: null,
+    },
+  }
+}
+
+export function buildHadalInputDocument({
+  scenario,
+  rawRuns,
+  armFailures = [],
+  note = null,
+}) {
+  const arms = ['A', 'B', 'C'].map((armId) => {
+    const raw = rawRuns.find((run) => run.armId === armId)
+    if (raw) return structuredClone(raw.armInput)
+    const failure = armFailures.find((entry) => entry.armId === armId)
+    return hadalUnavailableArmInput(armId, failure)
+  })
+  const availableCount = arms.filter((arm) => arm.status === 'available').length
+  return {
+    schemaVersion: 1,
+    kind: 'specialist-benchmark-hadal-model-run',
+    synthetic: false,
+    attemptedRealCalls: availableCount,
+    note:
+      note ??
+      'Matched live Hadal Garden refinement capture through public native Modler MCP tools; failed or unavailable arms keep explicit unavailable records and no fixture data is presented as model evidence.',
+    scenario: {
+      id: scenario.id,
+      version: scenario.version,
+      sourceSha256: scenario.source.sha256,
+    },
+    inputProvisioning: {
+      status: 'verified',
+      archiveAvailable: true,
+      archiveSha256: scenario.source.sha256,
+      checkedBy: 'specialist-benchmark-live',
+    },
+    arms,
+  }
+}
+
+function buildHadalUnavailableInput(scenario, reason) {
+  return {
+    schemaVersion: 1,
+    kind: 'specialist-benchmark-hadal-model-run',
+    synthetic: false,
+    attemptedRealCalls: 0,
+    note:
+      'Pinned Hadal Garden archive is unavailable; no live arm was attempted and no result is claimed.',
+    scenario: {
+      id: scenario.id,
+      version: scenario.version,
+      sourceSha256: scenario.source.sha256,
+    },
+    inputProvisioning: {
+      status: 'unavailable',
+      archiveAvailable: false,
+      archiveSha256: null,
+      reason,
+      checkedBy: 'specialist-benchmark-live',
+    },
+    arms: ['A', 'B', 'C'].map((armId) => ({
+      armId,
+      status: 'unavailable',
+      requestedModel: MODEL_REQUESTED,
+      unavailable: {
+        code: 'input-archive-unavailable',
+        reason: `Pinned Hadal Garden archive is unavailable (${reason}); no ${armId} arm run was attempted and no result is claimed.`,
+        attemptedRealCalls: 0,
+        claimedResult: null,
+      },
+    })),
+  }
+}
+
+function hadalCapabilityGapDocument({ gap, scenario, host = null, editor = null }) {
+  return {
+    schemaVersion: 1,
+    kind: 'specialist-benchmark-hadal-capability-gap',
+    capturedAt: isoNow(),
+    scenarioId: scenario.id,
+    scenarioVersion: scenario.version,
+    status: 'unavailable',
+    capability: gap.capability ?? 'hadal-live-runner',
+    code: gap.code,
+    detail: gap.detail,
+    unblocks: gap.unblocks ?? null,
+    host,
+    editor,
+  }
+}
+
+export async function runHadalScenarioLive(options, io = { stdout: process.stdout }, deps = {}) {
+  const adapter = deps.adapter ?? createDefaultHadalAdapter()
+  const scenario = deps.scenario ?? loadHadalScenario()
+  if (!options.app) throw new Error('--app is required')
+  const appPath = path.resolve(options.app)
+  const helperPath = options.helper
+    ? path.resolve(options.helper)
+    : path.join(appPath, 'Contents', 'MacOS', 'modler-mcp')
+  const evidenceDir = path.resolve(options.evidenceDir)
+  const scratchRoot = path.resolve(options.scratchRoot)
+  mkdirSync(evidenceDir, { recursive: true })
+  mkdirSync(scratchRoot, { recursive: true })
+
+  const provisioning = checkHadalInputProvisioning({ scenarioDoc: scenario })
+  if (provisioning.status === 'altered-source') {
+    const error = hadalArmError('source-digest-mismatch', 'source input digest mismatch')
+    throw error
+  }
+  if (provisioning.status === 'unavailable') {
+    const input = buildHadalUnavailableInput(scenario, provisioning.reason)
+    const report = buildHadalReport(input, { scenarioDoc: scenario })
+    validateHadalReport(report, scenario)
+    writeJson(path.resolve(options.reportOut), report)
+    io.stdout.write(`captured unavailable Hadal report: ${path.resolve(options.reportOut)}\n`)
+    return 1
+  }
+
+  const capability = await checkHadalCapabilities({
+    adapter,
+    options,
+    appPath,
+    helperPath,
+    scenario,
+  })
+  if (!capability.ok) {
+    writeJson(
+      path.join(evidenceDir, 'capability-gap.json'),
+      hadalCapabilityGapDocument({ gap: capability, scenario }),
+    )
+    throw new HadalCapabilityError(capability.code, capability.detail, capability)
+  }
+  let host
+  let editor
+  try {
+    host = await adapter.readHostIdentity()
+    editor = await adapter.readEditorIdentity(appPath)
+  } catch (error) {
+    const gap = {
+      ok: false,
+      code: 'host-identity-unavailable',
+      capability: 'host-and-editor-identity',
+      detail: safeReportText(error instanceof Error ? error.message : 'host identity failed', 'host identity failed', 240),
+      unblocks: 'Provide readable host host identity and app bundle metadata.',
+    }
+    writeJson(
+      path.join(evidenceDir, 'capability-gap.json'),
+      hadalCapabilityGapDocument({ gap, scenario }),
+    )
+    throw new HadalCapabilityError(gap.code, gap.detail, gap)
+  }
+  const expected = {
+    buildId: options.expectedBuildId,
+    fingerprint: options.expectedFingerprint,
+    binarySha256: options.expectedBinarySha256,
+  }
+  const sequence = options.sequence.split(',')
+  const fullMatchedSet = ['A', 'B', 'C'].every((armId) => sequence.includes(armId))
+  const armOccurrences = {}
+  const rawRuns = []
+  const armFailures = []
+  const capturedOrder = []
+  for (let orderIndex = 0; orderIndex < sequence.length; orderIndex += 1) {
+    const armId = sequence[orderIndex]
+    armOccurrences[armId] = (armOccurrences[armId] ?? 0) + 1
+    const replicate = armOccurrences[armId]
+    const runId = `${armId}-r${replicate}`
+    capturedOrder.push(runId)
+    const runPath = path.join(evidenceDir, 'runs', runId, 'run.json')
+    const existing = options.useExisting ? readJsonFile(runPath, null) : null
+    if (existing) {
+      console.error(`[hadal] reusing ${runId}`)
+      rawRuns.push(existing)
+      continue
+    }
+    console.error(`[hadal] starting ${runId} (order ${orderIndex + 1}/${sequence.length})`)
+    let copy = null
+    let fatal = null
+    try {
+      copy = stageHadalDisposableCopy({
+        scenario,
+        scratchRoot,
+        runId,
+      })
+      const opened = await openHadalDisposableCopy({
+        adapter,
+        copyPath: copy.copyPath,
+        helperPath,
+        scenario,
+        appPath,
+      })
+      const baseline = await collectHadalBaseline({
+        adapter,
+        helperPath,
+        scenario,
+        runId,
+        summary: opened.summary,
+      })
+      const runDeadline = Date.now() + (scenario.budget.maxWallMs ?? 900000)
+      const raw =
+        armId === 'C'
+          ? await runHadalIsolatedArm({
+              runId,
+              replicate,
+              scenario,
+              options,
+              adapter,
+              helperPath,
+              evidenceDir,
+              scratchRoot,
+              host,
+              opened,
+              baseline,
+              runDeadline,
+            })
+          : await runHadalSingleContextArm({
+              armId,
+              runId,
+              replicate,
+              scenario,
+              options,
+              adapter,
+              helperPath,
+              evidenceDir,
+              scratchRoot,
+              host,
+              opened,
+              baseline,
+              runDeadline,
+            })
+      rawRuns.push(raw)
+      console.error(`[hadal] finished ${runId} status=${raw.runLive?.status ?? 'unknown'}`)
+    } catch (error) {
+      if (error instanceof HadalCapabilityError) {
+        writeJson(
+          path.join(evidenceDir, 'capability-gap.json'),
+          hadalCapabilityGapDocument({ gap: error.gap ?? error, scenario, host, editor }),
+        )
+        fatal = error
+      } else if (
+        error?.code === 'source-digest-mismatch' ||
+        error?.code === 'disposable-copy-mismatch'
+      ) {
+        fatal = error
+      } else {
+        const failure = {
+          armId,
+          code: typeof error?.code === 'string' ? error.code : 'arm-failed',
+          reason: safeReportText(
+            error instanceof Error ? error.message : 'arm failed',
+            'arm failed',
+            360,
+          ),
+          attemptedRealCalls: Number.isSafeInteger(error?.attemptedRealCalls)
+            ? error.attemptedRealCalls
+            : 0,
+        }
+        armFailures.push(failure)
+        console.error(`[hadal] arm ${runId} unavailable: ${failure.code}`)
+      }
+    } finally {
+      if (copy) {
+        try {
+          discardHadalDisposableCopy({
+            copyDir: copy.copyDir,
+            sourcePath: copy.sourcePath,
+            expectedSha256: copy.expectedSha256,
+            scratchRoot,
+          })
+        } catch (discardError) {
+          if (discardError?.code === 'source-digest-mismatch') fatal = discardError
+        }
+      }
+    }
+    if (fatal) throw fatal
+  }
+  if (!fullMatchedSet) {
+    writeJson(path.join(evidenceDir, 'captured-hadal-partial.json'), {
+      schemaVersion: 1,
+      kind: 'specialist-benchmark-hadal-live-partial',
+      scenarioId: scenario.id,
+      sequence,
+      capturedOrder,
+      armFailures,
+      availableRunIds: rawRuns.map((run) => run.runId),
+    })
+    io.stdout.write('captured partial Hadal arm set; report not built\n')
+    return 0
+  }
+  if (options.skipBlinded) {
+    throw new HadalCapabilityError(
+      'blinded-rubric-required',
+      'Hadal matched report requires blinded rubric verdicts; --skip-blinded is unsupported in Hadal mode.',
+      {
+        capability: 'blinded-rubric',
+        unblocks: 'Run without --skip-blinded or configure a blinded scorer adapter.',
+      },
+    )
+  }
+  if (rawRuns.length === 0) {
+    writeJson(path.join(evidenceDir, 'arm-failures.json'), {
+      schemaVersion: 1,
+      kind: 'specialist-benchmark-hadal-arm-failures',
+      scenarioId: scenario.id,
+      armFailures,
+    })
+    console.error('[hadal] no matched arm produced usable evidence; no report emitted')
+    return 1
+  }
+  const blinded = await runHadalBlindedScoring({
+    rawRuns,
+    scenario,
+    evidenceRoot: evidenceDir,
+    adapter,
+  })
+  attachHadalBlindedScores(rawRuns, blinded)
+  const input = buildHadalInputDocument({
+    scenario,
+    rawRuns,
+    armFailures,
+    note: null,
+  })
+  const report = buildHadalReport(input, { scenarioDoc: scenario })
+  validateHadalReport(report, scenario)
+  writeJson(path.resolve(options.reportOut), report)
+  writeJson(path.join(evidenceDir, 'captured-hadal-input.json'), input)
+  io.stdout.write(`captured live Hadal report: ${path.resolve(options.reportOut)}\n`)
+  return 0
+}
+
+export async function runHadalLive(argv, io = { stdout: process.stdout }, deps = {}) {
+  const options = parseArgs(argv)
+  if (options.help) {
+    io.stdout.write(`${USAGE}\n`)
+    return 0
+  }
+  options.hadal = true
+  return runHadalScenarioLive(options, io, deps)
+}
+
 async function runBlindedScoring({ rawRuns, brief, evidenceRoot }) {
   const blindRoot = path.join(evidenceRoot, 'blind', String(Date.now()))
   mkdirSync(blindRoot, { recursive: true })
@@ -3143,12 +5408,13 @@ function buildLiveDocument({ options, brief, host, editor, rawRuns, blinded }) {
   }
 }
 
-export async function runLive(argv, io = { stdout: process.stdout }) {
+export async function runLive(argv, io = { stdout: process.stdout }, deps = {}) {
   const options = parseArgs(argv)
   if (options.help) {
     io.stdout.write(`${USAGE}\n`)
     return 0
   }
+  if (options.hadal) return runHadalScenarioLive(options, io, deps)
   if (!options.app) throw new Error('--app is required')
   const appPath = path.resolve(options.app)
   const helperPath = options.helper

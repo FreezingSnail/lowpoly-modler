@@ -502,3 +502,122 @@ npx vitest run scripts/benchmark/specialist-benchmark.test.mjs \
   authorization and capture concerns (`lowpoly-modler-4m0.18`).
 - Titanium stays a visual reference family; no exact pixel target or universal
   artistic score is defined.
+
+## Hadal Garden live refinement runner (lowpoly-modler-4m0.18)
+
+`scripts/benchmark/specialist-benchmark-live.mjs --hadal` extends the live
+A/B/C capture path to the pinned Hadal Garden refinement scenario
+(`scripts/benchmark/specialist-benchmark-hadal-scenario.json`) without changing
+the existing blank-project kiosk defaults or report schema. The default kiosk
+A/B/C path (`--brief`, blank `resetApp` launch, kiosk `liveEvaluation` report)
+is unchanged when `--hadal` is absent; `--hadal` selects the Hadal path and
+Hadal default evidence/report destinations.
+
+### Supported contract
+
+- **Provisioning and frozen identity:** validates the scenario, checks
+  `checkHadalInputProvisioning()` (pinned archive SHA-256
+  `ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d`),
+  probes the release compact helper identity/catalog/binary and expects the
+  frozen model `opencode-go/deepseek-v4.1-flash`, OpenCode host identity, and
+  exact scenario budget (`maxCalls 120`, `maxWallMs 900000`, null token/request
+  caps) on every arm. No credential values or local paths are read into or
+  written to report output.
+- **Reset adapter and source immutability:** stages a disposable copy of the
+  pinned archive under the scratch root (`runs/<runId>/disposable/`), verifies
+  source and copy digests before opening, records `open_project` and summary
+  `inspect_scene` as `phase: "harness-setup"` events, requires revision `0`
+  with a non-empty project (never reuses the blank kiosk reset), discards the
+  copy after each arm and re-verifies the source digest. Source digest drift is
+  fatal rather than retried.
+- **Matched arms and stages:** A ordinary compact uses one fresh `build`
+  context with the deliverable prompt only; B guided single context uses the
+  trusted guided config (no top-level role) and guided stage prompt; C runs
+  six fresh role-configured contexts sequentially (director → blockout →
+  geometry → surface → animation → fresh read-only independent reviewer,
+  one writer at a time, distinct stage sessions, reviewer sibling context).
+  Prompts keep Titanium as reference-only, preserve the 22 normal maps, loop,
+  hatch details, cave composition and rail mounts, and record prompt hashes.
+- **Native receipts:** after each arm the trusted evaluator reads
+  `inspect_scene` summary/parts/groups/clips, paged `surface-analysis` with
+  `includeSheetEvidence`, `motion-analysis` rail travel over frames `0–192`,
+  and renders the approved `garden-view` saved camera at 512 square for frames
+  `0, 64, 104, 152, 192`. Baseline/final receipts compare all 22 normal-map
+  digests, clip loop closure, hatch details, cave composition and rail mounts;
+  missing frames/travel remain explicit missing telemetry rather than
+  synthesized values. Agent-phase host tools (`read`, `bash`, `python`, etc.)
+  are classified into `SIDE_CHANNELS` events and disqualify native-only
+  scoring. Truncated JSONL logs are recorded as `logIntegrity.status:
+  "truncated"` and never converted to zero tokens.
+- **Blinded rubric and report:** frames are copied to opaque randomized
+  `unit-*` folders with a rubric stripped of run/build identity; the default
+  deterministic pixel rubric scores the five scenario criteria only from those
+  anonymized frames (an adapter may supply verdicts). The runner emits
+  `specialist-benchmark-hadal-model-run` input through `buildHadalReport` /
+  `validateHadalReport`; failed arms stay explicit `unavailable` entries (no
+  sessions, tokens, scores or claimed result), usable arms keep
+  `partial-real-evidence`, and no winner is claimed.
+- **Failure handling:** capability gaps (`reset-open-scripted-path-unavailable`,
+  `helper-identity-drift`, `compact-catalog-drift`, etc.) are written to
+  `capability-gap.json` and stop the run before any provider call; interrupted
+  grants and failed arms become unavailable arm records; an unavailable pinned
+  archive emits the explicit unavailable model-run report. `--skip-blinded`
+  is rejected in Hadal mode because the report schema requires blinded
+  verdicts for available arms.
+
+### Exact live command and current blocker
+
+```sh
+node scripts/benchmark/specialist-benchmark-live.mjs \
+  --hadal \
+  --app "/path/to/Lowpoly Modler.app" \
+  --sequence A,B,C \
+  --evidence-dir evidence/lowpoly-modler-4m0.18/live \
+  --report-out evidence/lowpoly-modler-4m0.18/hadal-live-report.json
+```
+
+**Current release capability gap:** the release desktop app shell's
+`open_project` MCP route is a pending native file-picker request only; no
+caller-supplied path reset/open route is compiled outside the
+`wdio-webdriver` test build. The default Hadal adapter therefore returns
+`reset-open-scripted-path-unavailable` from the capability check and fails
+clearly with `capability-gap.json` rather than reusing the blank kiosk reset.
+Live verification is unblocked by a trusted reset adapter that opens a staged
+disposable archive copy at revision 0 (or a test build exposing a scripted
+open route) plus authorized configured model access. No live matched Hadal
+arms were run in this pass; this command has only been exercised against a
+deterministic local fake host.
+
+### Local fake-host tests
+
+`scripts/benchmark/specialist-benchmark-live.test.mjs` covers disposable copy
+staging/source immutability, altered source rejection, blank-reset rejection,
+capability/helper-drift failure with no report, matched three-arm report
+emission and validation through the fake host, interrupted-grant and failed-arm
+unavailable records, truncated-log telemetry (no fabricated tokens), agent
+side-channel disqualification, changed protected normal-map audit honesty,
+anonymized scoring with missing frames, and unavailable-archive report
+emission. The fake host never launches OpenCode, the desktop app or real
+provider calls, and its generated report is clearly marked `synthetic: false`
+because it tests the runner contract only—not model quality.
+
+```sh
+npx vitest run scripts/benchmark/specialist-benchmark-live.test.mjs \
+  scripts/benchmark/specialist-benchmark.test.mjs \
+  scripts/benchmark/event-recorder.test.mjs
+node scripts/benchmark/specialist-benchmark.mjs --check-fixtures
+```
+
+### Hadal live runner limitations
+
+- The default deterministic pixel rubric is conservative and heuristic over
+  anonymized frames; it does not prove artistic quality or replace an
+  independent vision-capable reviewer, and no speed or winner claim is made.
+- Native-only eligibility audits recorded agent events only; unrecorded side
+  channels remain an explicit coverage limitation.
+- The evaluator's protected-property comparison is a deterministic snapshot
+  digest of the pinned archive's normal sheets, clip loop receipt and selected
+  hatch/cave/rail-mount parts/groups; it records `changed` honestly and does
+  not infer preservation for missing receipts.
+- Live run requires configured authorized model access and the reset adapter
+  gap above to be resolved; no live results are present in this repository.
