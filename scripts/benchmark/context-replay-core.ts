@@ -131,12 +131,17 @@ function nextCursorOf(result: unknown): { revision: number; offset: number } | n
   return { revision, offset }
 }
 
-export function buildProjectReplayCorpus(bytes: Uint8Array): ProjectReplayCorpus {
+export function createReplayEditor(bytes: Uint8Array) {
   const document = decodeProjectArchive(bytes)
   const session = new EditorSession(document)
   // No selection and no project name override: the archive identity is read
   // exactly as stored.
   const api = createLiveEditorApi({ session })
+  return { document, session, api }
+}
+
+export function buildProjectReplayCorpus(bytes: Uint8Array): ProjectReplayCorpus {
+  const { document, session, api } = createReplayEditor(bytes)
 
   let largestIndex = 0
   let largestFaceCount = -1
@@ -213,9 +218,7 @@ export interface StaleCursorProbe {
  * Returns only the stable error code, never the scene rows or cursor bytes.
  */
 export function probeStaleCursorRejection(bytes: Uint8Array): StaleCursorProbe {
-  const document = decodeProjectArchive(bytes)
-  const session = new EditorSession(document)
-  const api = createLiveEditorApi({ session })
+  const { session, api } = createReplayEditor(bytes)
   const revisionBefore = session.revision
   const first = api.inspectDetails({ kind: 'parts', fields: [] })
   const cursor = nextCursorOf(first)

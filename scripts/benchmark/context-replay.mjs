@@ -1317,6 +1317,11 @@ export function loadCoreModule() {
   return cachedCorePromise
 }
 
+export async function loadReplayEditor(relativePath) {
+  const core = await loadCoreModule()
+  return core.createReplayEditor(new Uint8Array(readFileSync(resolve(REPO_ROOT, relativePath))))
+}
+
 async function runProjectReplay({
   sourceId,
   baseline,

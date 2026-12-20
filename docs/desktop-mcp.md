@@ -566,24 +566,38 @@ the external setup panel defaults to the full configuration and offers the
 explicit compact example above. The server catalog profile selection is
 independent of any optional model-context/TOON host plugin.
 
-#### TOON opt-in support status (held, 2026-12-19)
+#### TOON support decision (2026-12-20)
 
-Canonical JSON remains the production and default result representation.
-TOON is the only candidate alternate representation (no tabular JSON view).
-The optional package under `integrations/opencode-context/` stays outside
-automatic discovery and disabled by default; **production TOON is off**.
-OpenCode v2.5.1 remains unsupported for verified per-MCP-result outgoing
-request copies (`integrations/opencode-context/opencode-2.5.1-unsupported-report.json`,
-checked by the CLI `--check`), and no real Terra/stronger matched task or
-token/latency evidence is available (lowpoly-modler-xzvi.8 remains open). The
-support decision is therefore **HOLD** per model/client; hierarchy/filtered
-keys and surface/material families remain on JSON until C8/C9 are qualified.
-Unblock requirement: complete at least 30 matched real JSON/TOON pairs across
-Terra and a named stronger model on a verified per-result host, apply the
-design thresholds independently per model/client, then publish evidence and
-rollback steps here. Removal remains the explicit CLI `remove --profile`
-command or deleting the optional package; ordinary helper setup and external
-defaults are unchanged.
+**Keep JSON for all clients.** OpenCode 2.5.1 cannot establish which
+individual MCP results reach the model in an isolated request copy.
+No real host qualified. Provider token usage, end-to-end latency and
+modeling quality remain unmeasured for the requested 30 matched pairs.
+The [adapter status and rollback instructions](../integrations/opencode-context/README.md)
+cover the disabled default, removal and criteria for reconsideration.
+
+Run `node scripts/benchmark/toon-read-replay.mjs` to reproduce this offline
+comparison on Hadal Garden Titanium. The counts include the entire response
+on each page, including cursors and the TOON label.
+
+| Editor query | Rows | JSON bytes | TOON bytes | Pages passing the size guard |
+| --- | ---: | ---: | ---: | ---: |
+| Groups | 20 | 4,395 | 1,926 | 1 of 2 |
+| Nereid and descendant keys | 167 | 33,222 | 14,910 | 3 of 3 |
+| Nereid keys alone | 13 | 3,370 | 2,002 | 1 of 1 |
+| Surface analysis | 22 sheets | 21,204 | 19,670 | 0 of 2 |
+
+Each decoded page restored the original values. The replay also confirmed
+that the current adapter passes the JSON text through unchanged. The final
+group page has one row. Both surface pages save about 7.2%, below the 10%
+minimum. The 13 Nereid keys are a subset of the 167 subtree keys, so the
+two queries measure alternative scopes.
+
+In a separate offline check, two fresh GPT-6 Luna readers each answered
+five questions about the group hierarchy, frame 64, a material, coverage
+and omitted colors. The JSON reader returned five exact values. The TOON
+reader returned four, quoting the position array as a string. The numbers
+matched. This single pair tests answer types and cannot establish a general
+accuracy difference.
 
 ### Compact modeling workflow
 
