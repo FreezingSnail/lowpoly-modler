@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { NamedCameraRecord } from '../editor/document'
+import { buildGifQueueItems } from './gifQueue'
 import { downloadGif, gifExportFileName } from './gifFile'
 
 describe('gifExportFileName', () => {
@@ -86,5 +88,54 @@ describe('downloadGif', () => {
     expect(stubs.anchor.download).toBe('Storefront-Walk Cycle.gif')
     expect(stubs.events).toEqual(['click', 'remove'])
     expect(stubs.revokeObjectURL).toHaveBeenCalledWith('blob:test-gif')
+  })
+
+  it('keeps browser download semantics for queued camera files with unique sanitized names', () => {
+    const stubs = installBrowserStubs()
+    const camera = (id: string, name: string): NamedCameraRecord => ({
+      id,
+      name,
+      position: { x: 0, y: 1, z: 5 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective',
+      fovDegrees: 45,
+    })
+    const cameras = [
+      camera('camera-a', 'Wide'),
+      camera('camera-b', 'Wide'),
+      camera('camera-c', '../Dock: Reveal'),
+    ]
+    const items = buildGifQueueItems({
+      projectName: 'Storefront',
+      clipName: 'Walk Cycle',
+      cameras,
+      selectedCameraIds: ['camera-c', 'camera-a', 'camera-b'],
+      clip: null,
+      timingIdentity: 'timing',
+    })
+    expect(items.map((item) => item.filename)).toEqual([
+      'Storefront-Walk Cycle-Wide-camera-a.gif',
+      'Storefront-Walk Cycle-Wide-camera-b.gif',
+      'Storefront-Walk Cycle--Dock- Reveal.gif',
+    ])
+    for (const item of items) {
+      downloadGif(new Uint8Array([71, 73, 70, 56, item.cameraId.length]), item.filename)
+    }
+    expect(stubs.append).toHaveBeenCalledTimes(3)
+    expect(stubs.createObjectURL).toHaveBeenCalledTimes(3)
+    expect(stubs.revokeObjectURL).toHaveBeenCalledTimes(3)
+    expect(stubs.anchor.download).toBe('Storefront-Walk Cycle--Dock- Reveal.gif')
+    expect(stubs.events).toEqual([
+      'click',
+      'remove',
+      'click',
+      'remove',
+      'click',
+      'remove',
+    ])
+    expect(new Set(items.map((item) => item.filename)).size).toBe(3)
+    expect(
+      items.every((item) => !/[\\/:*?"<>|\u0000-\u001f]/.test(item.filename)),
+    ).toBe(true)
   })
 })

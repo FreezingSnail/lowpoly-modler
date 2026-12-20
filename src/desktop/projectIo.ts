@@ -372,29 +372,52 @@ export interface SavedGifFile {
   bytes: Uint8Array
 }
 
+export interface SavedAnimatedExportFile {
+  filename: string
+  bytes: Uint8Array
+}
+
+/**
+ * Shared non-overwriting native save route for animated-export formats
+ * (GIF first, reusable by later APNG/WebP/video commands). The Rust command
+ * refuses an existing destination with a path-free error, enforces the
+ * format extension in the picker and keeps cancel (`null`) distinct from
+ * failure.
+ */
+async function saveAnimatedExportFileDesktop(
+  command: string,
+  filename: string,
+  bytes: Uint8Array,
+  fallbackError: string,
+): Promise<SavedAnimatedExportFile | null> {
+  const headers = displayNameHeaderMetadata(filename)
+  let savedName: string | null
+  try {
+    savedName = await invokeRawWrite<string | null>(command, bytes, headers)
+  } catch (cause) {
+    throw invokeError(cause, fallbackError)
+  }
+
+  return savedName === null ? null : { filename: savedName, bytes }
+}
+
 /**
  * Let the native GIF save dialog write finished animated-GIF bytes under the
  * planner's suggested filename. Cancellation returns null so the caller can
- * keep the export available for retry; any dialog or write failure is
- * rethrown with the native message intact and never reports success.
+ * keep the export available for retry; an existing destination is rejected
+ * without overwriting, and any dialog or write failure is rethrown with the
+ * native path-free message intact and never reports success.
  */
 export async function saveGifFileDesktop(
   filename: string,
   bytes: Uint8Array,
 ): Promise<SavedGifFile | null> {
-  const headers = displayNameHeaderMetadata(filename)
-  let savedName: string | null
-  try {
-    savedName = await invokeRawWrite<string | null>(
-      'save_gif_file',
-      bytes,
-      headers,
-    )
-  } catch (cause) {
-    throw invokeError(cause, 'Could not save GIF')
-  }
-
-  return savedName === null ? null : { filename: savedName, bytes }
+  return saveAnimatedExportFileDesktop(
+    'save_gif_file',
+    filename,
+    bytes,
+    'Could not save GIF',
+  )
 }
 
 export async function saveSpriteSheetPngDesktop(

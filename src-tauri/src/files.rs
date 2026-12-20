@@ -399,14 +399,40 @@ fn write_project_atomically(path: &Path, bytes: &[u8]) -> Result<String, String>
 
 /// Project saves and GLB deliveries publish atomically through a sibling
 /// staging file and one rename, so a cancel or write failure never leaves a
-/// partial destination. Sprite-sheet and GIF exports keep their existing
-/// direct write.
+/// partial destination. Sprite-sheet exports keep their existing direct
+/// write. Animated-export commands (GIF first, reusable for later formats)
+/// use `write_export_file`, which refuses an existing destination instead of
+/// silently overwriting it.
 fn write_saved_file(extension: &str, path: &Path, bytes: &[u8]) -> Result<String, String> {
     if extension == PROJECT_EXTENSION || extension == GLB_EXTENSION {
         write_project_atomically(path, bytes)
     } else {
         write_selected(path, bytes)
     }
+}
+
+/// Create one new animated-export destination exclusively. Existing files
+/// are rejected with a path-free error and left untouched, so the native
+/// picker's explicit consent can never silently replace a file. A failed
+/// write removes only the newly created destination.
+fn write_export_file(_extension: &str, path: &Path, bytes: &[u8]) -> Result<String, String> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                "Could not write the selected file: the destination already exists".to_string()
+            } else {
+                format!("Could not write the selected file: {error}")
+            }
+        })?;
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(format!("Could not write the selected file: {error}"));
+    }
+    Ok(display_name(path))
 }
 
 /// Test-only deterministic file outcomes for the embedded WebDriver smoke.
@@ -497,7 +523,15 @@ async fn save_file(
     extension: &str,
     suggested_name: &str,
     bytes: &[u8],
+    allow_overwrite: bool,
 ) -> Result<Option<String>, String> {
+    let write = |path: &Path| {
+        if allow_overwrite {
+            write_saved_file(extension, path, bytes)
+        } else {
+            write_export_file(extension, path, bytes)
+        }
+    };
     #[cfg(feature = "wdio-webdriver")]
     match wdio_mode().as_str() {
         "cancel" => return Ok(None),
@@ -510,7 +544,7 @@ async fn save_file(
                 _ => "LOWPOLY_WDIO_SAVE_PATH",
             };
             let path = wdio_path(variable)?;
-            let saved = write_saved_file(extension, &path, bytes);
+            let saved = write(&path);
             if saved.is_ok() && extension == PROJECT_EXTENSION {
                 remember_active_project_path(path);
             }
@@ -534,7 +568,7 @@ async fn save_file(
         .into_path()
         .map_err(|error| format!("Could not use the selected save path: {error}"))?;
     let path = keep_extension(path, extension);
-    let saved = write_saved_file(extension, &path, bytes);
+    let saved = write(&path);
     if saved.is_ok() && extension == PROJECT_EXTENSION {
         remember_active_project_path(path);
     }
@@ -555,6 +589,7 @@ pub async fn save_project_file(
         PROJECT_EXTENSION,
         &suggested_name,
         bytes,
+        true,
     )
     .await
 }
@@ -628,6 +663,7 @@ pub async fn save_glb_file(
         GLB_EXTENSION,
         &suggested_name,
         bytes,
+        true,
     )
     .await
 }
@@ -646,6 +682,7 @@ pub async fn save_sprites_file(
         SPRITE_SHEET_EXTENSION,
         &suggested_name,
         bytes,
+        true,
     )
     .await
 }
@@ -664,6 +701,7 @@ pub async fn save_gif_file(
         GIF_EXTENSION,
         &suggested_name,
         bytes,
+        false,
     )
     .await
 }
@@ -741,6 +779,58 @@ mod tests {
             message.starts_with("Could not write the selected file:"),
             "unexpected message: {message}"
         );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn gif_export_write_creates_a_new_file_with_exact_bytes() {
+        let dir = TestDir::new("gif export create");
+        let path = dir.0.join("model-walk.gif");
+        let bytes: &[u8] = b"GIF89a\x01\x00\x01\x00";
+
+        assert_eq!(
+            write_export_file(GIF_EXTENSION, &path, bytes).unwrap(),
+            "model-walk.gif"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(dir.entries(), vec!["model-walk.gif".to_string()]);
+    }
+
+    #[test]
+    fn gif_export_write_rejects_an_existing_destination_without_overwriting() {
+        let dir = TestDir::new("gif export existing");
+        let path = dir.0.join("model-walk.gif");
+        let old_bytes: Vec<u8> = vec![0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 2, 3];
+        std::fs::write(&path, &old_bytes).unwrap();
+
+        let result = write_export_file(GIF_EXTENSION, &path, b"new gif bytes");
+        let message = result.unwrap_err();
+
+        assert!(
+            message.contains("already exists"),
+            "unexpected message: {message}"
+        );
+        assert!(
+            !message.contains(dir.0.to_string_lossy().as_ref()),
+            "error must stay path-free: {message}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), old_bytes);
+        assert_eq!(dir.entries(), vec!["model-walk.gif".to_string()]);
+    }
+
+    #[test]
+    fn gif_export_failure_reports_a_path_free_error_and_leaves_no_file() {
+        let dir = TestDir::new("gif export failure");
+        let path = dir.0.join("missing").join("model-walk.gif");
+
+        let result = write_export_file(GIF_EXTENSION, &path, b"GIF89a");
+        let message = result.unwrap_err();
+
+        assert!(
+            message.starts_with("Could not write the selected file:"),
+            "unexpected message: {message}"
+        );
+        assert!(!message.contains(dir.0.to_string_lossy().as_ref()));
         assert!(!path.exists());
     }
 

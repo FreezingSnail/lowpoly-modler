@@ -152,6 +152,7 @@ function renderDialog(
     activeClipId?: string | null
     presetStorage?: GifPresetStorage | null
     shotPlan?: GifDialogShotPlanSettings
+    initialQueueCameraIds?: readonly string[]
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -169,6 +170,9 @@ function renderDialog(
       ...(overrides.shotPlan === undefined
         ? {}
         : { shotPlan: overrides.shotPlan }),
+      ...(overrides.initialQueueCameraIds === undefined
+        ? {}
+        : { initialQueueCameraIds: overrides.initialQueueCameraIds }),
     }),
   )
 }
@@ -2174,5 +2178,116 @@ describe('hard-cut sequence source selection (FL8.19)', () => {
       activeClipId: CUT_CLIP.id,
     })
     expect(plainMarkup).not.toContain('value="sequence"')
+  })
+})
+
+describe('multi-camera GIF queue dialog markup (FL8.20)', () => {
+  const QUEUE_CAMERAS = [
+    {
+      id: 'camera-wide',
+      name: 'Wide',
+      position: { x: 0, y: 2, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 45,
+    },
+    {
+      id: 'camera-escort',
+      name: 'Escort',
+      position: { x: 3, y: 1.5, z: 8 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    },
+    {
+      id: 'camera-dock',
+      name: '../Dock: Reveal',
+      position: { x: -2, y: 2, z: 6 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 48,
+    },
+  ]
+
+  function queueDocument(): ProjectDocument {
+    return createProject({
+      name: 'Storefront',
+      parts: [
+        createPrimitivePart({ id: 'part-box', name: 'Box', kind: 'box' }),
+      ],
+      clips: [loopingClip()],
+      cameras: QUEUE_CAMERAS,
+    })
+  }
+
+  it('shows ordered checkboxes and sanitized unique filenames before writing', () => {
+    const document = queueDocument()
+    const markup = renderDialog(snapshotFor(document), {
+      initialQueueCameraIds: ['camera-dock', 'camera-wide'],
+    })
+    expect(markup).toContain('data-gif-queue=""')
+    expect(markup).toContain('data-gif-queue-camera="camera-wide"')
+    expect(markup).toContain('data-gif-queue-camera="camera-escort"')
+    expect(markup).toContain('data-gif-queue-camera="camera-dock"')
+    expect(markup).toMatch(
+      /data-gif-queue-camera="camera-wide"[^>]*checked/,
+    )
+    expect(markup).toMatch(
+      /data-gif-queue-camera="camera-dock"[^>]*checked/,
+    )
+    expect(markup).not.toMatch(
+      /data-gif-queue-camera="camera-escort"[^>]*checked/,
+    )
+    // Canonical saved-camera order regardless of initial selection order.
+    expect(markup).toContain('1. Wide')
+    expect(markup).toContain('2. ../Dock: Reveal')
+    expect(markup).toContain('data-gif-queue-item="camera-wide"')
+    expect(markup).toContain('data-gif-queue-order="1"')
+    expect(markup).toContain('data-gif-queue-item="camera-dock"')
+    expect(markup).toContain('data-gif-queue-order="2"')
+    expect(markup).toContain('data-gif-queue-status="pending"')
+    const plannedFilenames = [
+      ...markup.matchAll(/data-gif-queue-planned-filename="([^"]*)"/g),
+    ].map((match) => match[1])
+    expect(plannedFilenames).toEqual([
+      'Storefront-Walk Cycle-Wide.gif',
+      'Storefront-Walk Cycle--Dock- Reveal.gif',
+    ])
+    // Raw camera labels may appear beside checkboxes, but planned filenames
+    // never carry path characters or traversal segments.
+    for (const filename of plannedFilenames) {
+      expect(filename).not.toMatch(/[\\/:*?"<>|\u0000-\u001f]/)
+      expect(filename).not.toContain('..')
+    }
+    expect(markup).toContain('data-gif-queue-run=""')
+    expect(markup).toContain('data-gif-queue-retry=""')
+    expect(markup).toMatch(/data-gif-queue-retry=""[^>]*disabled/)
+    expect(markup).toContain('refuse to overwrite an existing destination')
+    // Existing single-view flow remains present and unchanged by the queue.
+    expect(markup).toContain('data-gif-source=""')
+    expect(markup).toContain('data-gif-export=""')
+    expect(markup).toContain('data-gif-save=""')
+  })
+
+  it('defaults to no queued cameras and keeps single-view export enabled', () => {
+    const document = queueDocument()
+    const markup = renderDialog(snapshotFor(document), {
+      activeClipId: 'clip-walk',
+    })
+    expect(markup).not.toMatch(
+      /data-gif-queue-camera="[^"]+"[^>]*checked/,
+    )
+    expect(markup).toMatch(/data-gif-queue-run=""[^>]*disabled/)
+    expect(markup).not.toContain('data-gif-queue-list=""')
+    expect(markup).toMatch(/data-gif-export=""[^>]*>/)
+    expect(markup).not.toMatch(/data-gif-export=""[^>]*disabled/)
+  })
+
+  it('explains when no saved cameras exist to queue', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document))
+    expect(markup).toContain('data-gif-queue-empty=""')
+    expect(markup).toContain('No saved cameras to queue')
+    expect(markup).toMatch(/data-gif-queue-run=""[^>]*disabled/)
   })
 })

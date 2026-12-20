@@ -347,6 +347,68 @@ strategy so the same preset can be reapplied in another project.
   entry from storage and refreshes the list; missing names explain without
   changing anything.
 
+## Multi-camera GIF queue
+
+The dialog's **Multi-camera queue** fieldset can export one GIF per chosen
+saved camera from one shared frozen export plan. Selecting cameras never
+changes the single **View** selector's defaults or the existing Capture &
+Encode / Save GIF flow; with no cameras checked the dialog behaves exactly as
+before. Each queued item uses an explicit saved-camera source
+(`camera:<id>`, or `camera:<id>:animated` when the selected clip carries a
+camera track for it), honors the camera's animated lane and node bindings,
+and ignores the clip's hard-cut lane — the same cut-independent override
+semantics as the single saved-camera view. The active editor camera, live
+playhead, selection and history are never mutated.
+
+- **Shared plan and ordering** — Every item shares one frozen snapshot and
+  validated `GifExportPlan`: clip, source range, frame step/FPS, speed,
+  direction, repeat, dimensions, palette budget, dithering, alpha policy,
+  background and hidden/shaded scene state. Only the per-camera source
+  differs. Selection and display order follow saved-camera document order
+  (de-duplicated, numbered `1.`, `2.`, …), so ordering is deterministic
+  regardless of click order. Each item has a shared timing identity plus a
+  per-camera request identity including its source identity.
+- **Sanitized unique file names before writing** — Planned names are
+  `<project>-<clip>-<cameraName>.gif` with the same filename sanitization as
+  single exports (path separators, reserved characters and control
+  characters are replaced; leading traversal dots are stripped). Duplicate
+  or colliding camera names are disambiguated deterministically with the
+  camera id and, if still needed, `-2`, `-3` suffixes; names are shown in the
+  queue list before any capture or save starts.
+- **Serial render/save and bounded memory** — Items render one at a time
+  through the existing isolated capture/encode pipeline, are handed to the
+  existing `saveGif` route, and their encoded bytes are released immediately
+  after a successful save. The queue retains at most one encoded item
+  (only while a cancelled/failed save is waiting for retry) and never keeps
+  per-camera preview object URLs. Starting a single encode clears queue
+  work, and repeated queue runs create fresh bounded state without leaking
+  object URLs or encoder workers.
+- **Per-item outcomes and cancellation** — Each row reports `pending`,
+  `running`, `encoded`, `saved`, `cancelled` or `failed` (with the error
+  message). **Cancel queue** aborts the current render and marks pending
+  items cancelled without losing already-saved outcomes. A cancelled save
+  chooser (native dialog cancel) or failed save leaves that item retryable
+  with its encoded bytes retained so **Retry unfinished** saves it without
+  re-rendering; remaining pending/cancelled/failed items are retried in
+  order and already-saved items are never rerun or rewritten. Render errors
+  fail the current item without retaining bytes. Changing settings, clip,
+  camera selection or snapshot identity, or closing/replacing the project,
+  invalidates the queue, aborts active work, releases retained buffers and
+  discards stale results through the same request-token and freeze guards as
+  the single export.
+- **Explicit destinations and no silent overwrite** — Queue saves use the
+  existing `saveGif` callback: `saveGifFileDesktop` → native `save_gif_file`
+  on desktop, or `downloadGif` in browsers. The native save route keeps the
+  native file dialog consent, GIF filter/extension enforcement and
+  path-free errors, and now creates the destination exclusively: an existing
+  file is rejected with a path-free existing-destination error and left
+  untouched instead of being silently overwritten. The reusable native
+  export writer is shared for later animated formats. Project saves, GLB
+  exports and sprite-sheet exports keep their existing overwrite behavior.
+  Browser downloads keep their normal browser download semantics while
+  queue file names are unique. If native save fails, the dialog keeps the
+  item's outcome and encoded bytes available for a later retry.
+
 ## Automated shot plans and comparison previews
 
 Agents can configure and compare intended output without saving media or moving
@@ -405,7 +467,9 @@ static preview calls keep their existing shape.
   explain unresolved choices.
 - Packaged desktop save flows use the existing native file chooser; browser
   builds download the encoded GIF. The displayed preview bytes and saved bytes
-  are the same encoded payload.
+  are the same encoded payload. Native GIF saves refuse an existing
+  destination rather than overwriting it; browser downloads cannot check an
+  existing file and keep normal download naming/deduplication behavior.
 
 ## Responsive encoding, phase data and bounded handoff
 

@@ -108,6 +108,24 @@ import {
   type GifDraftPreviewState,
   type GifGuideOptions,
 } from './gifDialogModel'
+import {
+  buildGifQueueItems,
+  createGifQueueState,
+  gifQueueCameraLabel,
+  gifQueueItemStatusText,
+  gifQueueOutcomeState,
+  gifQueueRetryCandidates,
+  gifQueueStateIdentity,
+  gifQueueStateMatchesIdentity,
+  gifQueueSummaryText,
+  gifQueueTimingIdentity,
+  orderedGifQueueCameras,
+  prepareGifQueueRetry,
+  releaseGifQueueBytes,
+  runGifQueue,
+  toggleGifQueueCameraSelection,
+  type GifQueueState,
+} from './gifQueue'
 
 /** Everything frozen when the dialog opens. */
 export interface GifExportDialogSnapshot {
@@ -163,6 +181,11 @@ export interface GifExportDialogProps {
    * persistence with an explanation.
    */
   presetStorage?: GifPresetStorage | null
+  /**
+   * Optional initial multi-camera queue selection (ordered in saved-camera
+   * document order). Defaults to none, keeping single-view export unchanged.
+   */
+  initialQueueCameraIds?: readonly string[]
 }
 
 interface EncodedPreview {
@@ -293,6 +316,7 @@ export default function GifExportDialog({
   estimateGif = estimateAnimationGifBytes,
   openPreviewSession = openGifCaptureSession,
   presetStorage: presetStorageProp,
+  initialQueueCameraIds = [],
 }: GifExportDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
@@ -302,6 +326,10 @@ export default function GifExportDialog({
   const previewControllerRef = useRef<GifDraftPreviewController | null>(null)
   const estimateAbortRef = useRef<AbortController | null>(null)
   const estimateRequestRef = useRef(new LatestGifRequest())
+  const queueAbortRef = useRef<AbortController | null>(null)
+  const queueRequestRef = useRef(new LatestGifRequest())
+  const queueStateRef = useRef<GifQueueState | null>(null)
+  const queueIdentityRef = useRef('')
 
   const presetStorage = useMemo(
     () =>
@@ -346,6 +374,19 @@ export default function GifExportDialog({
   const [sourceValue, setSourceValue] = useState(() =>
     initialGifSourceValue(viewport !== null, initialOutputCameraId),
   )
+  const [queueSelectedCameraIds, setQueueSelectedCameraIds] = useState<
+    readonly string[]
+  >(() =>
+    orderedGifQueueCameras(cameras, initialQueueCameraIds).map(
+      (camera) => camera.id,
+    ),
+  )
+  const [queueState, setQueueState] = useState<GifQueueState | null>(null)
+  const [queueRunning, setQueueRunning] = useState(false)
+  const [queueProgress, setQueueProgress] = useState<{
+    readonly cameraId: string
+    readonly progress: GifExportProgress
+  } | null>(null)
   const [widthText, setWidthText] = useState(() => String(planWidth))
   const [heightText, setHeightText] = useState(() => String(planHeight))
   const [customMode, setCustomMode] = useState(() =>
@@ -568,6 +609,67 @@ export default function GifExportDialog({
     sourceResolution.source,
   ])
 
+  const queueOrderedCameraIds = useMemo(
+    () =>
+      orderedGifQueueCameras(cameras, queueSelectedCameraIds).map(
+        (camera) => camera.id,
+      ),
+    [cameras, queueSelectedCameraIds],
+  )
+  const queueTimingIdentity =
+    plan.plan === null ? '' : gifQueueTimingIdentity(plan.plan)
+  const queueIdentity = gifQueueStateIdentity({
+    timingIdentity: queueTimingIdentity,
+    generation: snapshot.generation,
+    openId: snapshot.openId,
+    revision: snapshot.revision,
+    cameraIds: queueOrderedCameraIds,
+  })
+  const queueSpecs = useMemo(
+    () =>
+      plan.plan === null
+        ? []
+        : buildGifQueueItems({
+            projectName: snapshot.document.name,
+            clipName: selectedClip?.name ?? plan.plan.clip.name,
+            cameras,
+            selectedCameraIds: queueOrderedCameraIds,
+            clip: plan.plan.clip,
+            timingIdentity: queueTimingIdentity,
+          }),
+    [
+      plan.plan,
+      snapshot.document.name,
+      selectedClip?.name,
+      cameras,
+      queueOrderedCameraIds,
+      queueTimingIdentity,
+    ],
+  )
+  const plannedQueueState = useMemo(
+    () => createGifQueueState(queueSpecs, queueIdentity),
+    [queueSpecs, queueIdentity],
+  )
+  const queueViewState = gifQueueStateMatchesIdentity(queueState, queueIdentity)
+    ? (queueState as GifQueueState)
+    : plannedQueueState
+  const queueRetryItems = gifQueueStateMatchesIdentity(queueState, queueIdentity)
+    ? gifQueueRetryCandidates(queueState as GifQueueState)
+    : []
+  const canRunQueue =
+    plan.plan !== null &&
+    queueSpecs.length > 0 &&
+    !queueRunning &&
+    !running &&
+    !saving
+  const canRetryQueue =
+    plan.plan !== null &&
+    queueRetryItems.length > 0 &&
+    !queueRunning &&
+    !running &&
+    !saving
+  const dialogBusy = running || saving || queueRunning
+
   const seamReport = useMemo<ShotSeamReport | null>(() => {
     if (plan.plan === null || sourceResolution.source === null) {
       return null
@@ -620,11 +722,15 @@ export default function GifExportDialog({
       ? { ...draftPreview, url: draftPreview.url }
       : null
   const canRun =
-    plan.plan !== null && sourceResolution.source !== null && !running && !saving
+    plan.plan !== null &&
+    sourceResolution.source !== null &&
+    !running &&
+    !saving &&
+    !queueRunning
   const canSave = canSaveGifEncodedPreview({
     preview: currentPreview,
     settingsKey,
-    running,
+    running: running || queueRunning,
     saving,
   })
   const effectiveCadenceText = gifEffectiveCadenceText(frameStep, speed)
@@ -639,6 +745,20 @@ export default function GifExportDialog({
     revokePreviewUrl(previewRef.current?.url ?? null)
     previewRef.current = null
     setPreview(null)
+  }
+
+  const invalidateQueueWork = (): void => {
+    queueRequestRef.current.invalidate()
+    queueAbortRef.current?.abort()
+    queueAbortRef.current = null
+    const retained = queueStateRef.current
+    if (retained !== null) {
+      queueStateRef.current = releaseGifQueueBytes(retained)
+    }
+    queueStateRef.current = null
+    setQueueState(null)
+    setQueueRunning(false)
+    setQueueProgress(null)
   }
 
   const cancelSizeEstimate = (): void => {
@@ -664,6 +784,7 @@ export default function GifExportDialog({
     setSaveError(null)
     setSaveStatus(null)
     setPlaying(false)
+    invalidateQueueWork()
   }
 
   const handleClipChange = (nextClipId: string): void => {
@@ -878,6 +999,14 @@ export default function GifExportDialog({
       estimateRequestRef.current.invalidate()
       estimateAbortRef.current?.abort()
       estimateAbortRef.current = null
+      queueRequestRef.current.invalidate()
+      queueAbortRef.current?.abort()
+      queueAbortRef.current = null
+      const retainedQueue = queueStateRef.current
+      if (retainedQueue !== null) {
+        queueStateRef.current = releaseGifQueueBytes(retainedQueue)
+      }
+      queueStateRef.current = null
       revokePreviewUrl(previewRef.current?.url ?? null)
       previewRef.current = null
       previewControllerRef.current?.reset()
@@ -886,6 +1015,18 @@ export default function GifExportDialog({
       }
     }
   }, [])
+
+  // A changed plan/snapshot/selection invalidates queued outcomes and aborts
+  // active queue work, releasing any retained encoded buffers.
+  useEffect(() => {
+    if (queueIdentityRef.current === queueIdentity) {
+      return
+    }
+    if (queueIdentityRef.current !== '') {
+      invalidateQueueWork()
+    }
+    queueIdentityRef.current = queueIdentity
+  }, [queueIdentity])
 
   // Clamp the scrub selection whenever the planned schedule changes.
   useEffect(() => {
@@ -929,6 +1070,7 @@ export default function GifExportDialog({
       activePlan === null ||
       running ||
       saving ||
+      queueRunning ||
       currentPreview !== null
     ) {
       estimateRequestRef.current.invalidate()
@@ -987,6 +1129,7 @@ export default function GifExportDialog({
     settingsKey,
     running,
     saving,
+    queueRunning,
     currentPreview,
     estimateGif,
   ])
@@ -999,6 +1142,7 @@ export default function GifExportDialog({
       plan.plan === null ||
       running ||
       saving ||
+      queueRunning ||
       currentPreview !== null
     ) {
       return
@@ -1011,6 +1155,7 @@ export default function GifExportDialog({
     clampedSampleIndex,
     running,
     saving,
+    queueRunning,
     currentPreview,
   ])
 
@@ -1056,10 +1201,140 @@ export default function GifExportDialog({
     setGuides((current) => toggleGifGuide(current, guide, checked))
   }
 
-  const handleRun = async (): Promise<void> => {
-    if (captureSnapshot === null || plan.plan === null || running) {
+  const handleQueueCameraToggle = (
+    cameraId: string,
+    checked: boolean,
+  ): void => {
+    invalidateQueueWork()
+    setQueueSelectedCameraIds(
+      toggleGifQueueCameraSelection(
+        queueSelectedCameraIds,
+        cameras,
+        cameraId,
+        checked,
+      ),
+    )
+  }
+
+  const handleQueueRun = async (mode: 'fresh' | 'retry'): Promise<void> => {
+    if (
+      plan.plan === null ||
+      queueRunning ||
+      running ||
+      saving
+    ) {
       return
     }
+    const activePlan = plan.plan
+    const activeSnapshot = snapshot
+    const activeQueueIdentity = queueIdentity
+    let initialState: GifQueueState
+    if (mode === 'retry') {
+      const existing = gifQueueStateMatchesIdentity(
+        queueStateRef.current,
+        activeQueueIdentity,
+      )
+        ? (queueStateRef.current as GifQueueState)
+        : null
+      if (existing === null) {
+        return
+      }
+      initialState = prepareGifQueueRetry(existing)
+    } else {
+      const previous = queueStateRef.current
+      if (previous !== null) {
+        queueStateRef.current = releaseGifQueueBytes(previous)
+      }
+      initialState = createGifQueueState(queueSpecs, activeQueueIdentity)
+    }
+    const token = queueRequestRef.current.begin()
+    queueAbortRef.current?.abort()
+    const controller = new AbortController()
+    queueAbortRef.current = controller
+    const isCurrent = (): boolean => queueRequestRef.current.isCurrent(token)
+    setPlaying(false)
+    previewControllerRef.current?.reset()
+    cancelSizeEstimate()
+    clearPreview()
+    setSaveError(null)
+    setSaveStatus(null)
+    setQueueProgress(null)
+    queueStateRef.current = initialState
+    setQueueState(initialState)
+    setQueueRunning(true)
+    let finalState: GifQueueState | null = null
+    try {
+      finalState = await runGifQueue({
+        initialState,
+        getSnapshot: (item) => ({
+          document: activeSnapshot.document,
+          clip: activePlan.clip,
+          hiddenPartIds: activeSnapshot.hiddenPartIds,
+          headingDegrees: activeSnapshot.headingDegrees,
+          tiltDegrees: activeSnapshot.tiltDegrees,
+          ditheredLighting: activeSnapshot.ditheredLighting,
+          plan: activePlan,
+          source: item.source,
+        }),
+        render: renderGif,
+        save: saveGif,
+        signal: controller.signal,
+        isCurrent,
+        onUpdate: (next) => {
+          if (!isCurrent()) {
+            return
+          }
+          queueStateRef.current = next
+          setQueueState(next)
+        },
+        onProgress: (cameraId, nextProgress) => {
+          if (!isCurrent() || controller.signal.aborted) {
+            return
+          }
+          setQueueProgress({ cameraId, progress: nextProgress })
+        },
+      })
+    } catch {
+      if (isCurrent()) {
+        const retained = queueStateRef.current
+        if (retained !== null) {
+          const cleared = releaseGifQueueBytes(retained)
+          queueStateRef.current = cleared
+          setQueueState(cleared)
+        }
+        onStatus('Camera queue failed · editor unchanged')
+      }
+    } finally {
+      if (queueAbortRef.current === controller) {
+        queueAbortRef.current = null
+      }
+      if (isCurrent()) {
+        if (finalState !== null) {
+          queueStateRef.current = finalState
+          setQueueState(finalState)
+          onStatus(`Camera queue: ${gifQueueSummaryText(finalState)} · editor unchanged`)
+        }
+        setQueueRunning(false)
+        setQueueProgress(null)
+      }
+    }
+  }
+
+  const handleQueueCancel = (): void => {
+    queueAbortRef.current?.abort()
+    setQueueProgress(null)
+  }
+
+  const handleRun = async (): Promise<void> => {
+    if (
+      captureSnapshot === null ||
+      plan.plan === null ||
+      running ||
+      queueRunning
+    ) {
+      return
+    }
+    invalidateQueueWork()
     const activeSnapshot = captureSnapshot
     const activePlan = plan.plan
     const runSettingsKey = settingsKey
@@ -1188,12 +1463,29 @@ export default function GifExportDialog({
       ? `Capturing frame ${progress.completed} of ${progress.total}…`
       : `Encoding frame ${progress.completed} of ${progress.total}…`
 
+  const queueOutcome = gifQueueOutcomeState(queueViewState, queueRunning)
+  const queueProgressItem =
+    queueProgress === null
+      ? null
+      : queueViewState.items.find(
+          (item) => item.cameraId === queueProgress.cameraId,
+        ) ?? null
+  const queueProgressText =
+    queueProgress === null ||
+    queueProgressItem === null ||
+    queueProgressItem.status !== 'running'
+      ? null
+      : queueProgress.progress.stage === 'capture'
+        ? `${queueProgressItem.label}: capturing frame ${queueProgress.progress.completed} of ${queueProgress.progress.total}…`
+        : `${queueProgressItem.label}: encoding frame ${queueProgress.progress.completed} of ${queueProgress.progress.total}…`
+
   return (
     <dialog
       ref={dialogRef}
       className="turntable-dialog gif-dialog"
       aria-labelledby="gif-dialog-title"
       data-gif-dialog=""
+      data-gif-queue-state={queueOutcome}
       data-gif-state={
         dialogError !== null
           ? 'invalid'
@@ -1236,7 +1528,7 @@ export default function GifExportDialog({
               className="turntable-preview-frame"
               data-gif-preview-frame=""
               data-gif-draft-state={draftPreview.status}
-              aria-busy={running || draftPreview.status === 'loading'}
+              aria-busy={dialogBusy || draftPreview.status === 'loading'}
             >
               {currentPreview !== null && currentPreview.url !== null ? (
                 <div
@@ -1298,8 +1590,7 @@ export default function GifExportDialog({
                 disabled={
                   plan.plan === null ||
                   frameCount < 2 ||
-                  running ||
-                  saving
+                  dialogBusy
                 }
                 onClick={() => setPlaying((current) => !current)}
               >
@@ -1316,8 +1607,7 @@ export default function GifExportDialog({
                 disabled={
                   plan.plan === null ||
                   frameCount < 1 ||
-                  running ||
-                  saving
+                  dialogBusy
                 }
                 aria-label="Source frame"
                 onChange={(event) =>
@@ -1436,7 +1726,7 @@ export default function GifExportDialog({
                 <select
                   data-gif-preset-select=""
                   value={selectedPresetName}
-                  disabled={running || saving || presetLibrary.presets.length === 0}
+                  disabled={dialogBusy || presetLibrary.presets.length === 0}
                   onChange={(event) => {
                     setSelectedPresetName(event.target.value)
                     setPresetError(null)
@@ -1464,7 +1754,7 @@ export default function GifExportDialog({
               <button
                 type="button"
                 data-gif-preset-apply=""
-                disabled={selectedPreset === null || running || saving}
+                disabled={selectedPreset === null || dialogBusy}
                 onClick={handlePresetApply}
               >
                 Apply preset
@@ -1490,7 +1780,7 @@ export default function GifExportDialog({
                   value={presetNameText}
                   maxLength={64}
                   placeholder="Preset name"
-                  disabled={running || saving}
+                  disabled={dialogBusy}
                   onChange={(event) => setPresetNameText(event.target.value)}
                 />
               </label>
@@ -1549,7 +1839,7 @@ export default function GifExportDialog({
               <select
                 data-gif-clip=""
                 value={clipId}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => handleClipChange(event.target.value)}
               >
                 {snapshot.document.clips.map((clip) => (
@@ -1571,7 +1861,7 @@ export default function GifExportDialog({
                   min={0}
                   step={1}
                   value={startFrameText}
-                  disabled={running || saving}
+                  disabled={dialogBusy}
                   onChange={(event) => {
                     invalidateRun()
                     setStartFrameText(event.target.value)
@@ -1586,7 +1876,7 @@ export default function GifExportDialog({
                   min={1}
                   step={1}
                   value={endFrameText}
-                  disabled={running || saving}
+                  disabled={dialogBusy}
                   onChange={(event) => {
                     invalidateRun()
                     setEndFrameText(event.target.value)
@@ -1604,7 +1894,7 @@ export default function GifExportDialog({
               <select
                 data-gif-source=""
                 value={sourceValue}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => {
                   invalidateRun()
                   setSourceValue(event.target.value)
@@ -1629,12 +1919,146 @@ export default function GifExportDialog({
               </small>
             </label>
 
+            <fieldset
+              className="turntable-presets gif-queue"
+              data-gif-queue=""
+              data-gif-queue-state={queueOutcome}
+              aria-busy={queueRunning}
+            >
+              <legend>Multi-camera queue</legend>
+              <small>
+                Queue separate GIFs from one shared clip, timing, dimensions
+                and palette; each item uses its explicit saved camera source
+                and never changes the active viewport or playhead.
+              </small>
+              {cameras.length === 0 ? (
+                <p
+                  className="turntable-message"
+                  data-gif-queue-empty=""
+                  role="status"
+                >
+                  No saved cameras to queue. Save a camera, then select it here.
+                </p>
+              ) : (
+                <ul className="gif-queue-cameras" data-gif-queue-cameras="">
+                  {cameras.map((camera) => {
+                    const order = queueOrderedCameraIds.indexOf(camera.id)
+                    return (
+                      <li key={camera.id}>
+                        <label className="turntable-field turntable-field--inline">
+                          <input
+                            type="checkbox"
+                            data-gif-queue-camera={camera.id}
+                            checked={order >= 0}
+                            disabled={dialogBusy}
+                            onChange={(event) =>
+                              handleQueueCameraToggle(
+                                camera.id,
+                                event.currentTarget.checked,
+                              )
+                            }
+                          />
+                          <span>
+                            {order >= 0 ? `${order + 1}. ` : ''}
+                            {gifQueueCameraLabel(camera)}
+                          </span>
+                        </label>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+              {queueSpecs.length > 0 && (
+                <ol className="gif-queue-items" data-gif-queue-list="">
+                  {queueViewState.items.map((item, index) => (
+                    <li
+                      key={item.cameraId}
+                      data-gif-queue-item={item.cameraId}
+                      data-gif-queue-order={String(index + 1)}
+                      data-gif-queue-status={item.status}
+                      data-gif-queue-source={item.sourceIdentity}
+                      data-gif-queue-request={item.requestIdentity}
+                    >
+                      <span data-gif-queue-label="">
+                        {index + 1}. {item.label}
+                      </span>{' '}
+                      <code
+                        data-gif-queue-filename=""
+                        data-gif-queue-planned-filename={item.filename}
+                      >
+                        {item.savedFilename ?? item.filename}
+                      </code>{' '}
+                      <span data-gif-queue-outcome="">
+                        {gifQueueItemStatusText(item)}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              <div className="turntable-actions">
+                <button
+                  type="button"
+                  data-gif-queue-run=""
+                  disabled={!canRunQueue}
+                  aria-busy={queueRunning}
+                  onClick={() => void handleQueueRun('fresh')}
+                >
+                  {queueRunning ? 'Exporting queue…' : 'Export selected cameras'}
+                </button>
+                {queueRunning && (
+                  <button
+                    type="button"
+                    data-gif-queue-cancel=""
+                    onClick={handleQueueCancel}
+                  >
+                    Cancel queue
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-gif-queue-retry=""
+                  disabled={!canRetryQueue}
+                  onClick={() => void handleQueueRun('retry')}
+                >
+                  Retry unfinished
+                </button>
+              </div>
+              {queueProgressText !== null && queueRunning && (
+                <p
+                  className="turntable-message"
+                  data-gif-queue-progress=""
+                  role="status"
+                  aria-live="polite"
+                >
+                  {queueProgressText}
+                </p>
+              )}
+              {queueRunning && (
+                <p
+                  className="turntable-message"
+                  data-gif-queue-running=""
+                  role="status"
+                  aria-live="polite"
+                >
+                  Rendering and saving cameras one at a time; finished files are
+                  released before the next item starts.
+                </p>
+              )}
+              <small>
+                Unique sanitized file names are shown before writing. Native
+                saves refuse to overwrite an existing destination; browser
+                downloads keep their normal download behavior. Retry skips
+                already-saved items and reuses retained bytes when only saving
+                was cancelled or failed.
+              </small>
+            </fieldset>
+
             <label className="turntable-field">
               <span>Size</span>
               <select
                 data-gif-size=""
                 value={sizeSelection}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => handlePresetChange(event.target.value)}
               >
                 {GIF_EXPORT_PRESETS.map((preset) => (
@@ -1669,7 +2093,7 @@ export default function GifExportDialog({
                   max={MAX_GIF_DIMENSION}
                   step={1}
                   value={widthText}
-                  disabled={running || saving}
+                  disabled={dialogBusy}
                   onChange={(event) => handleWidthChange(event.target.value)}
                 />
               </label>
@@ -1682,14 +2106,14 @@ export default function GifExportDialog({
                   max={MAX_GIF_DIMENSION}
                   step={1}
                   value={heightText}
-                  disabled={running || saving}
+                  disabled={dialogBusy}
                   onChange={(event) => handleHeightChange(event.target.value)}
                 />
               </label>
               <button
                 type="button"
                 data-gif-swap-orientation=""
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onClick={handleSwapOrientation}
               >
                 Swap width / height
@@ -1698,7 +2122,7 @@ export default function GifExportDialog({
                 type="button"
                 data-gif-viewport-aspect=""
                 disabled={
-                  viewportAspectDimensions === null || running || saving
+                  viewportAspectDimensions === null || dialogBusy
                 }
                 title={
                   viewportAspectDimensions === null
@@ -1723,7 +2147,7 @@ export default function GifExportDialog({
               <select
                 data-gif-frame-step=""
                 value={frameStep}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => {
                   invalidateRun()
                   setFrameStep(Number(event.target.value))
@@ -1751,7 +2175,7 @@ export default function GifExportDialog({
               <select
                 data-gif-speed=""
                 value={speed}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => {
                   invalidateRun()
                   setSpeed(Number(event.target.value))
@@ -1775,7 +2199,7 @@ export default function GifExportDialog({
               <select
                 data-gif-direction=""
                 value={direction}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => {
                   invalidateRun()
                   setDirection(event.target.value as GifDirection)
@@ -1798,7 +2222,7 @@ export default function GifExportDialog({
               <select
                 data-gif-palette=""
                 value={paletteBudget}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => {
                   invalidateRun()
                   setPaletteBudget(event.target.value as GifPaletteBudget)
@@ -1822,7 +2246,7 @@ export default function GifExportDialog({
                 type="checkbox"
                 data-gif-dither=""
                 checked={dither}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => {
                   invalidateRun()
                   setDither(event.target.checked)
@@ -1840,7 +2264,7 @@ export default function GifExportDialog({
               <select
                 data-gif-alpha-policy=""
                 value={alphaPolicy}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => {
                   invalidateRun()
                   setBackgroundKind(
@@ -1868,7 +2292,7 @@ export default function GifExportDialog({
                   name="gif-background"
                   data-gif-background-transparent=""
                   checked={backgroundKind === 'transparent'}
-                  disabled={running || saving}
+                  disabled={dialogBusy}
                   onChange={() => {
                     invalidateRun()
                     setBackgroundKind('transparent')
@@ -1882,7 +2306,7 @@ export default function GifExportDialog({
                   name="gif-background"
                   data-gif-background-solid=""
                   checked={backgroundKind === 'solid'}
-                  disabled={running || saving}
+                  disabled={dialogBusy}
                   onChange={() => {
                     invalidateRun()
                     setBackgroundKind('solid')
@@ -1897,7 +2321,7 @@ export default function GifExportDialog({
                     type="color"
                     data-gif-background-color=""
                     value={backgroundColor}
-                    disabled={running || saving}
+                    disabled={dialogBusy}
                     onChange={(event) => {
                       invalidateRun()
                       setBackgroundColor(event.target.value)
@@ -1912,7 +2336,7 @@ export default function GifExportDialog({
                 type="checkbox"
                 data-gif-repeat=""
                 checked={repeat}
-                disabled={running || saving}
+                disabled={dialogBusy}
                 onChange={(event) => {
                   invalidateRun()
                   setRepeat(event.target.checked)

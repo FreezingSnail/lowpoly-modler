@@ -813,6 +813,23 @@ describe('saveGifFileDesktop', () => {
       saveGifFileDesktop('Crate project-Walk.gif', gif),
     ).rejects.toThrow('Could not save GIF')
   })
+
+  it('propagates existing-destination rejection without reporting success', async () => {
+    invokeMock.mockRejectedValue(
+      'Could not write the selected file: the destination already exists',
+    )
+
+    await expect(
+      saveGifFileDesktop('Crate project-Walk.gif', gif),
+    ).rejects.toThrow(
+      'Could not write the selected file: the destination already exists',
+    )
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_gif_file',
+      gif,
+      displayHeaders('Crate%20project-Walk.gif'),
+    )
+  })
 })
 
 describe('saveGlbFileDesktop', () => {
