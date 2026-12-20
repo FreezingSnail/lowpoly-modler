@@ -377,6 +377,11 @@ export interface SavedAnimatedExportFile {
   bytes: Uint8Array
 }
 
+export interface SavedApngFile {
+  filename: string
+  bytes: Uint8Array
+}
+
 /**
  * Shared non-overwriting native save route for animated-export formats
  * (GIF first, reusable by later APNG/WebP/video commands). The Rust command
@@ -417,6 +422,24 @@ export async function saveGifFileDesktop(
     filename,
     bytes,
     'Could not save GIF',
+  )
+}
+
+/**
+ * Let the native APNG save dialog write finished animated-PNG bytes under
+ * the planner's suggested `.apng` filename. Shares the non-overwriting
+ * animated-export route: cancel returns null, existing destinations are
+ * rejected without overwriting, and native failures stay path-free.
+ */
+export async function saveApngFileDesktop(
+  filename: string,
+  bytes: Uint8Array,
+): Promise<SavedApngFile | null> {
+  return saveAnimatedExportFileDesktop(
+    'save_apng_file',
+    filename,
+    bytes,
+    'Could not save APNG',
   )
 }
 

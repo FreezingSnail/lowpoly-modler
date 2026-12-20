@@ -11,10 +11,17 @@ import GifExportDialog, {
 import {
   LatestGifRequest,
   GIF_DIRECTION_OPTIONS,
+  GIF_EXPORT_FORMATS,
   GIF_VIEWPORT_ASPECT_LONG_SIDE,
+  DEFAULT_GIF_EXPORT_FORMAT,
   DEFAULT_GIF_GUIDES,
   GIF_SAFE_AREA_INSET,
   GifDraftPreviewController,
+  animationExportFileName,
+  gifExportFormatFromFilename,
+  gifExportFormatLabel,
+  gifExportFormatOption,
+  gifPreviewMimeType,
   canSaveGifEncodedPreview,
   clampGifPreviewSample,
   describeGifCaptureError,
@@ -153,6 +160,7 @@ function renderDialog(
     presetStorage?: GifPresetStorage | null
     shotPlan?: GifDialogShotPlanSettings
     initialQueueCameraIds?: readonly string[]
+    initialFormat?: 'gif' | 'apng'
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -173,6 +181,9 @@ function renderDialog(
       ...(overrides.initialQueueCameraIds === undefined
         ? {}
         : { initialQueueCameraIds: overrides.initialQueueCameraIds }),
+      ...(overrides.initialFormat === undefined
+        ? {}
+        : { initialFormat: overrides.initialFormat }),
     }),
   )
 }
@@ -2289,5 +2300,123 @@ describe('multi-camera GIF queue dialog markup (FL8.20)', () => {
     expect(markup).toContain('data-gif-queue-empty=""')
     expect(markup).toContain('No saved cameras to queue')
     expect(markup).toMatch(/data-gif-queue-run=""[^>]*disabled/)
+  })
+})
+
+describe('APNG format choice and request identity (FL8.21)', () => {
+  it('keeps GIF as the default format and describes both format options', () => {
+    expect(DEFAULT_GIF_EXPORT_FORMAT).toBe('gif')
+    expect(GIF_EXPORT_FORMATS.map((option) => option.id)).toEqual(['gif', 'apng'])
+    expect(gifExportFormatLabel('gif')).toBe('GIF')
+    expect(gifExportFormatLabel('apng')).toBe('APNG')
+    expect(gifExportFormatOption('gif')).toMatchObject({
+      mimeType: 'image/gif',
+      extension: '.gif',
+    })
+    expect(gifExportFormatOption('apng')).toMatchObject({
+      mimeType: 'image/apng',
+      extension: '.apng',
+    })
+    expect(gifPreviewMimeType('gif')).toBe('image/gif')
+    expect(gifPreviewMimeType('apng')).toBe('image/apng')
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.gif')).toBe('gif')
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.apng')).toBe(
+      'apng',
+    )
+    expect(gifExportFormatFromFilename('Storefront-Walk Cycle.APNG')).toBe(
+      'apng',
+    )
+    expect(animationExportFileName('gif', 'Storefront', 'Walk Cycle')).toBe(
+      'Storefront-Walk Cycle.gif',
+    )
+    expect(animationExportFileName('apng', 'Storefront', 'Walk Cycle')).toBe(
+      'Storefront-Walk Cycle.apng',
+    )
+
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document))
+    expect(markup).toContain('data-gif-format="gif"')
+    expect(markup).toContain('data-gif-format-select=""')
+    expect(markup).toMatch(
+      /data-gif-format-select=""[^>]*>[\s\S]*?value="gif"[^>]*selected/,
+    )
+    expect(markup).toContain('Animated GIF (default)')
+    expect(markup).toContain('Animated PNG (APNG, lossless)')
+    expect(markup).toContain('Save GIF')
+    expect(markup).toContain('Export Animated GIF')
+    expect(markup).toContain('data-gif-queue=""')
+  })
+
+  it('renders APNG summary, lossless format markup and hides the GIF queue', () => {
+    const document = documentWith([loopingClip()])
+    const markup = renderDialog(snapshotFor(document), {
+      initialFormat: 'apng',
+    })
+    expect(markup).toContain('data-gif-format="apng"')
+    expect(markup).toMatch(
+      /data-gif-format-select=""[^>]*>[\s\S]*?value="apng"[^>]*selected/,
+    )
+    expect(markup).toContain('APNG · 512 × 512 px · 24 frames · 1.00 s')
+    expect(markup).toContain('Save APNG')
+    expect(markup).toContain('Export Animated APNG')
+    expect(markup).toContain('image/apng')
+    expect(markup).toContain('Approximate APNG size pending')
+    expect(markup).not.toContain('data-gif-queue=""')
+    expect(markup).toContain('data-gif-export=""')
+    expect(markup).toContain('data-gif-save=""')
+  })
+
+  it('includes format in settings identity so stale previews cannot cross formats', () => {
+    const base = {
+      clipId: 'clip-walk',
+      width: 512,
+      height: 512,
+      background: { kind: 'transparent' as const },
+      repeat: true,
+      frameStep: 1,
+      paletteBudget: 'high' as const,
+      dither: false,
+      alphaPolicy: 'binary' as const,
+    }
+    const gifKey = gifSettingsKey({ ...base, format: 'gif' })
+    const apngKey = gifSettingsKey({ ...base, format: 'apng' })
+    expect(gifKey).not.toBe(apngKey)
+    expect(gifKey).toContain('format:gif')
+    expect(apngKey).toContain('format:apng')
+    // Omitting format preserves the legacy GIF key shape.
+    expect(gifSettingsKey(base)).not.toContain('format:')
+    const preview = { key: gifKey, bytes: new Uint8Array([1]) }
+    expect(gifEncodedPreviewIsCurrent(preview, gifKey)).toBe(true)
+    expect(gifEncodedPreviewIsCurrent(preview, apngKey)).toBe(false)
+    expect(
+      canSaveGifEncodedPreview({
+        preview,
+        settingsKey: apngKey,
+        running: false,
+        saving: false,
+      }),
+    ).toBe(false)
+    expect(
+      gifEncodeCanPublish({
+        aborted: false,
+        tokenCurrent: true,
+        encodedKey: gifKey,
+        settingsKey: apngKey,
+      }),
+    ).toBe(false)
+
+    const document = documentWith([loopingClip()])
+    const plan = planGifExport(document, 'clip-walk')
+    expect(gifPlanSummary(plan, 'apng')).toContain('APNG · ')
+    expect(gifPlanSummary(plan, 'gif')).toBe(gifPlanSummary(plan))
+    expect(
+      gifDisplayedSizeInfo({
+        plan,
+        settingsKey: apngKey,
+        preview: { key: apngKey, bytes: new Uint8Array(7) },
+        estimate: null,
+        format: 'apng',
+      }).text,
+    ).toContain('Exact encoded APNG size: 7 bytes')
   })
 })

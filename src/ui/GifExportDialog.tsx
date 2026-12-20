@@ -54,6 +54,7 @@ import {
   type GifRenderOptions,
   type GifSizeEstimate,
 } from '../export/gifRenderer'
+import { exportAnimationApng } from '../export/apngRenderer'
 import type { ShotCameraPose } from '../export/shotResolution'
 import { planShotSeamReport, type ShotSeamReport } from '../export/shotSeam'
 import { GifSeamReportPanel } from './GifSeamReport'
@@ -70,9 +71,14 @@ import {
   type GifPresetStorage,
 } from './gifExportPresets'
 import {
+  DEFAULT_GIF_EXPORT_FORMAT,
   DEFAULT_GIF_GUIDES,
   GIF_DIRECTION_OPTIONS,
+  GIF_EXPORT_FORMATS,
   GifDraftPreviewController,
+  animationExportFileName,
+  gifExportFormatLabel,
+  gifExportFormatOption,
   LatestGifRequest,
   canSaveGifEncodedPreview,
   clampGifPreviewSample,
@@ -82,6 +88,7 @@ import {
   gifDisplayedSizeInfo,
   gifEffectiveCadenceText,
   gifEncodeCanPublish,
+  gifPreviewMimeType,
   gifEstimateCanPublish,
   gifGuideGeometry,
   gifPhaseMetricsForPublish,
@@ -106,6 +113,7 @@ import {
   type GifDialogShotPlanSettings,
   type GifDraftPixels,
   type GifDraftPreviewState,
+  type GifExportFormat,
   type GifGuideOptions,
 } from './gifDialogModel'
 import {
@@ -158,13 +166,24 @@ export interface GifExportDialogProps {
   shotPlan?: GifDialogShotPlanSettings
   onClose: () => void
   onStatus: (message: string) => void
-  /** Save finished GIF bytes under `filename`; null means the user cancelled. */
+  /**
+   * Save finished animated bytes (GIF `.gif` or APNG `.apng`) under
+   * `filename`; null means the user cancelled. The filename extension
+   * selects the desktop/browser save route.
+   */
   saveGif: (bytes: Uint8Array, filename: string) => Promise<string | null>
-  /** Test seam for the capture+encode pipeline. */
+  /** Test seam for the GIF capture+encode pipeline. */
   renderGif?: (
     snapshot: GifCaptureSnapshot,
     options?: GifRenderOptions,
   ) => Promise<Uint8Array>
+  /** Test seam for the APNG capture+encode pipeline. */
+  renderApng?: (
+    snapshot: GifCaptureSnapshot,
+    options?: GifRenderOptions,
+  ) => Promise<Uint8Array>
+  /** Initial container choice; defaults to GIF for all existing callers. */
+  initialFormat?: GifExportFormat
   /** Test seam for the bounded approximate size estimator. */
   estimateGif?: (
     snapshot: GifCaptureSnapshot,
@@ -192,6 +211,7 @@ interface EncodedPreview {
   readonly key: string
   readonly bytes: Uint8Array
   readonly filename: string
+  readonly format: GifExportFormat
   readonly url: string | null
 }
 
@@ -220,12 +240,19 @@ function parseDimensionInput(value: string): number {
   return trimmed.length === 0 ? Number.NaN : Number(trimmed)
 }
 
-function createPreviewUrl(bytes: Uint8Array): string | null {
+function createPreviewUrl(
+  bytes: Uint8Array,
+  format: GifExportFormat,
+): string | null {
   if (typeof URL.createObjectURL !== 'function') {
     return null
   }
   try {
-    return URL.createObjectURL(new Blob([bytes.slice().buffer], { type: 'image/gif' }))
+    return URL.createObjectURL(
+      new Blob([bytes.slice().buffer], {
+        type: gifPreviewMimeType(format),
+      }),
+    )
   } catch {
     return null
   }
@@ -313,6 +340,8 @@ export default function GifExportDialog({
   onStatus,
   saveGif,
   renderGif = exportAnimationGif,
+  renderApng = exportAnimationApng,
+  initialFormat = DEFAULT_GIF_EXPORT_FORMAT,
   estimateGif = estimateAnimationGifBytes,
   openPreviewSession = openGifCaptureSession,
   presetStorage: presetStorageProp,
@@ -387,6 +416,11 @@ export default function GifExportDialog({
     readonly cameraId: string
     readonly progress: GifExportProgress
   } | null>(null)
+  const [format, setFormat] = useState<GifExportFormat>(
+    () => initialFormat,
+  )
+  const formatOption = gifExportFormatOption(format)
+  const formatLabel = gifExportFormatLabel(format)
   const [widthText, setWidthText] = useState(() => String(planWidth))
   const [heightText, setHeightText] = useState(() => String(planHeight))
   const [customMode, setCustomMode] = useState(() =>
@@ -520,6 +554,7 @@ export default function GifExportDialog({
     paletteBudget,
     dither,
     alphaPolicy,
+    format,
   })
 
   const plan = useMemo<{
@@ -657,12 +692,14 @@ export default function GifExportDialog({
     ? gifQueueRetryCandidates(queueState as GifQueueState)
     : []
   const canRunQueue =
+    format === 'gif' &&
     plan.plan !== null &&
     queueSpecs.length > 0 &&
     !queueRunning &&
     !running &&
     !saving
   const canRetryQueue =
+    format === 'gif' &&
     plan.plan !== null &&
     queueRetryItems.length > 0 &&
     !queueRunning &&
@@ -706,6 +743,7 @@ export default function GifExportDialog({
           settingsKey,
           preview: currentPreview,
           estimate: sizeEstimate,
+          format,
         })
   const sampleFrames = plan.plan?.schedule.sourceFrames ?? []
   const frameCount = sampleFrames.length
@@ -793,6 +831,16 @@ export default function GifExportDialog({
     setRepeat(initialRepeat(snapshot, nextClipId))
     setStartFrameText('0')
     setEndFrameText(String(initialEndFrame(snapshot, nextClipId)))
+  }
+
+  const handleFormatChange = (nextFormat: GifExportFormat): void => {
+    if (nextFormat === format) {
+      return
+    }
+    // Format is part of the request identity; switching aborts and clears any
+    // preview/estimate/queue so bytes can never cross formats.
+    invalidateRun()
+    setFormat(nextFormat)
   }
 
   const handlePresetSave = (): void => {
@@ -1066,6 +1114,7 @@ export default function GifExportDialog({
   useEffect(() => {
     const activePlan = plan.plan
     if (
+      format !== 'gif' ||
       captureSnapshot === null ||
       activePlan === null ||
       running ||
@@ -1132,6 +1181,7 @@ export default function GifExportDialog({
     queueRunning,
     currentPreview,
     estimateGif,
+    format,
   ])
 
   // Request the selected sample; the controller coalesces rapid drags and
@@ -1338,6 +1388,8 @@ export default function GifExportDialog({
     const activeSnapshot = captureSnapshot
     const activePlan = plan.plan
     const runSettingsKey = settingsKey
+    const runFormat = format
+    const render = runFormat === 'apng' ? renderApng : renderGif
     const token = requestRef.current.begin()
     abortRef.current?.abort()
     const controller = new AbortController()
@@ -1357,7 +1409,7 @@ export default function GifExportDialog({
     let latestMetrics: GifExportPhaseMetrics | null = null
 
     try {
-      const bytes = await renderGif(activeSnapshot, {
+      const bytes = await render(activeSnapshot, {
         signal: controller.signal,
         onProgress: (next) => {
           if (
@@ -1380,11 +1432,16 @@ export default function GifExportDialog({
       if (!canPublish) {
         return
       }
-      const url = createPreviewUrl(bytes)
+      const url = createPreviewUrl(bytes, runFormat)
       const encoded: EncodedPreview = {
         key: runSettingsKey,
         bytes,
-        filename: activePlan.filename,
+        filename: animationExportFileName(
+          runFormat,
+          activeSnapshot.document.name,
+          activePlan.clip.name,
+        ),
+        format: runFormat,
         url,
       }
       previewRef.current = encoded
@@ -1433,6 +1490,7 @@ export default function GifExportDialog({
     if (!canSave || currentPreview === null) {
       return
     }
+    const savedFormatLabel = gifExportFormatLabel(currentPreview.format)
     setSaving(true)
     setSaveError(null)
     setSaveStatus(null)
@@ -1441,16 +1499,18 @@ export default function GifExportDialog({
       savedName = await saveGif(currentPreview.bytes, currentPreview.filename)
     } catch (error) {
       setSaveError(
-        error instanceof Error ? error.message : 'Could not save the GIF.',
+        error instanceof Error
+          ? error.message
+          : `Could not save the ${savedFormatLabel}.`,
       )
-      onStatus('GIF export failed · editor unchanged')
+      onStatus(`${savedFormatLabel} export failed · editor unchanged`)
       setSaving(false)
       return
     }
     setSaving(false)
     if (savedName === null) {
       setSaveStatus('Save cancelled · preview kept open.')
-      onStatus('GIF save cancelled · preview kept')
+      onStatus(`${savedFormatLabel} save cancelled · preview kept`)
       return
     }
     onStatus(`Exported ${savedName}`)
@@ -1485,6 +1545,7 @@ export default function GifExportDialog({
       className="turntable-dialog gif-dialog"
       aria-labelledby="gif-dialog-title"
       data-gif-dialog=""
+      data-gif-format={format}
       data-gif-queue-state={queueOutcome}
       data-gif-state={
         dialogError !== null
@@ -1505,9 +1566,11 @@ export default function GifExportDialog({
       <div className="turntable-dialog-body">
         <header className="turntable-dialog-header">
           <div>
-            <h2 id="gif-dialog-title">Export Animated GIF</h2>
+            <h2 id="gif-dialog-title">Export Animated {formatLabel}</h2>
             <p className="turntable-dialog-subtitle">
-              Active clip at 24 fps · transparent edges or solid background
+              {format === 'apng'
+                ? 'Active clip at 24 fps · lossless RGBA alpha or solid background'
+                : 'Active clip at 24 fps · transparent edges or solid background'}
             </p>
           </div>
           <button
@@ -1523,7 +1586,7 @@ export default function GifExportDialog({
         </header>
 
         <div className="turntable-layout">
-          <section className="turntable-preview-panel" aria-label="GIF preview">
+          <section className="turntable-preview-panel" aria-label={`${formatLabel} preview`}>
             <div
               className="turntable-preview-frame"
               data-gif-preview-frame=""
@@ -1539,7 +1602,7 @@ export default function GifExportDialog({
                     className="turntable-preview-canvas"
                     data-gif-preview=""
                     src={currentPreview.url}
-                    alt={`Encoded GIF preview of ${currentPreview.filename}`}
+                    alt={`Encoded ${gifExportFormatLabel(currentPreview.format)} preview of ${currentPreview.filename}`}
                   />
                   <GifGuideOverlay guides={guides} />
                 </div>
@@ -1666,9 +1729,9 @@ export default function GifExportDialog({
                 Reused shot plan: {shotPlanReuse.compositionText}
               </p>
             )}
-            <div className="turntable-summary" data-gif-summary="" role="status" aria-live="polite">
+            <div className="turntable-summary" data-gif-summary="" data-gif-summary-format={format} role="status" aria-live="polite">
               {plan.plan !== null
-                ? gifPlanSummary(plan.plan)
+                ? gifPlanSummary(plan.plan, format)
                 : 'Adjust the settings until the export is valid.'}
             </div>
             {sizeInfo !== null && (
@@ -1709,7 +1772,31 @@ export default function GifExportDialog({
             )}
           </section>
 
-          <section className="turntable-settings" aria-label="GIF settings">
+          <section className="turntable-settings" aria-label={`${formatLabel} settings`}>
+            <label className="turntable-field">
+              <span>Format</span>
+              <select
+                data-gif-format-select=""
+                value={format}
+                disabled={dialogBusy}
+                onChange={(event) =>
+                  handleFormatChange(event.target.value as GifExportFormat)
+                }
+              >
+                {GIF_EXPORT_FORMATS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.title}
+                    {option.id === DEFAULT_GIF_EXPORT_FORMAT ? ' (default)' : ''}
+                  </option>
+                ))}
+              </select>
+              <small>
+                {format === 'apng'
+                  ? `Lossless full RGBA alpha (${formatOption.mimeType}, ${formatOption.extension}) · solid backgrounds composite opaque`
+                  : `Indexed color with optional dithering (${formatOption.mimeType}, ${formatOption.extension})`}
+              </small>
+            </label>
+
             <fieldset className="turntable-presets" data-gif-presets="">
               <legend>Export presets</legend>
               {presetLibrary.warning !== null && (
@@ -1919,6 +2006,7 @@ export default function GifExportDialog({
               </small>
             </label>
 
+            {format === 'gif' && (
             <fieldset
               className="turntable-presets gif-queue"
               data-gif-queue=""
@@ -2052,6 +2140,7 @@ export default function GifExportDialog({
                 was cancelled or failed.
               </small>
             </fieldset>
+            )}
 
             <label className="turntable-field">
               <span>Size</span>
@@ -2420,7 +2509,7 @@ export default function GifExportDialog({
                 aria-busy={saving}
                 onClick={() => void handleSave()}
               >
-                {saving ? 'Saving…' : 'Save GIF'}
+                {saving ? 'Saving…' : `Save ${formatLabel}`}
               </button>
               <button
                 type="button"

@@ -14,6 +14,7 @@ const PROJECT_EXTENSION: &str = "lowpoly";
 const GLB_EXTENSION: &str = "glb";
 const SPRITE_SHEET_EXTENSION: &str = "png";
 const GIF_EXTENSION: &str = "gif";
+const APNG_EXTENSION: &str = "apng";
 
 /// Bounded, ASCII-safe metadata headers for raw binary write requests.
 const DISPLAY_NAME_HEADER: &str = "x-lowpoly-display-name";
@@ -541,6 +542,7 @@ async fn save_file(
                 GLB_EXTENSION => "LOWPOLY_WDIO_GLB_PATH",
                 SPRITE_SHEET_EXTENSION => "LOWPOLY_WDIO_SPRITES_PATH",
                 GIF_EXTENSION => "LOWPOLY_WDIO_GIF_PATH",
+                APNG_EXTENSION => "LOWPOLY_WDIO_APNG_PATH",
                 _ => "LOWPOLY_WDIO_SAVE_PATH",
             };
             let path = wdio_path(variable)?;
@@ -706,6 +708,25 @@ pub async fn save_gif_file(
     .await
 }
 
+#[tauri::command]
+pub async fn save_apng_file(
+    app: tauri::AppHandle,
+    request: Request<'_>,
+) -> Result<Option<String>, String> {
+    let bytes = request_bytes(&request)?;
+    let suggested_name = request_display_name(&request)?;
+    save_file(
+        app,
+        "Export APNG",
+        "APNG image",
+        APNG_EXTENSION,
+        &suggested_name,
+        bytes,
+        false,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,6 +845,70 @@ mod tests {
         let path = dir.0.join("missing").join("model-walk.gif");
 
         let result = write_export_file(GIF_EXTENSION, &path, b"GIF89a");
+        let message = result.unwrap_err();
+
+        assert!(
+            message.starts_with("Could not write the selected file:"),
+            "unexpected message: {message}"
+        );
+        assert!(!message.contains(dir.0.to_string_lossy().as_ref()));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn keeps_a_suggested_apng_name_and_adds_the_extension_when_missing() {
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/model-walk.apng"), APNG_EXTENSION),
+            PathBuf::from("/tmp/model-walk.apng")
+        );
+        assert_eq!(
+            keep_extension(PathBuf::from("/tmp/model-walk"), APNG_EXTENSION),
+            PathBuf::from("/tmp/model-walk.apng")
+        );
+    }
+
+    #[test]
+    fn apng_export_write_creates_a_new_file_with_exact_bytes() {
+        let dir = TestDir::new("apng export create");
+        let path = dir.0.join("model-walk.apng");
+        let bytes: &[u8] = b"\x89PNG\r\n\x1a\n\x01\x02";
+
+        assert_eq!(
+            write_export_file(APNG_EXTENSION, &path, bytes).unwrap(),
+            "model-walk.apng"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(dir.entries(), vec!["model-walk.apng".to_string()]);
+    }
+
+    #[test]
+    fn apng_export_write_rejects_an_existing_destination_without_overwriting() {
+        let dir = TestDir::new("apng export existing");
+        let path = dir.0.join("model-walk.apng");
+        let old_bytes: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 1, 2, 3];
+        std::fs::write(&path, &old_bytes).unwrap();
+
+        let result = write_export_file(APNG_EXTENSION, &path, b"new apng bytes");
+        let message = result.unwrap_err();
+
+        assert!(
+            message.contains("already exists"),
+            "unexpected message: {message}"
+        );
+        assert!(
+            !message.contains(dir.0.to_string_lossy().as_ref()),
+            "error must stay path-free: {message}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), old_bytes);
+        assert_eq!(dir.entries(), vec!["model-walk.apng".to_string()]);
+    }
+
+    #[test]
+    fn apng_export_failure_reports_a_path_free_error_and_leaves_no_file() {
+        let dir = TestDir::new("apng export failure");
+        let path = dir.0.join("missing").join("model-walk.apng");
+
+        let result = write_export_file(APNG_EXTENSION, &path, b"\x89PNG");
         let message = result.unwrap_err();
 
         assert!(

@@ -83,6 +83,7 @@ pub fn run() {
             files::save_glb_file,
             files::save_sprites_file,
             files::save_gif_file,
+            files::save_apng_file,
             mcp_setup::mcp_setup_command,
             mcp_setup::mcp_setup_capabilities,
             scene::scene_subscribe,

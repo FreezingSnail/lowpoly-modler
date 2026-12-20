@@ -323,6 +323,7 @@ import {
   saveActiveProjectFileDesktop,
   saveProjectFileDesktop,
   saveGifFileDesktop,
+  saveApngFileDesktop,
   saveGlbFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './desktop/projectIo'
@@ -391,7 +392,8 @@ import {
 import GifExportDialog, {
   type GifExportDialogSnapshot,
 } from './ui/GifExportDialog'
-import { downloadGif } from './ui/gifFile'
+import { downloadApng, downloadGif } from './ui/gifFile'
+import { gifExportFormatFromFilename } from './ui/gifDialogModel'
 import { GIF_EXPORT_PRESETS } from './export/gifPlan'
 import { openGifCaptureSession } from './export/gifRenderer'
 import type { ShotCameraPose } from './export/shotResolution'
@@ -6745,11 +6747,19 @@ export default function App() {
     filename: string,
     bytes: Uint8Array,
   ): Promise<string | null> => {
+    const format = gifExportFormatFromFilename(filename)
     if (desktopRuntime) {
-      const saved = await saveGifFileDesktop(filename, bytes)
+      const saved =
+        format === 'apng'
+          ? await saveApngFileDesktop(filename, bytes)
+          : await saveGifFileDesktop(filename, bytes)
       return saved?.filename ?? null
     }
-    downloadGif(bytes, filename)
+    if (format === 'apng') {
+      downloadApng(bytes, filename)
+    } else {
+      downloadGif(bytes, filename)
+    }
     return filename
   }
 

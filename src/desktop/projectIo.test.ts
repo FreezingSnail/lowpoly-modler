@@ -24,6 +24,7 @@ import {
   pickProjectFileBytesDesktop,
   restoreActiveProjectFileDesktop,
   saveActiveProjectFileDesktop,
+  saveApngFileDesktop,
   saveGifFileDesktop,
   saveGlbFileDesktop,
   saveProjectFileDesktop,
@@ -829,6 +830,75 @@ describe('saveGifFileDesktop', () => {
       gif,
       displayHeaders('Crate%20project-Walk.gif'),
     )
+  })
+})
+
+describe('saveApngFileDesktop', () => {
+  const apng = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3,
+  ])
+
+  it('suggests the planner .apng filename and returns the written file', async () => {
+    invokeMock.mockResolvedValue('Crate project-Walk.apng')
+
+    const saved = await saveApngFileDesktop('Crate project-Walk.apng', apng)
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_apng_file',
+      apng,
+      displayHeaders('Crate%20project-Walk.apng'),
+    )
+    expect(saved?.filename).toBe('Crate project-Walk.apng')
+    expect(saved?.bytes).toBe(apng)
+  })
+
+  it('keeps the export available for retry when the dialog is cancelled', async () => {
+    invokeMock.mockResolvedValue(null)
+
+    await expect(
+      saveApngFileDesktop('Crate project-Walk.apng', apng),
+    ).resolves.toBeNull()
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_apng_file',
+      apng,
+      displayHeaders('Crate%20project-Walk.apng'),
+    )
+  })
+
+  it('rejects an existing destination without overwriting or false success', async () => {
+    invokeMock.mockRejectedValue(
+      'Could not write the selected file: the destination already exists',
+    )
+
+    await expect(
+      saveApngFileDesktop('Crate project-Walk.apng', apng),
+    ).rejects.toThrow(
+      'Could not write the selected file: the destination already exists',
+    )
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_apng_file',
+      apng,
+      displayHeaders('Crate%20project-Walk.apng'),
+    )
+  })
+
+  it('propagates native failures intact and wraps non-text failures', async () => {
+    invokeMock.mockRejectedValue('Could not write the selected file: denied')
+    await expect(
+      saveApngFileDesktop('Crate project-Walk.apng', apng),
+    ).rejects.toThrow('Could not write the selected file: denied')
+
+    invokeMock.mockRejectedValue({ unexpected: true })
+    await expect(
+      saveApngFileDesktop('Crate project-Walk.apng', apng),
+    ).rejects.toThrow('Could not save APNG')
+  })
+
+  it('rejects invalid suggested names before native dispatch', async () => {
+    await expect(
+      saveApngFileDesktop('../evil.apng', apng),
+    ).rejects.toThrow('Could not use the suggested file name:')
+    expect(invokeMock).not.toHaveBeenCalled()
   })
 })
 

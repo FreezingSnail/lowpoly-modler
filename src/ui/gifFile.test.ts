@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NamedCameraRecord } from '../editor/document'
 import { buildGifQueueItems } from './gifQueue'
-import { downloadGif, gifExportFileName } from './gifFile'
+import { downloadApng, downloadGif, gifExportFileName } from './gifFile'
 
 describe('gifExportFileName', () => {
   it('builds sanitized project-clip .gif names', () => {
@@ -86,6 +86,22 @@ describe('downloadGif', () => {
     expect(part).not.toBe(bytes.buffer)
     expect(stubs.blobs[0].options).toEqual({ type: 'image/gif' })
     expect(stubs.anchor.download).toBe('Storefront-Walk Cycle.gif')
+    expect(stubs.events).toEqual(['click', 'remove'])
+    expect(stubs.revokeObjectURL).toHaveBeenCalledWith('blob:test-gif')
+  })
+
+  it('saves an independently owned copy as an image/apng download', () => {
+    const stubs = installBrowserStubs()
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+
+    downloadApng(bytes, 'Storefront-Walk Cycle.apng')
+
+    expect(stubs.blobs).toHaveLength(1)
+    const part = (stubs.blobs[0].parts as ArrayBuffer[])[0]
+    expect(Array.from(new Uint8Array(part))).toEqual([0x89, 0x50, 0x4e, 0x47])
+    expect(part).not.toBe(bytes.buffer)
+    expect(stubs.blobs[0].options).toEqual({ type: 'image/apng' })
+    expect(stubs.anchor.download).toBe('Storefront-Walk Cycle.apng')
     expect(stubs.events).toEqual(['click', 'remove'])
     expect(stubs.revokeObjectURL).toHaveBeenCalledWith('blob:test-gif')
   })

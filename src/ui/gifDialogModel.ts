@@ -13,6 +13,7 @@ import {
   DEFAULT_GIF_EXPORT_SIZE,
   GIF_EXPORT_PRESETS,
   gifEffectiveFps,
+  gifExportFileName,
   gifFpsForFrameStep,
   type GifAlphaPolicy,
   type GifBackground,
@@ -21,6 +22,7 @@ import {
   type GifExportSettingsInput,
   type GifPaletteBudget,
 } from '../export/gifPlan'
+import { APNG_MIME_TYPE, apngExportFileName } from '../export/apngEncoder'
 import type {
   GifExportPhaseMetrics,
   GifSizeEstimate,
@@ -35,6 +37,83 @@ import {
 export interface GifDimensions {
   readonly width: number
   readonly height: number
+}
+
+/** Animated export container choice. GIF stays the default everywhere. */
+export type GifExportFormat = 'gif' | 'apng'
+
+export interface GifExportFormatOption {
+  readonly id: GifExportFormat
+  readonly label: string
+  readonly title: string
+  readonly mimeType: string
+  readonly extension: string
+}
+
+export const GIF_EXPORT_FORMATS: readonly GifExportFormatOption[] = [
+  {
+    id: 'gif',
+    label: 'GIF',
+    title: 'Animated GIF',
+    mimeType: 'image/gif',
+    extension: '.gif',
+  },
+  {
+    id: 'apng',
+    label: 'APNG',
+    title: 'Animated PNG (APNG, lossless)',
+    mimeType: APNG_MIME_TYPE,
+    extension: '.apng',
+  },
+]
+
+export const DEFAULT_GIF_EXPORT_FORMAT: GifExportFormat = 'gif'
+
+/** Short format label used in dialog copy (`GIF` / `APNG`). */
+export function gifExportFormatLabel(format: GifExportFormat = 'gif'): string {
+  const option = GIF_EXPORT_FORMATS.find((candidate) => candidate.id === format)
+  if (option === undefined) {
+    throw new Error(
+      `Export format must be gif or apng; received ${String(format)}.`,
+    )
+  }
+  return option.label
+}
+
+/** Format descriptor (label, title, MIME, extension) for a choice. */
+export function gifExportFormatOption(
+  format: GifExportFormat = 'gif',
+): GifExportFormatOption {
+  const option = GIF_EXPORT_FORMATS.find((candidate) => candidate.id === format)
+  if (option === undefined) {
+    throw new Error(
+      `Export format must be gif or apng; received ${String(format)}.`,
+    )
+  }
+  return option
+}
+
+/** Infer the save format from a finished filename (`.apng` => APNG, else GIF). */
+export function gifExportFormatFromFilename(filename: string): GifExportFormat {
+  return /\.apng$/i.test(filename) ? 'apng' : 'gif'
+}
+
+/** MIME type for the encoded preview URL of a format choice. */
+export function gifPreviewMimeType(
+  format: GifExportFormat = 'gif',
+): string {
+  return gifExportFormatOption(format).mimeType
+}
+
+/** Format-aware sanitized `<project>-<clip>.<ext>` export filename. */
+export function animationExportFileName(
+  format: GifExportFormat,
+  projectName: string,
+  clipName: string,
+): string {
+  return format === 'apng'
+    ? apngExportFileName(projectName, clipName)
+    : gifExportFileName(projectName, clipName)
 }
 
 /**
@@ -461,7 +540,18 @@ export function gifSettingsKey(input: {
   dither?: boolean
   /** Explicit alpha policy; omitted keeps the legacy key. */
   alphaPolicy?: GifAlphaPolicy
+  /** Export container format; omitted keeps the legacy GIF key. */
+  format?: GifExportFormat
 }): string {
+  if (
+    input.format !== undefined &&
+    input.format !== 'gif' &&
+    input.format !== 'apng'
+  ) {
+    throw new Error(
+      `Export format must be gif or apng; received ${String(input.format)}.`,
+    )
+  }
   const background =
     input.background.kind === 'transparent'
       ? 'transparent'
@@ -498,6 +588,9 @@ export function gifSettingsKey(input: {
   }
   if (input.alphaPolicy !== undefined) {
     parts.push(`alpha:${input.alphaPolicy}`)
+  }
+  if (input.format !== undefined) {
+    parts.push(`format:${input.format}`)
   }
   return parts.join('|')
 }
@@ -657,7 +750,10 @@ export function gifDialogReuseFromShotPlan(
 }
 
 /** Human-readable dimensions and timing for a valid plan. */
-export function gifPlanSummary(plan: GifExportPlan): string {
+export function gifPlanSummary(
+  plan: GifExportPlan,
+  format: GifExportFormat = 'gif',
+): string {
   const repeatText = plan.repeat ? 'loops' : 'plays once'
   const stepText =
     plan.frameStep > 1
@@ -688,7 +784,8 @@ export function gifPlanSummary(plan: GifExportPlan): string {
     extras.push(`${plan.alphaPolicy} alpha`)
   }
   const extraText = extras.length > 0 ? ` · ${extras.join(' · ')}` : ''
-  return `${plan.width} × ${plan.height} px · ${plan.frameCount} frames · ${gifDurationText(plan)} · ${repeatText}${stepText}${extraText}`
+  const summary = `${plan.width} × ${plan.height} px · ${plan.frameCount} frames · ${gifDurationText(plan)} · ${repeatText}${stepText}${extraText}`
+  return format === 'apng' ? `APNG · ${summary}` : summary
 }
 
 /** Deterministic integer byte count with comma grouping. */
@@ -706,8 +803,9 @@ export function formatGifByteCount(bytes: number): string {
 export function gifEstimateSizeText(
   estimate: GifSizeEstimate,
   plan: Pick<GifExportPlan, 'estimatedRgbaBytes'>,
+  format: GifExportFormat = 'gif',
 ): string {
-  return `Approximate GIF size: ~${formatGifByteCount(estimate.bytes)} (estimated from ${estimate.sampledFrames} of ${estimate.totalFrames} compressed frames + ${formatGifByteCount(estimate.headerBytes + estimate.trailerBytes)} header/overhead) · raw working RGBA: ${formatGifByteCount(plan.estimatedRgbaBytes)}`
+  return `Approximate ${gifExportFormatLabel(format)} size: ~${formatGifByteCount(estimate.bytes)} (estimated from ${estimate.sampledFrames} of ${estimate.totalFrames} compressed frames + ${formatGifByteCount(estimate.headerBytes + estimate.trailerBytes)} header/overhead) · raw working RGBA: ${formatGifByteCount(plan.estimatedRgbaBytes)}`
 }
 
 
@@ -728,8 +826,9 @@ export function gifPhaseMetricsText(metrics: GifExportPhaseMetrics): string {
 export function gifExactSizeText(
   bytes: number,
   plan: Pick<GifExportPlan, 'estimatedRgbaBytes'>,
+  format: GifExportFormat = 'gif',
 ): string {
-  return `Exact encoded GIF size: ${formatGifByteCount(bytes)} · raw working RGBA: ${formatGifByteCount(plan.estimatedRgbaBytes)}`
+  return `Exact encoded ${gifExportFormatLabel(format)} size: ${formatGifByteCount(bytes)} · raw working RGBA: ${formatGifByteCount(plan.estimatedRgbaBytes)}`
 }
 
 export type GifDisplayedSizeInfo =
@@ -767,13 +866,15 @@ export function gifDisplayedSizeInfo(input: {
     readonly key: string
     readonly estimate: GifSizeEstimate
   } | null
+  readonly format?: GifExportFormat
 }): GifDisplayedSizeInfo {
   const rawWorkingBytes = input.plan.estimatedRgbaBytes
+  const format = input.format ?? 'gif'
   if (input.preview !== null && input.preview.key === input.settingsKey) {
     return {
       kind: 'exact',
       bytes: input.preview.bytes.byteLength,
-      text: gifExactSizeText(input.preview.bytes.byteLength, input.plan),
+      text: gifExactSizeText(input.preview.bytes.byteLength, input.plan, format),
       rawWorkingBytes,
     }
   }
@@ -781,7 +882,7 @@ export function gifDisplayedSizeInfo(input: {
     return {
       kind: 'estimate',
       bytes: input.estimate.estimate.bytes,
-      text: gifEstimateSizeText(input.estimate.estimate, input.plan),
+      text: gifEstimateSizeText(input.estimate.estimate, input.plan, format),
       rawWorkingBytes,
       sampledFrames: input.estimate.estimate.sampledFrames,
       totalFrames: input.estimate.estimate.totalFrames,
@@ -790,7 +891,7 @@ export function gifDisplayedSizeInfo(input: {
   return {
     kind: 'raw-only',
     bytes: null,
-    text: `Approximate GIF size pending · raw working RGBA: ${formatGifByteCount(rawWorkingBytes)}`,
+    text: `Approximate ${gifExportFormatLabel(format)} size pending · raw working RGBA: ${formatGifByteCount(rawWorkingBytes)}`,
     rawWorkingBytes,
   }
 }

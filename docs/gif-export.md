@@ -347,6 +347,57 @@ strategy so the same preset can be reapplied in another project.
   entry from storage and refreshes the list; missing names explain without
   changing anything.
 
+## Animated PNG (APNG)
+
+The **Format** selector adds a lossless animated PNG output beside the
+existing animated GIF choice. **GIF remains the default**; every existing
+caller, preset, settings key and queue flow behaves identically unless the
+format is changed. APNG reuses the same frozen capture snapshot, private
+capture session, shot/source resolution, planned rectangle and format-neutral
+rational sample schedule as GIF, so only one scene capture pipeline exists and
+both formats share framing and timing.
+
+- **Full RGBA alpha and solid backgrounds** — Transparent APNG exports keep
+  the exact captured 8-bit RGBA pixels, including partial transparency at
+  moving edges, in full color. A solid background composites every frame onto
+  the chosen color and writes fully opaque pixels using the same channel math
+  as GIF composition. No palette quantization, dithering or binary alpha
+  threshold is applied to APNG.
+- **Timing and loop semantics** — Each scheduled sample becomes one
+  full-canvas frame with explicit `fcTL` controls (`dispose_op = none`,
+  `blend_op = source`), monotonic `fcTL`/`fdAT` sequence numbers and PNG CRCs.
+  Delays are exact reduced rationals derived from the shared schedule
+  (`apngFrameDelaysFromSchedule`) and stored in seconds; zero/negative/
+  unrepresentable delays are rejected before capture. `repeat` writes
+  `acTL.num_plays = 0` (infinite loop); play-once writes `1`. Frames are
+  emitted in top-left row order without flips.
+- **Bounded streaming** — `exportAnimationApng` captures one planned sample
+  at a time through `openGifCaptureSession`, composites if needed, pushes it
+  to `StreamingApngEncoder` (which retains only compressed payloads), reports
+  capture/encode progress and yields between frames. Cancellation rejects with
+  `AbortError`, drops buffered frames and disposes the private renderer,
+  render target and scene. Invalid dimensions, unrepresentable delays, empty
+  schedules, empty projects and all-hidden scenes reject before GPU
+  allocation.
+- **Preview, MIME and filename** — The dialog preview is an object URL over
+  the actual encoded APNG bytes with MIME `image/apng`; the suggested filename
+  is the sanitized `<project>-<clip>.apng` (`apngExportFileName`). The format
+  is part of the dialog settings/request identity, so switching formats
+  aborts in-flight work and prevents a preview encoded for one format from
+  being saved as another. The preview bytes and saved bytes are the same
+  buffer, and the summary/size copy labels the chosen format.
+- **Save adapters** — Browser downloads use MIME `image/apng` and the
+  `.apng` filename (`downloadApng`); desktop saves dispatch `.apng` files to
+  the native `save_apng_file` command (`saveApngFileDesktop`), which uses the
+  shared non-overwriting `write_export_file` route, enforces the APNG
+  filter/extension in the picker and returns path-free errors. Dialog cancel
+  and native failure semantics match GIF: cancellation keeps the preview
+  available and a failure never reports success. Existing `saveGif` callbacks
+  keep working unchanged because the filename extension selects the route.
+- **Queue scope** — The multi-camera queue remains GIF-only; its fieldset is
+  hidden while APNG is selected, and switching formats invalidates queued
+  work. Selecting GIF restores the unchanged FL8.20 queue behavior.
+
 ## Multi-camera GIF queue
 
 The dialog's **Multi-camera queue** fieldset can export one GIF per chosen
@@ -466,10 +517,15 @@ static preview calls keep their existing shape.
   resolve against the target project's own clip and camera selections and
   explain unresolved choices.
 - Packaged desktop save flows use the existing native file chooser; browser
-  builds download the encoded GIF. The displayed preview bytes and saved bytes
-  are the same encoded payload. Native GIF saves refuse an existing
-  destination rather than overwriting it; browser downloads cannot check an
-  existing file and keep normal download naming/deduplication behavior.
+  builds download the encoded GIF or APNG. The displayed preview bytes and
+  saved bytes are the same encoded payload. Native GIF and APNG saves refuse
+  an existing destination rather than overwriting it; browser downloads cannot
+  check an existing file and keep normal download naming/deduplication
+  behavior.
+- APNG exports are square/rectangular full frames within the shared
+  `1–1024` px / `1,048,576`-pixel gate; delta frames, sub-rectangles and
+  per-frame color filtering are intentionally out of scope. The multi-camera
+  queue is GIF-only in this increment and is hidden for APNG.
 
 ## Responsive encoding, phase data and bounded handoff
 
