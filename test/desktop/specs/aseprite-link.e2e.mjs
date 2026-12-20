@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process'
 import { decode } from 'fast-png'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { redactEvidenceSecrets, redactEvidenceText } from '../../aseprite/evidence-redaction.mjs'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', '..')
 const EVIDENCE = path.join(ROOT, 'evidence', 'lowpoly-modler-d1c.3')
@@ -350,11 +351,10 @@ describe('Aseprite live texture link', function () {
     )
     const match = /^LPM1:(\d+):([0-9a-f]+)$/.exec(code)
     expect(match).not.toBeNull()
-    const [, port, token] = match
-    const url = `ws://127.0.0.1:${port}/lowpoly-texture/v1`
+    const [, port] = match
     await writeFile(
       path.join(EVIDENCE, 'pairing.json'),
-      `${JSON.stringify({ code, url, token }, null, 2)}\n`,
+      `${JSON.stringify({ protocol: 1, port: Number(port), credentialRecorded: false }, null, 2)}\n`,
     )
 
     const logPath = path.join(EVIDENCE, 'aseprite-desktop.log')
@@ -384,7 +384,7 @@ describe('Aseprite live texture link', function () {
       const state = await appState()
       await writeFile(
         path.join(EVIDENCE, 'timeout-state.json'),
-        `${JSON.stringify(state, null, 2)}\n`,
+        `${JSON.stringify(redactEvidenceSecrets(state), null, 2)}\n`,
       )
       throw error
     }
@@ -451,7 +451,7 @@ describe('Aseprite live texture link', function () {
       const state = await appState()
       await writeFile(
         path.join(EVIDENCE, 'stroke-timeout.json'),
-        `${JSON.stringify({ state }, null, 2)}\n`,
+        `${JSON.stringify({ state: redactEvidenceSecrets(state) }, null, 2)}\n`,
       )
       throw error
     }
@@ -521,7 +521,7 @@ describe('Aseprite live texture link', function () {
       }))
       await writeFile(
         path.join(EVIDENCE, 'undo-state.json'),
-        `${JSON.stringify({ state, dom }, null, 2)}\n`,
+        `${JSON.stringify({ state: redactEvidenceSecrets(state), dom }, null, 2)}\n`,
       )
       throw error
     })
@@ -580,14 +580,12 @@ describe('Aseprite live texture link', function () {
         pass: false,
         limitation: 'local stroke did not pause the link on this host',
         state: snapshot.linkState,
-        status: snapshot.status,
       })
       throw error
     }
     await recordCase('localEditPause', {
       pass: pausedState.linkState === 'paused',
       state: pausedState.linkState,
-      status: pausedState.status,
       faceId: face.faceId,
     })
 
@@ -658,8 +656,7 @@ describe('Aseprite live texture link', function () {
         replacedState.linkState === 'idle' ||
         replacedState.linkState === 'disconnected',
       state: replacedState.linkState,
-      openedStatus,
-      status: replacedState.globalStatus,
+      openedStatus: redactEvidenceText(openedStatus),
     })
 
     aseprite.kill('SIGTERM')

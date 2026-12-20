@@ -23,6 +23,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { WebSocketServer } from 'ws'
+import { redactEvidenceSecrets, redactEvidenceText } from './evidence-redaction.mjs'
 
 const ROOT = path.resolve(import.meta.dirname, '../..')
 const EVIDENCE = path.join(ROOT, 'evidence/lowpoly-modler-d1c')
@@ -274,14 +275,11 @@ function startSession(name, token) {
 async function listen(session) {
   await new Promise((resolve) => session.server.on('listening', resolve))
   session.port = session.server.address().port
-  return `ws://127.0.0.1:${session.port}/lowpoly-texture/v1`
 }
 
 async function launchAseprite(session) {
-  const url = await listen(session)
+  await listen(session)
   const code = `LPM1:${session.port}:${session.token}`
-  session.code = code
-  session.url = url
   session.logPath = path.join(EVIDENCE, `aseprite-${session.name}.log`)
   session.extensionLogPath = path.join(
     EVIDENCE,
@@ -325,8 +323,6 @@ async function closeSession(session) {
     : ''
   return {
     name: session.name,
-    code: session.code,
-    url: session.url,
     port: session.port,
     processExitCode: session.aseprite?.exitCode ?? null,
     processSignal: session.aseprite?.signalCode ?? null,
@@ -835,7 +831,7 @@ async function main() {
       messages: scenario.messages,
     })),
   }
-  const redacted = redactPaths(summary)
+  const redacted = redactEvidenceSecrets(redactPaths(summary))
   await writeFile(
     path.join(EVIDENCE, 'large-texture.json'),
     `${JSON.stringify(redacted, null, 2)}\n`,
@@ -848,7 +844,7 @@ async function main() {
     .join('\n')
   await writeFile(
     path.join(EVIDENCE, 'aseprite-large-texture.log'),
-    redactPaths(logs),
+    redactEvidenceText(redactPaths(logs)),
   )
   log('evidence', path.join(EVIDENCE, 'large-texture.json'))
   process.exitCode = summary.ok ? 0 : 1
@@ -864,7 +860,7 @@ main().catch(async (error) => {
   await mkdir(EVIDENCE, { recursive: true }).catch(() => {})
   await writeFile(
     path.join(EVIDENCE, 'large-texture.json'),
-    `${JSON.stringify(redactPaths(failure), null, 2)}\n`,
+    `${JSON.stringify(redactEvidenceSecrets(redactPaths(failure)), null, 2)}\n`,
   )
   await rm(EXTENSION_TARGET, { recursive: true, force: true }).catch(() => {})
   try {

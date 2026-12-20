@@ -28,6 +28,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { encode as encodePng } from 'fast-png'
+import { redactEvidenceSecrets, redactEvidenceText } from './evidence-redaction.mjs'
 import { WebSocketServer } from 'ws'
 
 const ROOT = path.resolve(import.meta.dirname, '../..')
@@ -254,15 +255,12 @@ function startSession(name, token) {
 async function listen(session) {
   await new Promise((resolve) => session.server.on('listening', resolve))
   session.port = session.server.address().port
-  return `ws://127.0.0.1:${session.port}/lowpoly-texture/v1`
 }
 
 async function launchAseprite(session, { unrelatedPath = null } = {}) {
-  const url = await listen(session)
+  await listen(session)
   const token = session.token
   const code = `LPM1:${session.port}:${token}`
-  session.code = code
-  session.url = url
   session.logPath = path.join(EVIDENCE, `aseprite-${session.name.replaceAll(/[^a-z0-9]+/gi, '-')}.log`)
   session.extensionLogPath = path.join(EVIDENCE, `extension-${session.name}.log`)
   const { openSync } = await import('node:fs')
@@ -301,8 +299,6 @@ async function closeSession(session) {
   const logText = existsSync(session.logPath) ? await readFile(session.logPath, 'utf8') : ''
   return {
     name: session.name,
-    code: session.code,
-    url: session.url,
     port: session.port,
     frames: session.frames.map(({ bytes, ...meta }) => ({ ...meta, sha256: sha256(bytes) })),
     messages: session.messages,
@@ -328,7 +324,7 @@ async function waitForHello(session, { expectToken = session.token, mismatchExpe
         : 'server rejected the connection-code token'
       : tokenMatches
         ? 'token received'
-        : `expected ${expectToken}, received ${hello.token}`,
+        : 'token did not match expected value',
   })
   const protocolPass = Array.isArray(hello.versions) && hello.versions.includes(1)
   record(`${session.name}: hello offers protocol v1`, protocolPass)
@@ -774,12 +770,12 @@ async function main() {
     results,
     scenarios,
   }
-  const redacted = redactPaths(summary)
+  const redacted = redactEvidenceSecrets(redactPaths(summary))
   await writeFile(path.join(EVIDENCE, 'roundtrip.json'), `${JSON.stringify(redacted, null, 2)}\n`)
   const allLogs = scenarios
     .map((scenario) => `### ${scenario.name}\n${scenario.log}`)
     .join('\n')
-  await writeFile(path.join(EVIDENCE, 'aseprite.log'), redactPaths(allLogs))
+  await writeFile(path.join(EVIDENCE, 'aseprite.log'), redactEvidenceText(redactPaths(allLogs)))
   log('evidence', path.join(EVIDENCE, 'roundtrip.json'))
   process.exitCode = summary.ok ? 0 : 1
 }
@@ -794,7 +790,7 @@ main().catch(async (error) => {
   await mkdir(EVIDENCE, { recursive: true }).catch(() => {})
   await writeFile(
     path.join(EVIDENCE, 'roundtrip.json'),
-    `${JSON.stringify(redactPaths(failure), null, 2)}\n`,
+    `${JSON.stringify(redactEvidenceSecrets(redactPaths(failure)), null, 2)}\n`,
   )
   await rm(EXTENSION_TARGET, { recursive: true, force: true }).catch(() => {})
   try {
