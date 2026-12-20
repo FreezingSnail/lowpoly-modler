@@ -33,11 +33,11 @@
   "controlProjectId": "control",
   "helper": {
     "relativePath": "src-tauri/target/debug/modler-mcp",
-    "bytes": 22302248,
-    "sha256": "192c073516d2e7bf8e35e9ffe2435570e6fb07e4b3c49ee82fd3eba8a0ad8023",
+    "bytes": 23968152,
+    "sha256": "f31b248a9c1789f32bf9d3d60ba7e411b86809bac2ba980b4884e3168334fad1",
     "identity": {
-      "buildId": "a64b13163f3d4116",
-      "catalogFingerprint": "01c49a8bbb3301d2",
+      "buildId": "c0cc2875adb42178",
+      "catalogFingerprint": "fbd74137e733888e",
       "catalogProfile": "compact",
       "profile": "debug"
     },
@@ -47,9 +47,9 @@
     },
     "toolList": {
       "toolCount": 21,
-      "canonicalToolsBytes": 57391,
-      "canonicalToolsSha256": "8e46e9c2dff5f52f260eff15b53021ea43ee3c12463676d9ab257cc89dad860e",
-      "inspectSceneSchemaSha256": "cfb7ee20bc7a8b2807268e0c6e20622c668e8a9b19d15f9cef6eb12c4e7cc4d4"
+      "canonicalToolsBytes": 65755,
+      "canonicalToolsSha256": "1ede5b27fa2a5c3f096b1686a6c786724799cb4af83f58ef6f8a2a4cc42e572c",
+      "inspectSceneSchemaSha256": "6725b7f818662f423b46afc942e7792bca7dd9fce2b27c18e803917f9e4bc096"
     }
   },
   "tokenizer": {
@@ -91,6 +91,31 @@
     {
       "id": "lowpoly-modler-xzvi.5",
       "description": "Phase 2 ACP/setup verification rebuilt the debug helper. The debug binary sha256 changed (08d6dcd7bac4adb81c5a2eed19910acd277d6617a11e0becb1f831868b9a1bce -> 192c073516d2e7bf8e35e9ffe2435570e6fb07e4b3c49ee82fd3eba8a0ad8023) while bytes (22302248), buildId a64b13163f3d4116, catalogFingerprint 01c49a8bbb3301d2 and the 21-tool list stayed identical."
+    },
+    {
+      "id": "lowpoly-modler-xzvi.8",
+      "description": "Camera and role changes expanded the compact catalog. The rebuilt debug helper replay reproduced all 60 pages and 2,445 rows. The current debug and release profiles share catalog fbd74137e733888e.",
+      "previousHelper": {
+        "relativePath": "src-tauri/target/debug/modler-mcp",
+        "bytes": 22302248,
+        "sha256": "192c073516d2e7bf8e35e9ffe2435570e6fb07e4b3c49ee82fd3eba8a0ad8023",
+        "identity": {
+          "buildId": "a64b13163f3d4116",
+          "catalogFingerprint": "01c49a8bbb3301d2",
+          "catalogProfile": "compact",
+          "profile": "debug"
+        },
+        "server": {
+          "name": "lowpoly-modler",
+          "version": "0.1.0"
+        },
+        "toolList": {
+          "toolCount": 21,
+          "canonicalToolsBytes": 57391,
+          "canonicalToolsSha256": "8e46e9c2dff5f52f260eff15b53021ea43ee3c12463676d9ab257cc89dad860e",
+          "inspectSceneSchemaSha256": "cfb7ee20bc7a8b2807268e0c6e20622c668e8a9b19d15f9cef6eb12c4e7cc4d4"
+        }
+      }
     }
   ],
   "replayLimits": {
