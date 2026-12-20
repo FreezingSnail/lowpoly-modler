@@ -420,19 +420,20 @@ export default function GifExportDialog({
   const alphaPolicy: GifAlphaPolicy =
     backgroundKind === 'transparent' ? DEFAULT_GIF_ALPHA_POLICY : 'composite'
 
-  const sourceOptions = useMemo(
-    () =>
-      gifSourceOptions({
-        cameras,
-        viewportAvailable: viewport !== null,
-      }),
-    [cameras, viewport],
-  )
   const selectedClip = useMemo(
     () =>
       snapshot.document.clips.find((candidate) => candidate.id === clipId) ??
       null,
     [clipId, snapshot.document.clips],
+  )
+  const sourceOptions = useMemo(
+    () =>
+      gifSourceOptions({
+        cameras,
+        viewportAvailable: viewport !== null,
+        clip: selectedClip,
+      }),
+    [cameras, selectedClip, viewport],
   )
   const sourceResolution = useMemo(
     () =>

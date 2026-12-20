@@ -41,6 +41,18 @@ camera frames the clip:
   `presentation.outputCameraId` names an existing camera, the View selector
   defaults to that output camera, otherwise it keeps offering the current
   view first.
+- **Camera sequence (cuts)** appears when the selected clip carries a
+  non-empty `cameraCuts` lane (FL8.19). Each cut names a saved camera and an
+  integer frame; the lane must start at frame 0 and keep strictly ascending
+  distinct frames inside `[0, endFrame]`, with every camera id resolving to an
+  existing saved record (unknown ids, duplicates, unsorted, non-zero first
+  cuts and out-of-range frames reject). Playback, scrub, palette sampling and
+  encoding resolve the last cut at or before each authored **source** frame
+  before camera evaluation, so reverse and repeat schedules switch by source
+  frame and never by presentation order. The chosen camera's clip lane and
+  node bindings are sampled when present (otherwise its saved pose is used),
+  and locked camera records are valid selections without being mutated. A
+  fixed saved-camera or viewport override ignores the cut lane entirely.
 - **Fit whole animation (legacy)** keeps the previous behavior: one fixed
   orthographic camera fitted to the union of visible posed bounds across every
   sampled frame, rotated through the export pivot using the editor heading and
@@ -162,9 +174,13 @@ timestamps and durations instead of raw sample indices.
   coverage instead of a fabricated displacement.
 - **Classifications vs advisory findings** — The report's `seamKind`
   separates a normal repeating `loop` from a `one-shot` range, a deliberate
-  `ping-pong-turn`, a `deliberate-cut` (source frames supplied in `cuts`) and
+  `ping-pong-turn`, a `deliberate-cut` (source frames supplied in `cuts`, or
+  every cut in a sequence source's clip `cameraCuts` lane) and
   `missing-coverage` (no seam samples, a single repeating sample, legacy Fit
   framing without a resolved shot camera, or an unavailable/occluded target).
+  Sequence cuts are reported as intentional hard cuts with their frames and are
+  never treated as missing coverage, velocity jumps or camera closure
+  failures; explicit camera overrides ignore clip cuts.
   Ping-pong velocity reversals and cuts are not reported as velocity jumps
   or camera closure failures. Loop findings are separate advisory codes:
   `camera-position-jump`, `camera-rotation-jump`, `lens-discontinuity`,

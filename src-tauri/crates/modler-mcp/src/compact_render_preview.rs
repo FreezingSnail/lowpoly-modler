@@ -527,7 +527,7 @@ fn parse_cell_entries(
         if let Some(key) = object.keys().find(|key| {
             !matches!(
                 key.as_str(),
-                "view" | "cameraId" | "clipId" | "frame" | "animated"
+                "view" | "cameraId" | "source" | "clipId" | "frame" | "animated"
             )
         }) {
             return Err(argument_error(
@@ -535,22 +535,67 @@ fn parse_cell_entries(
                 format!(
                     "render_preview.cells[{index}] does not accept field \"{key}\" (offending path: cells[{index}].{key})."
                 ),
-                "Allowed cell fields: view, cameraId, clipId, frame, animated.",
+                "Allowed cell fields: view, cameraId, source, clipId, frame, animated.",
             ));
         }
         let view = object.get("view");
         let camera_id = object.get("cameraId");
-        if view.is_some() == camera_id.is_some() {
+        let source = object.get("source");
+        let selectors = usize::from(view.is_some())
+            + usize::from(camera_id.is_some())
+            + usize::from(source.is_some());
+        if selectors != 1 {
             return Err(argument_error(
                 "cells",
                 format!(
-                    "render_preview.cells[{index}] must supply exactly one of view or cameraId (offending path: cells[{index}])."
+                    "render_preview.cells[{index}] must supply exactly one of view, cameraId or source (offending path: cells[{index}])."
                 ),
-                "Each cell names exactly one preset view or saved cameraId.",
+                "Each cell names exactly one preset view, saved cameraId or sequence source.",
             ));
         }
         let mut native_cell = Map::new();
-        let label = if let Some(view) = view {
+        let label = if let Some(source) = source {
+            let Some(source) = source.as_object() else {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].source must be an object {{kind:\"sequence\"}} (offending path: cells[{index}].source)."
+                    ),
+                    "Sequence cells require source: {kind:\"sequence\"} plus clipId and frame.",
+                ));
+            };
+            if source.keys().any(|key| key != "kind") {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].source does not accept unknown fields (offending path: cells[{index}].source)."
+                    ),
+                    "Supply source: {kind:\"sequence\"} only.",
+                ));
+            }
+            if source.get("kind").and_then(Value::as_str) != Some("sequence") {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].source.kind must be \"sequence\" (offending path: cells[{index}].source.kind)."
+                    ),
+                    "Explicit saved-camera overrides use cameraId; sequences use source: {kind:\"sequence\"}.",
+                ));
+            }
+            if !object.contains_key("frame") {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].source sequence requires frame (offending path: cells[{index}].frame)."
+                    ),
+                    "Supply an authored source frame for each sequence cell.",
+                ));
+            }
+            native_cell.insert("source".to_owned(), json!({ "kind": "sequence" }));
+            cell_views.push(None);
+            native_views.push("sequence".to_owned());
+            "sequence".to_owned()
+        } else if let Some(view) = view {
             let Some(label) = view.as_str() else {
                 return Err(argument_error(
                     "cells",
@@ -643,6 +688,15 @@ fn parse_cell_entries(
                     "Use animated:true with cameraId, clipId and frame to sample the camera lane.",
                 ));
             };
+            if object.contains_key("source") {
+                return Err(argument_error(
+                    "cells",
+                    format!(
+                        "render_preview.cells[{index}].animated is incompatible with source sequence (offending path: cells[{index}].animated)."
+                    ),
+                    "Sequence cells resolve their cameras from clip cuts; animated applies to a saved cameraId lane.",
+                ));
+            }
             if animated && (!object.contains_key("cameraId") || !object.contains_key("frame")) {
                 return Err(argument_error(
                     "cells",
@@ -1000,18 +1054,23 @@ fn compact_cell(
         })
         .or_else(|| cell.get("view").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| format!("view-{index}"));
-    let view = match plan.cell_views.get(index) {
-        Some(Some(native)) => cell
-            .get("view")
-            .filter(|value| value.is_string())
-            .cloned()
-            .or_else(|| Some(json!(native))),
-        Some(None) => None,
-        None => cell
-            .get("view")
-            .filter(|value| value.is_string())
-            .cloned()
-            .or_else(|| plan.native_views.get(index).map(|view| json!(view))),
+    let has_source = cell.get("source").is_some();
+    let view = if has_source {
+        None
+    } else {
+        match plan.cell_views.get(index) {
+            Some(Some(native)) => cell
+                .get("view")
+                .filter(|value| value.is_string())
+                .cloned()
+                .or_else(|| Some(json!(native))),
+            Some(None) => None,
+            None => cell
+                .get("view")
+                .filter(|value| value.is_string())
+                .cloned()
+                .or_else(|| plan.native_views.get(index).map(|view| json!(view))),
+        }
     };
     let heading = cell
         .get("renderHeadingDegrees")
@@ -1043,6 +1102,9 @@ fn compact_cell(
     }
     if cell.get("animated").and_then(Value::as_bool) == Some(true) {
         compact.insert("animated".to_owned(), json!(true));
+    }
+    if let Some(source) = cell.get("source").filter(|value| value.is_object()) {
+        compact.insert("source".to_owned(), source.clone());
     }
     for field in ["column", "row", "x", "y", "width", "height"] {
         if let Some(value) = cell.get(field).filter(|value| value.is_number()) {

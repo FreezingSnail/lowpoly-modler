@@ -14,6 +14,7 @@
 import {
   cameraProjectionFor,
   type AnimationClip,
+  type CameraCut,
   type CameraProjectionKind,
 } from './animationTypes'
 import type { ValidationIssue } from './document'
@@ -409,6 +410,83 @@ function validateCameraTrack(
   })
 }
 
+function validateCameraCuts(
+  value: unknown,
+  path: string,
+  endFrame: number | null,
+  cameraById: ReadonlyMap<string, CameraProjectionKind>,
+  issues: ValidationIssue[],
+): void {
+  const cuts = readArray(value, path, issues)
+  if (cuts.length === 0) {
+    return
+  }
+
+  let previousFrame: number | null = null
+  cuts.forEach((cut, index) => {
+    const cutPath = `${path}[${index}]`
+    if (!isRecord(cut)) {
+      pushIssue(issues, cutPath, 'expected a camera cut object')
+      return
+    }
+
+    let frame: number | null = null
+    if (!isNonNegativeInteger(cut.frame)) {
+      pushIssue(
+        issues,
+        `${cutPath}.frame`,
+        'expected a non-negative integer frame',
+      )
+    } else {
+      frame = cut.frame
+      if (endFrame !== null && frame > endFrame) {
+        pushIssue(
+          issues,
+          `${cutPath}.frame`,
+          `frame ${frame} exceeds the clip end frame ${endFrame}`,
+        )
+      }
+    }
+
+    if (!isNonEmptyString(cut.cameraId)) {
+      pushIssue(issues, `${cutPath}.cameraId`, 'expected a non-empty camera id')
+    } else if (!cameraById.has(cut.cameraId)) {
+      pushIssue(
+        issues,
+        `${cutPath}.cameraId`,
+        `references unknown camera "${cut.cameraId}"`,
+      )
+    }
+
+    if (frame === null) {
+      return
+    }
+    if (index === 0 && frame !== 0) {
+      pushIssue(
+        issues,
+        `${cutPath}.frame`,
+        'first camera cut must be at frame 0',
+      )
+    }
+    if (previousFrame !== null) {
+      if (frame === previousFrame) {
+        pushIssue(
+          issues,
+          `${cutPath}.frame`,
+          `duplicate camera cut frame ${frame}`,
+        )
+      } else if (frame < previousFrame) {
+        pushIssue(
+          issues,
+          `${cutPath}.frame`,
+          'expected camera cuts in ascending frame order',
+        )
+      }
+    }
+    previousFrame = frame
+  })
+}
+
 function validateClip(
   value: unknown,
   path: string,
@@ -478,6 +556,16 @@ function validateClip(
         issues,
       )
     })
+  }
+
+  if (value.cameraCuts !== undefined) {
+    validateCameraCuts(
+      value.cameraCuts,
+      `${path}.cameraCuts`,
+      endFrame,
+      cameraById,
+      issues,
+    )
   }
 }
 
@@ -567,6 +655,14 @@ export function cloneAnimationClips(
               ...(key.hold === undefined ? {} : { hold: key.hold }),
               ...(key.easing === undefined ? {} : { easing: key.easing }),
             })),
+          })),
+        }),
+    ...((clip.cameraCuts?.length ?? 0) === 0
+      ? {}
+      : {
+          cameraCuts: clip.cameraCuts!.map((cut): CameraCut => ({
+            frame: cut.frame,
+            cameraId: cut.cameraId,
           })),
         }),
   }))

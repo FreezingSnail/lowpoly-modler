@@ -9,7 +9,11 @@ import {
   createProject,
   type ProjectDocument,
 } from '../editor/document'
-import AnimationTimeline from './AnimationTimeline'
+import AnimationTimeline, {
+  submitCameraCutInsert,
+  submitCameraCutRemove,
+  submitCameraCutRetime,
+} from './AnimationTimeline'
 
 const IDENTITY = { x: 0, y: 0, z: 0, w: 1 }
 
@@ -95,6 +99,9 @@ function renderTimeline(
     onCameraPathAddPoint?: () => void
     onCameraPathRemovePoint?: (index: number) => void
     onCameraPathReset?: () => void
+    onInsertCameraCut?: (frame: number, cameraId: string) => void
+    onRetimeCameraCut?: (fromFrame: number, toFrame: number) => void
+    onRemoveCameraCut?: (frame: number) => void
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -179,6 +186,15 @@ function renderTimeline(
       ...(options.onCameraPathReset === undefined
         ? {}
         : { onCameraPathReset: options.onCameraPathReset }),
+      ...(options.onInsertCameraCut === undefined
+        ? {}
+        : { onInsertCameraCut: options.onInsertCameraCut }),
+      ...(options.onRetimeCameraCut === undefined
+        ? {}
+        : { onRetimeCameraCut: options.onRetimeCameraCut }),
+      ...(options.onRemoveCameraCut === undefined
+        ? {}
+        : { onRemoveCameraCut: options.onRemoveCameraCut }),
     }),
   )
 }
@@ -708,5 +724,176 @@ describe('AnimationTimeline follow and flythrough panels (FL8.13)', () => {
     expect(markup).toMatch(
       /data-camera-flythrough-apply=""[^>]*disabled=""/,
     )
+  })
+})
+
+describe('camera cut lane controls (FL8.19)', () => {
+  it('renders cut markers, count and insert/retime/remove controls from the active clip', () => {
+    const base = robotDocumentWithClip()
+    const cameras = [
+      {
+        id: 'camera-wide',
+        name: 'Wide',
+        position: { x: 0, y: 2, z: 10 },
+        target: { x: 0, y: 0, z: 0 },
+        projection: 'perspective' as const,
+        fovDegrees: 45,
+      },
+      {
+        id: 'camera-escort',
+        name: 'Escort',
+        position: { x: 3, y: 1.5, z: 8 },
+        target: { x: 0, y: 0, z: 0 },
+        projection: 'perspective' as const,
+        fovDegrees: 50,
+      },
+    ]
+    const clip: AnimationClip = {
+      ...base.clip,
+      cameraCuts: [
+        { frame: 0, cameraId: 'camera-wide' },
+        { frame: 12, cameraId: 'camera-escort' },
+      ],
+    }
+    const markup = renderTimeline(
+      { ...base.document, cameras, clips: [clip] },
+      clip,
+      { selectedCameraId: 'camera-wide' },
+    )
+    expect(markup).toContain('data-animation-cut-lane=""')
+    expect(markup).toContain('data-animation-cut-count="2"')
+    expect(markup).toContain('data-animation-cut-frames="0,12"')
+    expect(markup).toContain('data-animation-cut-camera-ids="camera-wide,camera-escort"')
+    expect(markup).toContain('data-animation-cut=""')
+    expect(markup).toContain('data-animation-cut-frame="0"')
+    expect(markup).toContain('data-animation-cut-camera-id="camera-wide"')
+    expect(markup).toContain('data-animation-cut-frame="12"')
+    expect(markup).toContain('data-animation-cut-camera-id="camera-escort"')
+    expect(markup).toContain('data-animation-cut-frame-input=""')
+    expect(markup).toContain('data-animation-cut-camera=""')
+    expect(markup).toContain('data-animation-insert-cut=""')
+    expect(markup).toContain('data-animation-cut-retime-input=""')
+    expect(markup).toContain('data-animation-retime-cut=""')
+    expect(markup).toContain('data-animation-remove-cut=""')
+  })
+
+  it('keeps the cut lane empty for legacy clips without cuts', () => {
+    const base = robotDocumentWithClip()
+    const markup = renderTimeline(base.document, base.clip)
+    expect(markup).toContain('data-animation-cut-count="0"')
+    expect(markup).toContain('data-animation-cut-frames=""')
+    expect(markup).toContain('No cuts')
+  })
+
+  it('wires timeline cut submissions to the insert/retime/remove callbacks', () => {
+    const base = robotDocumentWithClip()
+    const cuts = [
+      { frame: 0, cameraId: 'camera-wide' },
+      { frame: 12, cameraId: 'camera-escort' },
+    ]
+    const onInsert = vi.fn()
+    const onRetime = vi.fn()
+    const onRemove = vi.fn()
+    const markup = renderTimeline(
+      {
+        ...base.document,
+        cameras: [
+          {
+            id: 'camera-wide',
+            name: 'Wide',
+            position: { x: 0, y: 2, z: 10 },
+            target: { x: 0, y: 0, z: 0 },
+            projection: 'perspective' as const,
+            fovDegrees: 45,
+          },
+        ],
+        clips: [{ ...base.clip, cameraCuts: cuts }],
+      },
+      { ...base.clip, cameraCuts: cuts },
+      {
+        selectedCameraId: 'camera-wide',
+        onInsertCameraCut: onInsert,
+        onRetimeCameraCut: onRetime,
+        onRemoveCameraCut: onRemove,
+      },
+    )
+    expect(markup).not.toMatch(/data-animation-insert-cut=""[^>]*disabled=""/)
+    expect(markup).toMatch(/data-animation-retime-cut=""[^>]*disabled=""/)
+    expect(markup).toMatch(/data-animation-remove-cut=""[^>]*disabled=""/)
+
+    const inserted = submitCameraCutInsert({
+      clip: base.clip,
+      playing: false,
+      frameDraft: '20',
+      cameraId: 'camera-wide',
+      cuts,
+      onInsert,
+    })
+    expect(inserted).toEqual({ frame: 20, error: null })
+    expect(onInsert).toHaveBeenCalledWith(20, 'camera-wide')
+
+    const retimed = submitCameraCutRetime({
+      clip: base.clip,
+      playing: false,
+      selectedCut: cuts[1],
+      frameDraft: '18',
+      cuts,
+      onRetime,
+    })
+    expect(retimed).toEqual({ frame: 18, error: null })
+    expect(onRetime).toHaveBeenCalledWith(12, 18)
+
+    const removed = submitCameraCutRemove({
+      clip: base.clip,
+      playing: false,
+      selectedCut: cuts[1],
+      cuts,
+      onRemove,
+    })
+    expect(removed).toEqual({ frame: 12, error: null })
+    expect(onRemove).toHaveBeenCalledWith(12)
+  })
+
+  it('rejects invalid cut submissions without invoking callbacks', () => {
+    const base = robotDocumentWithClip()
+    const cuts = [
+      { frame: 0, cameraId: 'camera-wide' },
+      { frame: 12, cameraId: 'camera-escort' },
+    ]
+    const onInsert = vi.fn()
+    const onRetime = vi.fn()
+    const onRemove = vi.fn()
+    expect(
+      submitCameraCutInsert({
+        clip: base.clip,
+        playing: false,
+        frameDraft: '12',
+        cameraId: 'camera-wide',
+        cuts,
+        onInsert,
+      }).error,
+    ).toBe('Frame 12 already has a camera cut')
+    expect(
+      submitCameraCutRetime({
+        clip: base.clip,
+        playing: false,
+        selectedCut: cuts[0],
+        frameDraft: '6',
+        cuts,
+        onRetime,
+      }).error,
+    ).toBe('The frame-0 camera cut must stay at frame 0')
+    expect(
+      submitCameraCutRemove({
+        clip: base.clip,
+        playing: false,
+        selectedCut: cuts[0],
+        cuts,
+        onRemove,
+      }).error,
+    ).toBe('Remove later cuts before removing the frame-0 camera cut')
+    expect(onInsert).not.toHaveBeenCalled()
+    expect(onRetime).not.toHaveBeenCalled()
+    expect(onRemove).not.toHaveBeenCalled()
   })
 })

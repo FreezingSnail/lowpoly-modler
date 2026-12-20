@@ -21,8 +21,14 @@ import {
   deleteClipEdit,
   deleteKey,
   deleteKeyEdit,
+  insertCameraCut,
+  insertCameraCutEdit,
   moveCameraKey,
   moveCameraKeyEdit,
+  removeCameraCut,
+  removeCameraCutEdit,
+  retimeCameraCut,
+  retimeCameraCutEdit,
   moveKey,
   moveKeyEdit,
   renameClip,
@@ -892,5 +898,153 @@ describe('camera key edits (FL8.10)', () => {
     expect(cameraFrames(session.document)).toEqual([0])
     expect(session.undo()).toBe(true)
     expect(session.document.clips[0]).not.toHaveProperty('cameraTracks')
+  })
+})
+
+describe('camera cut edits (FL8.19)', () => {
+  function cutDocument(locked = false): ProjectDocument {
+    const base = withClip()
+    return {
+      ...base,
+      cameras: [
+        {
+          id: 'camera-wide',
+          name: 'Wide',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 45,
+          ...(locked ? { locked: true } : {}),
+        },
+        {
+          id: 'camera-escort',
+          name: 'Escort',
+          position: { x: 3, y: 1.5, z: 8 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+      ],
+    }
+  }
+
+  function cuts(document: ProjectDocument): Array<{ frame: number; cameraId: string }> {
+    return document.clips[0].cameraCuts ?? []
+  }
+
+  it('inserts sorted immutable cuts and rejects duplicates, non-zero first cuts, unknown cameras and out-of-range frames', () => {
+    const document = cutDocument()
+    const before = JSON.stringify(document)
+    let next = insertCameraCut(document, 'clip-open', { frame: 0, cameraId: 'camera-wide' })
+    next = insertCameraCut(next, 'clip-open', { frame: 24, cameraId: 'camera-wide' })
+    next = insertCameraCut(next, 'clip-open', { frame: 12, cameraId: 'camera-escort' })
+    expect(cuts(next)).toEqual([
+      { frame: 0, cameraId: 'camera-wide' },
+      { frame: 12, cameraId: 'camera-escort' },
+      { frame: 24, cameraId: 'camera-wide' },
+    ])
+    expect(JSON.stringify(document)).toBe(before)
+    expect(document.clips[0]).not.toHaveProperty('cameraCuts')
+
+    expect(() =>
+      insertCameraCut(document, 'clip-open', { frame: 6, cameraId: 'camera-wide' }),
+    ).toThrow('first camera cut must be at frame 0')
+    expect(() =>
+      insertCameraCut(next, 'clip-open', { frame: 12, cameraId: 'camera-wide' }),
+    ).toThrow('a cut already exists there')
+    expect(() =>
+      insertCameraCut(next, 'clip-open', { frame: 30, cameraId: 'camera-wide' }),
+    ).toThrow('ends at 24')
+    expect(() =>
+      insertCameraCut(next, 'clip-open', { frame: 6, cameraId: 'camera-missing' }),
+    ).toThrow('unknown camera')
+    expect(() =>
+      insertCameraCut(next, 'clip-open', { frame: -1, cameraId: 'camera-wide' }),
+    ).toThrow('non-negative integer frame')
+  })
+
+  it('retimes and removes cuts immutably, protects frame zero and rejects collisions', () => {
+    let document = cutDocument()
+    document = insertCameraCut(document, 'clip-open', { frame: 0, cameraId: 'camera-wide' })
+    document = insertCameraCut(document, 'clip-open', { frame: 12, cameraId: 'camera-escort' })
+
+    expect(retimeCameraCut(document, 'clip-open', 12, 12)).toBe(document)
+    const retimed = retimeCameraCut(document, 'clip-open', 12, 18)
+    expect(cuts(retimed)).toEqual([
+      { frame: 0, cameraId: 'camera-wide' },
+      { frame: 18, cameraId: 'camera-escort' },
+    ])
+    expect(cuts(document)).toEqual([
+      { frame: 0, cameraId: 'camera-wide' },
+      { frame: 12, cameraId: 'camera-escort' },
+    ])
+    expect(() => retimeCameraCut(document, 'clip-open', 0, 6)).toThrow(/frame 0/)
+    expect(() => retimeCameraCut(document, 'clip-open', 12, 0)).toThrow('already exists there')
+    expect(() => retimeCameraCut(document, 'clip-open', 12, 25)).toThrow('ends at 24')
+    expect(() => retimeCameraCut(document, 'clip-open', 6, 8)).toThrow('Cannot find a camera cut')
+
+    expect(() => removeCameraCut(document, 'clip-open', 0)).toThrow('while later cuts remain')
+    const removed = removeCameraCut(document, 'clip-open', 12)
+    expect(cuts(removed)).toEqual([{ frame: 0, cameraId: 'camera-wide' }])
+    const cleared = removeCameraCut(removed, 'clip-open', 0)
+    expect(cleared.clips[0]).not.toHaveProperty('cameraCuts')
+    expect(() => removeCameraCut(document, 'clip-open', 6)).toThrow('Cannot find a camera cut')
+  })
+
+  it('reorders cuts by retiming across another cut while keeping sorted camera mapping', () => {
+    let document = cutDocument()
+    document = insertCameraCut(document, 'clip-open', { frame: 0, cameraId: 'camera-wide' })
+    document = insertCameraCut(document, 'clip-open', { frame: 12, cameraId: 'camera-escort' })
+    document = insertCameraCut(document, 'clip-open', { frame: 18, cameraId: 'camera-wide' })
+
+    const movedAfter = retimeCameraCut(document, 'clip-open', 12, 20)
+    expect(cuts(movedAfter)).toEqual([
+      { frame: 0, cameraId: 'camera-wide' },
+      { frame: 18, cameraId: 'camera-wide' },
+      { frame: 20, cameraId: 'camera-escort' },
+    ])
+    const movedBefore = retimeCameraCut(movedAfter, 'clip-open', 18, 6)
+    expect(cuts(movedBefore)).toEqual([
+      { frame: 0, cameraId: 'camera-wide' },
+      { frame: 6, cameraId: 'camera-wide' },
+      { frame: 20, cameraId: 'camera-escort' },
+    ])
+    expect(cuts(document).map((cut) => cut.frame)).toEqual([0, 12, 18])
+    expect(() => retimeCameraCut(document, 'clip-open', 12, 18)).toThrow('already exists there')
+  })
+
+  it('rejects shrinking past a cut, keeps locked camera records unchanged and supports copy/clone', () => {
+    const locked = cutDocument(true)
+    const cameraBefore = JSON.stringify(locked.cameras)
+    const withCut = insertCameraCut(locked, 'clip-open', { frame: 0, cameraId: 'camera-wide' })
+    const trimmedDocument = insertCameraCut(withCut, 'clip-open', { frame: 20, cameraId: 'camera-escort' })
+    expect(() => setClipLength(trimmedDocument, 'clip-open', 16)).toThrow(/camera cuts include frame 20/)
+    expect(trimmedDocument.clips[0].endFrame).toBe(24)
+    expect(setClipLength(trimmedDocument, 'clip-open', 48).clips[0].endFrame).toBe(48)
+    expect(JSON.stringify(trimmedDocument.cameras)).toBe(cameraBefore)
+    expect(trimmedDocument.cameras?.[0].locked).toBe(true)
+
+    const copied = { ...trimmedDocument.clips[0], id: 'clip-copy' }
+    expect(cuts({ ...trimmedDocument, clips: [copied] })).toEqual(cuts(trimmedDocument))
+  })
+
+  it('routes insert, retime and remove as one undo step each through EditorSession', () => {
+    const session = new EditorSession(cutDocument())
+    expect(session.apply(insertCameraCutEdit('clip-open', { frame: 0, cameraId: 'camera-wide' }))).toBe(true)
+    expect(session.apply(insertCameraCutEdit('clip-open', { frame: 12, cameraId: 'camera-escort' }))).toBe(true)
+    expect(cuts(session.document)).toHaveLength(2)
+    expect(session.apply(retimeCameraCutEdit('clip-open', 12, 18))).toBe(true)
+    expect(cuts(session.document).map((cut) => cut.frame)).toEqual([0, 18])
+    expect(session.apply(removeCameraCutEdit('clip-open', 18))).toBe(true)
+    expect(cuts(session.document)).toEqual([{ frame: 0, cameraId: 'camera-wide' }])
+
+    expect(session.undo()).toBe(true)
+    expect(cuts(session.document).map((cut) => cut.frame)).toEqual([0, 18])
+    expect(session.undo()).toBe(true)
+    expect(cuts(session.document).map((cut) => cut.frame)).toEqual([0, 12])
+    expect(session.undo()).toBe(true)
+    expect(cuts(session.document)).toEqual([{ frame: 0, cameraId: 'camera-wide' }])
+    expect(session.undo()).toBe(true)
+    expect(session.document.clips[0]).not.toHaveProperty('cameraCuts')
   })
 })

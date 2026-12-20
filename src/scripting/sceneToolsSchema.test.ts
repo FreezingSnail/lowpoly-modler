@@ -481,6 +481,7 @@ describe('MCP scene tool schema', () => {
       'outline',
       'camera',
       'cameraId',
+      'source',
       'previewBatch',
       'isolateNodeIds',
       'visiblePixelTargets',
@@ -613,6 +614,7 @@ describe('MCP scene tool schema', () => {
     expect(object(object(properties.views).items).anyOf).toEqual([
       { required: ['view'] },
       { required: ['cameraId'] },
+      { required: ['source'] },
     ])
     expect(object(properties.columns)).toMatchObject({
       type: 'integer',

@@ -36,8 +36,11 @@ import {
   buildFixedShotCamera,
   planFixedShotCamera,
   resolveNamedCameraPose,
+  resolveSequenceCamera,
   shotCameraPoseFromSample,
+  shotSourceKey,
   type ShotCameraPose,
+  type ShotSource,
 } from '../export/shotResolution'
 import {
   planShotSeamReport,
@@ -526,6 +529,14 @@ export interface SceneRenderRequest {
    */
   cameraId?: string
   /**
+   * Hard-cut sequence shot source (FL8.19): `{kind:'sequence'}` resolves the
+   * clip's last camera cut at or before the sampled frame for single renders
+   * and frame sheets. Requires `clipId` and `frame`; incompatible with fit
+   * controls, saved-camera selectors, contact-sheet views/frames and stored
+   * baselines. Explicit `cameraId`/`animated` overrides ignore cuts.
+   */
+  source?: ShotSource
+  /**
    * Preview batch (V06, extended by 4m0.7/4m0.8/4m0.9): a normal edit
    * envelope pinned to the render revision, validated and planned on a
    * discarded working copy for this render only. Transform, additive, paint,
@@ -644,6 +655,8 @@ export interface SceneRenderRequest {
 export interface SceneRenderViewRequest {
   view?: SceneRenderViewName
   cameraId?: string
+  /** Per-cell hard-cut sequence cell (FL8.19); requires clip + frame. */
+  source?: ShotSource
   /** Per-cell committed clip override; requires `frame`. */
   clipId?: string
   /** Per-cell source frame (rest pose when omitted). */
@@ -1199,6 +1212,12 @@ export interface SceneRenderSuccess {
   fixedCamera?: SceneRenderFixedCamera
   /** Animated saved-camera resolution metadata, when `animated:true` sampled the clip lane (FL8.17). */
   animatedCamera?: SceneAnimatedCamera
+  /** Hard-cut sequence selection metadata for one sampled frame (FL8.19). */
+  sequenceCamera?: {
+    cameraId: string
+    cutFrame: number
+    animated: boolean
+  }
   /** Bounded advisory seam evidence for a clip shot camera render (FL8.17). */
   seam?: SceneSeamEvidence
   /** Saved camera id resolved for this render (R07), when `cameraId` was supplied. */
@@ -1391,13 +1410,14 @@ export interface SceneShotCoverage {
 }
 
 /** One planned/sampled comparison-sheet cell with exact matrices (FL8.16). */
-export interface SceneShotPlanCell extends Omit<SceneRenderContactCell, 'frame'> {
+export interface SceneShotPlanCell extends Omit<SceneRenderContactCell, 'frame' | 'source'> {
   clipId?: string
   frame: number | null
   animated: boolean
   source:
     | { kind: 'view'; view: SceneRenderViewName }
     | { kind: 'camera'; cameraId: string; animated: boolean }
+    | { kind: 'sequence'; cameraId: string; animated: boolean }
     | { kind: 'fit' }
   framing: CameraFraming | OrthographicCameraFraming
 }
@@ -1431,6 +1451,8 @@ export interface SceneRenderContactCell {
   frame?: number | null
   /** True when a named camera resolved its clip camera lane (FL8.16). */
   animated?: boolean
+  /** Per-cell shot source metadata for hard-cut sequence cells (FL8.19). */
+  source?: { kind: 'sequence'; cameraId: string; animated?: boolean }
   framing: CameraFraming | OrthographicCameraFraming
   camera?: SceneRenderPhysicalCamera
   fixedCamera?: SceneRenderFixedCamera
@@ -1503,6 +1525,7 @@ const REQUEST_FIELDS = new Set([
   'cameraMode',
   'camera',
   'cameraId',
+  'source',
   'previewBatch',
   'bakeCandidateId',
   'hidePartIds',
@@ -1850,11 +1873,42 @@ export function collectAppearanceLighting(
   }
 }
 
+function requireSequenceSourceValue(
+  value: unknown,
+  label: string,
+): { readonly kind: 'sequence' } | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!isRecord(value)) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `${label} must be an object {kind:"sequence"}.`,
+    )
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'kind') {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `${label} does not accept field "${key}".`,
+      )
+    }
+  }
+  if (value.kind !== 'sequence') {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      `${label}.kind must be "sequence"; explicit saved-camera shots use cameraId/animated.`,
+    )
+  }
+  return { kind: 'sequence' }
+}
+
 /**
- * Validate contact-sheet views (V03, extended FL8.16): 1-9 entries, each
- * exactly one of a named preset `view` or a saved `cameraId`, optional
- * per-cell `clipId`/`frame` sampling and `animated` camera-lane flag.
- * Unknown fields reject by name.
+ * Validate contact-sheet views (V03, extended FL8.16/FL8.19): 1-9 entries,
+ * each exactly one of a named preset `view`, a saved `cameraId` or a
+ * `source: {kind:'sequence'}` hard-cut cell, optional per-cell
+ * `clipId`/`frame` sampling and `animated` camera-lane flag. Unknown fields
+ * reject by name.
  */
 export function requireContactViews(
   value: unknown,
@@ -1879,6 +1933,7 @@ export function requireContactViews(
       if (
         key !== 'view'
         && key !== 'cameraId'
+        && key !== 'source'
         && key !== 'clipId'
         && key !== 'frame'
         && key !== 'animated'
@@ -1891,12 +1946,17 @@ export function requireContactViews(
     }
     const hasView = entry.view !== undefined
     const hasCameraId = entry.cameraId !== undefined
-    if (hasView === hasCameraId) {
+    const hasSource = entry.source !== undefined
+    if (Number(hasView) + Number(hasCameraId) + Number(hasSource) !== 1) {
       throw new SceneRenderError(
         'invalid-arguments',
-        `render_scene.views[${index}] must supply exactly one of view or cameraId.`,
+        `render_scene.views[${index}] must supply exactly one of view, cameraId or source.`,
       )
     }
+    const source = requireSequenceSourceValue(
+      entry.source,
+      `render_scene.views[${index}].source`,
+    )
     let clipId: string | undefined
     if (entry.clipId !== undefined) {
       if (typeof entry.clipId !== 'string' || entry.clipId.trim().length === 0) {
@@ -1935,10 +1995,10 @@ export function requireContactViews(
           `render_scene.views[${index}].animated must be a boolean.`,
         )
       }
-      if (hasView) {
+      if (hasView || hasSource) {
         throw new SceneRenderError(
           'invalid-arguments',
-          `render_scene.views[${index}].animated requires cameraId; preset views are static.`,
+          `render_scene.views[${index}].animated requires cameraId; preset views and sequences are static cells.`,
         )
       }
       if (entry.animated && frame === undefined) {
@@ -1958,6 +2018,19 @@ export function requireContactViews(
       }
       return {
         view: entry.view as SceneRenderViewName,
+        ...(clipId === undefined ? {} : { clipId }),
+        ...(frame === undefined ? {} : { frame }),
+      }
+    }
+    if (source !== undefined) {
+      if (frame === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].source sequence requires render_scene.views[${index}].frame.`,
+        )
+      }
+      return {
+        source,
         ...(clipId === undefined ? {} : { clipId }),
         ...(frame === undefined ? {} : { frame }),
       }
@@ -2738,6 +2811,47 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     }
   }
 
+  const source = requireSequenceSourceValue(value.source, 'render_scene.source')
+  if (source !== undefined) {
+    const sourceConflicts: Array<[boolean, string]> = [
+      [cameraMode !== undefined, 'render_scene.cameraMode'],
+      [camera !== undefined, 'render_scene.camera'],
+      [cameraId !== undefined, 'render_scene.cameraId'],
+      [view !== undefined, 'render_scene.view'],
+      [value.yawDegrees !== undefined, 'render_scene.yawDegrees'],
+      [value.tiltDegrees !== undefined, 'render_scene.tiltDegrees'],
+      [targetPartIds !== undefined, 'render_scene.targetPartIds'],
+      [targetGroupIds !== undefined, 'render_scene.targetGroupIds'],
+      [value.padding !== undefined, 'render_scene.padding'],
+      [value.zoom !== undefined, 'render_scene.zoom'],
+      [projection !== undefined, 'render_scene.projection'],
+      [fovDegrees !== undefined, 'render_scene.fovDegrees'],
+      [storedCamera !== undefined, 'render_scene.storedCamera'],
+      [value.views !== undefined, 'render_scene.views'],
+      [value.animated !== undefined, 'render_scene.animated'],
+    ]
+    for (const [present, field] of sourceConflicts) {
+      if (present) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.source sequence is incompatible with ${field}; choose sequence, a saved camera, or fit.`,
+        )
+      }
+    }
+    if (clipId === undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.source sequence requires render_scene.clipId.',
+      )
+    }
+    if (value.frames === undefined && frame === undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.source sequence requires render_scene.frame (or a frames sheet).',
+      )
+    }
+  }
+
   // Contact sheet (V03): per-cell view/cameraId replaces every top-level
   // camera control; fit controls apply to preset cells only, so they
   // reject when any saved-camera cell is present (mirroring cameraId).
@@ -2828,7 +2942,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
         )
       }
     }
-    if (contactViews.some((entry) => entry.cameraId !== undefined)) {
+    if (contactViews.some((entry) => entry.cameraId !== undefined || entry.source !== undefined)) {
       const cameraCellConflicts: Array<[boolean, string]> = [
         [cameraMode !== undefined, 'render_scene.cameraMode'],
         [targetPartIds !== undefined, 'render_scene.targetPartIds'],
@@ -2849,10 +2963,14 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
       // Animated camera cells inherit the top-level clip when the cell omits
       // its own; require that clip explicitly rather than inventing one.
       contactViews.forEach((entry, index) => {
-        if (entry.animated === true && entry.clipId === undefined && clipId === undefined) {
+        if (
+          (entry.animated === true || entry.source !== undefined)
+          && entry.clipId === undefined
+          && clipId === undefined
+        ) {
           throw new SceneRenderError(
             'invalid-arguments',
-            `render_scene.views[${index}].animated requires render_scene.clipId or render_scene.views[${index}].clipId.`,
+            `render_scene.views[${index}]${entry.source !== undefined ? '.source sequence' : '.animated'} requires render_scene.clipId or render_scene.views[${index}].clipId.`,
           )
         }
       })
@@ -3118,8 +3236,9 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     && cameraMode !== 'physical'
     && camera === undefined
     && cameraId === undefined
+    && source === undefined
     && !(contactViews !== undefined
-      && contactViews.every((entry) => entry.cameraId !== undefined))
+      && contactViews.every((entry) => entry.cameraId !== undefined || entry.source !== undefined))
   ) {
     throw new SceneRenderError(
       'invalid-arguments',
@@ -3260,6 +3379,7 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     ...(cameraMode === undefined ? {} : { cameraMode }),
     ...(camera === undefined ? {} : { camera }),
     ...(cameraId === undefined ? {} : { cameraId }),
+    ...(source === undefined ? {} : { source }),
     ...(previewBatch === undefined ? {} : { previewBatch }),
     ...(bakeCandidateId === undefined ? {} : { bakeCandidateId }),
     ...(hidePartIds === undefined ? {} : { hidePartIds }),
@@ -3338,6 +3458,7 @@ interface PreparedContactCell {
   cameraId?: string
   view?: SceneRenderViewName
   animated: boolean
+  source?: { kind: 'sequence'; cameraId: string; animated: boolean }
 }
 
 function fixedCameraRequestFromPose(
@@ -3420,8 +3541,68 @@ function prepareContactSheetCells(
       view: undefined,
       camera: undefined,
       cameraId: undefined,
+      source: undefined,
       cameraMode: entry.view !== undefined ? request.cameraMode : undefined,
       cameraAnimated: undefined,
+    }
+    if (entry.source !== undefined) {
+      if (entry.source.kind !== 'sequence') {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].source is not a supported sequence source.`,
+        )
+      }
+      if (cellFrame === undefined || cellClipId === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].source sequence requires clip and frame.`,
+        )
+      }
+      const clip = document.clips.find((candidate) => candidate.id === cellClipId)
+      if (clip === undefined) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          entry.clipId !== undefined
+            ? `render_scene.views[${index}].clipId does not name a committed clip.`
+            : 'render_scene.clipId does not name a committed clip.',
+        )
+      }
+      if (cellFrame > clip.endFrame) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          `render_scene.views[${index}].frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
+        )
+      }
+      let resolved: ReturnType<typeof resolveSequenceCamera>
+      try {
+        resolved = resolveSequenceCamera(document, clip, cellFrame)
+      } catch (error) {
+        throw new SceneRenderError(
+          'invalid-arguments',
+          error instanceof Error
+            ? `render_scene.views[${index}].source sequence: ${error.message}`
+            : `render_scene.views[${index}].source sequence is invalid.`,
+        )
+      }
+      const cellRequest: SceneRenderRequest = {
+        ...baseRequest,
+        camera: fixedCameraRequestFromPose(resolved.pose),
+      }
+      clipPoseOverrides(document, cellRequest)
+      return {
+        index,
+        entry,
+        cellRequest,
+        clipId: cellClipId,
+        frame: cellFrame,
+        cameraId: resolved.cameraId,
+        animated: resolved.animated,
+        source: {
+          kind: 'sequence',
+          cameraId: resolved.cameraId,
+          animated: resolved.animated,
+        },
+      }
     }
     if (entry.view !== undefined) {
       const preset = SCENE_RENDER_VIEW_PRESETS[entry.view]
@@ -3556,6 +3737,7 @@ function shotSettingsInputForRender(
     ...(request.alphaPolicy === undefined
       ? {}
       : { alphaPolicy: request.alphaPolicy }),
+    ...(request.source === undefined ? {} : { source: request.source }),
   }
 }
 
@@ -3810,10 +3992,11 @@ async function renderContactSheet(
       width: request.width,
       height: request.height,
       ...(entry.view === undefined ? {} : { view: entry.view }),
-      ...(entry.cameraId === undefined ? {} : { cameraId: entry.cameraId }),
+      ...(preparedCell.cameraId === undefined ? {} : { cameraId: preparedCell.cameraId }),
       ...(preparedCell.clipId === undefined ? {} : { clipId: preparedCell.clipId }),
       ...(preparedCell.frame === undefined ? {} : { frame: preparedCell.frame }),
       ...(preparedCell.animated ? { animated: true } : {}),
+      ...(preparedCell.source === undefined ? {} : { source: preparedCell.source }),
       framing: cell.framing,
       ...(cell.camera === undefined ? {} : { camera: cell.camera }),
       ...(cell.fixedCamera === undefined ? {} : { fixedCamera: cell.fixedCamera }),
@@ -3962,6 +4145,15 @@ async function renderFramesSheet(
       ...(cell.cameraId === undefined ? {} : { cameraId: cell.cameraId }),
       ...(request.clipId === undefined ? {} : { clipId: request.clipId }),
       frame: frameNumber,
+      ...(cell.sequenceCamera === undefined
+        ? {}
+        : {
+            source: {
+              kind: 'sequence' as const,
+              cameraId: cell.sequenceCamera.cameraId,
+              animated: cell.sequenceCamera.animated,
+            },
+          }),
       framing: cell.framing,
       ...(cell.camera === undefined ? {} : { camera: cell.camera }),
       ...(cell.fixedCamera === undefined ? {} : { fixedCamera: cell.fixedCamera }),
@@ -4298,6 +4490,54 @@ export async function renderScenePng(
       resolvedCameraId = record.id
     }
   }
+  let sequenceCamera: SceneRenderSuccess['sequenceCamera']
+  if (
+    storedCamera === undefined
+    && explicitCamera === undefined
+    && request.cameraId === undefined
+    && request.source?.kind === 'sequence'
+  ) {
+    const clip = document.clips.find(
+      (candidate) => candidate.id === request.clipId,
+    )
+    if (clip === undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.clipId does not name a committed clip.',
+      )
+    }
+    const frame = request.frame
+    if (frame === undefined) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        'render_scene.source sequence requires render_scene.clipId and render_scene.frame.',
+      )
+    }
+    if (frame > clip.endFrame) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
+      )
+    }
+    let resolved: ReturnType<typeof resolveSequenceCamera>
+    try {
+      resolved = resolveSequenceCamera(document, clip, frame)
+    } catch (error) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        error instanceof Error
+          ? `render_scene.source sequence: ${error.message}`
+          : 'render_scene.source sequence is invalid.',
+      )
+    }
+    explicitCamera = fixedCameraRequestFromPose(resolved.pose)
+    resolvedCameraId = resolved.cameraId
+    sequenceCamera = {
+      cameraId: resolved.cameraId,
+      cutFrame: resolved.cutFrame,
+      animated: resolved.animated,
+    }
+  }
   if (
     explicitCamera !== undefined
     && options.camera === undefined
@@ -4601,18 +4841,24 @@ export async function renderScenePng(
         singleSheet,
       )
   let seam: SceneSeamEvidence | undefined
-  if (singleGifPlan !== undefined && request.cameraId !== undefined) {
+  const seamSource: ShotSource | undefined =
+    request.cameraId !== undefined
+      ? {
+          kind: 'camera',
+          cameraId: request.cameraId,
+          animated: request.animated === true,
+        }
+      : request.source?.kind === 'sequence'
+        ? { kind: 'sequence' }
+        : undefined
+  if (singleGifPlan !== undefined && seamSource !== undefined) {
     const clip = document.clips.find((candidate) => candidate.id === request.clipId)
     if (clip !== undefined) {
       try {
         seam = summarizeShotSeamReport(planShotSeamReport({
           document,
           clip,
-          source: {
-            kind: 'camera',
-            cameraId: request.cameraId,
-            animated: request.animated === true,
-          },
+          source: seamSource,
           schedule: singleGifPlan.schedule,
           width: request.width,
           height: request.height,
@@ -4624,9 +4870,7 @@ export async function renderScenePng(
           reason: error instanceof Error ? error.message : 'seam evidence failed',
           advisory: true,
           seamKind: 'missing-coverage',
-          sourceId: request.animated === true
-            ? `camera:${request.cameraId}:animated`
-            : `camera:${request.cameraId}`,
+          sourceId: shotSourceKey(seamSource),
           clipId: singleGifPlan.clipId,
           repeat: singleGifPlan.repeat,
           direction: singleGifPlan.direction,
@@ -4686,6 +4930,7 @@ export async function renderScenePng(
       : {}),
     ...(fixedCamera !== undefined ? { fixedCamera } : {}),
     ...(animatedCamera !== undefined ? { animatedCamera } : {}),
+    ...(sequenceCamera === undefined ? {} : { sequenceCamera }),
     ...(seam === undefined ? {} : { seam }),
     ...(isolatedNodeIds === undefined ? {} : { isolatedNodeIds }),
     ...(fixedCamera !== undefined && resolvedCameraId !== undefined
@@ -5015,13 +5260,20 @@ export function computeShotPlan(
     const metadata = computePreparedCellMetadata(document, preparedCell)
     const column = index % layout.columns
     const row = Math.floor(index / layout.columns)
-    const source: SceneShotPlanCell['source'] = entry.view !== undefined
-      ? { kind: 'view', view: entry.view }
-      : {
-          kind: 'camera',
-          cameraId: entry.cameraId!,
-          animated: preparedCell.animated,
-        }
+    const source: SceneShotPlanCell['source'] =
+      preparedCell.source !== undefined
+        ? {
+            kind: 'sequence',
+            cameraId: preparedCell.source.cameraId,
+            animated: preparedCell.source.animated,
+          }
+        : entry.view !== undefined
+          ? { kind: 'view', view: entry.view }
+          : {
+              kind: 'camera',
+              cameraId: entry.cameraId!,
+              animated: preparedCell.animated,
+            }
     return {
       index,
       column,
@@ -5031,7 +5283,7 @@ export function computeShotPlan(
       width: request.width,
       height: request.height,
       ...(entry.view === undefined ? {} : { view: entry.view }),
-      ...(entry.cameraId === undefined ? {} : { cameraId: entry.cameraId }),
+      ...(preparedCell.cameraId === undefined ? {} : { cameraId: preparedCell.cameraId }),
       ...(preparedCell.clipId === undefined ? {} : { clipId: preparedCell.clipId }),
       frame: preparedCell.frame ?? null,
       animated: preparedCell.animated,

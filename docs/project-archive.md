@@ -83,6 +83,11 @@ textures/<texture-id>.png
     without bindings keep their older applicable version and omit the field,
     so legacy documents stay byte-identical; older readers reject version 29
     codings explicitly.
+  - Version 30 adds an optional sorted hard-cut lane (`cameraCuts` on an
+    animation clip, each entry `{frame, cameraId}`). An omitted or empty lane
+    stays omitted and keeps the older applicable version/byte-identical
+    output; older readers reject any `cameraCuts` field explicitly at the clip
+    path.
   - A still-only project with no imported texture metadata is written as
     version 1, so older fixtures stay byte-compatible.
   - Readers must reject other versions. New fields stay additive within the
@@ -301,11 +306,11 @@ Versions 2 and later store committed animation clips in the manifest:
   `cameraId` no longer names a saved camera or whose lens fields are
   incompatible with that camera's projection; a dangling or projection-mismatched
   lane is an invalid project and fails archive decode with `invalid-manifest`.
-  Consequently `save-camera` rejects removing a referenced camera with
-  `camera-in-use` and rejects a projection-changing replace that would make
-  existing clip tracks incompatible with `camera-projection-incompatible`;
-  both typed errors carry `affectedClipIds`, and same-projection replacement
-  remains valid.
+  Consequently `save-camera` rejects removing a camera referenced by any clip
+  track or camera cut with `camera-in-use` and rejects a projection-changing
+  replace that would make existing clip tracks incompatible with
+  `camera-projection-incompatible`; both typed errors carry
+  `affectedClipIds`, and same-projection replacement remains valid.
 - Sampling holds the first/last key outside the keyed range and holds each
   key for its outgoing `hold` before interpolating toward the next key. Eye,
   focus, lens and shift interpolate with the same outgoing eased parameter;
@@ -321,6 +326,35 @@ Versions 2 and later store committed animation clips in the manifest:
   bump (still version 29). Generated keys deep-clone, validate and round-trip
   through save/load like any authored camera key, and the source model tracks,
   geometry, textures and original archive remain unchanged.
+
+## Clip camera cuts
+
+Version 30 adds an optional `cameraCuts` array to a clip:
+
+```json
+{
+  "cameraCuts": [
+    { "frame": 0, "cameraId": "camera-wide" },
+    { "frame": 48, "cameraId": "camera-escort" },
+    { "frame": 144, "cameraId": "camera-dock" }
+  ]
+}
+```
+
+- A non-empty lane requires its first cut at frame 0, strictly ascending
+  distinct integer frames within `[0, endFrame]`, and camera ids that name
+  existing saved camera records. Unknown cameras, duplicate/unsorted/
+  out-of-range frames and non-zero first cuts reject document, manifest and
+  archive validation (`invalid-manifest` in archives).
+- Cuts select a camera for sequence playback; they never mutate, lock or
+  replace the referenced camera record. Explicit camera selections ignore the
+  lane. Sequence playback resolves the last cut at or before the source frame
+  before evaluating that camera's animated track or binding.
+- Deep cloning copies each cut object, edits keep the lane sorted/immutable,
+  shrinking a clip rejects cuts past the new end frame, and removing the last
+  cut omits the field so legacy documents stay byte-identical. A non-empty cut
+  lane causes archive version 30 to be written; older versions reject the
+  field explicitly.
 
 ## Saved camera node bindings
 

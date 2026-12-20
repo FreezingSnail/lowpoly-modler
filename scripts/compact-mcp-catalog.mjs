@@ -1191,10 +1191,10 @@ function renderPreviewSchema() {
         items: {
           type: 'object',
           description:
-            'Explicit comparison cell { view | cameraId, optional frame, optional clipId, optional animated }.',
+            'Explicit comparison cell { view | cameraId | source:{kind:\"sequence\"}, optional frame, optional clipId, optional animated }. Sequence cells require clipId (top-level or cell) and frame; explicit cameraId overrides ignore clip cuts.',
         },
         description:
-          'Explicit view/cameraId + frame cell pairs for one bounded comparison sheet; incompatible with views. With clipId returns sourceFrames, gate, sheet, timing, coverage, settings and per-cell matrices.',
+          'Explicit view/cameraId/sequence + frame cell pairs for one bounded comparison sheet; incompatible with views. Sequence cells resolve the clip hard-cut camera at each source frame; explicit camera cells ignore cuts. With clipId returns sourceFrames, gate, sheet, timing, coverage, settings and per-cell matrices.',
       },
       columns: {
         type: 'integer',
@@ -1243,7 +1243,7 @@ function compactOnlyTools() {
       name: 'render_preview',
       title: 'Render a multi-angle preview sheet',
       description:
-        'Read-only multi-angle preview at a pinned baseRevision: preset views or explicit view/cameraId + frame cells in one bounded labeled contact sheet with compact cells metadata. Optional focused targets, padding, zoom, isolation, clipId and output-clock settings return normalized plan metadata, matrices and coverage. Returns image/png content plus bounded metadata; errors pass through unchanged.',
+        'Read-only multi-angle preview at a pinned baseRevision: preset views or explicit view/cameraId/sequence + frame cells in one bounded labeled contact sheet with compact cells metadata. Optional focused targets, padding, zoom, isolation, clipId and output-clock settings return normalized plan metadata, matrices and coverage. Returns image/png content plus bounded metadata; errors pass through unchanged.',
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,

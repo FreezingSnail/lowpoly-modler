@@ -19185,14 +19185,19 @@ function applyCreateMaterial(
   return result.document
 }
 
-/** Clip ids whose camera lane references `cameraId` (document order). */
+/**
+ * Clip ids whose camera lane or hard-cut lane references `cameraId`
+ * (document order).
+ */
 function clipIdsReferencingCamera(
   document: ProjectDocument,
   cameraId: string,
 ): string[] {
   return document.clips
-    .filter((clip) =>
-      (clip.cameraTracks ?? []).some((track) => track.cameraId === cameraId),
+    .filter(
+      (clip) =>
+        (clip.cameraTracks ?? []).some((track) => track.cameraId === cameraId) ||
+        (clip.cameraCuts ?? []).some((cut) => cut.cameraId === cameraId),
     )
     .map((clip) => clip.id)
 }
@@ -19235,9 +19240,9 @@ function clipIdsWithIncompatibleCameraProjection(
  * `save-camera`: append one named camera record at a caller-supplied
  * stable id (R06). Pose/lens validity is enforced by the DSL
  * validator; a duplicate camera id rejects with `duplicate-id` and
- * nothing is saved. Removing a camera referenced by any clip camera lane
- * rejects with `camera-in-use`; replacing a camera with a projection that
- * makes existing clip camera keys incompatible rejects with
+ * nothing is saved. Removing a camera referenced by any clip camera lane or
+ * camera cut lane rejects with `camera-in-use`; replacing a camera with a
+ * projection that makes existing clip camera keys incompatible rejects with
  * `camera-projection-incompatible`. Both typed rejections report the
  * affected clip ids and leave the document untouched.
  */
@@ -19286,7 +19291,7 @@ function applySaveCamera(
           `${commandPath}.cameraId`,
           index,
           'cameraId',
-          `camera "${command.cameraId}" is referenced by clip camera tracks in ${referencingClipIds.map((id) => `"${id}"`).join(', ')}; clear those tracks before removing`,
+          `camera "${command.cameraId}" is referenced by clip camera tracks or camera cuts in ${referencingClipIds.map((id) => `"${id}"`).join(', ')}; clear those tracks or cuts before removing`,
         ),
         affectedClipIds: referencingClipIds,
       })

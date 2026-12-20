@@ -551,10 +551,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 408,727 | baseline |
-| compact | 65,540 | −343,187 bytes (−83.96%) |
+| full | 409,977 | baseline |
+| compact | 65,799 | −344,178 bytes (−83.95%) |
 
-The compact catalog artifact itself is 116,836 bytes vs 613,320 bytes for the
+The compact catalog artifact itself is 117,095 bytes vs 615,038 bytes for the
 pretty-printed full catalog. These are **wire bytes**, not context-usage or
 token counts: token usage depends on the host/model tokenizer and the host's
 own request framing, so it is tracked separately and is not claimed to equal
@@ -2733,15 +2733,20 @@ past a clip's end holds its final pose instead of failing. Bounds for framing
 are resolved at the sampled frame, so an animated target is framed where it
 actually is at that frame.
 
-For a bounded camera comparison sheet (FL8.16), supply `views` with explicit
-cells `{ view | cameraId, frame?, clipId?, animated? }` (1–9 cells, fixed
+For a bounded camera comparison sheet (FL8.16, extended FL8.19), supply
+`views` with explicit cells `{ view | cameraId | source, frame?, clipId?,
+animated? }` (1–9 cells, fixed
 `width`/`height` cell gate, composite sides ≤1024) plus optional top-level
 `clipId` and output-clock fields (`repeat`, `frameStep`, `fps`, `startFrame`,
 `endFrame`, `speed`, `direction`, `background`, `paletteBudget`, `dither`,
 `alphaPolicy`). A saved camera cell with `animated: true` follows its clip
 camera lane at the cell frame while a static/view cell stays fixed, so a
 static view and moving escort can be compared at matching source frames in one
-sheet. The response keeps `cells` plus additive `clipId`, `gate`, `sheet`,
+sheet. A `source: { "kind": "sequence" }` cell selects the clip `cameraCuts`
+last cut at or before the cell frame (validating the cut lane and saved camera
+ids before allocation); explicit `cameraId`/`animated` cells ignore cuts and
+single-frame `render_scene` also accepts top-level `source` with `clipId` and
+`frame`. Sequence cells return a `source` descriptor with the selected camera. The response keeps `cells` plus additive `clipId`, `gate`, `sheet`,
 `sourceFrames`, `timing`, `coverage` and normalized `settings` (matching the
 `shot-plan` query and compact `render_preview` `cells` path). Coverage compares
 both frame numbers and clip identity, so a cell sampled from a different clip
@@ -3045,7 +3050,9 @@ cameraId, clipId, frame and coordinateSpace) and optional resolved world
 and static render calls remain unchanged.
 
 `render_scene` contact-sheet `views` entries (and the compact `render_preview`
-`cells`) also accept per-cell `frame`, per-cell `clipId`, and `animated: true`
+`cells`) also accept per-cell `frame`, per-cell `clipId`, per-cell
+`source: { "kind": "sequence" }` (hard-cut sequence resolving `cameraCuts` at
+the cell source frame; explicit `cameraId` overrides ignore cuts), and `animated: true`
 with a saved `cameraId` to resolve that camera's clip camera lane at the cell
 frame and model frame. With a top-level `clipId`, output-clock fields
 (`repeat`, `frameStep`, `fps`, `startFrame`, `endFrame`, `speed`, `direction`,

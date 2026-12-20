@@ -373,8 +373,8 @@ role-filtered compact session separately keeps its filtered catalog and
 escalation attempts without permission or approval changes.
 
 Measured guided compact bytes (debug helper stdio UTF-8 JSON-RPC response line
-without trailing newline; unconfigured compact `tools/list` stays 65,540 bytes
-and full stays 408,727 bytes): guided compact `tools/list` 74,870 bytes
+without trailing newline; unconfigured compact `tools/list` stays 65,799 bytes
+and full stays 409,977 bytes): guided compact `tools/list` 75,129 bytes
 (21 base + 4 specialist tools, identical across stages), initial guided
 `specialist_brief` line 24,004 bytes, prompt `textBytes` 2,630, prompt JSON
 10,560 bytes and prompt `sections` JSON 5,424 bytes. Guided stage prompt text
@@ -1786,17 +1786,17 @@ the existing 13/21 base expectations and `extraTools` behavior.
 
 UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 (debug helper, detached transport; unconfigured compact `tools/list` stays
-65,540 bytes and full stays 408,727 bytes):
+65,799 bytes and full stays 409,977 bytes):
 
 | Role | `tools/list` wire bytes | `index` | `query` summary | `examples` list | `intent` "paint a face" | allowed `command` | denied `command` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `director` | 34,618 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
-| `blockout` | 51,109 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
-| `geometry` | 61,876 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
-| `surface` | 44,563 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
-| `animation` | 36,591 | 4,520 | 5,608 | 3,102 | 4,226 | 6,234 | 1,157 |
-| `cinematographer` | 36,474 | 3,388 | 5,556 | 1,646 | 4,174 | 7,524 | 1,105 |
-| `reviewer` | 32,871 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
+| `director` | 34,877 | 618 | 5,416 | 1,506 | 4,034 | — | 965 |
+| `blockout` | 51,368 | 10,412 | 5,412 | 7,240 | 7,488 | 7,198 | 961 |
+| `geometry` | 62,135 | 10,186 | 5,546 | 20,292 | 7,708 | 7,950 | 1,095 |
+| `surface` | 44,822 | 11,008 | 5,384 | 8,918 | 3,984 | 5,268 | 933 |
+| `animation` | 36,850 | 4,520 | 5,608 | 3,102 | 4,226 | 6,234 | 1,157 |
+| `cinematographer` | 36,733 | 3,388 | 5,556 | 1,646 | 4,174 | 7,524 | 1,105 |
+| `reviewer` | 33,130 | 578 | 5,376 | 1,466 | 3,994 | — | 925 |
 
 Reference payloads stay bounded at 16 KiB of structured JSON per page/list
 (JSON-RPC wire bytes include the duplicated text/content envelope). The stdio
@@ -1814,10 +1814,10 @@ prompt byte snapshots (compact stdio, motion fixture
 (`stageSequence` adds `animation`). Guided single-context compact measurements
 are recorded in
 [Deterministic guided single-context demonstration](#deterministic-guided-single-context-demonstration):
-`tools/list` 74,870 bytes, initial `specialist_brief` line 24,004 bytes and
+`tools/list` 75,129 bytes, initial `specialist_brief` line 24,004 bytes and
 guided prompt text bytes 2,630/4,028/4,019/2,068 for
-blockout/geometry/surface/reviewer. Unconfigured full (408,727) and compact
-(65,540) tool-list wire bytes, role tool-list bytes and role reference bytes
+blockout/geometry/surface/reviewer. Unconfigured full (409,977) and compact
+(65,799) tool-list wire bytes, role tool-list bytes and role reference bytes
 above are the measured configured snapshots. The added `cinematographer`
 role and its `suggestedOwnerRole` enum entry in the shared
 `specialist_review` tool schema account for the +18-byte role `tools/list`

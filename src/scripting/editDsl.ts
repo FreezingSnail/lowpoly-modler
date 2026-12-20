@@ -1464,8 +1464,8 @@ export interface SaveCameraCommand {
   replace?: boolean
   /**
    * Remove the named camera (pose/lens fields must be omitted; id must
-   * exist). A camera referenced by any clip camera lane rejects with
-   * `camera-in-use` and `affectedClipIds`.
+   * exist). A camera referenced by any clip camera lane or camera cut lane
+   * rejects with `camera-in-use` and `affectedClipIds`.
    */
   remove?: boolean
 }
@@ -5878,10 +5878,11 @@ export interface ShotPlanInspectionQuery {
   baseRevision?: number
   /** Committed clip driving the output clock and default cell sampling. */
   clipId: string
-  /** 1-9 ordered cells; each exactly one of view or cameraId. */
+  /** 1-9 ordered cells; each exactly one of view, cameraId or sequence source. */
   views: Array<{
     view?: 'front' | 'back' | 'left' | 'right' | 'three-quarter' | 'top'
     cameraId?: string
+    source?: { kind: 'sequence' }
     clipId?: string
     frame?: number
     animated?: boolean
@@ -9339,7 +9340,7 @@ export interface EditDslIssue {
   /** Optional schema-valid single/two-chunk batch containing `example`. */
   batchExample?: string
   /**
-   * Clip ids affected by a camera-track reference conflict
+   * Clip ids affected by a camera-track or camera-cut reference conflict
    * (`camera-in-use` on remove; `camera-projection-incompatible` on
    * projection-changing replace), in document order.
    */

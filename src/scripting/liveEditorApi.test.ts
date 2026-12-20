@@ -16111,6 +16111,49 @@ describe('save-camera camera-lane reference protection (FL8.10)', () => {
     expect(session.document.clips).toBe(start.clips)
   })
 
+  it('rejects removing a camera referenced only by clip cameraCuts', () => {
+    const cutClip: AnimationClip = {
+      ...makeClip('clip-cut'),
+      cameraCuts: [{ frame: 0, cameraId: 'camera-hero' }],
+    }
+    const start = createProject({
+      id: 'project-fl819-cut-refs',
+      name: 'Camera cut refs',
+      cameras: [baseCameraRecord],
+      clips: [cutClip, clipWithCamera('clip-track'), makeClip('clip-other')],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'save-camera', cameraId: 'camera-hero', remove: true }],
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'invalid-batch',
+      revision: 0,
+      issues: [
+        expect.objectContaining({
+          code: 'camera-in-use',
+          path: 'commands[0].cameraId',
+          commandIndex: 0,
+          field: 'cameraId',
+          affectedClipIds: ['clip-cut', 'clip-track'],
+        }),
+      ],
+    })
+    if (!result.ok) {
+      expect(result.issues[0].message).toContain('camera cuts')
+      expect(result.issues[0].message).toContain('"clip-cut"')
+      expect(result.issues[0].message).toContain('"clip-track"')
+      expect(result.issues[0].message).not.toContain('clip-other')
+    }
+    expect(session.document).toBe(start)
+    expect(session.document.cameras).toEqual([baseCameraRecord])
+  })
+
   it('rejects projection-changing replace, allows same-projection replace and undoes atomically', () => {
     const start = startDocument()
     const session = new EditorSession(start)

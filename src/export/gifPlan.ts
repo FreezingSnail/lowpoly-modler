@@ -30,6 +30,10 @@ import type { AnimationClip } from '../editor/animationTypes'
 import { ANIMATION_FPS } from '../editor/animationTypes'
 import { resolveClipTracks } from '../editor/animationPose'
 import type { ProjectDocument } from '../editor/document'
+import {
+  validateClipCameraCuts,
+  type ShotSource,
+} from './shotResolution'
 import type { GifAlphaPolicy } from './gifEncoder'
 
 export type { GifAlphaPolicy } from './gifEncoder'
@@ -190,6 +194,12 @@ export interface GifExportSettingsInput {
    * and `composite` for a solid background; conflicting combinations fail.
    */
   readonly alphaPolicy?: GifAlphaPolicy
+  /**
+   * Optional shot source validated alongside the plan (FL8.19). A sequence
+   * source requires a committed clip with a valid non-empty camera cut lane;
+   * explicit camera sources keep ignoring cuts.
+   */
+  readonly source?: ShotSource
 }
 
 /** One format-neutral scheduled sample on a monotone presentation clock. */
@@ -1086,6 +1096,19 @@ export function planGifExport(
     const message =
       error instanceof Error ? error.message : 'The animation clip is invalid.'
     throw new Error(`Cannot export clip "${clip.name}": ${message}`)
+  }
+  let cutCount = 0
+  try {
+    cutCount = validateClipCameraCuts(document, clip).length
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : 'The camera cut lane is invalid.'
+    throw new Error(`Cannot export clip "${clip.name}": ${message}`)
+  }
+  if (settings.source?.kind === 'sequence' && cutCount === 0) {
+    throw new Error(
+      `Cannot export clip "${clip.name}" as a camera sequence: the clip has no camera cuts.`,
+    )
   }
 
   if (document.parts.length === 0) {

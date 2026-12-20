@@ -72,7 +72,7 @@ objects are:
 { kind: 'camera-keys', cameraId: string, clipId?: string, frame?: number, cursor?: { revision: number, offset: number } }
 { kind: 'keys', clipId: string, nodeId?: string, includeDescendants?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'motion-analysis', clipId: string, targetIds: string[], relativeTo?: string, frameRange: { start: number, end: number, step: number } }
-{ kind: 'shot-plan', baseRevision?: number, clipId: string, views: Array<{ view?: string, cameraId?: string, frame?: number, clipId?: string, animated?: boolean }>, width?: number, height?: number, columns?: number, projection?: string, fovDegrees?: number, cameraMode?: string, padding?: number, zoom?: number, targetPartIds?: string[], targetGroupIds?: string[], repeat?: boolean, frameStep?: number, fps?: number, startFrame?: number, endFrame?: number, speed?: number, direction?: string, background?: string | number[], paletteBudget?: string, dither?: boolean, alphaPolicy?: string }
+{ kind: 'shot-plan', baseRevision?: number, clipId: string, views: Array<{ view?: string, cameraId?: string, source?: { kind: 'sequence' }, frame?: number, clipId?: string, animated?: boolean }>, width?: number, height?: number, columns?: number, projection?: string, fovDegrees?: number, cameraMode?: string, padding?: number, zoom?: number, targetPartIds?: string[], targetGroupIds?: string[], repeat?: boolean, frameStep?: number, fps?: number, startFrame?: number, endFrame?: number, speed?: number, direction?: string, background?: string | number[], paletteBudget?: string, dither?: boolean, alphaPolicy?: string }
 { kind: 'surface-analysis', groupId?: string, partId?: string, includeDescendants?: boolean, includeSheetEvidence?: boolean, cursor?: { revision: number, offset: number } }
 { kind: 'color-consolidation-proposal', maxChannelDelta: number, groupId?: string, partId?: string, includeDescendants?: boolean }
 { kind: 'face-paint', faceId: string }
@@ -993,16 +993,19 @@ Optional `cameraId` scopes the page to one saved camera (unknown ids reject
 
 Read-only bounded shot plan (FL8.16). Validates the same contact-sheet request
 shape as `render_scene` (extended `views` cells with optional per-cell
-`clipId`/`frame` and `animated:true` for a saved camera lane), resolves every
-cell's camera/frame pair through the shared shot resolver and output clock
+`clipId`/`frame`, `animated:true` for a saved camera lane, or
+`source:{kind:"sequence"}` to resolve the clip `cameraCuts` last cut at or
+before the cell frame), resolves every cell's camera/frame pair through the
+shared shot resolver and output clock
 (`planGifExport`, fl8.7/fl8.8 controls), and returns the exact plan without
 allocating WebGL or PNG pixels:
 
 - `revision`, `clipId`, `gate` (`{width,height}` cell/output rectangle) and
   `sheet` (`{width,height,columns,rows}` composite layout; sides ≤1024).
 - `sourceFrames` in cell order (null for rest-pose cells) plus `cells[]` with
-  index/column/row/rect, `view` or `cameraId`, `clipId`, `frame`, `animated`,
-  `source` descriptor, `framing`, optional `camera`/`fixedCamera`, render
+  index/column/row/rect, `view`, `cameraId` or `source` descriptor (`view`,
+  `camera`, or `sequence` with the selected camera id), `clipId`, `frame`,
+  `animated`, `framing`, optional `camera`/`fixedCamera`, render
   heading/raster projection and column-major 16-number view/projection
   matrices. Matrices match the rendered sheet cells for the same request.
 - `timing`: rational output clock (`sourceTicksPerSecond`, speed
@@ -1025,8 +1028,9 @@ allocating WebGL or PNG pixels:
   durationSeconds, totalDelayCs, filename).
 
 Optional `baseRevision` rejects `stale-revision`. Missing/unknown cameras,
-missing clips, out-of-range frames, invalid cell combinations, invalid output
-settings (fps divisor, speed range, conflicting step/fps, range, background/
+missing/empty/invalid camera cuts (non-zero first cut, duplicates, unsorted,
+out-of-range or unknown cut camera), missing clips, out-of-range frames,
+invalid cell combinations, invalid output settings (fps divisor, speed range, conflicting step/fps, range, background/
 alpha policy, unrepresentable delays) and oversized composites reject before
 any work. The query is read-only: it never writes files or media and leaves
 revision, selection, viewport, playhead, dirty state and Undo history
@@ -1631,14 +1635,27 @@ reject replacement, removal and shot-parameter edits with `camera-locked`
 until an explicit replace carries `locked: false`. `presentation.outputCameraId`
 selects the explicit output camera independently from the startup camera;
 removing either referenced record clears that reference in the same undoable
-step. Clip camera lanes (`cameraTracks`, formatVersion 28) hold a stronger
-reference: `save-camera` rejects removing a camera referenced by any clip
-camera lane with `camera-in-use` and `affectedClipIds`, and rejects replacing
+step. Clip camera lanes (`cameraTracks`, formatVersion 28) and hard-cut lanes
+(`cameraCuts`, formatVersion 30) hold a stronger reference: `save-camera`
+rejects removing a camera referenced by any clip camera track or camera cut
+with `camera-in-use` and `affectedClipIds`, and rejects replacing
 a camera with a different projection that would make existing clip camera keys
 incompatible with `camera-projection-incompatible` and `affectedClipIds`;
 same-projection replacement is allowed. Both rejections are atomic and leave
 the document and clip lanes untouched. Save-camera and set-presentation remain
 one undoable transaction each.
+
+Clip camera cuts (`cameraCuts`, formatVersion 30) hold the sorted hard-cut
+lane for sequence shots: first cut at frame 0, distinct ascending integer
+frames within `[0, endFrame]`, existing saved camera ids. Timeline insert,
+retime and remove controls commit each lane edit as one session undo step
+without mutating camera records or state beyond the clip; locked cameras stay
+valid cut selections. `render_scene.source = { "kind": "sequence" }` (and
+per-cell views/cells `source`) resolve the last cut at or before the source
+frame, validating cuts before allocation; explicit `cameraId`/`animated`
+overrides ignore cuts. `gifPlan` validates cut lanes and sequence sources early,
+and the dialog exposes the stable `sequence` source value/identity only when
+the selected clip has cuts.
 
 Saved camera bindings (FL8.11, archive formatVersion 29) use eight optional
 `save-camera` fields: `attachmentNodeId`, `attachmentOffset`,

@@ -2027,3 +2027,152 @@ describe('animated camera source resolution (FL8.10)', () => {
     expect(otherSelection.identity).toBe('camera:camera-hero')
   })
 })
+
+describe('hard-cut sequence source selection (FL8.19)', () => {
+  const CAMERAS = [
+    {
+      id: 'camera-a',
+      name: 'Wide',
+      position: { x: 0, y: 2, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 45,
+    },
+    {
+      id: 'camera-b',
+      name: 'Escort',
+      position: { x: 3, y: 1.5, z: 8 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    },
+  ]
+  const CUT_CLIP: AnimationClip = {
+    id: 'clip-cuts',
+    name: 'Cut sequence',
+    endFrame: 24,
+    loop: true,
+    tracks: [],
+    cameraCuts: [
+      { frame: 0, cameraId: 'camera-a' },
+      { frame: 12, cameraId: 'camera-b' },
+    ],
+  }
+
+  it('parses and values the stable sequence selection separately from existing options', () => {
+    expect(parseGifSourceValue('sequence')).toEqual({ kind: 'sequence' })
+    expect(gifSourceValue({ kind: 'sequence' })).toBe('sequence')
+
+    const withoutCuts = gifSourceOptions({
+      cameras: CAMERAS,
+      viewportAvailable: true,
+      clip: { ...CUT_CLIP, cameraCuts: undefined },
+    })
+    expect(withoutCuts.map((option) => option.value)).toEqual([
+      'viewport',
+      'camera:camera-a',
+      'camera:camera-b',
+      'fit',
+    ])
+    const withCuts = gifSourceOptions({
+      cameras: CAMERAS,
+      viewportAvailable: true,
+      clip: CUT_CLIP,
+    })
+    expect(withCuts.map((option) => option.value)).toEqual([
+      'viewport',
+      'camera:camera-a',
+      'camera:camera-b',
+      'sequence',
+      'fit',
+    ])
+    const option = withCuts.find((candidate) => candidate.value === 'sequence')!
+    expect(option.label).toBe('Camera sequence (cuts)')
+    expect(option.available).toBe(true)
+
+    const resolved = resolveGifSourceSelection('sequence', {
+      cameras: CAMERAS,
+      viewport: VIEWPORT_POSE,
+      clip: CUT_CLIP,
+    })
+    expect(resolved.source).toEqual({ kind: 'sequence' })
+    expect(resolved.identity).toBe('sequence')
+    expect(resolved.label).toBe('Camera sequence (cuts)')
+    expect(resolved.error).toBeNull()
+    expect(
+      gifSettingsKey({
+        clipId: CUT_CLIP.id,
+        width: 256,
+        height: 256,
+        background: { kind: 'transparent' },
+        repeat: true,
+        frameStep: 1,
+        source: resolved.source!,
+      }),
+    ).toContain('source:sequence')
+  })
+
+  it('explains missing clip, missing cuts and unresolved cut cameras', () => {
+    expect(
+      resolveGifSourceSelection('sequence', {
+        cameras: CAMERAS,
+        viewport: VIEWPORT_POSE,
+        clip: null,
+      }).error,
+    ).toContain('active clip')
+    expect(
+      resolveGifSourceSelection('sequence', {
+        cameras: CAMERAS,
+        viewport: VIEWPORT_POSE,
+        clip: { ...CUT_CLIP, cameraCuts: undefined },
+      }).error,
+    ).toContain('no camera cuts')
+    expect(
+      resolveGifSourceSelection('sequence', {
+        cameras: CAMERAS,
+        viewport: VIEWPORT_POSE,
+        clip: {
+          ...CUT_CLIP,
+          cameraCuts: [{ frame: 0, cameraId: 'missing-camera' }],
+        },
+      }).error,
+    ).toContain('unknown camera')
+    expect(
+      resolveGifSourceSelection('sequence', {
+        cameras: CAMERAS,
+        viewport: VIEWPORT_POSE,
+        clip: {
+          ...CUT_CLIP,
+          cameraCuts: [{ frame: 4, cameraId: 'camera-a' }],
+        },
+      }).error,
+    ).toContain('frame 0')
+  })
+
+  it('offers the sequence option in dialog markup only when the selected clip has cuts', () => {
+    const withCuts = createProject({
+      name: 'Sequence dialog',
+      parts: [createPrimitivePart({ id: 'part-box', name: 'Box', kind: 'box' })],
+      cameras: CAMERAS,
+      clips: [CUT_CLIP],
+    })
+    const markup = renderDialog(snapshotFor(withCuts), {
+      activeClipId: CUT_CLIP.id,
+    })
+    expect(markup).toContain('value="sequence"')
+    expect(markup).toContain('Camera sequence (cuts)')
+    // Existing defaults are preserved: sequence is not selected automatically.
+    expect(markup).not.toMatch(/value="sequence"[^>]*selected/)
+
+    const plain = createProject({
+      name: 'Plain dialog',
+      parts: [createPrimitivePart({ id: 'part-box', name: 'Box', kind: 'box' })],
+      cameras: CAMERAS,
+      clips: [{ ...CUT_CLIP, cameraCuts: undefined }],
+    })
+    const plainMarkup = renderDialog(snapshotFor(plain), {
+      activeClipId: CUT_CLIP.id,
+    })
+    expect(plainMarkup).not.toContain('value="sequence"')
+  })
+})

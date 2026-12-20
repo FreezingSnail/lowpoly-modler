@@ -106,6 +106,14 @@ export interface CameraAnimationTrack {
   keys: CameraPoseKey[]
 }
 
+/** One hard cut to a saved camera at an authored frame (FL8.19). */
+export interface CameraCut {
+  /** Integer frame at which the selected camera takes over. */
+  frame: number
+  /** Stable id of a named camera in the same project document. */
+  cameraId: string
+}
+
 /** A named clip with one track per animated node and optional camera lane. */
 export interface AnimationClip {
   /** Stable clip id, unique within the project. */
@@ -125,4 +133,12 @@ export interface AnimationClip {
    * byte-identical to legacy documents.
    */
   cameraTracks?: CameraAnimationTrack[]
+  /**
+   * Optional sorted hard-cut lane (FL8.19): each entry selects one saved
+   * camera from its frame onward for sequence shots. The first cut must sit
+   * at frame zero and frames must be distinct, strictly ascending integers
+   * within [0, endFrame]. Omitted (or empty, omitted on write) keeps legacy
+   * documents byte-identical.
+   */
+  cameraCuts?: CameraCut[]
 }

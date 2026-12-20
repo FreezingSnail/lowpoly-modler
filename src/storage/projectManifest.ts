@@ -127,14 +127,17 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * byte-identical below it. Version 29 adds optional node bindings on saved
  * cameras (`binding` with attachment/aim node ids, offsets in declared local
  * or world spaces, optional attachment rotationOffset and aim rollDegrees,
- * FL8.11); older versions omit and reject that field explicitly.
+ * FL8.11); older versions omit and reject that field explicitly. Version 30
+ * adds optional hard camera cuts (`cameraCuts` inside animation clips, FL8.19);
+ * older versions omit and reject that field explicitly, so projects without
+ * cuts stay byte-identical below it.
  */
-export const PROJECT_FORMAT_VERSION = 29
+export const PROJECT_FORMAT_VERSION = 30
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30
 
 /** Manifest surface layer; source bytes live in the surfaces/ payload. */
 export interface ManifestNormalMapRecord {
@@ -1029,6 +1032,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 26 ||
     formatVersion === 27 ||
     formatVersion === 28 ||
+    formatVersion === 29 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1190,6 +1194,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 26 ||
     formatVersion === 27 ||
     formatVersion === 28 ||
+    formatVersion === 29 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1217,6 +1222,20 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
               issues,
               `clips[${clipIndex}].cameraTracks`,
               `camera animation tracks require formatVersion 28, received ${formatVersion}`,
+            )
+          }
+        })
+      }
+      if (knownFormatVersion && formatVersion < 30) {
+        value.clips.forEach((clip, clipIndex) => {
+          if (
+            isRecord(clip) &&
+            clip.cameraCuts !== undefined
+          ) {
+            pushIssue(
+              issues,
+              `clips[${clipIndex}].cameraCuts`,
+              `camera cuts require formatVersion 30, received ${formatVersion}`,
             )
           }
         })
@@ -2281,7 +2300,13 @@ export function serializeProjectManifest(
     (clip) => clip.cameraTracks !== undefined,
   )
 
-  const formatVersion: ProjectFormatVersion = hasCameraBindings
+  const hasCameraCuts = document.clips.some(
+    (clip) => (clip.cameraCuts?.length ?? 0) > 0,
+  )
+
+  const formatVersion: ProjectFormatVersion = hasCameraCuts
+    ? 30
+    : hasCameraBindings
     ? 29
     : hasCameraTracks
     ? 28

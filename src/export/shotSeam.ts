@@ -34,6 +34,7 @@ import type { GifDirection, GifSampleSchedule } from './gifPlan'
 import {
   resolveShotSourceCamera,
   shotSourceKey,
+  validateClipCameraCuts,
   type ResolvedShotCamera,
   type ShotCameraProjection,
   type ShotQuaternion,
@@ -1307,8 +1308,22 @@ export function planShotSeamReport(input: ShotSeamReportInput): ShotSeamReport {
   const cuts = new Set(
     (input.cuts ?? []).filter((frame) => Number.isSafeInteger(frame)),
   )
+  // Sequence sources use the clip's validated cut lane as deliberate cuts.
+  // Explicit camera overrides ignore clip cuts (caller-supplied cuts still
+  // remain available for historical seam reports).
+  if (source.kind === 'sequence') {
+    for (const cut of validateClipCameraCuts(document, clip)) {
+      cuts.add(cut.frame)
+    }
+  }
+  const scheduleCuts = [...cuts]
+    .filter(
+      (frame) => frame >= schedule.startFrame && frame <= schedule.endFrame,
+    )
+    .sort((left, right) => left - right)
   const boundaryCut =
     cuts.has(schedule.startFrame) || cuts.has(schedule.endFrame)
+  const hasDeliberateCut = boundaryCut || scheduleCuts.length > 0
   const displayedBoundary = sourceFrames.includes(schedule.endFrame)
   const boundaryOmitted = schedule.repeat && !displayedBoundary
 
@@ -1329,7 +1344,7 @@ export function planShotSeamReport(input: ShotSeamReportInput): ShotSeamReport {
 
   const seamKind: ShotSeamKind = missingCoverage
     ? 'missing-coverage'
-    : boundaryCut
+    : hasDeliberateCut
       ? 'deliberate-cut'
       : !schedule.repeat
         ? 'one-shot'
@@ -1368,12 +1383,15 @@ export function planShotSeamReport(input: ShotSeamReportInput): ShotSeamReport {
       })
     }
   } else if (seamKind === 'deliberate-cut') {
+    const cutList = scheduleCuts.length > 0
+      ? scheduleCuts.join(', ')
+      : `${schedule.startFrame}, ${schedule.endFrame}`
     issues.push({
       code: 'deliberate-cut',
       advisory: true,
       detail:
-        'Deliberate cut at the loop boundary is expected and is not treated as missing coverage.',
-      measured: null,
+        `Deliberate hard cut${scheduleCuts.length === 1 ? '' : 's'} at frame${scheduleCuts.length === 1 ? '' : 's'} ${cutList} ${scheduleCuts.length === 1 ? 'is' : 'are'} intentional and not treated as missing coverage or camera closure failure.`,
+      measured: scheduleCuts.length,
       tolerance: null,
     })
   } else if (seamKind === 'ping-pong-turn' && schedule.repeat) {
@@ -1390,7 +1408,7 @@ export function planShotSeamReport(input: ShotSeamReportInput): ShotSeamReport {
   // Loop seam findings stay advisory and only apply to seamless loop intent.
   if (
     schedule.repeat &&
-    !boundaryCut &&
+    !hasDeliberateCut &&
     seamKind !== 'one-shot' &&
     seamKind !== 'ping-pong-turn' &&
     startToBoundary !== null &&

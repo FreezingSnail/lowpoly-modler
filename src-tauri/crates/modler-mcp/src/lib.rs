@@ -191,11 +191,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 408_727;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 409_977;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 65_540;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 65_799;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -5780,7 +5780,7 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
         "shot-plan" => ReferenceQueryMeta {
             title: "Plan a bounded shot comparison sheet read-only",
             units: "gate/sheet/cell dimensions are pixels (cell 16..1024, composite sides <=1024); source frames and timing ticks are integer authored frames at 24 fps; durationSeconds is output seconds after speed scaling and GIF centisecond quantization; matrices are column-major 16-number view/projection matrices; coverage counts are integers.",
-            scope: "Required clipId (committed clip driving the output clock and default cell sampling) and views: 1..9 ordered cells, each exactly one preset view or saved cameraId plus optional frame, per-cell clipId (requires frame) and animated:true (cameraId + frame + clip lane). Optional width/height (16..1024 default 512), columns, fit controls for view cells (projection/fovDegrees/cameraMode/padding/zoom/targetPartIds/targetGroupIds), and output-clock fields repeat/frameStep/fps/startFrame/endFrame/speed/direction/background/paletteBudget/dither/alphaPolicy. Optional baseRevision rejects stale-revision. Missing/unknown cameras, missing clips, out-of-range frames, conflicting fit/camera combinations and oversized sheets reject before any work.",
+            scope: "Required clipId (committed clip driving the output clock and default cell sampling) and views: 1..9 ordered cells, each exactly one preset view, saved cameraId or sequence source {kind:\"sequence\"} plus optional frame, per-cell clipId (requires frame) and animated:true (cameraId + frame + clip lane). Sequence cells select the clip cameraCuts last cut at or before the cell frame and validate the cut lane against saved cameras; explicit cameraId cells ignore cuts. Optional width/height (16..1024 default 512), columns, fit controls for view cells (projection/fovDegrees/cameraMode/padding/zoom/targetPartIds/targetGroupIds), and output-clock fields repeat/frameStep/fps/startFrame/endFrame/speed/direction/background/paletteBudget/dither/alphaPolicy. Optional baseRevision rejects stale-revision. Missing/unknown cameras, missing/empty/invalid cuts, missing clips, out-of-range frames, conflicting fit/camera combinations and oversized sheets reject before any work.",
             continuation: "Not paginated; no cursor. One-shot read-only plan; rerun after any edit or history movement. rendered previews use the same cell request shape through render_scene or compact render_preview.",
             notes: &[
                 "Read-only: never allocates WebGL/PNG pixels, writes files or media, or changes revision, selection, viewport, playhead, dirty state or Undo history.",

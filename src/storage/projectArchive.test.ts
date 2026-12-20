@@ -1006,3 +1006,98 @@ describe('camera animation tracks archive round-trip (FL8.10)', () => {
     )
   })
 })
+
+describe('camera cuts archive round-trip (FL8.19)', () => {
+  function manifestOf(bytes: Uint8Array): ProjectManifest {
+    const entries = unzipSync(bytes)
+    return JSON.parse(
+      new TextDecoder().decode(entries[PROJECT_MANIFEST_ENTRY]),
+    ) as ProjectManifest
+  }
+
+  function cameraDocument(): ProjectDocument {
+    const base = createFixtureDocument()
+    return {
+      ...base,
+      cameras: [
+        {
+          id: 'camera-wide',
+          name: 'Wide',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 45,
+          locked: true,
+        },
+        {
+          id: 'camera-escort',
+          name: 'Escort',
+          position: { x: 3, y: 1.5, z: 8 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+      ],
+      clips: [
+        {
+          id: 'clip-cuts',
+          name: 'Cut sequence',
+          endFrame: 24,
+          loop: true,
+          tracks: [],
+          cameraCuts: [
+            { frame: 0, cameraId: 'camera-wide' },
+            { frame: 12, cameraId: 'camera-escort' },
+            { frame: 24, cameraId: 'camera-wide' },
+          ],
+        },
+      ],
+    }
+  }
+
+  it('round-trips cameraCuts at v30 and rejects them in v29 and below', () => {
+    const document = cameraDocument()
+    const archive = encodeProjectArchive(document)
+    const manifest = manifestOf(archive)
+    expect(manifest.formatVersion).toBe(30)
+    expect(manifest.clips?.[0].cameraCuts).toEqual(
+      document.clips[0].cameraCuts,
+    )
+
+    const decoded = decodeProjectArchive(archive)
+    expect(decoded.clips[0].cameraCuts).toEqual(document.clips[0].cameraCuts)
+    expect(decoded.clips[0].cameraCuts).not.toBe(document.clips[0].cameraCuts)
+    expect(decoded.clips[0].cameraCuts![0]).not.toBe(
+      document.clips[0].cameraCuts![0],
+    )
+    expect(decoded.cameras).toEqual(document.cameras)
+    expect(manifestOf(encodeProjectArchive(decoded))).toEqual(manifest)
+
+    const lowered = createArchive(document, (entries, loweredManifest) => {
+      loweredManifest.formatVersion = 29 as ProjectManifest['formatVersion']
+      entries[PROJECT_MANIFEST_ENTRY] = strToU8(JSON.stringify(loweredManifest))
+    })
+    const error = expectArchiveError(lowered, 'invalid-manifest')
+    expect(error.issues).toContainEqual(
+      expect.objectContaining({
+        path: 'clips[0].cameraCuts',
+        message: 'camera cuts require formatVersion 30, received 29',
+      }),
+    )
+  })
+
+  it('keeps cut-free projects below v30 and omits an empty cut lane', () => {
+    const plain = createFixtureDocument()
+    const plainManifest = serializeProjectManifest(plain)
+    expect(plainManifest.formatVersion).toBeLessThan(30)
+    expect(plainManifest.clips ?? []).toEqual([])
+
+    const emptyCuts = {
+      ...cameraDocument(),
+      clips: [{ ...cameraDocument().clips[0], cameraCuts: [] }],
+    }
+    const emptyManifest = serializeProjectManifest(emptyCuts)
+    expect(emptyManifest.formatVersion).toBeLessThan(30)
+    expect(emptyManifest.clips?.[0]).not.toHaveProperty('cameraCuts')
+  })
+})

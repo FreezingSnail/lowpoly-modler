@@ -2492,3 +2492,147 @@ describe('animated camera shot source (FL8.10)', () => {
     expect(factoryCalls).toBe(0)
   })
 })
+
+describe('hard-cut sequence shot source (FL8.19)', () => {
+  function sequenceFixture(): {
+    document: ProjectDocument
+    clip: AnimationClip
+  } {
+    const base = animatedFixture()
+    const document: ProjectDocument = {
+      ...base.document,
+      cameras: [
+        {
+          id: 'camera-a',
+          name: 'Wide A',
+          position: { x: -2, y: 1.5, z: 6 },
+          target: { x: 0, y: 0.5, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 45,
+        },
+        {
+          id: 'camera-b',
+          name: 'Escort B',
+          position: { x: 2, y: 1.5, z: 6 },
+          target: { x: 0, y: 0.5, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+          locked: true,
+        },
+      ],
+    }
+    const clip: AnimationClip = {
+      ...base.clip,
+      cameraCuts: [
+        { frame: 0, cameraId: 'camera-a' },
+        { frame: 4, cameraId: 'camera-b' },
+      ],
+    }
+    return {
+      document: { ...document, clips: [clip] },
+      clip,
+    }
+  }
+
+  it('resolves the selected camera per source frame for preview, palette and encode', async () => {
+    stubCanvas()
+    const { document, clip } = sequenceFixture()
+    const source: ShotSource = { kind: 'sequence' }
+    const snapshot = snapshotWithSource(document, clip, source)
+    const fake = new FakeRenderer()
+    const result = await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    expect(result.frames.map((frame) => frame.frame)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(fake.cameraPositions.slice(0, 4)).toEqual(
+      Array.from({ length: 4 }, () => [-2, 1.5, 6]),
+    )
+    expect(fake.cameraPositions.slice(4)).toEqual(
+      Array.from({ length: 4 }, () => [2, 1.5, 6]),
+    )
+    // Camera-relative lighting receives the same per-frame selected camera.
+    expect(fake.grainFrames).toHaveLength(8)
+    expect(fake.grainFrames.every((grain) => grain !== null && grain.valid === 1)).toBe(true)
+    expect(document.cameras?.[1].locked).toBe(true)
+    expect(document.cameras?.[1].position).toEqual({ x: 2, y: 1.5, z: 6 })
+
+    // Palette pass plus encode pass both switch at the same cut frame.
+    const encodedFake = new FakeRenderer()
+    const bytes = await exportAnimationGif(snapshot, {
+      encoder: 'main',
+      rendererFactory: () => encodedFake as unknown as THREE.WebGLRenderer,
+    })
+    expect(String.fromCharCode(...bytes.subarray(0, 6))).toBe('GIF89a')
+    expect(encodedFake.cameraPositions).toContainEqual([-2, 1.5, 6])
+    expect(encodedFake.cameraPositions).toContainEqual([2, 1.5, 6])
+  })
+
+  it('keeps an explicit camera override static and ignores the cut lane', async () => {
+    stubCanvas()
+    const { document, clip } = sequenceFixture()
+    const snapshot = snapshotWithSource(document, clip, {
+      kind: 'camera',
+      cameraId: 'camera-a',
+    })
+    const fake = new FakeRenderer()
+    const result = await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    expect(result.shot?.cameraId).toBe('camera-a')
+    expect(
+      fake.cameraPositions.every(
+        (position) =>
+          position[0] === -2 && position[1] === 1.5 && position[2] === 6,
+      ),
+    ).toBe(true)
+  })
+
+  it('rejects missing or unresolved cuts before creating a renderer', async () => {
+    stubCanvas()
+    const { document, clip } = sequenceFixture()
+    let factoryCalls = 0
+    const factory = () => {
+      factoryCalls += 1
+      return new FakeRenderer() as unknown as THREE.WebGLRenderer
+    }
+    await expect(
+      captureAnimationGifFrames(
+        snapshotWithSource(document, clip, { kind: 'sequence' }),
+        { rendererFactory: factory },
+      ),
+    ).resolves.toBeDefined()
+    factoryCalls = 0
+
+    const validSnapshot = snapshotWithSource(document, clip, {
+      kind: 'sequence',
+    })
+    const noCutsClip: AnimationClip = { ...clip, cameraCuts: undefined }
+    await expect(
+      captureAnimationGifFrames(
+        { ...validSnapshot, clip: noCutsClip },
+        { rendererFactory: factory },
+      ),
+    ).rejects.toThrow(/requires camera cuts/)
+    expect(factoryCalls).toBe(0)
+
+    const unknownCameraClip: AnimationClip = {
+      ...clip,
+      cameraCuts: [{ frame: 0, cameraId: 'camera-missing' }],
+    }
+    await expect(
+      captureAnimationGifFrames(
+        { ...validSnapshot, clip: unknownCameraClip },
+        { rendererFactory: factory },
+      ),
+    ).rejects.toThrow(/unknown camera/)
+    expect(factoryCalls).toBe(0)
+    // Plan validation rejects the same cut problems at plan time too.
+    expect(() =>
+      planGifExport(
+        { ...document, clips: [unknownCameraClip] },
+        clip.id,
+        { size: 256, source: { kind: 'sequence' } },
+      ),
+    ).toThrow(/unknown camera/)
+  })
+})

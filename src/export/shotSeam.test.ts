@@ -557,3 +557,91 @@ describe('shot seam report (FL8.14)', () => {
     expect(report.tolerances).toEqual(DEFAULT_SHOT_SEAM_TOLERANCES)
   })
 })
+
+describe('deliberate cut evidence for sequence sources (FL8.19)', () => {
+  function sequenceSeam() {
+    const keys = [
+      key(0, { eye: { x: 0, y: 0, z: 5 } }),
+      key(48, { eye: { x: 0, y: 0, z: 5 } }),
+      key(96, { eye: { x: 0, y: 0, z: 5 } }),
+      key(144, { eye: { x: 0, y: 0, z: 5 } }),
+      key(192, { eye: { x: 0, y: 0, z: 5 } }),
+    ]
+    const value = fixture(keys)
+    const clip: AnimationClip = {
+      ...value.clip,
+      cameraCuts: [
+        { frame: 0, cameraId: 'camera-a' },
+        { frame: 48, cameraId: 'camera-b' },
+        { frame: 144, cameraId: 'camera-c' },
+      ],
+    }
+    const document: ProjectDocument = {
+      ...value.document,
+      cameras: [
+        cameraRecord(),
+        cameraRecord({
+          id: 'camera-b',
+          name: 'Camera B',
+          position: { x: 3, y: 0, z: 5 },
+        }),
+        cameraRecord({
+          id: 'camera-c',
+          name: 'Camera C',
+          position: { x: -3, y: 0, z: 5 },
+        }),
+      ],
+    }
+    const schedule = gifSampleSchedule(clip, {
+      repeat: true,
+      startFrame: 0,
+      endFrame: 192,
+      frameStep: 1,
+      direction: 'forward',
+    })
+    return { document, clip, schedule }
+  }
+
+  it('reports sequence cuts as deliberate transitions, not missing coverage or velocity jumps', () => {
+    const { document, clip, schedule } = sequenceSeam()
+    const report = planShotSeamReport({
+      document,
+      clip,
+      source: { kind: 'sequence' },
+      schedule,
+      width: 256,
+      height: 256,
+    })
+    expect(report.available).toBe(true)
+    expect(report.sourceId).toBe('sequence')
+    expect(report.seamKind).toBe('deliberate-cut')
+    expect(report.issues.map((issue) => issue.code)).toEqual(['deliberate-cut'])
+    expect(report.issues[0].detail).toContain('0, 48, 144')
+    expect(report.issues[0].measured).toBe(3)
+    expect(report.issues.some((issue) => issue.code === 'missing-coverage')).toBe(false)
+    expect(report.issues.some((issue) => issue.code === 'velocity-jump')).toBe(false)
+    expect(report.samples.firstDisplayed?.cameraId).toBe('camera-a')
+    expect(report.samples.lastDisplayed?.cameraId).toBe('camera-c')
+    expect(report.samples.boundary?.cameraId).toBe('camera-c')
+    // Read-only: authored cuts and schedule are unchanged.
+    expect(clip.cameraCuts).toHaveLength(3)
+    expect(schedule.sourceFrames).toHaveLength(192)
+  })
+
+  it('ignores clip cuts for an explicit camera override and keeps loop classification', () => {
+    const { document, clip, schedule } = sequenceSeam()
+    const report = planShotSeamReport({
+      document,
+      clip,
+      source: { kind: 'camera', cameraId: 'camera-a', animated: true },
+      schedule,
+      width: 256,
+      height: 256,
+    })
+    expect(report.sourceId).toBe('camera:camera-a:animated')
+    expect(report.seamKind).toBe('loop')
+    expect(report.issues).toEqual([])
+    expect(report.samples.firstDisplayed?.cameraId).toBe('camera-a')
+    expect(report.samples.lastDisplayed?.cameraId).toBe('camera-a')
+  })
+})

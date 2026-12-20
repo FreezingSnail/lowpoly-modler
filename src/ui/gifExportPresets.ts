@@ -103,6 +103,7 @@ export type GifPresetSourceStrategy =
   | { readonly kind: 'viewport' }
   | { readonly kind: 'fit' }
   | { readonly kind: 'camera' }
+  | { readonly kind: 'sequence' }
 
 /** Portable settings stored for one named preset. */
 export interface GifPortablePresetSettings {
@@ -241,13 +242,22 @@ function normalizePresetRange(raw: unknown): GifPresetRange {
 
 function normalizePresetSource(raw: unknown): GifPresetSourceStrategy {
   if (!isRecord(raw)) {
-    throw new Error('GIF preset source strategy must be viewport, fit or camera.')
+    throw new Error(
+      'GIF preset source strategy must be viewport, fit, camera or sequence.',
+    )
   }
-  if (raw.kind === 'viewport' || raw.kind === 'fit' || raw.kind === 'camera') {
+  if (
+    raw.kind === 'viewport'
+    || raw.kind === 'fit'
+    || raw.kind === 'camera'
+    || raw.kind === 'sequence'
+  ) {
     assertExactKeys(raw, ['kind'], 'GIF preset source strategy')
     return { kind: raw.kind }
   }
-  throw new Error('GIF preset source strategy must be viewport, fit or camera.')
+  throw new Error(
+    'GIF preset source strategy must be viewport, fit, camera or sequence.',
+  )
 }
 
 const PORTABLE_SETTING_KEYS = [
@@ -414,7 +424,7 @@ export function createGifPortablePresetSettings(
   const sourceChoice = parseGifSourceValue(input.sourceValue)
   if (sourceChoice === null) {
     throw new Error(
-      `GIF preset source must be viewport, fit or a saved camera; received ${String(input.sourceValue)}.`,
+      `GIF preset source must be viewport, fit, sequence or a saved camera; received ${String(input.sourceValue)}.`,
     )
   }
   let source: GifPresetSourceStrategy
@@ -422,6 +432,8 @@ export function createGifPortablePresetSettings(
     source = { kind: 'viewport' }
   } else if (sourceChoice.kind === 'fit') {
     source = { kind: 'fit' }
+  } else if (sourceChoice.kind === 'sequence') {
+    source = { kind: 'sequence' }
   } else {
     if (
       input.cameras !== undefined &&
@@ -888,6 +900,9 @@ function resolvePresetSourceValue(input: {
 
   if (input.strategy.kind === 'fit') {
     return { value: 'fit', explanation: null }
+  }
+  if (input.strategy.kind === 'sequence') {
+    return { value: 'sequence', explanation: null }
   }
   if (input.strategy.kind === 'viewport') {
     if (viewport !== null) {

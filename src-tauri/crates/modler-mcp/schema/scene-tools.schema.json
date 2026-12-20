@@ -743,7 +743,8 @@
                   "additionalProperties": false,
                   "oneOf": [
                     { "required": ["view"] },
-                    { "required": ["cameraId"] }
+                    { "required": ["cameraId"] },
+                    { "required": ["source"] }
                   ],
                   "properties": {
                     "view": {
@@ -751,6 +752,13 @@
                       "enum": ["front", "back", "left", "right", "three-quarter", "top"]
                     },
                     "cameraId": { "$ref": "#/$defs/referenceId" },
+                    "source": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["kind"],
+                      "description": "Per-cell hard-cut sequence source (FL8.19): {kind:\"sequence\"} selects the clip camera cut at or before the cell frame; requires frame and a clipId (cell or top-level).",
+                      "properties": { "kind": { "const": "sequence" } }
+                    },
                     "clipId": { "$ref": "#/$defs/referenceId" },
                     "frame": {
                       "type": "integer",
@@ -6623,10 +6631,10 @@
               },
               "remove": {
                 "type": "boolean",
-                "description": "Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Locked records reject camera-locked until unlocked; a camera referenced by any clip camera lane rejects camera-in-use with affectedClipIds; removing a startup/output reference clears it. Mutually exclusive with replace."
+                "description": "Remove the named camera instead of saving it; pose/lens fields must be omitted and the id must exist (unknown-camera). Locked records reject camera-locked until unlocked; a camera referenced by any clip camera lane or camera cut lane rejects camera-in-use with affectedClipIds; removing a startup/output reference clears it. Mutually exclusive with replace."
               }
             },
-            "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). Optional locked, normalized shift and manual near/far (FL8.4) persist in formatVersion 27. Optional node binding fields attachmentNodeId/attachmentOffset/attachmentSpace/attachmentRotation and aimNodeId/aimOffset/aimSpace/aimRollDegrees (FL8.11) persist in formatVersion 29; referenced nodes must exist in the working document (unknown-node otherwise), and attachment/aim node and offset must be supplied together. A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place (locked records reject camera-locked unless locked:false explicitly unlocks); replacing a camera with a different projection while any clip camera lane keys that camera rejects camera-projection-incompatible with affectedClipIds, while same-projection replacement is allowed; remove:true instead deletes the record (pose/lens/binding fields must be omitted; locked records reject camera-locked; unknown ids reject with unknown-camera; a camera referenced by any clip camera lane rejects camera-in-use with affectedClipIds) and clears startup/output references. One undo step."
+            "description": "Saves one named camera record at a caller-supplied stable id with a validated explicit pose (position differs from target; up when present is nonzero and not parallel to the view). Lens fields pair with the effective projection (fovDegrees perspective-only, orthoHeight orthographic-only; omitted projection derives from the lens). Optional locked, normalized shift and manual near/far (FL8.4) persist in formatVersion 27. Optional node binding fields attachmentNodeId/attachmentOffset/attachmentSpace/attachmentRotation and aimNodeId/aimOffset/aimSpace/aimRollDegrees (FL8.11) persist in formatVersion 29; referenced nodes must exist in the working document (unknown-node otherwise), and attachment/aim node and offset must be supplied together. A duplicate camera id rejects with duplicate-id and nothing is saved, unless replace is true, which replaces the whole record in place (locked records reject camera-locked unless locked:false explicitly unlocks); replacing a camera with a different projection while any clip camera lane keys that camera rejects camera-projection-incompatible with affectedClipIds, while same-projection replacement is allowed; remove:true instead deletes the record (pose/lens/binding fields must be omitted; locked records reject camera-locked; unknown ids reject with unknown-camera; a camera referenced by any clip camera lane or camera cut lane rejects camera-in-use with affectedClipIds) and clears startup/output references. One undo step."
           },
           "setPresentation": {
             "type": "object",
@@ -10937,6 +10945,15 @@
             "pattern": "\\S",
             "description": "Named saved camera to render through exactly like an explicit fixed camera (pose, normalized shift and manual near/far depth planes honored when stored; clip derived from rest-pose scene depth unless manual planes are stored); unknown ids fail unknown-camera. Incompatible with cameraMode, camera, view, yawDegrees/tiltDegrees, targetPartIds/targetGroupIds, padding, zoom, and top-level projection/fovDegrees."
           },
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "description": "Hard-cut sequence shot source (FL8.19): {kind:\"sequence\"} resolves the clip cameraCuts last cut at or before the sampled frame for single renders; requires clipId and frame (or frames sheet) and is incompatible with fit/saved-camera controls, views, animated and storedCamera. Explicit cameraId/animated overrides ignore cuts.",
+            "properties": {
+              "kind": { "const": "sequence" }
+            }
+          },
           "previewBatch": {
             "type": "object",
             "description": "Edit-batch preview (V06, extended by V07, G05, 4m0.7 and 4m0.9): a normal edit envelope pinned to baseRevision, applied to a discarded working copy for this render only. Pure synchronous transform-part/transform-group, additive (add-part/create-group/add-mesh), paint (fill-face, draw-face-shape, make-face-paintable, recolor-faces, paint-gradient, paint-stripes), clip-key (create/update-clip, set/move/delete-key, animate-*), delete-part/delete-group/reparent-node/simplify-parts/bulk-edit-parts and async weld-parts commands are previewable; weld-parts runs the shared cancellable worker pipeline as a verified disposable candidate (closed outward winding, paint counts and baked pixels verified; unsupported mixtures reject before worker dispatch); delete-part removes keyed tracks and re-owns or drops owned textures exactly like apply, delete-group keeps the empty-only and preview-pinned subtree guards, reparent-node keeps world placement and the same cycle, keyed-subtree, singular-parent and shear checks, simplify-parts re-derives the strict simplify-preview classification (skipped parts and material/appearance conflicts reject with the apply simplify-part-skipped path/message), and bulk-edit-parts resolves its filtered scope with the apply previewRevision, lock, hidden-transform, unknown-material and linked-instance rules; add-mesh and every other command plan through the same canonical copy-on-write planner as apply, the whole batch is validated before rendering, the returned previewDigest (SHA-256 over generation, base revision, exact ordered commands and, for weld-parts batches, the verified worker result fingerprint over mesh, winding, paint counts and baked texture pixels) commits exactly that batch (commit recomputes and rejects result drift as digest-mismatch), and when any simplify-parts/bulk-edit-parts command is present the result carries previewImpacts (one entry per such command in batch order: simplify-preview totals or bulk-edit-preview part/face/mapped/hidden/locked counts measured on the working copy before that command applies; late failure returns no impacts). All other commands (including other transforms such as set-world-transform, rotate-*, align-axis, look-at, offset-along-axis, fit-between, attach-to-node, place-on-face, distribute-along-axis and transform-parts; other generation, materials and other worker operations) reject by commands[i].type index. The committed document, revision, history, selection and dirty state are untouched on success and failure. Pass the returned previewDigest to apply_edits to commit exactly this batch."
@@ -10960,7 +10977,7 @@
           },
           "animated": {
             "type": "boolean",
-            "description": "With cameraId, clipId and frame: resolve that saved camera through the shared shot resolver using the clip camera lane at the frame; incompatible with storedCamera, views, frames, camera and fit controls. Returns animatedCamera metadata and resolved matrices; omitting stays static."
+            "description": "With cameraId, clipId and frame: resolve that saved camera through the shared shot resolver using the clip camera lane at the frame; incompatible with storedCamera, views, frames, camera, sequence source and fit controls. Returns animatedCamera metadata and resolved matrices; omitting stays static. Explicit cameraId/animated overrides ignore cameraCuts."
           },
           "deliberateCropTargets": {
             "type": "array",
@@ -10978,17 +10995,25 @@
               "additionalProperties": false,
               "anyOf": [
                 { "required": ["view"] },
-                { "required": ["cameraId"] }
+                { "required": ["cameraId"] },
+                { "required": ["source"] }
               ],
               "properties": {
                 "view": { "type": "string", "enum": ["front", "back", "left", "right", "three-quarter", "top"] },
                 "cameraId": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                "source": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind"],
+                  "description": "Per-cell hard-cut sequence source (FL8.19): {kind:\"sequence\"} selects the clip camera cut at or before the cell frame; requires frame and a clipId (cell or top-level).",
+                  "properties": { "kind": { "const": "sequence" } }
+                },
                 "clipId": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Per-cell clip override; requires frame." },
                 "frame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Per-cell source frame sampled for this cell only." },
                 "animated": { "type": "boolean", "description": "With cameraId, clipId and frame: resolve that camera's clip camera lane at the cell frame; legacy static calls remain static." }
               }
             },
-            "description": "Contact sheet (V03, extended FL8.16): 1-9 cells in row-major order, each exactly one preset view or saved cameraId, optionally with per-cell clipId/frame sampling and animated:true for a saved camera lane, rendered at the fixed width x height cell size and composited into one PNG. Incompatible with top-level view/angles/camera/cameraId/visiblePixelTargets; saved-camera cells also reject cameraMode/targets/padding/zoom/projection/fovDegrees. Composites beyond 1024px per side reject before rendering. With clipId the result also carries the validated shot-plan metadata (sourceFrames, gate, sheet, timing, coverage, settings). Omitted keeps the legacy single render."
+            "description": "Contact sheet (V03, extended FL8.16): 1-9 cells in row-major order, each exactly one preset view, saved cameraId or sequence source, optionally with per-cell clipId/frame sampling and animated:true for a saved camera lane, rendered at the fixed width x height cell size and composited into one PNG. Incompatible with top-level view/angles/camera/cameraId/visiblePixelTargets; saved-camera cells also reject cameraMode/targets/padding/zoom/projection/fovDegrees. Composites beyond 1024px per side reject before rendering. With clipId the result also carries the validated shot-plan metadata (sourceFrames, gate, sheet, timing, coverage, settings). Omitted keeps the legacy single render."
           },
           "columns": {
             "type": "integer",

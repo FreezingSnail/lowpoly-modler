@@ -18,6 +18,7 @@ import {
   cameraProjectionFor,
   type AnimationClip,
   type CameraAnimationTrack,
+  type CameraCut,
   type CameraPoseKey,
   type PoseKey,
 } from './animationTypes'
@@ -189,6 +190,13 @@ export function setClipLength(
       if (last !== undefined && last.frame > endFrame) {
         throw new Error(
           `Cannot shorten clip "${clipId}" to frame ${endFrame}: camera "${track.cameraId}" has a key at frame ${last.frame}`,
+        )
+      }
+    }
+    for (const cut of clip.cameraCuts ?? []) {
+      if (cut.frame > endFrame) {
+        throw new Error(
+          `Cannot shorten clip "${clipId}" to frame ${endFrame}: camera cuts include frame ${cut.frame}`,
         )
       }
     }
@@ -829,6 +837,209 @@ export function deleteCameraKey(
   return replaceClip(document, clipId, (currentClip) =>
     withCameraTracks(currentClip, nextTracks),
   )
+}
+
+/**
+ * Return the clip's sorted camera cut list, rejecting malformed stored data
+ * before any new snapshot is built. An omitted or empty list is valid for
+ * legacy clips; a nonempty list requires its first cut at frame zero,
+ * strictly ascending integer frames inside the clip and known saved cameras.
+ */
+function readCameraCuts(
+  document: ProjectDocument,
+  clip: AnimationClip,
+): CameraCut[] {
+  const cuts = clip.cameraCuts ?? []
+  let previousFrame: number | null = null
+  return cuts.map((cut, index) => {
+    const copy: CameraCut = { frame: cut.frame, cameraId: cut.cameraId }
+    requireFrame(copy.frame, 'camera cut frame')
+    if (copy.frame > clip.endFrame) {
+      throw new Error(
+        `Camera cut frame ${copy.frame} is outside clip "${clip.id}" ending at ${clip.endFrame}`,
+      )
+    }
+    requireNonEmpty(copy.cameraId, 'camera cut camera id')
+    requireCamera(document, copy.cameraId)
+    if (index === 0 && copy.frame !== 0) {
+      throw new Error(
+        `Camera cuts for clip "${clip.id}" must start with a cut at frame 0`,
+      )
+    }
+    if (previousFrame !== null) {
+      if (copy.frame === previousFrame) {
+        throw new Error(
+          `Camera cuts for clip "${clip.id}" repeat frame ${copy.frame}`,
+        )
+      }
+      if (copy.frame < previousFrame) {
+        throw new Error(
+          `Camera cuts for clip "${clip.id}" must be sorted in ascending frame order`,
+        )
+      }
+    }
+    previousFrame = copy.frame
+    return copy
+  })
+}
+
+function withCameraCuts(
+  clip: AnimationClip,
+  cameraCuts: CameraCut[],
+): AnimationClip {
+  const { cameraCuts: _ignored, ...rest } = clip
+  void _ignored
+  return cameraCuts.length === 0
+    ? rest
+    : {
+        ...rest,
+        cameraCuts: cameraCuts.map((cut) => ({
+          frame: cut.frame,
+          cameraId: cut.cameraId,
+        })),
+      }
+}
+
+/**
+ * Insert one hard camera cut into a clip (FL8.19). The first cut of a clip
+ * must sit at frame zero; duplicate frames, frames outside the clip and
+ * unknown camera ids reject without changing the document. Cuts never edit
+ * the referenced camera record, so locked cameras remain valid selections.
+ */
+export function insertCameraCut(
+  document: ProjectDocument,
+  clipId: string,
+  cut: CameraCut,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  const cuts = readCameraCuts(document, clip)
+  requireFrame(cut.frame, 'camera cut frame')
+  requireNonEmpty(cut.cameraId, 'camera cut camera id')
+  if (cut.frame > clip.endFrame) {
+    throw new Error(
+      `Cannot insert camera cut at frame ${cut.frame}: clip "${clipId}" ends at ${clip.endFrame}`,
+    )
+  }
+  requireCamera(document, cut.cameraId)
+  if (cuts.length === 0 && cut.frame !== 0) {
+    throw new Error(
+      `Cannot insert camera cut at frame ${cut.frame}: first camera cut must be at frame 0`,
+    )
+  }
+  if (cuts.some((candidate) => candidate.frame === cut.frame)) {
+    throw new Error(
+      `Cannot insert camera cut at frame ${cut.frame}: a cut already exists there`,
+    )
+  }
+  const next = [...cuts, { frame: cut.frame, cameraId: cut.cameraId }].sort(
+    (left, right) => left.frame - right.frame,
+  )
+  return replaceClip(document, clipId, (current) =>
+    withCameraCuts(current, next),
+  )
+}
+
+/**
+ * Retime one existing camera cut without changing its selected camera
+ * (FL8.19). The frame-zero cut must remain at zero, collisions and frames
+ * outside the clip reject; retiming onto its own frame is a no-op.
+ */
+export function retimeCameraCut(
+  document: ProjectDocument,
+  clipId: string,
+  fromFrame: number,
+  toFrame: number,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  const cuts = readCameraCuts(document, clip)
+  requireFrame(fromFrame, 'source camera cut frame')
+  requireFrame(toFrame, 'destination camera cut frame')
+  if (toFrame > clip.endFrame) {
+    throw new Error(
+      `Cannot retime camera cut to frame ${toFrame}: clip "${clipId}" ends at ${clip.endFrame}`,
+    )
+  }
+  const existing = cuts.find((candidate) => candidate.frame === fromFrame)
+  if (existing === undefined) {
+    throw new Error(
+      `Cannot find a camera cut at frame ${fromFrame} in clip "${clipId}"`,
+    )
+  }
+  if (fromFrame === toFrame) {
+    return document
+  }
+  if (fromFrame === 0) {
+    throw new Error(
+      `Cannot retime frame-0 camera cut for clip "${clipId}": the sequence must start at frame 0`,
+    )
+  }
+  if (cuts.some((candidate) => candidate.frame === toFrame)) {
+    throw new Error(
+      `Cannot retime camera cut to frame ${toFrame}: a cut already exists there`,
+    )
+  }
+  const next = cuts
+    .map((candidate) =>
+      candidate.frame === fromFrame ? { ...candidate, frame: toFrame } : candidate,
+    )
+    .sort((left, right) => left.frame - right.frame)
+  return replaceClip(document, clipId, (current) =>
+    withCameraCuts(current, next),
+  )
+}
+
+/**
+ * Remove one camera cut (FL8.19). Removing the frame-zero cut while later
+ * cuts remain would leave an invalid sequence and rejects; removing the last
+ * cut omits `cameraCuts` so legacy documents stay byte-identical.
+ */
+export function removeCameraCut(
+  document: ProjectDocument,
+  clipId: string,
+  frame: number,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  const cuts = readCameraCuts(document, clip)
+  requireFrame(frame, 'camera cut frame')
+  if (!cuts.some((candidate) => candidate.frame === frame)) {
+    throw new Error(
+      `Cannot find a camera cut at frame ${frame} in clip "${clipId}"`,
+    )
+  }
+  if (frame === 0 && cuts.length > 1) {
+    throw new Error(
+      `Cannot remove frame-0 camera cut for clip "${clipId}" while later cuts remain`,
+    )
+  }
+  const next = cuts.filter((candidate) => candidate.frame !== frame)
+  return replaceClip(document, clipId, (current) =>
+    withCameraCuts(current, next),
+  )
+}
+
+/** Session-compatible edit for {@link insertCameraCut}. */
+export function insertCameraCutEdit(
+  clipId: string,
+  cut: CameraCut,
+): DocumentEdit {
+  return (document) => insertCameraCut(document, clipId, cut)
+}
+
+/** Session-compatible edit for {@link retimeCameraCut}. */
+export function retimeCameraCutEdit(
+  clipId: string,
+  fromFrame: number,
+  toFrame: number,
+): DocumentEdit {
+  return (document) => retimeCameraCut(document, clipId, fromFrame, toFrame)
+}
+
+/** Session-compatible edit for {@link removeCameraCut}. */
+export function removeCameraCutEdit(
+  clipId: string,
+  frame: number,
+): DocumentEdit {
+  return (document) => removeCameraCut(document, clipId, frame)
 }
 
 /** Session-compatible edit for {@link createClip}. */

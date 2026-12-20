@@ -27,6 +27,7 @@ import {
 import {
   cameraProjectionFor,
   type AnimationClip,
+  type CameraCut,
   type CameraKeyEasing,
   type CameraPoseKey,
 } from '../editor/animationTypes'
@@ -84,6 +85,14 @@ export type ShotSource =
        */
       readonly animated?: boolean
     }
+  | {
+      /**
+       * Hard-cut sequence (FL8.19): pick the clip's last camera cut at or
+       * before the source frame, then resolve that saved camera (its animated
+       * lane and bindings when present). Requires a clip with cuts.
+       */
+      readonly kind: 'sequence'
+    }
 
 /** Stable request/settings identity for one shot source. */
 export function shotSourceKey(source: ShotSource | undefined): string {
@@ -93,9 +102,113 @@ export function shotSourceKey(source: ShotSource | undefined): string {
   if (source.kind === 'viewport') {
     return 'viewport'
   }
+  if (source.kind === 'sequence') {
+    return 'sequence'
+  }
   return source.animated === true
     ? `camera:${source.cameraId}:animated`
     : `camera:${source.cameraId}`
+}
+
+/**
+ * Validate a clip's optional camera cut lane against the saved cameras and
+ * return cloned cuts. Omitted or empty lists are valid legacy data; any
+ * nonempty list must start at frame zero, keep strictly ascending integer
+ * frames inside [0, endFrame] and reference existing saved camera ids.
+ */
+export function validateClipCameraCuts(
+  document: ProjectDocument,
+  clip: AnimationClip,
+): CameraCut[] {
+  const cuts = clip.cameraCuts ?? []
+  if (cuts.length === 0) {
+    return []
+  }
+  const cameraIds = new Set(
+    namedCameras(document).map((camera) => camera.id),
+  )
+  let previousFrame: number | null = null
+  return cuts.map((cut, index) => {
+    if (
+      typeof cut !== 'object'
+      || cut === null
+      || !Number.isSafeInteger(cut.frame)
+      || cut.frame < 0
+    ) {
+      throw new Error(
+        `Camera cut ${index} in clip "${clip.id}" must use a non-negative integer frame.`,
+      )
+    }
+    if (cut.frame > clip.endFrame) {
+      throw new Error(
+        `Camera cut frame ${cut.frame} is outside clip "${clip.id}" ending at ${clip.endFrame}.`,
+      )
+    }
+    if (typeof cut.cameraId !== 'string' || cut.cameraId.trim().length === 0) {
+      throw new Error(
+        `Camera cut at frame ${cut.frame} in clip "${clip.id}" needs a non-empty camera id.`,
+      )
+    }
+    if (!cameraIds.has(cut.cameraId)) {
+      throw new Error(
+        `Camera cut at frame ${cut.frame} in clip "${clip.id}" references unknown camera "${cut.cameraId}".`,
+      )
+    }
+    if (index === 0 && cut.frame !== 0) {
+      throw new Error(
+        `Camera cuts in clip "${clip.id}" must start with a cut at frame 0.`,
+      )
+    }
+    if (previousFrame !== null) {
+      if (cut.frame === previousFrame) {
+        throw new Error(
+          `Camera cuts in clip "${clip.id}" repeat frame ${cut.frame}.`,
+        )
+      }
+      if (cut.frame < previousFrame) {
+        throw new Error(
+          `Camera cuts in clip "${clip.id}" must be in ascending frame order.`,
+        )
+      }
+    }
+    previousFrame = cut.frame
+    return { frame: cut.frame, cameraId: cut.cameraId }
+  })
+}
+
+/**
+ * Select the last camera cut at or before `frame` from a validated list.
+ * Throws for an empty list, an invalid frame or a frame before the first cut.
+ */
+export function cameraCutAtFrame(
+  clip: AnimationClip,
+  cuts: readonly CameraCut[],
+  frame: number,
+): CameraCut {
+  if (!Number.isFinite(frame) || frame < 0) {
+    throw new Error(
+      `Sequence camera frame must be a finite non-negative number; received ${String(frame)}.`,
+    )
+  }
+  if (cuts.length === 0) {
+    throw new Error(
+      `Clip "${clip.id}" has no camera cuts for sequence playback.`,
+    )
+  }
+  let selected: CameraCut | null = null
+  for (const cut of cuts) {
+    if (cut.frame <= frame) {
+      selected = cut
+    } else {
+      break
+    }
+  }
+  if (selected === null) {
+    throw new Error(
+      `Sequence camera has no cut at or before frame ${frame} in clip "${clip.id}".`,
+    )
+  }
+  return selected
 }
 
 /** Resolved world-space camera with exact matrices and clip planes. */
@@ -933,10 +1046,133 @@ export function resolveNamedCameraPose(record: NamedCameraRecord): ShotCameraPos
   }
 }
 
+/** Resolved hard-cut selection for one source frame (FL8.19). */
+export interface ResolvedSequenceCamera {
+  readonly cutFrame: number
+  readonly cameraId: string
+  readonly record: NamedCameraRecord
+  readonly animated: boolean
+  /** World-space authored pose before projection/optics resolution. */
+  readonly pose: ShotCameraPose
+}
+
+/**
+ * Resolve the selected cut and authored world pose for a sequence source at
+ * one source frame. Cuts are validated first, then the last cut at or before
+ * the frame selects a saved camera; a matching clip camera track is sampled
+ * when present, otherwise a node binding or the static saved pose is used.
+ */
+export function resolveSequenceCamera(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  frame: number,
+): ResolvedSequenceCamera {
+  const cuts = validateClipCameraCuts(document, clip)
+  if (cuts.length === 0) {
+    throw new Error(
+      `Sequence camera source requires camera cuts on clip "${clip.id}".`,
+    )
+  }
+  const cut = cameraCutAtFrame(clip, cuts, frame)
+  const record = namedCameras(document).find(
+    (candidate) => candidate.id === cut.cameraId,
+  )
+  if (record === undefined) {
+    throw new Error(
+      `Cannot resolve sequence camera "${cut.cameraId}" at frame ${cut.frame}: the saved camera no longer exists.`,
+    )
+  }
+  const hasTrack = (clip.cameraTracks ?? []).some(
+    (track) => track.cameraId === record.id,
+  )
+  let pose: ShotCameraPose
+  if (hasTrack) {
+    const sample = sampleClipCamera(document, clip, record.id, frame)
+    if (sample === null) {
+      throw new Error(
+        `Cannot export from camera "${record.id}": clip "${clip.id}" has no camera animation track for it.`,
+      )
+    }
+    pose = shotCameraPoseFromSample(record, sample)
+  } else if (record.binding !== undefined) {
+    const sample = sampleSavedCamera(document, record, { clip, frame })
+    pose = shotCameraPoseFromSample(record, sample)
+  } else {
+    pose = resolveNamedCameraPose(record)
+  }
+  return {
+    cutFrame: cut.frame,
+    cameraId: record.id,
+    record,
+    animated: hasTrack,
+    pose,
+  }
+}
+
+function resolveSavedCameraForSource(
+  record: NamedCameraRecord,
+  options: {
+    readonly animated: boolean
+    readonly clip?: AnimationClip
+    readonly frame?: number
+  },
+  context: ShotCameraResolutionContext,
+): ResolvedShotCamera {
+  let pose: ShotCameraPose
+  if (options.animated) {
+    if (
+      options.clip === undefined
+      || options.frame === undefined
+      || !Number.isFinite(options.frame)
+    ) {
+      throw new Error(
+        `Animated camera "${record.id}" requires a clip and finite frame.`,
+      )
+    }
+    const sample = sampleClipCamera(
+      context.document,
+      options.clip,
+      record.id,
+      options.frame,
+    )
+    if (sample === null) {
+      throw new Error(
+        `Cannot export from camera "${record.id}": clip "${options.clip.id}" has no camera animation track for it.`,
+      )
+    }
+    pose = shotCameraPoseFromSample(record, sample)
+  } else if (record.binding !== undefined) {
+    // Bound saved cameras follow posed nodes at the supplied clip frame (or
+    // rest poses when no clip/frame is available) even without camera keys.
+    const sample = sampleSavedCamera(context.document, record, {
+      ...(options.clip === undefined ? {} : { clip: options.clip }),
+      ...(options.frame === undefined ? {} : { frame: options.frame }),
+    })
+    pose = shotCameraPoseFromSample(record, sample)
+  } else {
+    pose = resolveNamedCameraPose(record)
+  }
+  const resolved = resolveShotCameraPose(pose, {
+    width: context.width,
+    height: context.height,
+    ...(context.clipBounds === undefined ? {} : { clipBounds: context.clipBounds }),
+    label: `Saved camera "${record.id}"`,
+  })
+  return {
+    ...resolved,
+    kind: 'camera',
+    cameraId: record.id,
+  }
+}
+
 /**
  * Resolve an explicit shot source. `fit` returns null because its legacy
- * union-bounds framing stays with the caller; named and viewport sources
- * resolve in world space without any pivot rotation.
+ * union-bounds framing stays with the caller; named, viewport and sequence
+ * sources resolve in world space without any pivot rotation. Sequence
+ * selection uses the source frame before any camera evaluation: the last cut
+ * at or before the frame chooses the saved camera, whose animated lane or
+ * node binding is then sampled per frame. Explicit camera sources ignore the
+ * cut lane entirely.
  */
 export function resolveShotSourceCamera(
   source: ShotSource,
@@ -954,6 +1190,30 @@ export function resolveShotSourceCamera(
     })
     return { ...resolved, kind: 'viewport' }
   }
+  if (source.kind === 'sequence') {
+    if (context.clip === undefined) {
+      throw new Error('Sequence camera source requires a committed clip with camera cuts.')
+    }
+    if (context.frame === undefined || !Number.isFinite(context.frame)) {
+      throw new Error(
+        `Sequence camera source for clip "${context.clip.id}" requires a finite source frame.`,
+      )
+    }
+    const resolved = resolveSequenceCamera(
+      context.document,
+      context.clip,
+      context.frame,
+    )
+    return resolveSavedCameraForSource(
+      resolved.record,
+      {
+        animated: resolved.animated,
+        clip: context.clip,
+        frame: context.frame,
+      },
+      context,
+    )
+  }
   const record = namedCameras(context.document).find(
     (candidate) => candidate.id === source.cameraId,
   )
@@ -962,49 +1222,13 @@ export function resolveShotSourceCamera(
       `Cannot export GIF from unknown camera "${source.cameraId}": the saved camera no longer exists.`,
     )
   }
-  let pose: ShotCameraPose
-  if (source.animated === true) {
-    if (
-      context.clip === undefined
-      || context.frame === undefined
-      || !Number.isFinite(context.frame)
-    ) {
-      throw new Error(
-        `Animated camera "${record.id}" requires a clip and finite frame.`,
-      )
-    }
-    const sample = sampleClipCamera(
-      context.document,
-      context.clip,
-      record.id,
-      context.frame,
-    )
-    if (sample === null) {
-      throw new Error(
-        `Cannot export from camera "${record.id}": clip "${context.clip.id}" has no camera animation track for it.`,
-      )
-    }
-    pose = shotCameraPoseFromSample(record, sample)
-  } else if (record.binding !== undefined) {
-    // Bound saved cameras follow posed nodes at the supplied clip frame (or
-    // rest poses when no clip/frame is available) even without camera keys.
-    const sample = sampleSavedCamera(context.document, record, {
+  return resolveSavedCameraForSource(
+    record,
+    {
+      animated: source.animated === true,
       ...(context.clip === undefined ? {} : { clip: context.clip }),
       ...(context.frame === undefined ? {} : { frame: context.frame }),
-    })
-    pose = shotCameraPoseFromSample(record, sample)
-  } else {
-    pose = resolveNamedCameraPose(record)
-  }
-  const resolved = resolveShotCameraPose(pose, {
-    width: context.width,
-    height: context.height,
-    ...(context.clipBounds === undefined ? {} : { clipBounds: context.clipBounds }),
-    label: `Saved camera "${record.id}"`,
-  })
-  return {
-    ...resolved,
-    kind: 'camera',
-    cameraId: record.id,
-  }
+    },
+    context,
+  )
 }

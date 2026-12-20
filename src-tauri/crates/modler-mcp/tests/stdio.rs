@@ -4949,13 +4949,13 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 7);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 34618);
-    assert_eq!(tools_bytes["blockout"], 51109);
-    assert_eq!(tools_bytes["geometry"], 61876);
-    assert_eq!(tools_bytes["surface"], 44563);
-    assert_eq!(tools_bytes["animation"], 36591);
-    assert_eq!(tools_bytes["cinematographer"], 36474);
-    assert_eq!(tools_bytes["reviewer"], 32871);
+    assert_eq!(tools_bytes["director"], 34877);
+    assert_eq!(tools_bytes["blockout"], 51368);
+    assert_eq!(tools_bytes["geometry"], 62135);
+    assert_eq!(tools_bytes["surface"], 44822);
+    assert_eq!(tools_bytes["animation"], 36850);
+    assert_eq!(tools_bytes["cinematographer"], 36733);
+    assert_eq!(tools_bytes["reviewer"], 33130);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -8318,7 +8318,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 74_870);
+    assert_eq!(initial_list_bytes, 75_129);
     assert_eq!(initial_brief_line_bytes, 24_004);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 10_560);

@@ -109,9 +109,15 @@ export function parseGifPresetSelection(value: string): GifDimensions | null {
 export type GifSourceChoice =
   | { readonly kind: 'viewport' }
   | { readonly kind: 'fit' }
+  | { readonly kind: 'sequence' }
   | { readonly kind: 'camera'; readonly cameraId: string }
 
-/** Select value for one source choice (`viewport`, `fit`, `camera:<id>`). */
+/** Stable select value for the hard-cut sequence source (FL8.19). */
+export const GIF_SEQUENCE_SOURCE_VALUE = 'sequence'
+/** Stable dialog label for the hard-cut sequence source (FL8.19). */
+export const GIF_SEQUENCE_SOURCE_LABEL = 'Camera sequence (cuts)'
+
+/** Select value for one source choice (`viewport`, `fit`, `sequence`, `camera:<id>`). */
 export function gifSourceValue(choice: GifSourceChoice): string {
   return choice.kind === 'camera' ? `camera:${choice.cameraId}` : choice.kind
 }
@@ -120,6 +126,7 @@ export function gifSourceValue(choice: GifSourceChoice): string {
 export function parseGifSourceValue(value: string): GifSourceChoice | null {
   if (value === 'viewport') return { kind: 'viewport' }
   if (value === 'fit') return { kind: 'fit' }
+  if (value === GIF_SEQUENCE_SOURCE_VALUE) return { kind: 'sequence' }
   if (value.startsWith('camera:') && value.length > 'camera:'.length) {
     return { kind: 'camera', cameraId: value.slice('camera:'.length) }
   }
@@ -149,11 +156,14 @@ export interface GifSourceOption {
   readonly reason?: string
 }
 
-/** Ordered selector options: current view, saved cameras, legacy Fit. */
+/** Ordered selector options: current view, saved cameras, optional cut sequence, legacy Fit. */
 export function gifSourceOptions(input: {
   readonly cameras: readonly NamedCameraRecord[]
   readonly viewportAvailable: boolean
+  /** Selected clip; a non-empty cameraCuts lane adds the sequence option. */
+  readonly clip?: AnimationClip | null
 }): GifSourceOption[] {
+  const hasCuts = (input.clip?.cameraCuts?.length ?? 0) > 0
   return [
     {
       value: 'viewport',
@@ -168,6 +178,13 @@ export function gifSourceOptions(input: {
       label: camera.name.trim().length > 0 ? camera.name : camera.id,
       available: true,
     })),
+    ...(hasCuts
+      ? [{
+          value: GIF_SEQUENCE_SOURCE_VALUE,
+          label: GIF_SEQUENCE_SOURCE_LABEL,
+          available: true,
+        }]
+      : []),
     {
       value: 'fit',
       label: 'Fit whole animation (legacy)',
@@ -211,6 +228,77 @@ export function resolveGifSourceSelection(
       source: { kind: 'fit' },
       identity: 'fit',
       label: 'Fit whole animation (legacy)',
+      error: null,
+    }
+  }
+  if (choice.kind === 'sequence') {
+    const clip = input.clip ?? null
+    if (clip === null) {
+      return {
+        source: null,
+        identity: 'sequence',
+        label: GIF_SEQUENCE_SOURCE_LABEL,
+        error: 'Camera sequence needs an active clip with camera cuts.',
+      }
+    }
+    const cuts = clip.cameraCuts ?? []
+    if (cuts.length === 0) {
+      return {
+        source: null,
+        identity: 'sequence',
+        label: GIF_SEQUENCE_SOURCE_LABEL,
+        error: `Clip "${clip.name}" has no camera cuts. Add a cut at frame 0 before exporting a sequence.`,
+      }
+    }
+    const knownCameraIds = new Set(input.cameras.map((camera) => camera.id))
+    let previousFrame: number | null = null
+    for (const [index, cut] of cuts.entries()) {
+      if (!Number.isSafeInteger(cut.frame) || cut.frame < 0) {
+        return {
+          source: null,
+          identity: 'sequence',
+          label: GIF_SEQUENCE_SOURCE_LABEL,
+          error: `Camera cut ${index} in clip "${clip.name}" must use a non-negative integer frame.`,
+        }
+      }
+      if (cut.frame > clip.endFrame) {
+        return {
+          source: null,
+          identity: 'sequence',
+          label: GIF_SEQUENCE_SOURCE_LABEL,
+          error: `Camera cut frame ${cut.frame} is outside clip "${clip.name}" ending at ${clip.endFrame}.`,
+        }
+      }
+      if (!knownCameraIds.has(cut.cameraId)) {
+        return {
+          source: null,
+          identity: 'sequence',
+          label: GIF_SEQUENCE_SOURCE_LABEL,
+          error: `Camera cut at frame ${cut.frame} references unknown camera "${cut.cameraId}".`,
+        }
+      }
+      if (index === 0 && cut.frame !== 0) {
+        return {
+          source: null,
+          identity: 'sequence',
+          label: GIF_SEQUENCE_SOURCE_LABEL,
+          error: `Camera cuts in clip "${clip.name}" must start with a cut at frame 0.`,
+        }
+      }
+      if (previousFrame !== null && cut.frame <= previousFrame) {
+        return {
+          source: null,
+          identity: 'sequence',
+          label: GIF_SEQUENCE_SOURCE_LABEL,
+          error: `Camera cuts in clip "${clip.name}" must be distinct and in ascending frame order.`,
+        }
+      }
+      previousFrame = cut.frame
+    }
+    return {
+      source: { kind: 'sequence' },
+      identity: shotSourceKey({ kind: 'sequence' }),
+      label: GIF_SEQUENCE_SOURCE_LABEL,
       error: null,
     }
   }

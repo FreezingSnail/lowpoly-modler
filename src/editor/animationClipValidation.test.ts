@@ -570,3 +570,104 @@ describe('camera animation tracks (FL8.10)', () => {
     )
   })
 })
+
+describe('camera cuts (FL8.19)', () => {
+  const CAMERAS = [
+    { id: 'camera-wide', name: 'Wide', projection: 'perspective', fovDegrees: 45 },
+    { id: 'camera-escort', name: 'Escort', projection: 'perspective', fovDegrees: 50 },
+  ]
+
+  function cutClip(cameraCuts: unknown, endFrame = 24): unknown {
+    return {
+      id: 'clip-cuts',
+      name: 'Cut clip',
+      endFrame,
+      loop: false,
+      tracks: [],
+      cameraCuts,
+    }
+  }
+
+  function cutIssues(cameraCuts: unknown, endFrame = 24) {
+    return validateAnimationClips([cutClip(cameraCuts, endFrame)], NODE_IDS, 'clips', CAMERAS)
+  }
+
+  it('accepts an omitted, empty or sorted distinct cut lane starting at frame zero', () => {
+    expect(validateAnimationClips([cutClip(undefined)], NODE_IDS, 'clips', CAMERAS)).toEqual([])
+    expect(cutIssues([])).toEqual([])
+    expect(
+      cutIssues([
+        { frame: 0, cameraId: 'camera-wide' },
+        { frame: 12, cameraId: 'camera-escort' },
+        { frame: 24, cameraId: 'camera-wide' },
+      ]),
+    ).toEqual([])
+  })
+
+  it('rejects unknown cameras, non-zero starts, duplicates, unsorted and out-of-range cuts', () => {
+    expect(cutIssues([{ frame: 0, cameraId: 'camera-missing' }])).toContainEqual({
+      path: 'clips[0].cameraCuts[0].cameraId',
+      message: 'references unknown camera "camera-missing"',
+    })
+    expect(cutIssues([{ frame: 4, cameraId: 'camera-wide' }])).toContainEqual({
+      path: 'clips[0].cameraCuts[0].frame',
+      message: 'first camera cut must be at frame 0',
+    })
+    expect(
+      cutIssues([
+        { frame: 0, cameraId: 'camera-wide' },
+        { frame: 12, cameraId: 'camera-escort' },
+        { frame: 12, cameraId: 'camera-wide' },
+      ]),
+    ).toContainEqual({
+      path: 'clips[0].cameraCuts[2].frame',
+      message: 'duplicate camera cut frame 12',
+    })
+    expect(
+      cutIssues([
+        { frame: 0, cameraId: 'camera-wide' },
+        { frame: 12, cameraId: 'camera-escort' },
+        { frame: 6, cameraId: 'camera-wide' },
+      ]),
+    ).toContainEqual({
+      path: 'clips[0].cameraCuts[2].frame',
+      message: 'expected camera cuts in ascending frame order',
+    })
+    expect(
+      cutIssues([
+        { frame: 0, cameraId: 'camera-wide' },
+        { frame: 30, cameraId: 'camera-escort' },
+      ]),
+    ).toContainEqual({
+      path: 'clips[0].cameraCuts[1].frame',
+      message: 'frame 30 exceeds the clip end frame 24',
+    })
+    expect(cutIssues(
+      [{ frame: 0, cameraId: 'camera-wide' }, { frame: 2.5, cameraId: 'camera-escort' }],
+    )).toContainEqual({
+      path: 'clips[0].cameraCuts[1].frame',
+      message: 'expected a non-negative integer frame',
+    })
+  })
+
+  it('clones cuts deeply and omits an empty cut lane', () => {
+    const source: AnimationClip[] = [{
+      id: 'clip-cuts',
+      name: 'Cut clip',
+      endFrame: 24,
+      loop: false,
+      tracks: [],
+      cameraCuts: [
+        { frame: 0, cameraId: 'camera-wide' },
+        { frame: 12, cameraId: 'camera-escort' },
+      ],
+    }]
+    const cloned = cloneAnimationClips(source)
+    expect(cloned).toEqual(source)
+    expect(cloned[0].cameraCuts).not.toBe(source[0].cameraCuts)
+    expect(cloned[0].cameraCuts![0]).not.toBe(source[0].cameraCuts![0])
+    const emptied = cloneAnimationClips([{ ...source[0], cameraCuts: [] }])
+    expect(emptied[0]).not.toHaveProperty('cameraCuts')
+    expect(cloned[0].cameraCuts![0]).toEqual({ frame: 0, cameraId: 'camera-wide' })
+  })
+})

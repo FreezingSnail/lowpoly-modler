@@ -14,6 +14,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AnimationClip,
+  CameraCut,
   CameraKeyEasing,
   PoseKey,
 } from '../editor/animationTypes'
@@ -90,6 +91,10 @@ export interface AnimationTimelineProps {
     toFrame: number,
   ) => void
   onDeleteCameraKey?: (cameraId: string, frame: number) => void
+  /** Hard-cut lane edits (FL8.19); each callback is one session edit. */
+  onInsertCameraCut?: (frame: number, cameraId: string) => void
+  onRetimeCameraCut?: (fromFrame: number, toFrame: number) => void
+  onRemoveCameraCut?: (frame: number) => void
   /**
    * Commit one previewed camera motion preset as one session edit (FL8.12).
    * `confirmReplace` is true only after the previewed key conflicts were
@@ -263,6 +268,150 @@ function parseOptionalVec3(
   }
 }
 
+/** Result of one camera-cut control submission (FL8.19). */
+export interface CameraCutSubmitResult {
+  readonly frame: number | null
+  readonly error: string | null
+}
+
+/** Validate and invoke the timeline's insert-cut callback. */
+export function submitCameraCutInsert(input: {
+  readonly clip: AnimationClip | null
+  readonly playing: boolean
+  readonly frameDraft: string
+  readonly cameraId: string
+  readonly cuts: readonly CameraCut[]
+  readonly onInsert?: (frame: number, cameraId: string) => void
+}): CameraCutSubmitResult {
+  if (input.clip === null || input.playing) {
+    return { frame: null, error: null }
+  }
+  const nextFrame = Number.parseInt(input.frameDraft, 10)
+  if (!Number.isSafeInteger(nextFrame) || nextFrame < 0) {
+    return { frame: null, error: 'Cut frame must be a non-negative integer' }
+  }
+  if (nextFrame > input.clip.endFrame) {
+    return {
+      frame: null,
+      error: `Cut frame ${nextFrame} is outside the clip (0–${input.clip.endFrame})`,
+    }
+  }
+  if (input.cameraId.length === 0) {
+    return { frame: null, error: 'Select a saved camera for the cut' }
+  }
+  if (input.onInsert === undefined) {
+    return { frame: null, error: null }
+  }
+  if (input.cuts.some((cut) => cut.frame === nextFrame)) {
+    return {
+      frame: null,
+      error: `Frame ${nextFrame} already has a camera cut`,
+    }
+  }
+  if (input.cuts.length === 0 && nextFrame !== 0) {
+    return { frame: null, error: 'The first camera cut must be at frame 0' }
+  }
+  try {
+    input.onInsert(nextFrame, input.cameraId)
+    return { frame: nextFrame, error: null }
+  } catch (error) {
+    return {
+      frame: null,
+      error: error instanceof Error ? error.message : 'Could not insert camera cut',
+    }
+  }
+}
+
+/** Validate and invoke the timeline's retime-cut callback. */
+export function submitCameraCutRetime(input: {
+  readonly clip: AnimationClip | null
+  readonly playing: boolean
+  readonly selectedCut: CameraCut | undefined
+  readonly frameDraft: string
+  readonly cuts: readonly CameraCut[]
+  readonly onRetime?: (fromFrame: number, toFrame: number) => void
+}): CameraCutSubmitResult {
+  if (
+    input.clip === null ||
+    input.selectedCut === undefined ||
+    input.playing
+  ) {
+    return { frame: null, error: null }
+  }
+  const nextFrame = Number.parseInt(input.frameDraft, 10)
+  if (!Number.isSafeInteger(nextFrame) || nextFrame < 0) {
+    return { frame: null, error: 'Retime frame must be a non-negative integer' }
+  }
+  if (nextFrame > input.clip.endFrame) {
+    return {
+      frame: null,
+      error: `Retime frame ${nextFrame} is outside the clip (0–${input.clip.endFrame})`,
+    }
+  }
+  if (input.selectedCut.frame === 0 && nextFrame !== 0) {
+    return {
+      frame: null,
+      error: 'The frame-0 camera cut must stay at frame 0',
+    }
+  }
+  if (
+    nextFrame !== input.selectedCut.frame &&
+    input.cuts.some((cut) => cut.frame === nextFrame)
+  ) {
+    return {
+      frame: null,
+      error: `Frame ${nextFrame} already has a camera cut`,
+    }
+  }
+  if (input.onRetime === undefined) {
+    return { frame: null, error: null }
+  }
+  try {
+    input.onRetime(input.selectedCut.frame, nextFrame)
+    return { frame: nextFrame, error: null }
+  } catch (error) {
+    return {
+      frame: null,
+      error: error instanceof Error ? error.message : 'Could not retime camera cut',
+    }
+  }
+}
+
+/** Validate and invoke the timeline's remove-cut callback. */
+export function submitCameraCutRemove(input: {
+  readonly clip: AnimationClip | null
+  readonly playing: boolean
+  readonly selectedCut: CameraCut | undefined
+  readonly cuts: readonly CameraCut[]
+  readonly onRemove?: (frame: number) => void
+}): CameraCutSubmitResult {
+  if (
+    input.clip === null ||
+    input.selectedCut === undefined ||
+    input.playing
+  ) {
+    return { frame: null, error: null }
+  }
+  if (input.selectedCut.frame === 0 && input.cuts.length > 1) {
+    return {
+      frame: null,
+      error: 'Remove later cuts before removing the frame-0 camera cut',
+    }
+  }
+  if (input.onRemove === undefined) {
+    return { frame: null, error: null }
+  }
+  try {
+    input.onRemove(input.selectedCut.frame)
+    return { frame: input.selectedCut.frame, error: null }
+  } catch (error) {
+    return {
+      frame: null,
+      error: error instanceof Error ? error.message : 'Could not remove camera cut',
+    }
+  }
+}
+
 export default function AnimationTimeline({
   document,
   activeClip,
@@ -297,6 +446,9 @@ export default function AnimationTimeline({
   onSetCameraKey,
   onMoveCameraKey,
   onDeleteCameraKey,
+  onInsertCameraCut,
+  onRetimeCameraCut,
+  onRemoveCameraCut,
   onApplyCameraPreset,
   onApplyCameraFollow,
   onApplyCameraFlythrough,
@@ -351,6 +503,11 @@ export default function AnimationTimeline({
   const [newClipName, setNewClipName] = useState('')
   const [clipNameDraft, setClipNameDraft] = useState(activeClip?.name ?? '')
   const [selectedKey, setSelectedKey] = useState<SelectedKey | null>(null)
+  const [selectedCutFrame, setSelectedCutFrame] = useState<number | null>(null)
+  const [cutFrameDraft, setCutFrameDraft] = useState('0')
+  const [cutCameraDraft, setCutCameraDraft] = useState('')
+  const [cutRetimeDraft, setCutRetimeDraft] = useState('0')
+  const [cutError, setCutError] = useState<string | null>(null)
   const [moveTarget, setMoveTarget] = useState('0')
   const [lengthDraft, setLengthDraft] = useState(String(endFrame))
   const [keyError, setKeyError] = useState<string | null>(null)
@@ -748,7 +905,31 @@ export default function AnimationTimeline({
     setKeyError(null)
     dragRef.current = null
     setDragFrame(null)
+    setSelectedCutFrame(null)
+    setCutError(null)
+    setCutFrameDraft(String(frame))
+    setCutRetimeDraft('0')
   }, [activeClip?.id])
+
+  const clipCuts = activeClip?.cameraCuts ?? []
+  const cameraOptions = document.cameras ?? []
+  const effectiveCutCameraId =
+    cutCameraDraft.length > 0
+      ? cutCameraDraft
+      : (selectedCameraId ?? cameraOptions[0]?.id ?? '')
+  const selectedCut =
+    selectedCutFrame === null
+      ? undefined
+      : clipCuts.find((cut) => cut.frame === selectedCutFrame)
+
+  useEffect(() => {
+    if (
+      selectedCutFrame !== null &&
+      !clipCuts.some((cut) => cut.frame === selectedCutFrame)
+    ) {
+      setSelectedCutFrame(null)
+    }
+  }, [clipCuts, selectedCutFrame])
 
   useEffect(() => {
     if (selectedKey === null) {
@@ -888,6 +1069,58 @@ export default function AnimationTimeline({
     setKeyError(null)
   }
 
+  const commitInsertCut = (): void => {
+    const result = submitCameraCutInsert({
+      clip: activeClip,
+      playing,
+      frameDraft: cutFrameDraft,
+      cameraId: effectiveCutCameraId,
+      cuts: clipCuts,
+      ...(onInsertCameraCut === undefined
+        ? {}
+        : { onInsert: onInsertCameraCut }),
+    })
+    setCutError(result.error)
+    if (result.frame !== null) {
+      setSelectedCutFrame(result.frame)
+      setCutRetimeDraft(String(result.frame))
+    }
+  }
+
+  const commitRetimeCut = (): void => {
+    const result = submitCameraCutRetime({
+      clip: activeClip,
+      playing,
+      selectedCut,
+      frameDraft: cutRetimeDraft,
+      cuts: clipCuts,
+      ...(onRetimeCameraCut === undefined
+        ? {}
+        : { onRetime: onRetimeCameraCut }),
+    })
+    setCutError(result.error)
+    if (result.frame !== null) {
+      setSelectedCutFrame(result.frame)
+      setCutRetimeDraft(String(result.frame))
+    }
+  }
+
+  const commitRemoveCut = (): void => {
+    const result = submitCameraCutRemove({
+      clip: activeClip,
+      playing,
+      selectedCut,
+      cuts: clipCuts,
+      ...(onRemoveCameraCut === undefined
+        ? {}
+        : { onRemove: onRemoveCameraCut }),
+    })
+    setCutError(result.error)
+    if (result.frame !== null) {
+      setSelectedCutFrame(null)
+    }
+  }
+
   const createClip = (): void => {
     const fallback = `Clip ${document.clips.length + 1}`
     const name = newClipName.trim().length === 0 ? fallback : newClipName.trim()
@@ -1005,6 +1238,13 @@ export default function AnimationTimeline({
       }
       data-animation-selected-key-kind={selectedKey?.targetKind ?? ''}
       data-animation-camera-target-id={selectedCameraId ?? ''}
+      data-animation-cut-count={clipCuts.length}
+      data-animation-cut-frames={clipCuts.map((cut) => cut.frame).join(',')}
+      data-animation-cut-camera-ids={clipCuts
+        .map((cut) => cut.cameraId)
+        .join(',')}
+      data-animation-selected-cut-frame={selectedCut?.frame ?? ''}
+      data-animation-selected-cut-camera-id={selectedCut?.cameraId ?? ''}
     >
       <div className="panel-section-heading">
         <h3>Timeline</h3>
@@ -1476,6 +1716,172 @@ export default function AnimationTimeline({
           Move Key
         </button>
       </div>
+      {activeClip !== null && (
+        <section
+          className="timeline-camera-cuts"
+          aria-label="Camera cut lane"
+          data-animation-cut-lane=""
+          data-animation-cut-count={clipCuts.length}
+        >
+          <div className="panel-section-heading">
+            <h3>Camera Cuts</h3>
+            <span className="tool-readout" data-animation-cut-summary="">
+              {clipCuts.length === 0
+                ? 'No cuts'
+                : `${clipCuts.length} cut${clipCuts.length === 1 ? '' : 's'} · sequence`}
+            </span>
+          </div>
+          <div
+            className="timeline-cut-track"
+            data-animation-cut-track=""
+            data-animation-cut-frames={clipCuts.map((cut) => cut.frame).join(',')}
+          >
+            {clipCuts.map((cut) => {
+              const camera = cameraOptions.find(
+                (candidate) => candidate.id === cut.cameraId,
+              )
+              const label =
+                camera?.name.trim().length
+                  ? camera.name
+                  : cut.cameraId
+              const pct =
+                (cut.frame / Math.max(endFrame, 1)) * 100
+              return (
+                <button
+                  key={`${cut.frame}:${cut.cameraId}`}
+                  type="button"
+                  className={
+                    selectedCutFrame === cut.frame
+                      ? 'timeline-cut timeline-cut--selected'
+                      : 'timeline-cut'
+                  }
+                  style={{ left: `${pct}%` }}
+                  aria-label={`Camera cut to ${label} at frame ${cut.frame}`}
+                  aria-pressed={selectedCutFrame === cut.frame}
+                  data-animation-cut=""
+                  data-animation-cut-frame={cut.frame}
+                  data-animation-cut-camera-id={cut.cameraId}
+                  onClick={() => {
+                    setSelectedCutFrame(cut.frame)
+                    setCutRetimeDraft(String(cut.frame))
+                    setCutError(null)
+                    onScrub(cut.frame)
+                  }}
+                >
+                  {cut.frame}
+                </button>
+              )
+            })}
+          </div>
+          <div className="timeline-cut-actions">
+            <label className="timeline-field">
+              <span>Cut frame</span>
+              <input
+                type="number"
+                min={0}
+                max={endFrame}
+                step={1}
+                aria-label="Insert cut frame"
+                data-animation-cut-frame-input=""
+                value={cutFrameDraft}
+                disabled={activeClip === null || playing}
+                onChange={(event) => setCutFrameDraft(event.target.value)}
+              />
+            </label>
+            <label className="timeline-field">
+              <span>Camera</span>
+              <select
+                aria-label="Cut camera"
+                data-animation-cut-camera=""
+                value={effectiveCutCameraId}
+                disabled={cameraOptions.length === 0 || playing}
+                onChange={(event) => setCutCameraDraft(event.target.value)}
+              >
+                {cameraOptions.length === 0 && (
+                  <option value="">No saved cameras</option>
+                )}
+                {cameraOptions.map((camera) => (
+                  <option key={camera.id} value={camera.id}>
+                    {camera.name.trim().length > 0 ? camera.name : camera.id}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              data-animation-insert-cut=""
+              disabled={
+                activeClip === null ||
+                playing ||
+                cameraOptions.length === 0 ||
+                onInsertCameraCut === undefined
+              }
+              onClick={commitInsertCut}
+            >
+              Add Cut
+            </button>
+            <label className="timeline-field">
+              <span>Retime to</span>
+              <input
+                type="number"
+                min={0}
+                max={endFrame}
+                step={1}
+                aria-label="Retime selected cut frame"
+                data-animation-cut-retime-input=""
+                value={cutRetimeDraft}
+                disabled={selectedCut === undefined || playing}
+                onChange={(event) => setCutRetimeDraft(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              data-animation-retime-cut=""
+              disabled={
+                selectedCut === undefined ||
+                playing ||
+                onRetimeCameraCut === undefined
+              }
+              onClick={commitRetimeCut}
+            >
+              Retime Cut
+            </button>
+            <button
+              type="button"
+              data-animation-remove-cut=""
+              disabled={
+                selectedCut === undefined ||
+                playing ||
+                onRemoveCameraCut === undefined ||
+                (selectedCut.frame === 0 && clipCuts.length > 1)
+              }
+              onClick={commitRemoveCut}
+            >
+              Remove Cut
+            </button>
+          </div>
+          {selectedCut !== undefined && (
+            <p
+              className="timeline-selected-cut"
+              data-animation-selected-cut=""
+              data-animation-selected-cut-frame={selectedCut.frame}
+              data-animation-selected-cut-camera-id={selectedCut.cameraId}
+            >
+              Cut at frame {selectedCut.frame} · camera{' '}
+              {selectedCut.cameraId}
+            </p>
+          )}
+          {cutError !== null && (
+            <p
+              className="timeline-key-error"
+              role="alert"
+              data-animation-cut-error=""
+            >
+              {cutError}
+            </p>
+          )}
+        </section>
+      )}
       {selectedRow !== undefined && selectedKey !== null && (
         <p className="timeline-selected-key" data-animation-selected-key="">
           Key for {selectedRow.name} at frame {selectedKey.frame}

@@ -177,9 +177,12 @@ import {
   deleteCameraKeyEdit,
   deleteClipEdit,
   deleteKeyEdit,
+  insertCameraCutEdit,
   moveCameraKeyEdit,
   moveKeyEdit,
+  removeCameraCutEdit,
   renameClipEdit,
+  retimeCameraCutEdit,
   setCameraKeyEdit,
   setClipLengthEdit,
   setClipLoopEdit,
@@ -8193,6 +8196,75 @@ export default function App() {
     })
   }
 
+  const handleAnimationInsertCameraCut = (
+    frame: number,
+    cameraId: string,
+  ): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Select a clip before adding a camera cut')
+        return
+      }
+      if (animation.playing) {
+        setStatus('Pause playback before editing camera cuts')
+        return
+      }
+      const applied = session.apply(
+        insertCameraCutEdit(activeClip.id, { frame, cameraId }),
+      )
+      setStatus(
+        applied
+          ? `Added camera cut to ${animationCameraName(cameraId)} at frame ${frame} · Cmd/Ctrl+Z to undo`
+          : 'Camera cuts unchanged',
+      )
+    })
+  }
+
+  const handleAnimationRetimeCameraCut = (
+    fromFrame: number,
+    toFrame: number,
+  ): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Select a clip before retiming a camera cut')
+        return
+      }
+      if (animation.playing) {
+        setStatus('Pause playback before editing camera cuts')
+        return
+      }
+      const applied = session.apply(
+        retimeCameraCutEdit(activeClip.id, fromFrame, toFrame),
+      )
+      setStatus(
+        applied
+          ? `Retimed camera cut ${fromFrame} → ${toFrame} · Cmd/Ctrl+Z to undo`
+          : 'Camera cut already at that frame',
+      )
+    })
+  }
+
+  const handleAnimationRemoveCameraCut = (frame: number): void => {
+    applyAction(() => {
+      if (activeClip === null) {
+        setStatus('Select a clip before removing a camera cut')
+        return
+      }
+      if (animation.playing) {
+        setStatus('Pause playback before editing camera cuts')
+        return
+      }
+      const applied = session.apply(
+        removeCameraCutEdit(activeClip.id, frame),
+      )
+      setStatus(
+        applied
+          ? `Removed camera cut at frame ${frame} · Cmd/Ctrl+Z to undo`
+          : 'Camera cuts unchanged',
+      )
+    })
+  }
+
   const handleAnimationApplyCameraPreset = (
     cameraId: string,
     request: CameraMotionPresetRequest,
@@ -12650,6 +12722,9 @@ export default function App() {
                 onSetCameraKey={handleAnimationSetCameraKey}
                 onMoveCameraKey={handleAnimationMoveCameraKey}
                 onDeleteCameraKey={handleAnimationDeleteCameraKey}
+                onInsertCameraCut={handleAnimationInsertCameraCut}
+                onRetimeCameraCut={handleAnimationRetimeCameraCut}
+                onRemoveCameraCut={handleAnimationRemoveCameraCut}
                 onApplyCameraPreset={handleAnimationApplyCameraPreset}
                 onApplyCameraFollow={handleAnimationApplyCameraFollow}
                 onApplyCameraFlythrough={handleAnimationApplyCameraFlythrough}

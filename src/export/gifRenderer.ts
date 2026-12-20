@@ -608,10 +608,9 @@ export async function openGifCaptureSession(
   const { plan } = snapshot
   const source: ShotSource = snapshot.source ?? { kind: 'fit' }
   const firstSourceFrame = plan.schedule.samples[0]?.sourceFrame ?? 0
-  const animatedCameraId =
-    source.kind === 'camera' && source.animated === true
-      ? source.cameraId
-      : null
+  const perFrameCamera =
+    source.kind === 'sequence'
+    || (source.kind === 'camera' && source.animated === true)
   let explicitShot: ResolvedShotCamera | null = null
   let explicitClipBounds: THREE.Box3 | null = null
   let framing: TurntableFraming
@@ -669,7 +668,7 @@ export async function openGifCaptureSession(
   } else {
     // Resolve the explicit source before allocation: unknown camera ids,
     // invalid poses/lenses and frozen clip planes fail without GPU work.
-    if (source.kind === 'camera') {
+    if (source.kind === 'camera' || source.kind === 'sequence') {
       const restBounds = visiblePosedBounds(
         snapshot.document,
         new Set<string>(),
@@ -817,7 +816,7 @@ export async function openGifCaptureSession(
     const activePivotGroup = pivotGroup
 
     const resolveFrameCamera = (frame: number) => {
-      if (animatedCameraId === null || source.kind !== 'camera') {
+      if (!perFrameCamera) {
         return activeCamera
       }
       const resolved = resolveShotSourceCamera(source, {
