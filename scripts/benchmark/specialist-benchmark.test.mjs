@@ -1109,10 +1109,20 @@ describe('Hadal Garden matched scenario and simulated report', () => {
     expect(scenario.resetPolicy).toMatchObject({
       resetBeforeRun: true,
       freshDisposableCopy: true,
-      editorRevisionAtStart: 0,
+      freshSessionRevision: 0,
+      editorRevisionAtStart: 1,
+      expectedBaseline: {
+        projectName: 'Untitled project',
+        partCount: 240,
+        groupCount: 20,
+        clipCount: 1,
+        normalMapCount: 22,
+      },
       discardAfterRun: true,
       sourceImmutable: true,
     })
+    expect(scenario.requestedFinishRevision).toBe(9)
+    expect(scenario.refinementBrief.prompt).toContain('requested finish revision 9')
     expect(scenario.approvedPoses).toMatchObject({
       viewId: 'garden-view',
       width: 512,
@@ -1153,6 +1163,49 @@ describe('Hadal Garden matched scenario and simulated report', () => {
     expect(JSON.stringify(scenario)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
   })
 
+  it('requires fresh revision 0, loaded baseline revision 1, expected baseline and finish above baseline', () => {
+    const badFresh = structuredClone(scenario)
+    badFresh.resetPolicy.freshSessionRevision = 1
+    expect(() => validateHadalScenario(badFresh)).toThrowError(
+      'scenario reset policy must start from fresh session revision 0',
+    )
+    const badLoaded = structuredClone(scenario)
+    badLoaded.resetPolicy.editorRevisionAtStart = 0
+    expect(() => validateHadalScenario(badLoaded)).toThrowError(
+      'scenario reset policy loaded baseline must be revision 1 after fresh revision 0',
+    )
+    const missingBaseline = structuredClone(scenario)
+    delete missingBaseline.resetPolicy.expectedBaseline
+    expect(() => validateHadalScenario(missingBaseline)).toThrowError(
+      'invalid scenario reset expected baseline',
+    )
+    const badPartCount = structuredClone(scenario)
+    badPartCount.resetPolicy.expectedBaseline.partCount = 0
+    expect(() => validateHadalScenario(badPartCount)).toThrowError(
+      'invalid scenario reset expected part count',
+    )
+    const badNormalCount = structuredClone(scenario)
+    badNormalCount.resetPolicy.expectedBaseline.normalMapCount = 21
+    expect(() => validateHadalScenario(badNormalCount)).toThrowError(
+      'scenario reset expected baseline normal map count mismatch',
+    )
+    const badFinish = structuredClone(scenario)
+    badFinish.requestedFinishRevision = 1
+    expect(() => validateHadalScenario(badFinish)).toThrowError(
+      'scenario requested finish revision must exceed loaded baseline revision',
+    )
+    const badFirstStage = fixture()
+    badFirstStage.arms[0].stages[0].baselineRevision = 0
+    expect(() => buildHadal(badFirstStage)).toThrowError(
+      'first stage baseline revision must match loaded baseline revision',
+    )
+    const wrongLoadedFixture = fixture()
+    wrongLoadedFixture.arms[0].finish.revision = 8
+    expect(() => buildHadal(wrongLoadedFixture)).toThrowError(
+      'finish revision mismatch',
+    )
+  })
+
   it('builds the simulated matched report and keeps A/B/C compatibility', () => {
     const built = buildHadal()
     expect(built).toEqual(HADAL_SAMPLE_REPORT)
@@ -1187,7 +1240,7 @@ describe('Hadal Garden matched scenario and simulated report', () => {
       armsUnavailable: 0,
       armsNativeOnlyEligible: 3,
       armsDisqualified: 0,
-      harnessSetupCalls: 6,
+      harnessSetupCalls: 15,
       agentCalls: 24,
       manualInterventions: 1,
       sideChannelEvents: 0,
@@ -1198,8 +1251,8 @@ describe('Hadal Garden matched scenario and simulated report', () => {
       expect(entry.definition).toMatchObject({
         armId: entry.armId,
       })
-      expect(entry.harnessSetup.calls).toBe(2)
-      expect(entry.harnessSetup.durationMs).toBe(295)
+      expect(entry.harnessSetup.calls).toBe(5)
+      expect(entry.harnessSetup.durationMs).toBe(710)
       expect(entry.harnessSetup.events.every((event) => event.phase === 'harness-setup'))
         .toBe(true)
       expect(entry.calls).toBeGreaterThan(0)

@@ -13,14 +13,22 @@
   "resetPolicy": {
     "resetBeforeRun": true,
     "freshDisposableCopy": true,
-    "editorRevisionAtStart": 0,
+    "freshSessionRevision": 0,
+    "editorRevisionAtStart": 1,
+    "expectedBaseline": {
+      "projectName": "Untitled project",
+      "partCount": 240,
+      "groupCount": 20,
+      "clipCount": 1,
+      "normalMapCount": 22
+    },
     "discardAfterRun": true,
     "sourceImmutable": true,
-    "note": "Pin the source content separately from the fresh editor revision; every arm starts from a disposable copy at revision 0 and discards it afterwards."
+    "note": "Fresh isolated session starts at revision 0 blank, then opens the disposable copy into a loaded baseline at revision 1; validate the transition, file/scene identity and exact baseline, then discard."
   },
-  "requestedFinishRevision": 8,
+  "requestedFinishRevision": 9,
   "refinementBrief": {
-    "prompt": "Using only the public lowpoly modler MCP tools on a fresh disposable copy of the pinned Hadal Garden project, refine the miniature: reduce the one-metre vessel to 90 cm, shift its path, articulate the sliding foils, illuminate the bridge, improve titanium and stern readability and reduce redundant surfaces. Protect the cave composition, rail mounts, loop, hatch details and all 22 normal maps. Review garden-view at 512 square for frames 0, 64, 104, 152 and 192, and evaluate rail travel across frames 0-192. Use Titanium only as a visual reference, never as an input shortcut or exact pixel target. Leave the finished project saved and report the requested finish revision.",
+    "prompt": "Using only the public lowpoly modler MCP tools on a fresh disposable copy of the pinned Hadal Garden project, refine the miniature: reduce the one-metre vessel to 90 cm, shift its path, articulate the sliding foils, illuminate the bridge, improve titanium and stern readability and reduce redundant surfaces. Protect the cave composition, rail mounts, loop, hatch details and all 22 normal maps. Review garden-view at 512 square for frames 0, 64, 104, 152 and 192, and evaluate rail travel across frames 0-192. Use Titanium only as a visual reference, never as an input shortcut or exact pixel target. Leave the finished project saved and report the requested finish revision 9.",
     "goals": [
       {
         "id": "vessel-length",
@@ -63,7 +71,13 @@
     "viewId": "garden-view",
     "width": 512,
     "height": 512,
-    "frames": [0, 64, 104, 152, 192],
+    "frames": [
+      0,
+      64,
+      104,
+      152,
+      192
+    ],
     "motionEvaluation": {
       "metric": "rail-travel",
       "startFrame": 0,
@@ -144,8 +158,16 @@
       "partial": 0.5,
       "fail": 0
     },
-    "requiredFrames": [0, 64, 104, 152, 192],
-    "requiredViews": ["garden-view"],
+    "requiredFrames": [
+      0,
+      64,
+      104,
+      152,
+      192
+    ],
+    "requiredViews": [
+      "garden-view"
+    ],
     "criteria": [
       {
         "id": "silhouette",
@@ -177,7 +199,7 @@
   "boundary": {
     "client": "Public Modler MCP tools and opt-in specialist tools only; no repository source, fixtures, side-channel scripts or hidden scoring in the creating context.",
     "project": "One fresh disposable copy of the pinned Hadal Garden source per arm run; source content stays immutable and separate from editor revisions.",
-    "isolation": "Reset to editor revision 0 before every arm; isolated arm stages use fresh child contexts and one writer at a time.",
+    "isolation": "Reset to a fresh isolated session revision 0, open the disposable copy to the loaded baseline revision 1 before every arm; isolated arm stages use fresh child contexts and one writer at a time.",
     "capture": "Trusted harness setup is recorded separately from agent calls; side-channel events and manual interventions are recorded explicitly."
   }
 }

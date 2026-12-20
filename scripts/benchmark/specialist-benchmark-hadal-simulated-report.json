@@ -10,7 +10,7 @@
   "note": "Deterministic simulated matched fixture for the Hadal Garden native refinement scenario. All setup events, agent events, tokens, costs, renders, protected audits and blinded verdicts are synthetic evidence, never live model results.",
   "scenarioVersion": 1,
   "scenarioId": "hadal-garden-refinement-v1",
-  "scenarioSha256": "bc8a9c1fc11f43ff4eefc37422f291185a6735718414caf94b2090bf6baf396a",
+  "scenarioSha256": "c62acf7afb1b1fb34a757a1e5e578a76f45579bb188dae300e6d112bae216490",
   "scenario": {
     "schemaVersion": 1,
     "kind": "specialist-benchmark-hadal-scenario",
@@ -26,14 +26,22 @@
     "resetPolicy": {
       "resetBeforeRun": true,
       "freshDisposableCopy": true,
-      "editorRevisionAtStart": 0,
+      "freshSessionRevision": 0,
+      "editorRevisionAtStart": 1,
+      "expectedBaseline": {
+        "projectName": "Untitled project",
+        "partCount": 240,
+        "groupCount": 20,
+        "clipCount": 1,
+        "normalMapCount": 22
+      },
       "discardAfterRun": true,
       "sourceImmutable": true,
-      "note": "Pin the source content separately from the fresh editor revision; every arm starts from a disposable copy at revision 0 and discards it afterwards."
+      "note": "Fresh isolated session starts at revision 0 blank, then opens the disposable copy into a loaded baseline at revision 1; validate the transition, file/scene identity and exact baseline, then discard."
     },
-    "requestedFinishRevision": 8,
+    "requestedFinishRevision": 9,
     "refinementBrief": {
-      "prompt": "Using only the public lowpoly modler MCP tools on a fresh disposable copy of the pinned Hadal Garden project, refine the miniature: reduce the one-metre vessel to 90 cm, shift its path, articulate the sliding foils, illuminate the bridge, improve titanium and stern readability and reduce redundant surfaces. Protect the cave composition, rail mounts, loop, hatch details and all 22 normal maps. Review garden-view at 512 square for frames 0, 64, 104, 152 and 192, and evaluate rail travel across frames 0-192. Use Titanium only as a visual reference, never as an input shortcut or exact pixel target. Leave the finished project saved and report the requested finish revision.",
+      "prompt": "Using only the public lowpoly modler MCP tools on a fresh disposable copy of the pinned Hadal Garden project, refine the miniature: reduce the one-metre vessel to 90 cm, shift its path, articulate the sliding foils, illuminate the bridge, improve titanium and stern readability and reduce redundant surfaces. Protect the cave composition, rail mounts, loop, hatch details and all 22 normal maps. Review garden-view at 512 square for frames 0, 64, 104, 152 and 192, and evaluate rail travel across frames 0-192. Use Titanium only as a visual reference, never as an input shortcut or exact pixel target. Leave the finished project saved and report the requested finish revision 9.",
       "goals": [
         {
           "id": "vessel-length",
@@ -204,7 +212,7 @@
     "boundary": {
       "client": "Public Modler MCP tools and opt-in specialist tools only; no repository source, fixtures, side-channel scripts or hidden scoring in the creating context.",
       "project": "One fresh disposable copy of the pinned Hadal Garden source per arm run; source content stays immutable and separate from editor revisions.",
-      "isolation": "Reset to editor revision 0 before every arm; isolated arm stages use fresh child contexts and one writer at a time.",
+      "isolation": "Reset to a fresh isolated session revision 0, open the disposable copy to the loaded baseline revision 1 before every arm; isolated arm stages use fresh child contexts and one writer at a time.",
       "capture": "Trusted harness setup is recorded separately from agent calls; side-channel events and manual interventions are recorded explicitly."
     }
   },
@@ -226,7 +234,7 @@
     "source": "hadal-garden-refinement-simulated-v1",
     "scenarioId": "hadal-garden-refinement-v1",
     "scenarioVersion": 1,
-    "scenarioSha256": "bc8a9c1fc11f43ff4eefc37422f291185a6735718414caf94b2090bf6baf396a",
+    "scenarioSha256": "c62acf7afb1b1fb34a757a1e5e578a76f45579bb188dae300e6d112bae216490",
     "sourceSha256": "ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d",
     "note": "All events, tokens, renders, scores and checks are simulated fixture data."
   },
@@ -281,10 +289,18 @@
   "resetPolicy": {
     "resetBeforeRun": true,
     "freshDisposableCopy": true,
-    "editorRevisionAtStart": 0,
+    "freshSessionRevision": 0,
+    "editorRevisionAtStart": 1,
+    "expectedBaseline": {
+      "projectName": "Untitled project",
+      "partCount": 240,
+      "groupCount": 20,
+      "clipCount": 1,
+      "normalMapCount": 22
+    },
     "discardAfterRun": true,
     "sourceImmutable": true,
-    "note": "Pin the source content separately from the fresh editor revision; every arm starts from a disposable copy at revision 0 and discards it afterwards."
+    "note": "Fresh isolated session starts at revision 0 blank, then opens the disposable copy into a loaded baseline at revision 1; validate the transition, file/scene identity and exact baseline, then discard."
   },
   "blindedRubric": {
     "id": "hadal-garden-blinded-rubric-v1",
@@ -505,8 +521,8 @@
             {
               "seq": 0,
               "tool": "inspect_scene",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 48,
               "responseBytes": 900,
               "elapsedMs": 40,
@@ -519,8 +535,8 @@
             {
               "seq": 1,
               "tool": "apply_edits",
-              "baseRevision": 0,
-              "revision": 2,
+              "baseRevision": 1,
+              "revision": 3,
               "requestBytes": 1400,
               "responseBytes": 300,
               "elapsedMs": 80,
@@ -533,8 +549,8 @@
             {
               "seq": 2,
               "tool": "inspect_scene",
-              "baseRevision": 2,
-              "revision": 2,
+              "baseRevision": 3,
+              "revision": 3,
               "requestBytes": 64,
               "responseBytes": 700,
               "elapsedMs": 35,
@@ -549,8 +565,8 @@
             {
               "seq": 3,
               "tool": "apply_edits",
-              "baseRevision": 2,
-              "revision": 4,
+              "baseRevision": 3,
+              "revision": 5,
               "requestBytes": 1500,
               "responseBytes": 320,
               "elapsedMs": 90,
@@ -563,8 +579,8 @@
             {
               "seq": 4,
               "tool": "apply_edits",
-              "baseRevision": 4,
-              "revision": 4,
+              "baseRevision": 5,
+              "revision": 5,
               "requestBytes": 900,
               "responseBytes": 120,
               "elapsedMs": 30,
@@ -577,8 +593,8 @@
             {
               "seq": 5,
               "tool": "apply_edits",
-              "baseRevision": 4,
-              "revision": 6,
+              "baseRevision": 5,
+              "revision": 7,
               "requestBytes": 1300,
               "responseBytes": 280,
               "elapsedMs": 70,
@@ -592,8 +608,8 @@
             {
               "seq": 6,
               "tool": "apply_edits",
-              "baseRevision": 6,
-              "revision": 8,
+              "baseRevision": 7,
+              "revision": 9,
               "requestBytes": 1100,
               "responseBytes": 260,
               "elapsedMs": 65,
@@ -606,8 +622,8 @@
             {
               "seq": 7,
               "tool": "render_scene",
-              "baseRevision": 8,
-              "revision": 8,
+              "baseRevision": 9,
+              "revision": 9,
               "requestBytes": 240,
               "responseBytes": 9200,
               "elapsedMs": 120,
@@ -764,101 +780,139 @@
           "expectedRole": "director",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 0,
-          "resultRevision": 0
+          "baselineRevision": 1,
+          "resultRevision": 1
         },
         {
           "stageId": "blockout",
           "expectedRole": "blockout",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 0,
-          "resultRevision": 2
+          "baselineRevision": 1,
+          "resultRevision": 3
         },
         {
           "stageId": "geometry",
           "expectedRole": "geometry",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 2,
-          "resultRevision": 4
+          "baselineRevision": 3,
+          "resultRevision": 5
         },
         {
           "stageId": "surface",
           "expectedRole": "surface",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 4,
-          "resultRevision": 6
+          "baselineRevision": 5,
+          "resultRevision": 7
         },
         {
           "stageId": "animation",
           "expectedRole": "animation",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 6,
-          "resultRevision": 8
+          "baselineRevision": 7,
+          "resultRevision": 9
         },
         {
           "stageId": "reviewer",
           "expectedRole": "reviewer",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 8,
-          "resultRevision": 8
+          "baselineRevision": 9,
+          "resultRevision": 9
         }
       ],
       "harnessSetup": {
         "status": "recorded",
-        "calls": 2,
-        "durationMs": 295,
+        "calls": 5,
+        "durationMs": 710,
         "events": [
           {
             "seq": 0,
-            "tool": "new_project",
+            "tool": "open_project",
             "baseRevision": null,
             "revision": null,
-            "requestBytes": 64,
-            "responseBytes": 240,
-            "elapsedMs": 250,
+            "requestBytes": 48,
+            "responseBytes": 180,
+            "elapsedMs": 120,
             "offsetMs": 0,
             "errorCode": null,
             "phase": "harness-setup"
           },
           {
             "seq": 1,
+            "tool": "open_project",
+            "baseRevision": null,
+            "revision": null,
+            "requestBytes": 64,
+            "responseBytes": 180,
+            "elapsedMs": 260,
+            "offsetMs": 370,
+            "errorCode": "project-replaced",
+            "phase": "harness-setup"
+          },
+          {
+            "seq": 2,
             "tool": "inspect_scene",
-            "baseRevision": 0,
-            "revision": 0,
+            "baseRevision": 1,
+            "revision": 1,
             "requestBytes": 48,
-            "responseBytes": 512,
-            "elapsedMs": 45,
-            "offsetMs": 250,
+            "responseBytes": 640,
+            "elapsedMs": 40,
+            "offsetMs": 630,
+            "errorCode": null,
+            "phase": "harness-setup"
+          },
+          {
+            "seq": 3,
+            "tool": "open_project",
+            "baseRevision": null,
+            "revision": null,
+            "requestBytes": 64,
+            "responseBytes": 220,
+            "elapsedMs": 250,
+            "offsetMs": 670,
+            "errorCode": null,
+            "phase": "harness-setup"
+          },
+          {
+            "seq": 4,
+            "tool": "inspect_scene",
+            "baseRevision": 1,
+            "revision": 1,
+            "requestBytes": 48,
+            "responseBytes": 640,
+            "elapsedMs": 40,
+            "offsetMs": 920,
             "errorCode": null,
             "phase": "harness-setup"
           }
         ],
         "summary": {
-          "calls": 2,
-          "failures": 0,
-          "invalidCalls": 0,
-          "successes": 2,
+          "calls": 5,
+          "failures": 1,
+          "invalidCalls": 1,
+          "successes": 4,
           "retries": 0,
           "successfulRetries": 0,
           "retryFailures": 0,
           "completed": false,
           "callsByTool": {
-            "inspect_scene": 1,
-            "new_project": 1
+            "inspect_scene": 2,
+            "open_project": 3
           },
-          "failuresByErrorCode": {},
-          "requestBytes": 112,
-          "responseBytes": 752,
+          "failuresByErrorCode": {
+            "project-replaced": 1
+          },
+          "requestBytes": 272,
+          "responseBytes": 1860,
           "firstRenderMs": null,
           "deliveryMs": null,
-          "durationMs": 250,
+          "durationMs": 920,
           "phases": {
-            "harness-setup": 2,
+            "harness-setup": 5,
             "agent": 0,
             "evaluator": 0,
             "manual": 0,
@@ -890,8 +944,8 @@
       "time": {
         "status": "measured",
         "agentDurationMs": 4200,
-        "setupDurationMs": 295,
-        "durationMs": 4495,
+        "setupDurationMs": 710,
+        "durationMs": 4910,
         "reason": null
       },
       "tokens": {
@@ -1038,8 +1092,8 @@
         ]
       },
       "finish": {
-        "requestedRevision": 8,
-        "actualRevision": 8,
+        "requestedRevision": 9,
+        "actualRevision": 9,
         "matchesRequested": true,
         "revisionStatus": "matched",
         "status": "completed"
@@ -1224,8 +1278,8 @@
             {
               "seq": 0,
               "tool": "inspect_scene",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 50,
               "responseBytes": 800,
               "elapsedMs": 35,
@@ -1238,8 +1292,8 @@
             {
               "seq": 1,
               "tool": "inspect_scene",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 60,
               "responseBytes": 900,
               "elapsedMs": 40,
@@ -1252,8 +1306,8 @@
             {
               "seq": 2,
               "tool": "apply_edits",
-              "baseRevision": 0,
-              "revision": 2,
+              "baseRevision": 1,
+              "revision": 3,
               "requestBytes": 1300,
               "responseBytes": 280,
               "elapsedMs": 70,
@@ -1266,8 +1320,8 @@
             {
               "seq": 3,
               "tool": "apply_edits",
-              "baseRevision": 2,
-              "revision": 4,
+              "baseRevision": 3,
+              "revision": 5,
               "requestBytes": 1400,
               "responseBytes": 300,
               "elapsedMs": 80,
@@ -1280,8 +1334,8 @@
             {
               "seq": 4,
               "tool": "apply_edits",
-              "baseRevision": 4,
-              "revision": 4,
+              "baseRevision": 5,
+              "revision": 5,
               "requestBytes": 900,
               "responseBytes": 120,
               "elapsedMs": 25,
@@ -1294,8 +1348,8 @@
             {
               "seq": 5,
               "tool": "apply_edits",
-              "baseRevision": 4,
-              "revision": 6,
+              "baseRevision": 5,
+              "revision": 7,
               "requestBytes": 1250,
               "responseBytes": 260,
               "elapsedMs": 70,
@@ -1309,8 +1363,8 @@
             {
               "seq": 6,
               "tool": "apply_edits",
-              "baseRevision": 6,
-              "revision": 8,
+              "baseRevision": 7,
+              "revision": 9,
               "requestBytes": 1100,
               "responseBytes": 230,
               "elapsedMs": 60,
@@ -1323,8 +1377,8 @@
             {
               "seq": 7,
               "tool": "render_scene",
-              "baseRevision": 8,
-              "revision": 8,
+              "baseRevision": 9,
+              "revision": 9,
               "requestBytes": 400,
               "responseBytes": 9000,
               "elapsedMs": 110,
@@ -2109,101 +2163,139 @@
           "expectedRole": "director",
           "role": "director",
           "sessionId": "B-director",
-          "baselineRevision": 0,
-          "resultRevision": 0
+          "baselineRevision": 1,
+          "resultRevision": 1
         },
         {
           "stageId": "blockout",
           "expectedRole": "blockout",
           "role": "blockout",
           "sessionId": "B-director",
-          "baselineRevision": 0,
-          "resultRevision": 2
+          "baselineRevision": 1,
+          "resultRevision": 3
         },
         {
           "stageId": "geometry",
           "expectedRole": "geometry",
           "role": "geometry",
           "sessionId": "B-director",
-          "baselineRevision": 2,
-          "resultRevision": 4
+          "baselineRevision": 3,
+          "resultRevision": 5
         },
         {
           "stageId": "surface",
           "expectedRole": "surface",
           "role": "surface",
           "sessionId": "B-director",
-          "baselineRevision": 4,
-          "resultRevision": 6
+          "baselineRevision": 5,
+          "resultRevision": 7
         },
         {
           "stageId": "animation",
           "expectedRole": "animation",
           "role": "animation",
           "sessionId": "B-director",
-          "baselineRevision": 6,
-          "resultRevision": 8
+          "baselineRevision": 7,
+          "resultRevision": 9
         },
         {
           "stageId": "reviewer",
           "expectedRole": "reviewer",
           "role": "reviewer",
           "sessionId": "B-director",
-          "baselineRevision": 8,
-          "resultRevision": 8
+          "baselineRevision": 9,
+          "resultRevision": 9
         }
       ],
       "harnessSetup": {
         "status": "recorded",
-        "calls": 2,
-        "durationMs": 295,
+        "calls": 5,
+        "durationMs": 710,
         "events": [
           {
             "seq": 0,
-            "tool": "new_project",
+            "tool": "open_project",
             "baseRevision": null,
             "revision": null,
-            "requestBytes": 64,
-            "responseBytes": 240,
-            "elapsedMs": 250,
+            "requestBytes": 48,
+            "responseBytes": 180,
+            "elapsedMs": 120,
             "offsetMs": 0,
             "errorCode": null,
             "phase": "harness-setup"
           },
           {
             "seq": 1,
+            "tool": "open_project",
+            "baseRevision": null,
+            "revision": null,
+            "requestBytes": 64,
+            "responseBytes": 180,
+            "elapsedMs": 260,
+            "offsetMs": 370,
+            "errorCode": "project-replaced",
+            "phase": "harness-setup"
+          },
+          {
+            "seq": 2,
             "tool": "inspect_scene",
-            "baseRevision": 0,
-            "revision": 0,
+            "baseRevision": 1,
+            "revision": 1,
             "requestBytes": 48,
-            "responseBytes": 512,
-            "elapsedMs": 45,
-            "offsetMs": 250,
+            "responseBytes": 640,
+            "elapsedMs": 40,
+            "offsetMs": 630,
+            "errorCode": null,
+            "phase": "harness-setup"
+          },
+          {
+            "seq": 3,
+            "tool": "open_project",
+            "baseRevision": null,
+            "revision": null,
+            "requestBytes": 64,
+            "responseBytes": 220,
+            "elapsedMs": 250,
+            "offsetMs": 670,
+            "errorCode": null,
+            "phase": "harness-setup"
+          },
+          {
+            "seq": 4,
+            "tool": "inspect_scene",
+            "baseRevision": 1,
+            "revision": 1,
+            "requestBytes": 48,
+            "responseBytes": 640,
+            "elapsedMs": 40,
+            "offsetMs": 920,
             "errorCode": null,
             "phase": "harness-setup"
           }
         ],
         "summary": {
-          "calls": 2,
-          "failures": 0,
-          "invalidCalls": 0,
-          "successes": 2,
+          "calls": 5,
+          "failures": 1,
+          "invalidCalls": 1,
+          "successes": 4,
           "retries": 0,
           "successfulRetries": 0,
           "retryFailures": 0,
           "completed": false,
           "callsByTool": {
-            "inspect_scene": 1,
-            "new_project": 1
+            "inspect_scene": 2,
+            "open_project": 3
           },
-          "failuresByErrorCode": {},
-          "requestBytes": 112,
-          "responseBytes": 752,
+          "failuresByErrorCode": {
+            "project-replaced": 1
+          },
+          "requestBytes": 272,
+          "responseBytes": 1860,
           "firstRenderMs": null,
           "deliveryMs": null,
-          "durationMs": 250,
+          "durationMs": 920,
           "phases": {
-            "harness-setup": 2,
+            "harness-setup": 5,
             "agent": 0,
             "evaluator": 0,
             "manual": 0,
@@ -2235,8 +2327,8 @@
       "time": {
         "status": "measured",
         "agentDurationMs": 6200,
-        "setupDurationMs": 295,
-        "durationMs": 6495,
+        "setupDurationMs": 710,
+        "durationMs": 6910,
         "reason": null
       },
       "tokens": {
@@ -2373,8 +2465,8 @@
         "events": []
       },
       "finish": {
-        "requestedRevision": 8,
-        "actualRevision": 8,
+        "requestedRevision": 9,
+        "actualRevision": 9,
         "matchesRequested": true,
         "revisionStatus": "matched",
         "status": "completed"
@@ -2556,8 +2648,8 @@
             {
               "seq": 0,
               "tool": "inspect_scene",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 48,
               "responseBytes": 820,
               "elapsedMs": 35,
@@ -2660,8 +2752,8 @@
             {
               "seq": 0,
               "tool": "inspect_scene",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 56,
               "responseBytes": 860,
               "elapsedMs": 40,
@@ -2674,8 +2766,8 @@
             {
               "seq": 1,
               "tool": "apply_edits",
-              "baseRevision": 0,
-              "revision": 2,
+              "baseRevision": 1,
+              "revision": 3,
               "requestBytes": 1200,
               "responseBytes": 260,
               "elapsedMs": 75,
@@ -2771,8 +2863,8 @@
             {
               "seq": 0,
               "tool": "apply_edits",
-              "baseRevision": 2,
-              "revision": 4,
+              "baseRevision": 3,
+              "revision": 5,
               "requestBytes": 1400,
               "responseBytes": 300,
               "elapsedMs": 90,
@@ -2868,8 +2960,8 @@
             {
               "seq": 0,
               "tool": "apply_edits",
-              "baseRevision": 4,
-              "revision": 6,
+              "baseRevision": 5,
+              "revision": 7,
               "requestBytes": 1200,
               "responseBytes": 250,
               "elapsedMs": 75,
@@ -2965,8 +3057,8 @@
             {
               "seq": 0,
               "tool": "apply_edits",
-              "baseRevision": 6,
-              "revision": 8,
+              "baseRevision": 7,
+              "revision": 9,
               "requestBytes": 1000,
               "responseBytes": 220,
               "elapsedMs": 60,
@@ -3062,8 +3154,8 @@
             {
               "seq": 0,
               "tool": "review_model",
-              "baseRevision": 8,
-              "revision": 8,
+              "baseRevision": 9,
+              "revision": 9,
               "requestBytes": 380,
               "responseBytes": 1500,
               "elapsedMs": 100,
@@ -3076,8 +3168,8 @@
             {
               "seq": 1,
               "tool": "render_scene",
-              "baseRevision": 8,
-              "revision": 8,
+              "baseRevision": 9,
+              "revision": 9,
               "requestBytes": 400,
               "responseBytes": 8800,
               "elapsedMs": 105,
@@ -3812,101 +3904,139 @@
           "expectedRole": "director",
           "role": "director",
           "sessionId": "C-director",
-          "baselineRevision": 0,
-          "resultRevision": 0
+          "baselineRevision": 1,
+          "resultRevision": 1
         },
         {
           "stageId": "blockout",
           "expectedRole": "blockout",
           "role": "blockout",
           "sessionId": "C-blockout",
-          "baselineRevision": 0,
-          "resultRevision": 2
+          "baselineRevision": 1,
+          "resultRevision": 3
         },
         {
           "stageId": "geometry",
           "expectedRole": "geometry",
           "role": "geometry",
           "sessionId": "C-geometry",
-          "baselineRevision": 2,
-          "resultRevision": 4
+          "baselineRevision": 3,
+          "resultRevision": 5
         },
         {
           "stageId": "surface",
           "expectedRole": "surface",
           "role": "surface",
           "sessionId": "C-surface",
-          "baselineRevision": 4,
-          "resultRevision": 6
+          "baselineRevision": 5,
+          "resultRevision": 7
         },
         {
           "stageId": "animation",
           "expectedRole": "animation",
           "role": "animation",
           "sessionId": "C-animation",
-          "baselineRevision": 6,
-          "resultRevision": 8
+          "baselineRevision": 7,
+          "resultRevision": 9
         },
         {
           "stageId": "reviewer",
           "expectedRole": "reviewer",
           "role": "reviewer",
           "sessionId": "C-reviewer",
-          "baselineRevision": 8,
-          "resultRevision": 8
+          "baselineRevision": 9,
+          "resultRevision": 9
         }
       ],
       "harnessSetup": {
         "status": "recorded",
-        "calls": 2,
-        "durationMs": 295,
+        "calls": 5,
+        "durationMs": 710,
         "events": [
           {
             "seq": 0,
-            "tool": "new_project",
+            "tool": "open_project",
             "baseRevision": null,
             "revision": null,
-            "requestBytes": 64,
-            "responseBytes": 240,
-            "elapsedMs": 250,
+            "requestBytes": 48,
+            "responseBytes": 180,
+            "elapsedMs": 120,
             "offsetMs": 0,
             "errorCode": null,
             "phase": "harness-setup"
           },
           {
             "seq": 1,
+            "tool": "open_project",
+            "baseRevision": null,
+            "revision": null,
+            "requestBytes": 64,
+            "responseBytes": 180,
+            "elapsedMs": 260,
+            "offsetMs": 370,
+            "errorCode": "project-replaced",
+            "phase": "harness-setup"
+          },
+          {
+            "seq": 2,
             "tool": "inspect_scene",
-            "baseRevision": 0,
-            "revision": 0,
+            "baseRevision": 1,
+            "revision": 1,
             "requestBytes": 48,
-            "responseBytes": 512,
-            "elapsedMs": 45,
-            "offsetMs": 250,
+            "responseBytes": 640,
+            "elapsedMs": 40,
+            "offsetMs": 630,
+            "errorCode": null,
+            "phase": "harness-setup"
+          },
+          {
+            "seq": 3,
+            "tool": "open_project",
+            "baseRevision": null,
+            "revision": null,
+            "requestBytes": 64,
+            "responseBytes": 220,
+            "elapsedMs": 250,
+            "offsetMs": 670,
+            "errorCode": null,
+            "phase": "harness-setup"
+          },
+          {
+            "seq": 4,
+            "tool": "inspect_scene",
+            "baseRevision": 1,
+            "revision": 1,
+            "requestBytes": 48,
+            "responseBytes": 640,
+            "elapsedMs": 40,
+            "offsetMs": 920,
             "errorCode": null,
             "phase": "harness-setup"
           }
         ],
         "summary": {
-          "calls": 2,
-          "failures": 0,
-          "invalidCalls": 0,
-          "successes": 2,
+          "calls": 5,
+          "failures": 1,
+          "invalidCalls": 1,
+          "successes": 4,
           "retries": 0,
           "successfulRetries": 0,
           "retryFailures": 0,
           "completed": false,
           "callsByTool": {
-            "inspect_scene": 1,
-            "new_project": 1
+            "inspect_scene": 2,
+            "open_project": 3
           },
-          "failuresByErrorCode": {},
-          "requestBytes": 112,
-          "responseBytes": 752,
+          "failuresByErrorCode": {
+            "project-replaced": 1
+          },
+          "requestBytes": 272,
+          "responseBytes": 1860,
           "firstRenderMs": null,
           "deliveryMs": null,
-          "durationMs": 250,
+          "durationMs": 920,
           "phases": {
-            "harness-setup": 2,
+            "harness-setup": 5,
             "agent": 0,
             "evaluator": 0,
             "manual": 0,
@@ -3937,8 +4067,8 @@
       "time": {
         "status": "measured",
         "agentDurationMs": 6100,
-        "setupDurationMs": 295,
-        "durationMs": 6395,
+        "setupDurationMs": 710,
+        "durationMs": 6810,
         "reason": null
       },
       "tokens": {
@@ -4080,8 +4210,8 @@
         "events": []
       },
       "finish": {
-        "requestedRevision": 8,
-        "actualRevision": 8,
+        "requestedRevision": 9,
+        "actualRevision": 9,
         "matchesRequested": true,
         "revisionStatus": "matched",
         "status": "completed"
@@ -4095,7 +4225,7 @@
     "armsUnavailable": 0,
     "armsNativeOnlyEligible": 3,
     "armsDisqualified": 0,
-    "harnessSetupCalls": 6,
+    "harnessSetupCalls": 15,
     "agentCalls": 24,
     "manualInterventions": 1,
     "sideChannelEvents": 0,

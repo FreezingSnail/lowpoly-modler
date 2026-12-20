@@ -283,7 +283,9 @@ Host/environment identity re-probed at capture: OpenCode `2.5.1` (CLI,
 `standalone`, darwin arm64, macOS `27.2.1`); model
 `opencode-go/deepseek-v4.1-flash` default variant (version unavailable);
 helper buildId `233110c79ab64148`, catalogFingerprint `01c49a8bbb3301d2`,
-release compact, binary SHA-256 `6d1a76de…f2e0de`; editor bundle
+release compact, binary SHA-256 `6d1a76de…f2e0de` (historical captured
+identity preserved; the live runner's current expected helper identity is listed
+under the Hadal live runner below); editor bundle
 `dev.lowpolymodler.desktop` `0.1.0`, app binary SHA-256 `a4bea0ec…e20d86`,
 git head `cd6166f8…`. Unconfigured A helper: 21 tools / 57,435 wire bytes;
 B trusted guided config: 25 tools / 66,747 wire bytes (same compact catalog
@@ -390,12 +392,15 @@ It pins the source content separately from the fresh editor revision:
 
 - source archive `Hadal-Garden.lowpoly` SHA-256
   `ba8b7a32fb21a037a5b82a999220d35cd7564f02f6ce594a6f214572a5aab77d`,
-- reset policy: disposable copy per arm, editor revision `0` at start, discard
-  afterwards, source immutable,
+- reset policy: fresh isolated session revision `0` blank, open disposable copy
+  to loaded baseline revision `1`, expected baseline `Untitled project` with
+  `240` parts, `20` groups, `1` clip and `22` normal maps, discard afterwards,
+  source immutable,
 - the refinement brief (90 cm vessel, shifted path, articulated sliding foils,
   illuminated bridge, improved titanium and stern readability, reduced
   redundant surfaces; Titanium is a visual reference only, never an input
-  shortcut or exact pixel target),
+  shortcut or exact pixel target; requested finish revision `9`, eight
+  increments above the loaded baseline revision `1`),
 - approved poses: `garden-view` at 512 square for frames `0, 64, 104, 152, 192`,
   with rail-travel evaluation across frames `0-192`,
 - protected properties: 22 normal maps, loop closure, hatch details, cave
@@ -521,23 +526,73 @@ Hadal default evidence/report destinations.
   probes the release compact helper identity/catalog/binary and expects the
   frozen model `opencode-go/deepseek-v4.1-flash`, OpenCode host identity, and
   exact scenario budget (`maxCalls 120`, `maxWallMs 900000`, null token/request
-  caps) on every arm. No credential values or local paths are read into or
-  written to report output.
-- **Reset adapter and source immutability:** stages a disposable copy of the
-  pinned archive under the scratch root (`runs/<runId>/disposable/`), verifies
-  source and copy digests before opening, records `open_project` and summary
-  `inspect_scene` as `phase: "harness-setup"` events, requires revision `0`
-  with a non-empty project (never reuses the blank kiosk reset), discards the
-  copy after each arm and re-verifies the source digest. Source digest drift is
-  fatal rather than retried.
+  caps) on every arm. Current expected helper identity: profile `release`,
+  catalogProfile `compact`, buildId `d481a18341690ae2`, catalogFingerprint
+  `fbd74137e733888e`, toolCount `21`, toolsListWireBytes `65799`, binary
+  SHA-256 `9250051e3ef804ec7e190d15c5f5f66d027d1016fa30f096fb86409227d32309`
+  (CLI overrides `--expected-build-id`, `--expected-fingerprint`,
+  `--expected-binary-sha256` remain available). No credential values or local
+  paths are read into or written to report output.
+- **Reset adapter, fresh versus loaded revision and source immutability:**
+  the release app printed without `--wdio-test-build` still exposes
+  `open_project` only as a pending native file-picker request and returns the
+  existing typed gap `reset-open-scripted-path-unavailable`. With
+  `--wdio-test-build <dir>` the runner provisions an isolated disposable test
+  host bundle under `<scratchRoot>/isolated-wdio-host/Lowpoly Modler.app` from
+  the fresh build directory's `lowpoly-modler` and `modler-mcp`, verifies both
+  binaries are executable and that `lowpoly-modler` contains the
+  `LOWPOLY_WDIO_OPEN_PATH` scripted-open marker, and writes a self-contained
+  in-repo `Info.plist` (no private paths). An invalid or missing build returns
+  the typed capability gap `wdio-test-build-invalid`
+  (`capability: "isolated-wdio-test-host"`). Each arm launches its own isolated
+  host with a fresh `CFFIXED_USER_HOME`/`HOME`, `LOWPOLY_WDIO_FILE_MODE=success`,
+  `LOWPOLY_WDIO_OPEN_PATH=<staged copyPath>`, `LOWPOLY_WDIO_SAVE_PATH=<scratch
+  run path>` and a private short `MODLER_SCENE_SOCKET` path (<=100 bytes,
+  owner-only, cleaned up); helper clients and model turn processes use the same
+  socket override, and only the tracked isolated host process is terminated on
+  cleanup—never the user's default socket, app data or processes. The runner
+  waits boundedly for a fresh summary and requires revision `0` with 0 parts,
+  0 groups and 0 clips, calls `open_project {baseRevision: 0}` (pending
+  `requestId` required) and polls boundedly (80 attempts, 250 ms interval,
+  30 s cap). A typed `project-replaced` during polling reacquires
+  `inspect_scene` summary in the same helper session and continues polling the
+  same `requestId`; terminal must be `opened`. `stale-revision`,
+  `invalid-arguments`, `stale`, `confirmation-required`, `failed` and timeout
+  errors are preserved without retry or replay. After opening, a fresh summary
+  must match the opened generation/revision (`revision 1`,
+  `savedRevision 1`, `dirty false`, changed generation, `Untitled project`,
+  240 parts, 20 groups, 1 clip) and the copy file basename/digest must still
+  match the pinned source. Setup events are sanitized `phase: "harness-setup"`
+  `open_project`/poll/`inspect_scene` records (including `project-replaced`
+  reacquire). Typed failures distinguish `reset-revision-mismatch` (fresh or
+  loaded revision mismatch), `reset-not-archive-copy` (blank/mismatched copy),
+  `reset-scene-identity-mismatch` (wrong project name/counts) and
+  `reset-transition-mismatch` (generation, outcome, dirty, saved revision,
+  copy identity or malformed transition), while stale/wrong-project rejection
+  is preserved. The disposable copy is discarded after each arm and the source
+  digest re-verified; source digest drift is fatal rather than retried.
+- **Exact matched baseline across arms:** after opening, each arm's baseline
+  receipt is digested excluding `capturedAt`, covering revision, projectName,
+  generation, summary counts, all normal-map sheet digests, clip and
+  protected subsets, plus source and copied file SHA-256 values and transition
+  facts. Available arms must share the same stable baseline identity; a
+  mismatched arm fails with `baseline-identity-mismatch` and is recorded as
+  unavailable (never a report winner). Identities are recorded under
+  `runs/<runId>/run.json` and arm input as `baselineIdentity` and summarized in
+  `baseline-identities.json` (`exactMatch`, per-run digest/identity, mismatch
+  status).
 - **Matched arms and stages:** A ordinary compact uses one fresh `build`
   context with the deliverable prompt only; B guided single context uses the
   trusted guided config (no top-level role) and guided stage prompt; C runs
   six fresh role-configured contexts sequentially (director → blockout →
   geometry → surface → animation → fresh read-only independent reviewer,
   one writer at a time, distinct stage sessions, reviewer sibling context).
-  Prompts keep Titanium as reference-only, preserve the 22 normal maps, loop,
-  hatch details, cave composition and rail mounts, and record prompt hashes.
+  Stage baselines start at the opened loaded baseline revision `1` (never
+  `0`), stay continuous through each stage and end at the final evaluator
+  revision; requested finish revision is `9` (eight increments above the loaded
+  baseline). Prompts keep Titanium as reference-only, preserve the 22 normal
+  maps, loop, hatch details, cave composition and rail mounts, and record
+  prompt hashes.
 - **Native receipts:** after each arm the trusted evaluator reads
   `inspect_scene` summary/parts/groups/clips, paged `surface-analysis` with
   `includeSheetEvidence`, `motion-analysis` rail travel over frames `0–192`,
@@ -565,41 +620,59 @@ Hadal default evidence/report destinations.
   is rejected in Hadal mode because the report schema requires blinded
   verdicts for available arms.
 
-### Exact live command and current blocker
+### Exact live command and isolated test-host route
 
 ```sh
+# Fresh release WDIO test build from the repository build command
+npm run desktop:test:build
+
 node scripts/benchmark/specialist-benchmark-live.mjs \
   --hadal \
-  --app "/path/to/Lowpoly Modler.app" \
+  --wdio-test-build src-tauri/target/wdio/release \
   --sequence A,B,C \
   --evidence-dir evidence/lowpoly-modler-4m0.18/live \
   --report-out evidence/lowpoly-modler-4m0.18/hadal-live-report.json
 ```
 
-**Current release capability gap:** the release desktop app shell's
-`open_project` MCP route is a pending native file-picker request only; no
-caller-supplied path reset/open route is compiled outside the
-`wdio-webdriver` test build. The default Hadal adapter therefore returns
-`reset-open-scripted-path-unavailable` from the capability check and fails
-clearly with `capability-gap.json` rather than reusing the blank kiosk reset.
-Live verification is unblocked by a trusted reset adapter that opens a staged
-disposable archive copy at revision 0 (or a test build exposing a scripted
-open route) plus authorized configured model access. No live matched Hadal
-arms were run in this pass; this command has only been exercised against a
-deterministic local fake host.
+The `--wdio-test-build` directory must contain executable `lowpoly-modler`
+(with the `LOWPOLY_WDIO_OPEN_PATH` marker) and `modler-mcp`. The runner copies
+them into an isolated disposable host under `<scratchRoot>/isolated-wdio-host`,
+launches one isolated host per arm with isolated home/socket variables, runs
+the supported scripted `open_project` route through the pending/poll/
+`project-replaced` reacquire transition and cleans up host process, socket and
+bundle afterwards. The production/release app bundle remains unchanged: without
+`--wdio-test-build`, running against a release app path still returns the typed
+gap `reset-open-scripted-path-unavailable` from `capabilities()` and writes
+`capability-gap.json` instead of reusing the blank kiosk reset. No live matched
+Hadal arms were run in this repository check; the isolated reset route is
+verified by a real isolated reset test when the WDIO test build binaries exist,
+while model arms remain separately subject to configured model/time access.
 
 ### Local fake-host tests
 
 `scripts/benchmark/specialist-benchmark-live.test.mjs` covers disposable copy
-staging/source immutability, altered source rejection, blank-reset rejection,
-capability/helper-drift failure with no report, matched three-arm report
-emission and validation through the fake host, interrupted-grant and failed-arm
+staging/source immutability, altered source rejection, fresh-revision `0` to
+loaded-baseline revision `1` transition and expected-baseline validation,
+blank-reset rejection, wrong-project/wrong-count rejection, generation/dirty/
+savedRevision/malformed-transition rejection, stale and timeout open errors
+preserved without retries, mismatched baseline identity (`baseline-identity-
+mismatch`) with `baseline-identities.json`, capability/helper-drift and
+missing/invalid `--wdio-test-build` gaps with no report, matched three-arm
+report emission and validation through the fake host (stages starting at
+revision `1`, finish `9`), host cleanup hooks, interrupted-grant and failed-arm
 unavailable records, truncated-log telemetry (no fabricated tokens), agent
 side-channel disqualification, changed protected normal-map audit honesty,
 anonymized scoring with missing frames, and unavailable-archive report
-emission. The fake host never launches OpenCode, the desktop app or real
-provider calls, and its generated report is clearly marked `synthetic: false`
-because it tests the runner contract only—not model quality.
+emission. When the fresh WDIO test build binaries exist at
+`src-tauri/target/wdio/release/{lowpoly-modler,modler-mcp}`, a real isolated
+reset test also stages a disposable copy, provisions the isolated host, runs
+the real `open_project` route (fresh revision `0` blank → `project-replaced`
+reacquire → `opened` revision `1` generation change → expected baseline
+240/20/1 `Untitled project`), verifies source/copy immutability, cleans up the
+tracked host/socket, and confirms the user default socket and storage paths
+were not touched. The fake host never launches OpenCode, the desktop app or
+real provider calls, and its generated report is clearly marked
+`synthetic: false` because it tests the runner contract only—not model quality.
 
 ```sh
 npx vitest run scripts/benchmark/specialist-benchmark-live.test.mjs \
@@ -619,5 +692,7 @@ node scripts/benchmark/specialist-benchmark.mjs --check-fixtures
   digest of the pinned archive's normal sheets, clip loop receipt and selected
   hatch/cave/rail-mount parts/groups; it records `changed` honestly and does
   not infer preservation for missing receipts.
-- Live run requires configured authorized model access and the reset adapter
-  gap above to be resolved; no live results are present in this repository.
+- The production/release desktop picker is unchanged; scripted open is only
+  available through the isolated `--wdio-test-build` test-host route documented
+  above. Live matched arms still require configured authorized model access and
+  host time, and no live model results are present in this repository.

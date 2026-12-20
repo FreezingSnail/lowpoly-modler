@@ -70,24 +70,56 @@
       "harnessSetup": [
         {
           "seq": 0,
-          "tool": "new_project",
+          "tool": "open_project",
           "phase": "harness-setup",
-          "requestBytes": 64,
-          "responseBytes": 240,
-          "elapsedMs": 250,
+          "requestBytes": 48,
+          "responseBytes": 180,
+          "elapsedMs": 120,
           "offsetMs": 0,
           "errorCode": null
         },
         {
           "seq": 1,
+          "tool": "open_project",
+          "phase": "harness-setup",
+          "requestBytes": 64,
+          "responseBytes": 180,
+          "elapsedMs": 260,
+          "offsetMs": 370,
+          "errorCode": "project-replaced"
+        },
+        {
+          "seq": 2,
           "tool": "inspect_scene",
           "phase": "harness-setup",
-          "baseRevision": 0,
-          "revision": 0,
+          "baseRevision": 1,
+          "revision": 1,
           "requestBytes": 48,
-          "responseBytes": 512,
-          "elapsedMs": 45,
-          "offsetMs": 250,
+          "responseBytes": 640,
+          "elapsedMs": 40,
+          "offsetMs": 630,
+          "errorCode": null
+        },
+        {
+          "seq": 3,
+          "tool": "open_project",
+          "phase": "harness-setup",
+          "requestBytes": 64,
+          "responseBytes": 220,
+          "elapsedMs": 250,
+          "offsetMs": 670,
+          "errorCode": null
+        },
+        {
+          "seq": 4,
+          "tool": "inspect_scene",
+          "phase": "harness-setup",
+          "baseRevision": 1,
+          "revision": 1,
+          "requestBytes": 48,
+          "responseBytes": 640,
+          "elapsedMs": 40,
+          "offsetMs": 920,
           "errorCode": null
         }
       ],
@@ -120,8 +152,8 @@
               "role": "compact",
               "stageId": "director",
               "phase": "agent",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 48,
               "responseBytes": 900,
               "elapsedMs": 40,
@@ -134,8 +166,8 @@
               "role": "compact",
               "stageId": "blockout",
               "phase": "agent",
-              "baseRevision": 0,
-              "revision": 2,
+              "baseRevision": 1,
+              "revision": 3,
               "requestBytes": 1400,
               "responseBytes": 300,
               "elapsedMs": 80,
@@ -148,8 +180,8 @@
               "role": "compact",
               "stageId": "blockout",
               "phase": "agent",
-              "baseRevision": 2,
-              "revision": 2,
+              "baseRevision": 3,
+              "revision": 3,
               "requestBytes": 64,
               "responseBytes": 700,
               "elapsedMs": 35,
@@ -164,8 +196,8 @@
               "role": "compact",
               "stageId": "geometry",
               "phase": "agent",
-              "baseRevision": 2,
-              "revision": 4,
+              "baseRevision": 3,
+              "revision": 5,
               "requestBytes": 1500,
               "responseBytes": 320,
               "elapsedMs": 90,
@@ -178,8 +210,8 @@
               "role": "compact",
               "stageId": "surface",
               "phase": "agent",
-              "baseRevision": 4,
-              "revision": 4,
+              "baseRevision": 5,
+              "revision": 5,
               "requestBytes": 900,
               "responseBytes": 120,
               "elapsedMs": 30,
@@ -192,8 +224,8 @@
               "role": "compact",
               "stageId": "surface",
               "phase": "agent",
-              "baseRevision": 4,
-              "revision": 6,
+              "baseRevision": 5,
+              "revision": 7,
               "requestBytes": 1300,
               "responseBytes": 280,
               "elapsedMs": 70,
@@ -207,8 +239,8 @@
               "role": "compact",
               "stageId": "animation",
               "phase": "agent",
-              "baseRevision": 6,
-              "revision": 8,
+              "baseRevision": 7,
+              "revision": 9,
               "requestBytes": 1100,
               "responseBytes": 260,
               "elapsedMs": 65,
@@ -221,8 +253,8 @@
               "role": "compact",
               "stageId": "reviewer",
               "phase": "agent",
-              "baseRevision": 8,
-              "revision": 8,
+              "baseRevision": 9,
+              "revision": 9,
               "requestBytes": 240,
               "responseBytes": 9200,
               "elapsedMs": 120,
@@ -237,47 +269,47 @@
           "stageId": "director",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 0,
-          "resultRevision": 0
+          "baselineRevision": 1,
+          "resultRevision": 1
         },
         {
           "stageId": "blockout",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 0,
-          "resultRevision": 2
+          "baselineRevision": 1,
+          "resultRevision": 3
         },
         {
           "stageId": "geometry",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 2,
-          "resultRevision": 4
+          "baselineRevision": 3,
+          "resultRevision": 5
         },
         {
           "stageId": "surface",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 4,
-          "resultRevision": 6
+          "baselineRevision": 5,
+          "resultRevision": 7
         },
         {
           "stageId": "animation",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 6,
-          "resultRevision": 8
+          "baselineRevision": 7,
+          "resultRevision": 9
         },
         {
           "stageId": "reviewer",
           "role": "compact",
           "sessionId": "A-compact",
-          "baselineRevision": 8,
-          "resultRevision": 8
+          "baselineRevision": 9,
+          "resultRevision": 9
         }
       ],
       "finish": {
-        "revision": 8,
+        "revision": 9,
         "status": "completed"
       },
       "renders": [
@@ -401,24 +433,56 @@
       "harnessSetup": [
         {
           "seq": 0,
-          "tool": "new_project",
+          "tool": "open_project",
           "phase": "harness-setup",
-          "requestBytes": 64,
-          "responseBytes": 240,
-          "elapsedMs": 250,
+          "requestBytes": 48,
+          "responseBytes": 180,
+          "elapsedMs": 120,
           "offsetMs": 0,
           "errorCode": null
         },
         {
           "seq": 1,
+          "tool": "open_project",
+          "phase": "harness-setup",
+          "requestBytes": 64,
+          "responseBytes": 180,
+          "elapsedMs": 260,
+          "offsetMs": 370,
+          "errorCode": "project-replaced"
+        },
+        {
+          "seq": 2,
           "tool": "inspect_scene",
           "phase": "harness-setup",
-          "baseRevision": 0,
-          "revision": 0,
+          "baseRevision": 1,
+          "revision": 1,
           "requestBytes": 48,
-          "responseBytes": 512,
-          "elapsedMs": 45,
-          "offsetMs": 250,
+          "responseBytes": 640,
+          "elapsedMs": 40,
+          "offsetMs": 630,
+          "errorCode": null
+        },
+        {
+          "seq": 3,
+          "tool": "open_project",
+          "phase": "harness-setup",
+          "requestBytes": 64,
+          "responseBytes": 220,
+          "elapsedMs": 250,
+          "offsetMs": 670,
+          "errorCode": null
+        },
+        {
+          "seq": 4,
+          "tool": "inspect_scene",
+          "phase": "harness-setup",
+          "baseRevision": 1,
+          "revision": 1,
+          "requestBytes": 48,
+          "responseBytes": 640,
+          "elapsedMs": 40,
+          "offsetMs": 920,
           "errorCode": null
         }
       ],
@@ -501,8 +565,8 @@
               "role": "director",
               "stageId": "director",
               "phase": "agent",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 50,
               "responseBytes": 800,
               "elapsedMs": 35,
@@ -515,8 +579,8 @@
               "role": "blockout",
               "stageId": "blockout",
               "phase": "agent",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 60,
               "responseBytes": 900,
               "elapsedMs": 40,
@@ -529,8 +593,8 @@
               "role": "blockout",
               "stageId": "blockout",
               "phase": "agent",
-              "baseRevision": 0,
-              "revision": 2,
+              "baseRevision": 1,
+              "revision": 3,
               "requestBytes": 1300,
               "responseBytes": 280,
               "elapsedMs": 70,
@@ -543,8 +607,8 @@
               "role": "geometry",
               "stageId": "geometry",
               "phase": "agent",
-              "baseRevision": 2,
-              "revision": 4,
+              "baseRevision": 3,
+              "revision": 5,
               "requestBytes": 1400,
               "responseBytes": 300,
               "elapsedMs": 80,
@@ -557,8 +621,8 @@
               "role": "surface",
               "stageId": "surface",
               "phase": "agent",
-              "baseRevision": 4,
-              "revision": 4,
+              "baseRevision": 5,
+              "revision": 5,
               "requestBytes": 900,
               "responseBytes": 120,
               "elapsedMs": 25,
@@ -571,8 +635,8 @@
               "role": "surface",
               "stageId": "surface",
               "phase": "agent",
-              "baseRevision": 4,
-              "revision": 6,
+              "baseRevision": 5,
+              "revision": 7,
               "requestBytes": 1250,
               "responseBytes": 260,
               "elapsedMs": 70,
@@ -586,8 +650,8 @@
               "role": "animation",
               "stageId": "animation",
               "phase": "agent",
-              "baseRevision": 6,
-              "revision": 8,
+              "baseRevision": 7,
+              "revision": 9,
               "requestBytes": 1100,
               "responseBytes": 230,
               "elapsedMs": 60,
@@ -600,8 +664,8 @@
               "role": "reviewer",
               "stageId": "reviewer",
               "phase": "agent",
-              "baseRevision": 8,
-              "revision": 8,
+              "baseRevision": 9,
+              "revision": 9,
               "requestBytes": 400,
               "responseBytes": 9000,
               "elapsedMs": 110,
@@ -616,47 +680,47 @@
           "stageId": "director",
           "role": "director",
           "sessionId": "B-director",
-          "baselineRevision": 0,
-          "resultRevision": 0
+          "baselineRevision": 1,
+          "resultRevision": 1
         },
         {
           "stageId": "blockout",
           "role": "blockout",
           "sessionId": "B-director",
-          "baselineRevision": 0,
-          "resultRevision": 2
+          "baselineRevision": 1,
+          "resultRevision": 3
         },
         {
           "stageId": "geometry",
           "role": "geometry",
           "sessionId": "B-director",
-          "baselineRevision": 2,
-          "resultRevision": 4
+          "baselineRevision": 3,
+          "resultRevision": 5
         },
         {
           "stageId": "surface",
           "role": "surface",
           "sessionId": "B-director",
-          "baselineRevision": 4,
-          "resultRevision": 6
+          "baselineRevision": 5,
+          "resultRevision": 7
         },
         {
           "stageId": "animation",
           "role": "animation",
           "sessionId": "B-director",
-          "baselineRevision": 6,
-          "resultRevision": 8
+          "baselineRevision": 7,
+          "resultRevision": 9
         },
         {
           "stageId": "reviewer",
           "role": "reviewer",
           "sessionId": "B-director",
-          "baselineRevision": 8,
-          "resultRevision": 8
+          "baselineRevision": 9,
+          "resultRevision": 9
         }
       ],
       "finish": {
-        "revision": 8,
+        "revision": 9,
         "status": "completed"
       },
       "renders": [
@@ -780,24 +844,56 @@
       "harnessSetup": [
         {
           "seq": 0,
-          "tool": "new_project",
+          "tool": "open_project",
           "phase": "harness-setup",
-          "requestBytes": 64,
-          "responseBytes": 240,
-          "elapsedMs": 250,
+          "requestBytes": 48,
+          "responseBytes": 180,
+          "elapsedMs": 120,
           "offsetMs": 0,
           "errorCode": null
         },
         {
           "seq": 1,
+          "tool": "open_project",
+          "phase": "harness-setup",
+          "requestBytes": 64,
+          "responseBytes": 180,
+          "elapsedMs": 260,
+          "offsetMs": 370,
+          "errorCode": "project-replaced"
+        },
+        {
+          "seq": 2,
           "tool": "inspect_scene",
           "phase": "harness-setup",
-          "baseRevision": 0,
-          "revision": 0,
+          "baseRevision": 1,
+          "revision": 1,
           "requestBytes": 48,
-          "responseBytes": 512,
-          "elapsedMs": 45,
-          "offsetMs": 250,
+          "responseBytes": 640,
+          "elapsedMs": 40,
+          "offsetMs": 630,
+          "errorCode": null
+        },
+        {
+          "seq": 3,
+          "tool": "open_project",
+          "phase": "harness-setup",
+          "requestBytes": 64,
+          "responseBytes": 220,
+          "elapsedMs": 250,
+          "offsetMs": 670,
+          "errorCode": null
+        },
+        {
+          "seq": 4,
+          "tool": "inspect_scene",
+          "phase": "harness-setup",
+          "baseRevision": 1,
+          "revision": 1,
+          "requestBytes": 48,
+          "responseBytes": 640,
+          "elapsedMs": 40,
+          "offsetMs": 920,
           "errorCode": null
         }
       ],
@@ -838,8 +934,8 @@
               "role": "director",
               "stageId": "director",
               "phase": "agent",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 48,
               "responseBytes": 820,
               "elapsedMs": 35,
@@ -877,8 +973,8 @@
               "role": "blockout",
               "stageId": "blockout",
               "phase": "agent",
-              "baseRevision": 0,
-              "revision": 0,
+              "baseRevision": 1,
+              "revision": 1,
               "requestBytes": 56,
               "responseBytes": 860,
               "elapsedMs": 40,
@@ -891,8 +987,8 @@
               "role": "blockout",
               "stageId": "blockout",
               "phase": "agent",
-              "baseRevision": 0,
-              "revision": 2,
+              "baseRevision": 1,
+              "revision": 3,
               "requestBytes": 1200,
               "responseBytes": 260,
               "elapsedMs": 75,
@@ -930,8 +1026,8 @@
               "role": "geometry",
               "stageId": "geometry",
               "phase": "agent",
-              "baseRevision": 2,
-              "revision": 4,
+              "baseRevision": 3,
+              "revision": 5,
               "requestBytes": 1400,
               "responseBytes": 300,
               "elapsedMs": 90,
@@ -969,8 +1065,8 @@
               "role": "surface",
               "stageId": "surface",
               "phase": "agent",
-              "baseRevision": 4,
-              "revision": 6,
+              "baseRevision": 5,
+              "revision": 7,
               "requestBytes": 1200,
               "responseBytes": 250,
               "elapsedMs": 75,
@@ -1008,8 +1104,8 @@
               "role": "animation",
               "stageId": "animation",
               "phase": "agent",
-              "baseRevision": 6,
-              "revision": 8,
+              "baseRevision": 7,
+              "revision": 9,
               "requestBytes": 1000,
               "responseBytes": 220,
               "elapsedMs": 60,
@@ -1047,8 +1143,8 @@
               "role": "reviewer",
               "stageId": "reviewer",
               "phase": "agent",
-              "baseRevision": 8,
-              "revision": 8,
+              "baseRevision": 9,
+              "revision": 9,
               "requestBytes": 380,
               "responseBytes": 1500,
               "elapsedMs": 100,
@@ -1061,8 +1157,8 @@
               "role": "reviewer",
               "stageId": "reviewer",
               "phase": "agent",
-              "baseRevision": 8,
-              "revision": 8,
+              "baseRevision": 9,
+              "revision": 9,
               "requestBytes": 400,
               "responseBytes": 8800,
               "elapsedMs": 105,
@@ -1077,47 +1173,47 @@
           "stageId": "director",
           "role": "director",
           "sessionId": "C-director",
-          "baselineRevision": 0,
-          "resultRevision": 0
+          "baselineRevision": 1,
+          "resultRevision": 1
         },
         {
           "stageId": "blockout",
           "role": "blockout",
           "sessionId": "C-blockout",
-          "baselineRevision": 0,
-          "resultRevision": 2
+          "baselineRevision": 1,
+          "resultRevision": 3
         },
         {
           "stageId": "geometry",
           "role": "geometry",
           "sessionId": "C-geometry",
-          "baselineRevision": 2,
-          "resultRevision": 4
+          "baselineRevision": 3,
+          "resultRevision": 5
         },
         {
           "stageId": "surface",
           "role": "surface",
           "sessionId": "C-surface",
-          "baselineRevision": 4,
-          "resultRevision": 6
+          "baselineRevision": 5,
+          "resultRevision": 7
         },
         {
           "stageId": "animation",
           "role": "animation",
           "sessionId": "C-animation",
-          "baselineRevision": 6,
-          "resultRevision": 8
+          "baselineRevision": 7,
+          "resultRevision": 9
         },
         {
           "stageId": "reviewer",
           "role": "reviewer",
           "sessionId": "C-reviewer",
-          "baselineRevision": 8,
-          "resultRevision": 8
+          "baselineRevision": 9,
+          "resultRevision": 9
         }
       ],
       "finish": {
-        "revision": 8,
+        "revision": 9,
         "status": "completed"
       },
       "renders": [

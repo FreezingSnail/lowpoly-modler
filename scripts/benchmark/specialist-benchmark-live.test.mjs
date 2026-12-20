@@ -1,12 +1,17 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,7 +23,9 @@ import {
   createDefaultHadalAdapter,
   defaultHadalCapabilityGap,
   discardHadalDisposableCopy,
+  openHadalDisposableCopy,
   parseOpencodeLinesDetailed,
+  provisionIsolatedWdioHost,
   runHadalLive,
   runHadalScenarioLive,
   scoreHadalBlindDirectory,
@@ -36,6 +43,10 @@ const ROOT = path.resolve(fileURLToPath(new URL('../../', import.meta.url)))
 const TEST_BASE = path.join(ROOT, 'evidence', 'lowpoly-modler-4m0.18')
 const SOURCE_ARCHIVE = path.join(ROOT, 'example', 'hadal-garden', 'Hadal-Garden.lowpoly')
 const SCENARIO = loadHadalScenario()
+const WDIO_TEST_BUILD = path.join(ROOT, 'src-tauri', 'target', 'wdio', 'release')
+const ISOLATED_BUILD_READY =
+  existsSync(path.join(WDIO_TEST_BUILD, 'lowpoly-modler')) &&
+  existsSync(path.join(WDIO_TEST_BUILD, 'modler-mcp'))
 
 function makeWorkspace(name) {
   mkdirSync(TEST_BASE, { recursive: true })
@@ -187,7 +198,13 @@ function fakeClip() {
 }
 
 function makeFakeHost(options = {}) {
-  const state = { revision: 0, runId: null }
+  const state = {
+    revision: 0,
+    runId: null,
+    currentRunId: null,
+    currentPurpose: null,
+    loadedSummary: null,
+  }
   const adapter = {
     name: 'local-fake-host',
     maxActiveTurns: 0,
@@ -195,7 +212,11 @@ function makeFakeHost(options = {}) {
     turns: [],
     openedCopies: [],
     discardedCopies: [],
+    closedHosts: [],
     helperClients: 0,
+    async closeHost(scope = {}) {
+      adapter.closedHosts.push(scope.runId ?? null)
+    },
     async readHostIdentity() {
       return {
         name: 'opencode',
@@ -284,7 +305,7 @@ function makeFakeHost(options = {}) {
       }
       const guided = configIndex >= 0 && role === null
       const toolCount = role ? toolNames.length : guided ? 25 : 21
-      const wireBytes = role ? toolNames.length * 1500 : guided ? 66747 : 57435
+      const wireBytes = role ? toolNames.length * 1500 : guided ? 66747 : 65799
       return {
         serverName: 'lowpoly-modler',
         serverVersion: '0.1.0',
@@ -317,38 +338,136 @@ function makeFakeHost(options = {}) {
       }
       if (!existsSync(copyPath)) throw new Error('disposable copy missing')
       const copyBytes = readFileSync(copyPath)
-      if (sha256Buffer(copyBytes) !== scenario.source.sha256) {
+      const copySha256 = sha256Buffer(copyBytes)
+      if (copySha256 !== scenario.source.sha256) {
         throw new Error('disposable copy digest mismatch')
       }
       adapter.openedCopies.push({ runId, copyPath })
       state.runId = runId
-      state.revision = 0
-      if (options.blankReset) {
-        return {
-          summary: {
-            revision: expectedRevision,
-            projectName: 'Untitled project',
-            generation: 'gen-blank',
-            totals: { partCount: 0, groupCount: 0, faceCount: 0, clipCount: 0 },
-          },
-          elapsedMs: 1,
-          inspectElapsedMs: 1,
-        }
-      }
-      return {
-        summary: {
-          revision: expectedRevision,
-          projectName: 'Untitled project',
-          generation: 'gen-hadal',
-          totals: {
-            partCount: 240,
-            groupCount: 20,
-            faceCount: 1000,
-            clipCount: 1,
-            materialCount: 11,
-            paintableFaceCount: 22,
-          },
+      state.currentRunId = runId
+      const freshRevision = options.freshRevision ?? scenario.resetPolicy.freshSessionRevision ?? 0
+      const freshGeneration = options.freshGeneration ?? 'gen-fresh'
+      const freshSummary = {
+        kind: 'summary',
+        revision: freshRevision,
+        projectName: options.freshProjectName ?? 'Untitled project',
+        generation: freshGeneration,
+        selection: { partIds: [], groupIds: [], faceIds: [] },
+        totals: {
+          partCount: options.freshPartCount ?? 0,
+          groupCount: options.freshGroupCount ?? 0,
+          faceCount: 0,
+          clipCount: options.freshClipCount ?? 0,
+          materialCount: 0,
+          paintableFaceCount: 0,
         },
+        groups: [],
+        nextCursor: null,
+      }
+      const loadedRevision = options.loadedRevision ?? expectedRevision ?? 1
+      const loadedGeneration = options.loadedGeneration ?? 'gen-hadal'
+      const loadedSummary = {
+        kind: 'summary',
+        revision: loadedRevision,
+        projectName: options.loadedProjectName ?? 'Untitled project',
+        generation: loadedGeneration,
+        selection: { partIds: [], groupIds: [], faceIds: [] },
+        totals: {
+          partCount: options.loadedPartCount ?? (options.blankReset ? 0 : 240),
+          groupCount: options.loadedGroupCount ?? (options.blankReset ? 0 : 20),
+          faceCount: options.blankReset ? 0 : 1000,
+          clipCount: options.loadedClipCount ?? (options.blankReset ? 0 : 1),
+          materialCount: options.blankReset ? 0 : 11,
+          paintableFaceCount: options.blankReset ? 0 : 22,
+        },
+        groups: [],
+        nextCursor: null,
+      }
+      state.revision = loadedRevision
+      state.loadedSummary = loadedSummary
+      const defaultTransition = {
+        outcome: options.transitionOutcome ?? 'opened',
+        freshRevision: freshSummary.revision,
+        loadedRevision,
+        freshGeneration,
+        loadedGeneration,
+        terminalRevision: loadedRevision,
+        terminalGeneration: loadedGeneration,
+        savedRevision: options.savedRevision ?? loadedRevision,
+        dirty: options.dirty ?? false,
+        projectReplacedReacquired: options.projectReplacedReacquired ?? true,
+        projectReplacedCount: 1,
+        reacquiredRevision: loadedRevision,
+        reacquiredGeneration: loadedGeneration,
+        copyBasename: path.basename(copyPath),
+        copySha256,
+      }
+      const transition = Object.prototype.hasOwnProperty.call(options, 'transition')
+        ? options.transition
+        : defaultTransition
+      const setupEvents = Object.prototype.hasOwnProperty.call(options, 'setupEvents')
+        ? options.setupEvents
+        : [
+            {
+              seq: 0,
+              tool: 'open_project',
+              phase: 'harness-setup',
+              requestBytes: 48,
+              responseBytes: 180,
+              elapsedMs: 5,
+              offsetMs: 0,
+              errorCode: null,
+            },
+            {
+              seq: 1,
+              tool: 'open_project',
+              phase: 'harness-setup',
+              requestBytes: 40,
+              responseBytes: 180,
+              elapsedMs: 4,
+              offsetMs: 5,
+              errorCode: 'project-replaced',
+            },
+            {
+              seq: 2,
+              tool: 'inspect_scene',
+              phase: 'harness-setup',
+              baseRevision: loadedRevision,
+              revision: loadedRevision,
+              requestBytes: 24,
+              responseBytes: 260,
+              elapsedMs: 2,
+              offsetMs: 9,
+              errorCode: null,
+            },
+            {
+              seq: 3,
+              tool: 'open_project',
+              phase: 'harness-setup',
+              requestBytes: 40,
+              responseBytes: 200,
+              elapsedMs: 4,
+              offsetMs: 11,
+              errorCode: null,
+            },
+            {
+              seq: 4,
+              tool: 'inspect_scene',
+              phase: 'harness-setup',
+              baseRevision: loadedRevision,
+              revision: loadedRevision,
+              requestBytes: 24,
+              responseBytes: 260,
+              elapsedMs: 2,
+              offsetMs: 15,
+              errorCode: null,
+            },
+          ]
+      return {
+        summary: loadedSummary,
+        freshSummary,
+        transition,
+        setupEvents,
         elapsedMs: 12,
         inspectElapsedMs: 3,
         requestBytes: 48,
@@ -382,11 +501,11 @@ function makeFakeHost(options = {}) {
         const role = params.role
         const armId = params.armId
         let revision = state.revision
-        if (armId === 'A' || armId === 'B') revision = 8
-        else if (role === 'blockout') revision = 2
-        else if (role === 'geometry') revision = 4
-        else if (role === 'surface') revision = 6
-        else if (role === 'animation') revision = 8
+        if (armId === 'A' || armId === 'B') revision = 9
+        else if (role === 'blockout') revision = 3
+        else if (role === 'geometry') revision = 5
+        else if (role === 'surface') revision = 7
+        else if (role === 'animation') revision = 9
         state.revision = Math.max(state.revision, revision)
         const sessionId =
           armId === 'A' || armId === 'B'
@@ -420,7 +539,7 @@ function makeFakeHost(options = {}) {
             ? options.truncate(params, state)
             : options.truncate?.[armId] === true
         if (truncated) {
-          toolEvent(1, 'lowpoly_modler_inspect_scene', { query: { kind: 'summary' } }, { ok: true, revision: 0 })
+          toolEvent(1, 'lowpoly_modler_inspect_scene', { query: { kind: 'summary' } }, { ok: true, revision: 1 })
           if (sideChannel) {
             toolEvent(2, 'read', { filePath: 'project.json' }, { ok: true, text: 'hidden' })
           }
@@ -439,17 +558,17 @@ function makeFakeHost(options = {}) {
           }
         }
         if (armId === 'A') {
-          toolEvent(1, 'lowpoly_modler_inspect_scene', { query: { kind: 'summary' } }, { ok: true, revision: 0 })
-          toolEvent(2, 'lowpoly_modler_apply_edits', { baseRevision: 0, commands: [] }, { ok: true, revision: 8 })
+          toolEvent(1, 'lowpoly_modler_inspect_scene', { query: { kind: 'summary' } }, { ok: true, revision: 1 })
+          toolEvent(2, 'lowpoly_modler_apply_edits', { baseRevision: 1, commands: [] }, { ok: true, revision: 9 })
         } else if (armId === 'B') {
           toolEvent(1, 'lowpoly_modler_specialist_brief', { role: 'director' }, { ok: true, stage: 'director' })
           toolEvent(
             2,
             'lowpoly_modler_specialist_handoff',
-            { fromRole: 'director', nextRole: 'blockout', baseline: { revision: 0 } },
-            { accepted: true, fromRole: 'director', nextRole: 'blockout', baseline: { revision: 0 } },
+            { fromRole: 'director', nextRole: 'blockout', baseline: { revision: 1 } },
+            { accepted: true, fromRole: 'director', nextRole: 'blockout', baseline: { revision: 1 } },
           )
-          toolEvent(3, 'lowpoly_modler_apply_edits', { baseRevision: 0, commands: [] }, { ok: true, revision: 8 })
+          toolEvent(3, 'lowpoly_modler_apply_edits', { baseRevision: 1, commands: [] }, { ok: true, revision: 9 })
         } else if (role === 'reviewer') {
           toolEvent(1, 'lowpoly_modler_review_model', { baseRevision: revision }, { ok: true, revision })
           toolEvent(
@@ -459,7 +578,7 @@ function makeFakeHost(options = {}) {
             { ok: true, revision },
           )
         } else if (role === 'director') {
-          toolEvent(1, 'lowpoly_modler_inspect_scene', { query: { kind: 'summary' } }, { ok: true, revision: 0 })
+          toolEvent(1, 'lowpoly_modler_inspect_scene', { query: { kind: 'summary' } }, { ok: true, revision: 1 })
         } else {
           toolEvent(
             1,
@@ -497,8 +616,10 @@ function makeFakeHost(options = {}) {
         adapter.activeTurns -= 1
       }
     },
-    createHelperClient() {
+    createHelperClient(params = {}) {
       adapter.helperClients += 1
+      if (params?.purpose) state.currentPurpose = params.purpose
+      if (params?.runId) state.currentRunId = params.runId
       const records = []
       const client = {
         records,
@@ -531,23 +652,28 @@ function makeFakeHost(options = {}) {
             }
           }
           if (query.kind === 'summary') {
+            const base = state.loadedSummary ?? {
+              projectName: 'Untitled project',
+              generation: 'gen-hadal',
+              totals: {
+                partCount: 240,
+                groupCount: 20,
+                faceCount: 1000,
+                clipCount: 1,
+                materialCount: 11,
+                paintableFaceCount: 22,
+              },
+            }
             return {
               isError: false,
               errorCode: null,
               structuredContent: {
                 kind: 'summary',
                 revision: state.revision,
-                projectName: 'Untitled project',
-                generation: 'gen-hadal',
+                projectName: base.projectName,
+                generation: base.generation,
                 selection: { partIds: [], groupIds: [], faceIds: [] },
-                totals: {
-                  partCount: 240,
-                  groupCount: 20,
-                  faceCount: 1000,
-                  clipCount: 1,
-                  materialCount: 11,
-                  paintableFaceCount: 22,
-                },
+                totals: { ...base.totals },
                 groups: [],
                 nextCursor: null,
               },
@@ -589,7 +715,13 @@ function makeFakeHost(options = {}) {
             }
           }
           if (query.kind === 'surface-analysis') {
-            const mutateNormals = Boolean(options.mutateNormals) && state.revision !== 0
+            const baselineMismatch =
+              Array.isArray(options.baselineMismatchRuns) &&
+              options.baselineMismatchRuns.includes(state.currentRunId) &&
+              state.currentPurpose === 'baseline'
+            const mutateNormals =
+              (Boolean(options.mutateNormals) && state.currentPurpose !== 'baseline') ||
+              baselineMismatch
             return {
               isError: false,
               errorCode: null,
@@ -657,6 +789,117 @@ function makeFakeHost(options = {}) {
 
 function readJson(filePath) {
   return JSON.parse(readFileSync(filePath, 'utf8'))
+}
+
+function processesMatching(fragment) {
+  const result = spawnSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' })
+  if (result.status !== 0) return []
+  return result.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.includes(fragment))
+    .map((line) => {
+      const match = /^(\d+)\s+(.*)$/.exec(line)
+      return match ? { pid: Number(match[1]), command: match[2] } : null
+    })
+    .filter(Boolean)
+}
+
+async function waitForNoProcess(fragment, timeoutMs = 3000) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    if (processesMatching(fragment).length === 0) return []
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return processesMatching(fragment)
+}
+
+function snapshotPathState(paths) {
+  const snapshot = {}
+  for (const target of paths) {
+    try {
+      const stat = statSync(target)
+      const entry = {
+        exists: true,
+        directory: stat.isDirectory(),
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+      }
+      if (stat.isDirectory()) {
+        const entries = []
+        const walk = (directory, prefix = '') => {
+          for (const name of readdirSync(directory).sort()) {
+            const full = path.join(directory, name)
+            let childStat
+            try {
+              childStat = statSync(full)
+            } catch {
+              continue
+            }
+            entries.push(
+              `${prefix}${name}:${childStat.isDirectory() ? 'd' : 'f'}:${childStat.size}:${childStat.mtimeMs}`,
+            )
+            if (childStat.isDirectory()) walk(full, `${prefix}${name}/`)
+          }
+        }
+        walk(target)
+        entry.entries = entries
+      }
+      snapshot[target] = entry
+    } catch {
+      snapshot[target] = { exists: false }
+    }
+  }
+  return snapshot
+}
+
+function shortSocketDirs() {
+  try {
+    return readdirSync(path.join(tmpdir(), 'opencode'))
+      .filter((name) => name.startsWith('lm-'))
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+async function runSingleFailure(options) {
+  const workspace = makeWorkspace('failure')
+  try {
+    const adapter = makeFakeHost(options)
+    const status = await runHadalLive(
+      [
+        '--hadal',
+        '--app',
+        '/fake/Lowpoly Modler.app',
+        '--sequence',
+        'A',
+        '--evidence-dir',
+        path.join(workspace, 'evidence'),
+        '--scratch-root',
+        path.join(workspace, 'scratch'),
+        '--report-out',
+        path.join(workspace, 'report.json'),
+      ],
+      { stdout: { write() {} } },
+      { adapter, scenario: SCENARIO },
+    )
+    const partial = readJson(
+      path.join(workspace, 'evidence', 'captured-hadal-partial.json'),
+    )
+    const identities = readJson(
+      path.join(workspace, 'evidence', 'baseline-identities.json'),
+    )
+    return {
+      status,
+      armFailures: partial.armFailures,
+      identities,
+      closedHosts: [...adapter.closedHosts],
+      turns: adapter.turns.length,
+    }
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
 }
 
 describe('Hadal live runner reset, capabilities and local fake host', () => {
@@ -870,7 +1113,7 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
         expect(Object.keys(arm.blindedScore.verdicts).sort()).toEqual(
           SCENARIO.blindedScoringRubric.criteria.map((criterion) => criterion.id).sort(),
         )
-        expect(arm.finish.actualRevision).toBe(8)
+        expect(arm.finish.actualRevision).toBe(9)
         expect(arm.finish.revisionStatus).toBe('matched')
         expect(arm.renders.status).toBe('complete')
         expect(arm.renders.viewId).toBe('garden-view')
@@ -908,6 +1151,31 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
       expect(adapter.maxActiveTurns).toBe(1)
       expect(adapter.openedCopies).toHaveLength(3)
       expect(adapter.turns).toHaveLength(1 + 1 + 6)
+      expect(adapter.closedHosts).toEqual(['A-r1', 'B-r1', 'C-r1'])
+      const baselineIdentities = readJson(path.join(evidenceDir, 'baseline-identities.json'))
+      expect(baselineIdentities).toMatchObject({
+        kind: 'specialist-benchmark-hadal-baseline-identities',
+        exactMatch: true,
+        sourceSha256: SCENARIO.source.sha256,
+      })
+      expect(baselineIdentities.arms).toHaveLength(3)
+      expect(
+        baselineIdentities.arms.every(
+          (entry) => entry.status === 'captured' && entry.digest === baselineIdentities.firstDigest,
+        ),
+      ).toBe(true)
+      for (const arm of report.arms) {
+        expect(arm.stages[0].baselineRevision).toBe(1)
+      }
+      const rawA = readJson(path.join(evidenceDir, 'runs', 'A-r1', 'run.json'))
+      expect(rawA.armInput.baselineIdentity.digest).toBe(baselineIdentities.firstDigest)
+      expect(rawA.transition).toMatchObject({
+        outcome: 'opened',
+        freshRevision: 0,
+        loadedRevision: 1,
+        savedRevision: 1,
+        dirty: false,
+      })
       const prompts = adapter.turns.map((turn) => turn.prompt)
       expect(prompts[0]).toBe(SCENARIO.refinementBrief.prompt)
       expect(prompts[1]).toContain('guided single-context staged work')
@@ -1163,10 +1431,10 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
           hadal: true,
           useExisting: false,
           skipBlinded: false,
-          expectedBuildId: '233110c79ab64148',
-          expectedFingerprint: '01c49a8bbb3301d2',
+          expectedBuildId: 'd481a18341690ae2',
+          expectedFingerprint: 'fbd74137e733888e',
           expectedBinarySha256:
-            '6d1a76de2609386483bebf20d435803d1a5b7c2da97cbeaf374df68e77f2e0de',
+            '9250051e3ef804ec7e190d15c5f5f66d027d1016fa30f096fb86409227d32309',
         },
         { stdout: { write() {} } },
         { adapter: makeFakeHost(), scenario: scenarioDoc },
@@ -1232,4 +1500,301 @@ describe('Hadal live runner reset, capabilities and local fake host', () => {
       claimedResult: null,
     })
   })
+
+  it('enforces fresh and loaded revisions, scene identity and saved transition evidence', async () => {
+    const cases = [
+      { options: { freshRevision: 1 }, code: 'reset-revision-mismatch' },
+      { options: { loadedRevision: 2 }, code: 'reset-revision-mismatch' },
+      { options: { loadedProjectName: 'Wrong project' }, code: 'reset-scene-identity-mismatch' },
+      { options: { loadedPartCount: 239 }, code: 'reset-scene-identity-mismatch' },
+      { options: { loadedGroupCount: 19 }, code: 'reset-scene-identity-mismatch' },
+      { options: { loadedClipCount: 2 }, code: 'reset-scene-identity-mismatch' },
+      { options: { loadedGeneration: 'gen-fresh' }, code: 'reset-transition-mismatch' },
+      { options: { dirty: true }, code: 'reset-transition-mismatch' },
+      { options: { savedRevision: 0 }, code: 'reset-transition-mismatch' },
+      { options: { freshPartCount: 1 }, code: 'reset-transition-mismatch' },
+      { options: { transitionOutcome: 'pending' }, code: 'reset-transition-mismatch' },
+      { options: { transition: null }, code: 'reset-transition-mismatch' },
+      { options: { transition: { outcome: 'opened' } }, code: 'reset-transition-mismatch' },
+    ]
+    for (const entry of cases) {
+      const result = await runSingleFailure(entry.options)
+      expect(result.status).toBe(0)
+      expect(result.armFailures[0]).toMatchObject({ armId: 'A', code: entry.code })
+      expect(result.turns).toBe(0)
+      expect(result.closedHosts).toEqual(['A-r1'])
+      expect(result.identities.arms).toEqual([
+        { runId: 'A-r1', armId: 'A', status: 'unavailable', code: entry.code },
+      ])
+    }
+  })
+
+  it('preserves stale open errors and bounded open timeouts without retry or model turns', async () => {
+    for (const code of [
+      'stale-revision',
+      'invalid-arguments',
+      'stale',
+      'confirmation-required',
+      'failed',
+      'reset-open-timeout',
+    ]) {
+      const result = await runSingleFailure({
+        openFailures: { 'A-r1': { code, message: `${code} during reset open` } },
+      })
+      expect(result.status).toBe(0)
+      expect(result.armFailures[0]).toMatchObject({ armId: 'A', code })
+      expect(result.turns).toBe(0)
+      expect(result.closedHosts).toEqual(['A-r1'])
+    }
+  })
+
+  it('rejects a mismatched baseline identity across arms and records exact identities', async () => {
+    const workspace = makeWorkspace('baseline-mismatch')
+    try {
+      const evidenceDir = path.join(workspace, 'evidence')
+      const adapter = makeFakeHost({ baselineMismatchRuns: ['B-r1'] })
+      const status = await runHadalLive(
+        [
+          '--hadal',
+          '--app',
+          '/fake/Lowpoly Modler.app',
+          '--sequence',
+          'A,B,C',
+          '--evidence-dir',
+          evidenceDir,
+          '--scratch-root',
+          path.join(workspace, 'scratch'),
+          '--report-out',
+          path.join(workspace, 'report.json'),
+        ],
+        { stdout: { write() {} } },
+        { adapter, scenario: SCENARIO },
+      )
+      expect(status).toBe(0)
+      const report = readJson(path.join(workspace, 'report.json'))
+      expect(validateHadalReport(report, SCENARIO)).toEqual(report)
+      expect(report.evidenceStatus).toBe('partial-real-evidence')
+      expect(report.summary).toMatchObject({
+        armsAvailable: 2,
+        armsUnavailable: 1,
+        claimedWin: null,
+      })
+      const armB = report.arms.find((entry) => entry.armId === 'B')
+      expect(armB.status).toBe('unavailable')
+      expect(armB.unavailable).toMatchObject({ code: 'baseline-identity-mismatch' })
+      expect(armB.blindedScore.nativeOnlyEligible).toBe(false)
+      const identities = readJson(path.join(evidenceDir, 'baseline-identities.json'))
+      expect(identities.exactMatch).toBe(false)
+      expect(identities.arms.map((entry) => [entry.runId, entry.status])).toEqual([
+        ['A-r1', 'captured'],
+        ['B-r1', 'mismatch'],
+        ['C-r1', 'captured'],
+      ])
+      const [armAIdentity, armBIdentity, armCIdentity] = identities.arms
+      expect(armAIdentity.digest).toBe(armCIdentity.digest)
+      expect(armBIdentity.digest).not.toBe(armAIdentity.digest)
+      expect(armAIdentity.identity).toMatchObject({
+        revision: 1,
+        projectName: 'Untitled project',
+        generation: 'gen-hadal',
+        sourceSha256: SCENARIO.source.sha256,
+        copySha256: SCENARIO.source.sha256,
+      })
+      expect(JSON.stringify(identities)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+      const rawA = readJson(path.join(evidenceDir, 'runs', 'A-r1', 'run.json'))
+      expect(rawA.armInput.baselineIdentity.digest).toBe(armAIdentity.digest)
+      expect(rawA.transition.outcome).toBe('opened')
+      expect(adapter.closedHosts).toEqual(['A-r1', 'B-r1', 'C-r1'])
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('reports a typed capability gap for a missing or invalid isolated wdio test build', async () => {
+    const workspace = makeWorkspace('wdio-gap')
+    try {
+      const scratchRoot = path.join(workspace, 'scratch')
+      const missing = path.join(workspace, 'missing-build')
+      const adapter = createDefaultHadalAdapter({ wdioTestBuild: missing, scratchRoot })
+      const capabilities = await adapter.capabilities()
+      expect(capabilities).toMatchObject({
+        ok: false,
+        supported: false,
+        code: 'wdio-test-build-invalid',
+        capability: 'isolated-wdio-test-host',
+      })
+      const badBuild = path.join(workspace, 'bad-build')
+      mkdirSync(badBuild)
+      writeFileSync(path.join(badBuild, 'lowpoly-modler'), 'not-a-wdio-test-build')
+      writeFileSync(path.join(badBuild, 'modler-mcp'), 'not-a-helper')
+      chmodSync(path.join(badBuild, 'lowpoly-modler'), 0o755)
+      chmodSync(path.join(badBuild, 'modler-mcp'), 0o755)
+      const badAdapter = createDefaultHadalAdapter({
+        wdioTestBuild: badBuild,
+        scratchRoot: path.join(workspace, 'scratch-bad'),
+      })
+      const badCapabilities = await badAdapter.capabilities()
+      expect(badCapabilities).toMatchObject({
+        ok: false,
+        code: 'wdio-test-build-invalid',
+        capability: 'isolated-wdio-test-host',
+      })
+      expect(badCapabilities.detail).toContain('scripted open marker')
+
+      const evidenceDir = path.join(workspace, 'evidence')
+      const reportOut = path.join(workspace, 'report.json')
+      await expect(
+        runHadalLive(
+          [
+            '--hadal',
+            '--wdio-test-build',
+            missing,
+            '--evidence-dir',
+            evidenceDir,
+            '--scratch-root',
+            path.join(workspace, 'scratch-run'),
+            '--report-out',
+            reportOut,
+          ],
+          { stdout: { write() {} } },
+          { scenario: SCENARIO },
+        ),
+      ).rejects.toMatchObject({ code: 'wdio-test-build-invalid' })
+      expect(existsSync(reportOut)).toBe(false)
+      const gap = readJson(path.join(evidenceDir, 'capability-gap.json'))
+      expect(gap).toMatchObject({
+        kind: 'specialist-benchmark-hadal-capability-gap',
+        status: 'unavailable',
+        code: 'wdio-test-build-invalid',
+        capability: 'isolated-wdio-test-host',
+      })
+      expect(JSON.stringify(gap)).not.toMatch(/\/(Users|home|private|tmp|var)\//)
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(!ISOLATED_BUILD_READY)(
+    'runs a real isolated WDIO reset through the scripted open route and cleans up',
+    async () => {
+      const workspace = makeWorkspace('isolated-reset')
+      const scratchRoot = path.join(workspace, 'scratch')
+      let adapter = null
+      try {
+        const sourceBefore = sha256Buffer(readFileSync(SOURCE_ARCHIVE))
+        const uid = typeof process.getuid === 'function' ? process.getuid() : 0
+        const userPaths = [
+          path.join('/tmp', `lowpoly-modler-${uid}`),
+          path.join(homedir(), 'Library', 'WebKit', 'dev.lowpolymodler.desktop'),
+          path.join(homedir(), 'Library', 'WebKit', 'lowpoly-modler'),
+          path.join(homedir(), 'Library', 'Application Support', 'dev.lowpolymodler.desktop'),
+          path.join(homedir(), 'Library', 'Preferences', 'dev.lowpolymodler.desktop.plist'),
+        ]
+        const userBefore = snapshotPathState(userPaths)
+        const socketsBefore = shortSocketDirs()
+        const copy = stageHadalDisposableCopy({
+          scenario: SCENARIO,
+          scratchRoot,
+          runId: 'R-r1',
+        })
+        const copyBefore = sha256Buffer(readFileSync(copy.copyPath))
+        const host = provisionIsolatedWdioHost({
+          testBuildDir: WDIO_TEST_BUILD,
+          scratchRoot,
+        })
+        expect(host.markerVerified).toBe(true)
+        expect(existsSync(host.binaryPath)).toBe(true)
+        expect(existsSync(host.helperPath)).toBe(true)
+        expect(
+          readFileSync(path.join(host.appPath, 'Contents', 'Info.plist'), 'utf8'),
+        ).toContain('dev.lowpolymodler.desktop')
+        adapter = createDefaultHadalAdapter({
+          wdioTestBuild: WDIO_TEST_BUILD,
+          scratchRoot,
+          isolatedHost: host,
+        })
+        const capabilities = await adapter.capabilities({ scenario: SCENARIO })
+        expect(capabilities).toMatchObject({
+          ok: true,
+          supported: true,
+          isolatedHost: true,
+          markerVerified: true,
+        })
+        const opened = await openHadalDisposableCopy({
+          adapter,
+          copyPath: copy.copyPath,
+          helperPath: host.helperPath,
+          scenario: SCENARIO,
+          appPath: host.appPath,
+          runId: 'R-r1',
+        })
+        expect(opened.freshSummary).toMatchObject({
+          revision: 0,
+          generation: 'project#1.0.0.0',
+        })
+        expect(opened.freshSummary.totals).toMatchObject({
+          partCount: 0,
+          groupCount: 0,
+          clipCount: 0,
+        })
+        expect(opened.summary).toMatchObject({
+          revision: 1,
+          projectName: 'Untitled project',
+          generation: 'project#1.1.1.1',
+        })
+        expect(opened.summary.totals).toMatchObject({
+          partCount: 240,
+          groupCount: 20,
+          clipCount: 1,
+        })
+        expect(opened.summary.generation).not.toBe(opened.freshSummary.generation)
+        expect(opened.transition).toMatchObject({
+          outcome: 'opened',
+          freshRevision: 0,
+          loadedRevision: 1,
+          savedRevision: 1,
+          dirty: false,
+          projectReplacedReacquired: true,
+          copyBasename: SCENARIO.source.archiveName,
+          copySha256: SCENARIO.source.sha256,
+        })
+        expect(
+          opened.setupEvents.every((event) => event.phase === 'harness-setup'),
+        ).toBe(true)
+        expect(
+          opened.setupEvents.some(
+            (event) => event.tool === 'open_project' && event.errorCode === 'project-replaced',
+          ),
+        ).toBe(true)
+        expect(opened.setupEvents.some((event) => event.tool === 'inspect_scene')).toBe(true)
+        expect(JSON.stringify(opened.setupEvents)).not.toMatch(
+          /\/(Users|home|private|tmp|var)\//,
+        )
+        expect(processesMatching(host.binaryPath).length).toBeGreaterThan(0)
+        await adapter.closeHost()
+        expect(await waitForNoProcess(host.binaryPath)).toEqual([])
+        expect(existsSync(host.hostRoot)).toBe(false)
+        expect(existsSync(path.join(scratchRoot, 'runs', 'R-r1', 'isolated'))).toBe(false)
+        expect(shortSocketDirs()).toEqual(socketsBefore)
+        expect(snapshotPathState(userPaths)).toEqual(userBefore)
+        expect(sha256Buffer(readFileSync(SOURCE_ARCHIVE))).toBe(sourceBefore)
+        expect(sha256Buffer(readFileSync(copy.copyPath))).toBe(copyBefore)
+        discardHadalDisposableCopy({
+          copyDir: copy.copyDir,
+          sourcePath: copy.sourcePath,
+          expectedSha256: copy.expectedSha256,
+          scratchRoot,
+        })
+        expect(existsSync(copy.copyDir)).toBe(false)
+        expect(sha256Buffer(readFileSync(SOURCE_ARCHIVE))).toBe(sourceBefore)
+      } finally {
+        try {
+          await adapter?.closeHost?.()
+        } catch {
+          // Ignore cleanup failure in test teardown.
+        }
+        rmSync(workspace, { recursive: true, force: true })
+      }
+    },
+  )
 })

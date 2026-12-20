@@ -20,6 +20,9 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import {
+  accessSync,
+  chmodSync,
+  constants as fsConstants,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -30,6 +33,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -64,19 +68,22 @@ const MODEL = {
   versionStatus: 'unavailable',
 }
 const EXPECTED_HELPER = {
-  buildId: '233110c79ab64148',
-  catalogFingerprint: '01c49a8bbb3301d2',
+  buildId: 'd481a18341690ae2',
+  catalogFingerprint: 'fbd74137e733888e',
   profile: 'release',
   catalogProfile: 'compact',
   toolCount: 21,
-  toolsListWireBytes: 57435,
-  binarySha256: '6d1a76de2609386483bebf20d435803d1a5b7c2da97cbeaf374df68e77f2e0de',
+  toolsListWireBytes: 65799,
+  binarySha256: '9250051e3ef804ec7e190d15c5f5f66d027d1016fa30f096fb86409227d32309',
 }
 const RENDER_WIDTH = 512
 const RENDER_HEIGHT = 512
 const RENDER_BACKGROUND = [245, 245, 245]
-const DEFAULT_SCRATCH_ROOT =
-  '/private/var/folders/jg/8jm42wy11_v5r99zyc44s2s40000gn/T/opencode/lowpoly-modler-ej2.14'
+const DEFAULT_SCRATCH_ROOT = path.join(
+  tmpdir(),
+  'opencode',
+  'lowpoly-modler-ej2.14',
+)
 const DEFAULT_EVIDENCE_DIR = path.join(ROOT, 'evidence', 'lowpoly-modler-ej2.14')
 const DEFAULT_REPORT_OUT = path.join(
   ROOT,
@@ -97,8 +104,11 @@ const DEFAULT_HADAL_REPORT_OUT = path.join(
   'benchmark',
   'specialist-benchmark-hadal-live-report.json',
 )
-const DEFAULT_HADAL_SCRATCH_ROOT =
-  '/private/var/folders/jg/8jm42wy11_v5r99zyc44s2s40000gn/T/opencode/lowpoly-modler-4m0.18'
+const DEFAULT_HADAL_SCRATCH_ROOT = path.join(
+  tmpdir(),
+  'opencode',
+  'lowpoly-modler-4m0.18',
+)
 const HADAL_SIDE_CHANNEL_KINDS = [
   'archive-unpack',
   'filesystem-inspection',
@@ -160,6 +170,7 @@ function parseArgs(argv) {
     evidenceDir: null,
     reportOut: null,
     scratchRoot: null,
+    wdioTestBuild: null,
     hadal: false,
     useExisting: false,
     skipBlinded: false,
@@ -177,6 +188,7 @@ function parseArgs(argv) {
     '--evidence-dir',
     '--report-out',
     '--scratch-root',
+    '--wdio-test-build',
     '--expected-build-id',
     '--expected-fingerprint',
     '--expected-binary-sha256',
@@ -211,6 +223,7 @@ function parseArgs(argv) {
       if (arg === '--evidence-dir') options.evidenceDir = value
       if (arg === '--report-out') options.reportOut = value
       if (arg === '--scratch-root') options.scratchRoot = value
+      if (arg === '--wdio-test-build') options.wdioTestBuild = value
       if (arg === '--expected-build-id') options.expectedBuildId = value
       if (arg === '--expected-fingerprint') options.expectedFingerprint = value
       if (arg === '--expected-binary-sha256') options.expectedBinarySha256 = value
@@ -245,7 +258,7 @@ const USAGE =
   'Usage: node scripts/benchmark/specialist-benchmark-live.mjs ' +
   '--app <Lowpoly Modler.app> [--helper <modler-mcp>] [--sequence A,B,C] ' +
   '[--design-label ABC] [--brief <brief.json>] [--hadal] [--evidence-dir <dir>] ' +
-  '[--report-out <report.json>] [--use-existing] [--skip-blinded]'
+  '[--report-out <report.json>] [--wdio-test-build <dir>] [--use-existing] [--skip-blinded]'
 
 function readJsonFile(filePath, fallback = null) {
   try {
@@ -296,10 +309,11 @@ async function killAndWait(fragments) {
 }
 
 class McpClient {
-  constructor(helperPath, args = ['--profile', HELPER_PROFILE]) {
+  constructor(helperPath, args = ['--profile', HELPER_PROFILE], env = null) {
     this.helperPath = helperPath
     this.args = args
-    this.child = spawn(helperPath, args, { stdio: ['pipe', 'pipe', 'pipe'] })
+    const childEnv = env && typeof env === 'object' ? { ...process.env, ...env } : process.env
+    this.child = spawn(helperPath, args, { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv })
     this.buffer = ''
     this.nextId = 1
     this.pending = new Map()
@@ -957,6 +971,7 @@ async function runOpencodeTurn({
   maxCalls,
   priorCallCount,
   sessionId = null,
+  env = null,
 }) {
   const startedAtMs = Date.now()
   const args = ['run', '--standalone']
@@ -967,7 +982,7 @@ async function runOpencodeTurn({
   return new Promise((resolve) => {
     const child = spawn('opencode', args, {
       cwd,
-      env: process.env,
+      env: env && typeof env === 'object' ? { ...process.env, ...env } : process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let buffer = ''
@@ -3068,34 +3083,614 @@ export function defaultHadalCapabilityGap() {
   }
 }
 
-export function createDefaultHadalAdapter(overrides = {}) {
+const ISOLATED_WDIO_HOST_DIR = 'isolated-wdio-host'
+const ISOLATED_WDIO_APP_NAME = 'Lowpoly Modler.app'
+const ISOLATED_WDIO_MARKER = 'LOWPOLY_WDIO_OPEN_PATH'
+const ISOLATED_WDIO_INFO_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>English</string>
+	<key>CFBundleDisplayName</key>
+	<string>Lowpoly Modler</string>
+	<key>CFBundleExecutable</key>
+	<string>lowpoly-modler</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.lowpolymodler.desktop</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Lowpoly Modler</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>0.1.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.graphics-design</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>10.13</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
+`
+
+function isolatedWdioGap(detail) {
   return {
-    name: 'release-opencode-cli',
+    ok: false,
+    supported: false,
+    code: 'wdio-test-build-invalid',
+    capability: 'isolated-wdio-test-host',
+    detail: safeReportText(detail, 'isolated wdio test build is invalid', 240),
+    unblocks:
+      'Pass --wdio-test-build pointing at a fresh release test build directory containing executable lowpoly-modler (with scripted open support) and modler-mcp.',
+  }
+}
+
+function isolatedWdioError(detail) {
+  const gap = isolatedWdioGap(detail)
+  return new HadalCapabilityError(gap.code, gap.detail, gap)
+}
+
+export function provisionIsolatedWdioHost({ testBuildDir, scratchRoot }) {
+  if (
+    typeof testBuildDir !== 'string' ||
+    testBuildDir.length === 0 ||
+    typeof scratchRoot !== 'string' ||
+    scratchRoot.length === 0
+  ) {
+    throw isolatedWdioError('isolated wdio test build requires a source directory and scratch root')
+  }
+  const sourceDir = path.resolve(testBuildDir)
+  const sourceBinary = path.join(sourceDir, 'lowpoly-modler')
+  const sourceHelper = path.join(sourceDir, 'modler-mcp')
+  const verifyExecutable = (filePath, label, { requireMarker = false } = {}) => {
+    let stat
+    try {
+      stat = statSync(filePath)
+    } catch {
+      throw isolatedWdioError(`${label} is missing from the wdio test build`)
+    }
+    if (!stat.isFile()) {
+      throw isolatedWdioError(`${label} is not a file in the wdio test build`)
+    }
+    try {
+      accessSync(filePath, fsConstants.X_OK)
+    } catch {
+      throw isolatedWdioError(`${label} is not executable in the wdio test build`)
+    }
+    if (requireMarker) {
+      let bytes
+      try {
+        bytes = readFileSync(filePath)
+      } catch {
+        throw isolatedWdioError(`${label} could not be read from the wdio test build`)
+      }
+      if (!bytes.includes(Buffer.from(ISOLATED_WDIO_MARKER, 'utf8'))) {
+        throw isolatedWdioError(`${label} lacks the supported scripted open marker`)
+      }
+    }
+  }
+  verifyExecutable(sourceBinary, 'lowpoly-modler', { requireMarker: true })
+  verifyExecutable(sourceHelper, 'modler-mcp')
+  const hostRoot = path.join(path.resolve(scratchRoot), ISOLATED_WDIO_HOST_DIR)
+  const appPath = path.join(hostRoot, ISOLATED_WDIO_APP_NAME)
+  const macosDir = path.join(appPath, 'Contents', 'MacOS')
+  rmSync(hostRoot, { recursive: true, force: true })
+  mkdirSync(macosDir, { recursive: true })
+  const binaryPath = path.join(macosDir, 'lowpoly-modler')
+  const helperPath = path.join(macosDir, 'modler-mcp')
+  copyFileSync(sourceBinary, binaryPath)
+  chmodSync(binaryPath, 0o755)
+  copyFileSync(sourceHelper, helperPath)
+  chmodSync(helperPath, 0o755)
+  writeFileSync(path.join(appPath, 'Contents', 'Info.plist'), ISOLATED_WDIO_INFO_PLIST, 'utf8')
+  if (!existsSync(binaryPath) || !existsSync(helperPath)) {
+    throw isolatedWdioError('isolated wdio test host bundle could not be provisioned')
+  }
+  return {
+    hostRoot,
+    appPath,
+    binaryPath,
+    helperPath,
+    markerVerified: true,
+    isolated: true,
+  }
+}
+
+function createShortIsolatedSocket() {
+  const token = `${process.pid}-${randomBytes(5).toString('hex')}`.replace(/[^A-Za-z0-9._-]/g, '-')
+  const dir = path.join(tmpdir(), 'opencode', `lm-${token}`)
+  const socketPath = path.join(dir, 's.sock')
+  if (Buffer.byteLength(socketPath, 'utf8') > 100) {
+    throw hadalArmError('isolated-socket-path-too-long', 'isolated socket path exceeds platform limit')
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  chmodSync(dir, 0o700)
+  return { dir, socketPath }
+}
+
+function hadalSetupEvent({ seq, tool, args, result, startedAt, setupStart, baseRevision = undefined }) {
+  const responseText =
+    typeof result?.text === 'string' && result.text.length > 0
+      ? result.text
+      : result?.structuredContent
+        ? stableJson(result.structuredContent)
+        : ''
+  const event = {
+    seq,
+    tool,
+    phase: 'harness-setup',
+    requestBytes: Buffer.byteLength(stableJson(args ?? {}), 'utf8'),
+    responseBytes: Buffer.byteLength(responseText, 'utf8'),
+    elapsedMs: Math.max(0, Date.now() - startedAt),
+    offsetMs: Math.max(0, startedAt - setupStart),
+    errorCode: result?.isError ? result.errorCode ?? 'tool-error' : null,
+  }
+  if (Number.isSafeInteger(baseRevision)) event.baseRevision = baseRevision
+  const revision =
+    result?.structuredContent && Number.isSafeInteger(result.structuredContent.revision)
+      ? result.structuredContent.revision
+      : null
+  if (revision !== null) event.revision = revision
+  return event
+}
+
+function hadalOpenToolError(result, phase) {
+  const code =
+    (typeof result?.errorCode === 'string' && result.errorCode) ||
+    (typeof result?.structuredContent?.code === 'string' && result.structuredContent.code) ||
+    'reset-open-failed'
+  return hadalArmError(code, `${phase} failed: ${code}`, { attemptedRealCalls: 0 })
+}
+
+export function createDefaultHadalAdapter(overrides = {}) {
+  const {
+    wdioTestBuild = null,
+    scratchRoot = null,
+    isolatedHost = null,
+    ...methodOverrides
+  } = overrides
+  const isolated = Boolean(wdioTestBuild)
+  let hostProvision = isolatedHost
+  let activeLaunch = null
+
+  const ensureHost = () => {
+    if (!isolated) return null
+    if (
+      hostProvision &&
+      hostProvision.binaryPath &&
+      existsSync(hostProvision.binaryPath) &&
+      hostProvision.helperPath &&
+      existsSync(hostProvision.helperPath)
+    ) {
+      return hostProvision
+    }
+    hostProvision = provisionIsolatedWdioHost({ testBuildDir: wdioTestBuild, scratchRoot })
+    return hostProvision
+  }
+
+  const cleanupActiveLaunch = async () => {
+    const launch = activeLaunch
+    activeLaunch = null
+    if (!launch) return
+    const child = launch.child
+    if (child && !launch.exited) {
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // Ignore already-exited child.
+      }
+      for (let attempt = 0; attempt < 20 && !launch.exited; attempt += 1) {
+        await sleep(50)
+      }
+      if (!launch.exited) {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // Ignore.
+        }
+        for (let attempt = 0; attempt < 10 && !launch.exited; attempt += 1) {
+          await sleep(30)
+        }
+      }
+    }
+    if (launch.socketDir) {
+      try {
+        rmSync(launch.socketDir, { recursive: true, force: true })
+      } catch {
+        // Ignore cleanup failure.
+      }
+    }
+    if (launch.runRoot) {
+      try {
+        rmSync(launch.runRoot, { recursive: true, force: true })
+      } catch {
+        // Ignore cleanup failure.
+      }
+    }
+  }
+
+  const removeHostBundle = () => {
+    if (!isolated || !hostProvision?.hostRoot) return
+    try {
+      rmSync(hostProvision.hostRoot, { recursive: true, force: true })
+    } catch {
+      // Ignore cleanup failure.
+    }
+    hostProvision = null
+  }
+
+  const openIsolated = async ({ copyPath, helperPath, scenario, expectedRevision, runId }) => {
+    const host = ensureHost()
+    await cleanupActiveLaunch()
+    const helperPathUse = helperPath || host.helperPath
+    const resolvedRunId =
+      (typeof runId === 'string' && runId.length > 0 ? runId : null) ||
+      (/\/runs\/([^/]+)\//.exec(copyPath)?.[1] ?? `run-${Date.now()}`)
+    const scratchBase = path.resolve(scratchRoot)
+    const isolatedRunRoot = path.join(scratchBase, 'runs', resolvedRunId, 'isolated')
+    const homeDir = path.join(isolatedRunRoot, 'home')
+    const saveDir = path.join(isolatedRunRoot, 'save')
+    mkdirSync(homeDir, { recursive: true })
+    mkdirSync(saveDir, { recursive: true })
+    const savePath = path.join(saveDir, 'saved.lowpoly')
+    const { dir: socketDir, socketPath } = createShortIsolatedSocket()
+    const launch = {
+      child: null,
+      pid: null,
+      socketDir,
+      socketPath,
+      homeDir,
+      runRoot: isolatedRunRoot,
+      helperEnv: { MODLER_SCENE_SOCKET: socketPath },
+      exited: false,
+      spawnError: null,
+    }
+    let child
+    try {
+      child = spawn(host.binaryPath, [], {
+        cwd: ROOT,
+        env: {
+          ...process.env,
+          CFFIXED_USER_HOME: homeDir,
+          HOME: homeDir,
+          LOWPOLY_WDIO_FILE_MODE: 'success',
+          LOWPOLY_WDIO_OPEN_PATH: copyPath,
+          LOWPOLY_WDIO_SAVE_PATH: savePath,
+          MODLER_SCENE_SOCKET: socketPath,
+        },
+        stdio: ['ignore', 'ignore', 'ignore'],
+      })
+    } catch (error) {
+      try {
+        rmSync(socketDir, { recursive: true, force: true })
+        rmSync(isolatedRunRoot, { recursive: true, force: true })
+      } catch {
+        // Ignore cleanup failure.
+      }
+      throw hadalArmError(
+        'reset-host-launch-failed',
+        safeReportText(error instanceof Error ? error.message : 'isolated host launch failed', 'isolated host launch failed', 240),
+        { attemptedRealCalls: 0 },
+      )
+    }
+    launch.child = child
+    launch.pid = child.pid ?? null
+    child.on('error', (error) => {
+      launch.exited = true
+      launch.spawnError = error
+    })
+    child.on('exit', () => {
+      launch.exited = true
+    })
+    activeLaunch = launch
+    const setupStart = Date.now()
+    const events = []
+    let client = null
+    try {
+      try {
+        client = new McpClient(helperPathUse, ['--profile', HELPER_PROFILE], launch.helperEnv)
+        await client.initialize()
+      } catch (error) {
+        throw hadalArmError(
+          'reset-host-ready-failed',
+          safeReportText(error instanceof Error ? error.message : 'isolated helper initialize failed', 'isolated helper initialize failed', 240),
+          { attemptedRealCalls: 0 },
+        )
+      }
+      let freshSummary = null
+      let lastError = 'summary-unavailable'
+      for (let attempt = 0; attempt < 80; attempt += 1) {
+        if (launch.exited) {
+          lastError = 'host-exited'
+          break
+        }
+        const callStart = Date.now()
+        let result
+        try {
+          result = await client.callTool('inspect_scene', { query: { kind: 'summary' } }, 10000)
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : 'summary-failed'
+          await sleep(250)
+          continue
+        }
+        events.push(
+          sanitizeEvent(
+            hadalSetupEvent({
+              seq: events.length,
+              tool: 'inspect_scene',
+              args: { query: { kind: 'summary' } },
+              result,
+              startedAt: callStart,
+              setupStart,
+            }),
+          ),
+        )
+        if (!result.isError && result.structuredContent?.kind === 'summary') {
+          freshSummary = result.structuredContent
+          break
+        }
+        lastError = result.errorCode ?? 'summary-unavailable'
+        await sleep(250)
+      }
+      if (!freshSummary) {
+        throw hadalArmError('reset-host-ready-timeout', `isolated host summary unavailable: ${lastError}`, {
+          attemptedRealCalls: 0,
+        })
+      }
+      const startArgs = { baseRevision: freshSummary.revision }
+      const startAt = Date.now()
+      const startResult = await client.callTool('open_project', startArgs)
+      events.push(
+        sanitizeEvent(
+          hadalSetupEvent({
+            seq: events.length,
+            tool: 'open_project',
+            args: startArgs,
+            result: startResult,
+            startedAt: startAt,
+            setupStart,
+            baseRevision: freshSummary.revision,
+          }),
+        ),
+      )
+      if (startResult.isError) throw hadalOpenToolError(startResult, 'open_project start')
+      const startStructured = startResult.structuredContent
+      if (
+        !startStructured ||
+        typeof startStructured !== 'object' ||
+        startStructured.outcome !== 'pending' ||
+        typeof startStructured.requestId !== 'string' ||
+        startStructured.requestId.length === 0
+      ) {
+        throw hadalArmError(
+          'reset-transition-mismatch',
+          'open_project did not return a pending requestId',
+          { attemptedRealCalls: 0 },
+        )
+      }
+      const requestId = startStructured.requestId
+      const pollStarted = Date.now()
+      let terminal = null
+      let reacquired = null
+      let replacedCount = 0
+      for (let attempt = 0; attempt < 80; attempt += 1) {
+        if (Date.now() - pollStarted > 30000) break
+        await sleep(250)
+        const pollArgs = { baseRevision: freshSummary.revision, requestId }
+        const pollAt = Date.now()
+        const pollResult = await client.callTool('open_project', pollArgs)
+        events.push(
+          sanitizeEvent(
+            hadalSetupEvent({
+              seq: events.length,
+              tool: 'open_project',
+              args: pollArgs,
+              result: pollResult,
+              startedAt: pollAt,
+              setupStart,
+              baseRevision: freshSummary.revision,
+            }),
+          ),
+        )
+        if (pollResult.isError) {
+          const code =
+            (typeof pollResult.errorCode === 'string' && pollResult.errorCode) ||
+            (typeof pollResult.structuredContent?.code === 'string' &&
+              pollResult.structuredContent.code) ||
+            'reset-open-failed'
+          if (code === 'project-replaced') {
+            const midArgs = { query: { kind: 'summary' } }
+            const midAt = Date.now()
+            const midResult = await client.callTool('inspect_scene', midArgs)
+            events.push(
+              sanitizeEvent(
+                hadalSetupEvent({
+                  seq: events.length,
+                  tool: 'inspect_scene',
+                  args: midArgs,
+                  result: midResult,
+                  startedAt: midAt,
+                  setupStart,
+                }),
+              ),
+            )
+            if (midResult.isError || !midResult.structuredContent) {
+              throw hadalArmError(
+                midResult.errorCode ?? 'reset-transition-mismatch',
+                `open_project project-replaced summary reacquire failed: ${midResult.errorCode ?? 'missing-summary'}`,
+                { attemptedRealCalls: 0 },
+              )
+            }
+            reacquired = midResult.structuredContent
+            replacedCount += 1
+            continue
+          }
+          throw hadalArmError(code, `open_project poll failed: ${code}`, {
+            attemptedRealCalls: 0,
+          })
+        }
+        const structured = pollResult.structuredContent
+        if (!structured || typeof structured !== 'object') {
+          throw hadalArmError('reset-transition-mismatch', 'open_project poll returned no structured response', {
+            attemptedRealCalls: 0,
+          })
+        }
+        if (structured.outcome === 'pending') continue
+        if (structured.outcome === 'opened') {
+          terminal = structured
+          break
+        }
+        throw hadalArmError(
+          'reset-transition-mismatch',
+          `open_project terminal outcome ${typeof structured.outcome === 'string' ? structured.outcome : 'missing'} was not opened`,
+          { attemptedRealCalls: 0 },
+        )
+      }
+      if (!terminal) {
+        throw hadalArmError('reset-open-timeout', 'open_project polling timed out before opening', {
+          attemptedRealCalls: 0,
+        })
+      }
+      const summaryArgs = { query: { kind: 'summary' } }
+      const summaryAt = Date.now()
+      const summaryResult = await client.callTool('inspect_scene', summaryArgs)
+      events.push(
+        sanitizeEvent(
+          hadalSetupEvent({
+            seq: events.length,
+            tool: 'inspect_scene',
+            args: summaryArgs,
+            result: summaryResult,
+            startedAt: summaryAt,
+            setupStart,
+          }),
+        ),
+      )
+      if (summaryResult.isError || !summaryResult.structuredContent) {
+        throw hadalArmError(
+          summaryResult.errorCode ?? 'reset-transition-mismatch',
+          `opened summary reacquire failed: ${summaryResult.errorCode ?? 'missing-summary'}`,
+          { attemptedRealCalls: 0 },
+        )
+      }
+      const openedSummary = summaryResult.structuredContent
+      const copySha256 = sha256Buffer(readFileSync(copyPath))
+      const transition = {
+        outcome: terminal.outcome ?? null,
+        freshRevision: freshSummary.revision ?? null,
+        loadedRevision: openedSummary.revision ?? null,
+        freshGeneration: freshSummary.generation ?? null,
+        loadedGeneration: openedSummary.generation ?? null,
+        terminalRevision: terminal.revision ?? null,
+        terminalGeneration: terminal.generation ?? null,
+        savedRevision: terminal.savedRevision ?? null,
+        dirty: terminal.dirty ?? null,
+        projectReplacedReacquired: replacedCount > 0,
+        projectReplacedCount: replacedCount,
+        reacquiredRevision: reacquired?.revision ?? null,
+        reacquiredGeneration: reacquired?.generation ?? null,
+        copyBasename: path.basename(copyPath),
+        copySha256,
+      }
+      const elapsedMs = Date.now() - setupStart
+      const lastEvent = events[events.length - 1]
+      return {
+        summary: openedSummary,
+        freshSummary,
+        transition,
+        setupEvents: events,
+        elapsedMs,
+        inspectElapsedMs: lastEvent?.elapsedMs ?? null,
+        inspectRequestBytes: lastEvent?.requestBytes ?? null,
+        inspectResponseBytes: lastEvent?.responseBytes ?? null,
+      }
+    } catch (error) {
+      try {
+        client?.close?.()
+      } catch {
+        // Ignore.
+      }
+      await cleanupActiveLaunch()
+      if (error instanceof HadalArmError || error instanceof HadalCapabilityError) throw error
+      throw hadalArmError(
+        typeof error?.code === 'string' ? error.code : 'reset-open-failed',
+        safeReportText(error instanceof Error ? error.message : 'isolated open failed', 'isolated open failed', 240),
+        { attemptedRealCalls: 0 },
+      )
+    } finally {
+      try {
+        client?.close?.()
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  return {
+    name: isolated ? 'isolated-wdio-test-host-opencode-cli' : 'release-opencode-cli',
     async readHostIdentity() {
       return readHostIdentity()
     },
     async readEditorIdentity(appPathValue) {
-      return readEditorIdentity(appPathValue)
+      return readEditorIdentity(appPathValue ?? hostProvision?.appPath)
     },
     async probeHelper(helperPathValue, helperArgs, expected) {
       return probeHelperDetailed(helperPathValue, helperArgs, expected)
     },
     async capabilities() {
-      return defaultHadalCapabilityGap()
+      if (!isolated) return defaultHadalCapabilityGap()
+      try {
+        const host = ensureHost()
+        return {
+          ok: true,
+          supported: true,
+          isolatedHost: true,
+          markerVerified: host.markerVerified === true,
+          hostMode: 'isolated-wdio-test-host',
+        }
+      } catch (error) {
+        if (error instanceof HadalCapabilityError) {
+          return { ...error.gap, ok: false, supported: false }
+        }
+        return isolatedWdioGap(error instanceof Error ? error.message : 'invalid wdio test build')
+      }
     },
-    async openProject({ scenario, expectedRevision }) {
+    async openProject({ scenario, expectedRevision, copyPath, helperPath, runId }) {
       void scenario
       void expectedRevision
-      const gap = defaultHadalCapabilityGap()
-      throw new HadalCapabilityError(gap.code, gap.detail, gap)
+      if (!isolated) {
+        const gap = defaultHadalCapabilityGap()
+        throw new HadalCapabilityError(gap.code, gap.detail, gap)
+      }
+      return openIsolated({ copyPath, helperPath, scenario, expectedRevision, runId })
+    },
+    async closeHost() {
+      await cleanupActiveLaunch()
+      removeHostBundle()
+    },
+    helperEnv() {
+      return activeLaunch?.helperEnv ?? null
     },
     async runTurn(params) {
       return runOpencodeTurn(params)
     },
     createHelperClient({ helperPath: helperPathValue }) {
+      if (isolated) {
+        if (!activeLaunch?.helperEnv) {
+          throw hadalArmError('reset-host-unavailable', 'isolated helper requires an active isolated host', {
+            attemptedRealCalls: 0,
+          })
+        }
+        return new McpClient(helperPathValue, ['--profile', HELPER_PROFILE], activeLaunch.helperEnv)
+      }
       return new McpClient(helperPathValue)
     },
-    ...overrides,
+    ...methodOverrides,
   }
 }
 
@@ -3568,6 +4163,46 @@ function compareProtectedReceipts(baseline, finalReceipt, scenario) {
   return audit
 }
 
+export function buildHadalBaselineIdentity({ baseline, opened, copy, scenario }) {
+  const receipt = baseline?.receipt ?? baseline
+  if (!receipt || typeof receipt !== 'object') {
+    throw hadalArmError('baseline-identity-mismatch', 'baseline receipt is missing for identity comparison')
+  }
+  const summary = opened?.summary ?? {}
+  const transition = opened?.transition ?? {}
+  const identity = {
+    revision: receipt.revision ?? summary.revision ?? null,
+    projectName: summary.projectName ?? null,
+    generation: summary.generation ?? null,
+    summary: receipt.summary ?? null,
+    normalMaps: receipt.normalMaps ?? null,
+    clip: receipt.clip ?? null,
+    subsets: receipt.subsets ?? null,
+    sourceSha256: scenario.source.sha256,
+    sourceArchiveName: scenario.source.archiveName,
+    copySha256: copy?.copySha256 ?? transition.copySha256 ?? null,
+    copyBasename:
+      path.basename(copy?.copyPath ?? '') || transition.copyBasename || null,
+    transition: {
+      outcome: transition.outcome ?? null,
+      freshRevision: transition.freshRevision ?? null,
+      loadedRevision: transition.loadedRevision ?? null,
+      freshGeneration: transition.freshGeneration ?? null,
+      loadedGeneration: transition.loadedGeneration ?? null,
+      terminalRevision: transition.terminalRevision ?? null,
+      terminalGeneration: transition.terminalGeneration ?? null,
+      savedRevision: transition.savedRevision ?? null,
+      dirty: transition.dirty ?? null,
+      projectReplacedReacquired: transition.projectReplacedReacquired === true,
+      reacquiredRevision: transition.reacquiredRevision ?? null,
+      reacquiredGeneration: transition.reacquiredGeneration ?? null,
+      copyBasename: transition.copyBasename ?? null,
+      copySha256: transition.copySha256 ?? null,
+    },
+  }
+  return { digest: stableDigest(identity), identity }
+}
+
 async function measureHadalRailTravel(client, scenario, scene) {
   const startFrame = scenario.approvedPoses.motionEvaluation.startFrame
   const endFrame = scenario.approvedPoses.motionEvaluation.endFrame
@@ -3859,7 +4494,18 @@ async function runHadalTurn({ adapter, params }) {
   }
 }
 
-async function openHadalDisposableCopy({ adapter, copyPath, helperPath, scenario, appPath }) {
+export async function openHadalDisposableCopy({
+  adapter,
+  copyPath,
+  helperPath,
+  scenario,
+  appPath,
+  runId = null,
+}) {
+  const reset = scenario.resetPolicy
+  const freshExpected = reset.freshSessionRevision
+  const loadedExpected = reset.editorRevisionAtStart
+  const expectedBaseline = reset.expectedBaseline
   const startedAt = Date.now()
   let opened
   try {
@@ -3868,7 +4514,10 @@ async function openHadalDisposableCopy({ adapter, copyPath, helperPath, scenario
       helperPath,
       scenario,
       appPath,
-      expectedRevision: scenario.resetPolicy.editorRevisionAtStart,
+      runId,
+      expectedRevision: loadedExpected,
+      freshSessionRevision: freshExpected,
+      expectedBaseline,
     })
   } catch (error) {
     if (error instanceof HadalArmError || error instanceof HadalCapabilityError) throw error
@@ -3885,19 +4534,145 @@ async function openHadalDisposableCopy({ adapter, copyPath, helperPath, scenario
       attemptedRealCalls: 0,
     })
   }
-  if (summary.revision !== scenario.resetPolicy.editorRevisionAtStart) {
+  const freshSummary = opened?.freshSummary ?? null
+  if (!freshSummary || typeof freshSummary !== 'object' || Array.isArray(freshSummary)) {
+    throw hadalArmError(
+      'reset-transition-mismatch',
+      'reset open did not record the fresh isolated session summary before opening',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  if (freshSummary.revision !== freshExpected) {
     throw hadalArmError(
       'reset-revision-mismatch',
-      `disposable project opened at revision ${summary.revision} instead of ${scenario.resetPolicy.editorRevisionAtStart}`,
+      `fresh isolated session started at revision ${freshSummary.revision} instead of ${freshExpected}`,
+      { attemptedRealCalls: 0 },
+    )
+  }
+  const freshTotals = freshSummary.totals ?? {}
+  const freshPartCount = freshTotals.partCount ?? 0
+  const freshGroupCount = freshTotals.groupCount ?? 0
+  const freshClipCount = freshTotals.clipCount ?? 0
+  if (freshPartCount !== 0 || freshGroupCount !== 0 || freshClipCount !== 0) {
+    throw hadalArmError(
+      'reset-transition-mismatch',
+      'fresh isolated session was not blank before the disposable copy opened',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  if (summary.revision !== loadedExpected) {
+    throw hadalArmError(
+      'reset-revision-mismatch',
+      `disposable project opened at revision ${summary.revision} instead of ${loadedExpected}`,
       { attemptedRealCalls: 0 },
     )
   }
   const partCount = summary.totals?.partCount ?? 0
   const groupCount = summary.totals?.groupCount ?? 0
+  const clipCount = summary.totals?.clipCount ?? 0
   if (partCount <= 0 || groupCount <= 0) {
     throw hadalArmError(
       'reset-not-archive-copy',
       'disposable reset opened an empty project instead of the pinned Hadal Garden copy; refusing blank-project reset reuse',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  if (
+    summary.projectName !== expectedBaseline.projectName ||
+    partCount !== expectedBaseline.partCount ||
+    groupCount !== expectedBaseline.groupCount ||
+    clipCount !== expectedBaseline.clipCount
+  ) {
+    throw hadalArmError(
+      'reset-scene-identity-mismatch',
+      `opened scene identity (${summary.projectName ?? 'missing'}: ${partCount} parts, ${groupCount} groups, ${clipCount} clips) does not match the pinned baseline (${expectedBaseline.projectName}: ${expectedBaseline.partCount} parts, ${expectedBaseline.groupCount} groups, ${expectedBaseline.clipCount} clips)`,
+      { attemptedRealCalls: 0 },
+    )
+  }
+  const transition = opened?.transition
+  if (!transition || typeof transition !== 'object' || Array.isArray(transition)) {
+    throw hadalArmError(
+      'reset-transition-mismatch',
+      'reset open recorded no transition evidence from fresh session to loaded baseline',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  const freshGeneration = freshSummary.generation
+  const loadedGeneration = summary.generation
+  if (
+    typeof freshGeneration !== 'string' ||
+    freshGeneration.length === 0 ||
+    typeof loadedGeneration !== 'string' ||
+    loadedGeneration.length === 0
+  ) {
+    throw hadalArmError(
+      'reset-transition-mismatch',
+      'fresh and loaded scene generations must be recorded for the reset transition',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  if (
+    transition.outcome !== 'opened' ||
+    transition.freshRevision !== freshExpected ||
+    transition.loadedRevision !== loadedExpected ||
+    transition.terminalRevision !== loadedExpected ||
+    transition.freshGeneration !== freshGeneration ||
+    transition.loadedGeneration !== loadedGeneration ||
+    transition.terminalGeneration !== loadedGeneration ||
+    loadedGeneration === freshGeneration ||
+    transition.savedRevision !== loadedExpected ||
+    transition.dirty !== false ||
+    typeof transition.projectReplacedReacquired !== 'boolean'
+  ) {
+    throw hadalArmError(
+      'reset-transition-mismatch',
+      'reset open transition does not match a saved opened loaded baseline from the fresh isolated session',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  if (
+    transition.projectReplacedReacquired === true &&
+    (transition.reacquiredRevision !== loadedExpected ||
+      transition.reacquiredGeneration !== loadedGeneration)
+  ) {
+    throw hadalArmError(
+      'reset-transition-mismatch',
+      'project-replaced summary reacquire did not observe the loaded baseline generation and revision',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  const fileBasename = path.basename(copyPath)
+  let copySha256 = null
+  try {
+    copySha256 = sha256Buffer(readFileSync(copyPath))
+  } catch {
+    throw hadalArmError(
+      'reset-not-archive-copy',
+      'disposable archive copy is missing; refusing reset without the pinned archive copy',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  if (fileBasename !== scenario.source.archiveName || copySha256 !== scenario.source.sha256) {
+    throw hadalArmError(
+      'reset-not-archive-copy',
+      'disposable archive copy basename or digest does not match the pinned Hadal Garden source',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  if (
+    transition.copyBasename !== fileBasename ||
+    transition.copySha256 !== copySha256
+  ) {
+    throw hadalArmError(
+      'reset-transition-mismatch',
+      'reset transition copy identity does not match the staged disposable archive copy',
+      { attemptedRealCalls: 0 },
+    )
+  }
+  if (opened.setupEvents !== undefined && !Array.isArray(opened.setupEvents)) {
+    throw hadalArmError(
+      'reset-transition-mismatch',
+      'reset open setup events are malformed',
       { attemptedRealCalls: 0 },
     )
   }
@@ -3907,13 +4682,15 @@ async function openHadalDisposableCopy({ adapter, copyPath, helperPath, scenario
   const inspectElapsedMs = Number.isFinite(opened.inspectElapsedMs)
     ? opened.inspectElapsedMs
     : null
-  const setupEvents = opened.setupEvents
+  const rawSetupEvents = opened.setupEvents
     ? opened.setupEvents
     : [
         {
           seq: 0,
           tool: 'open_project',
           phase: 'harness-setup',
+          baseRevision: freshExpected,
+          revision: loadedExpected,
           requestBytes: Number.isFinite(opened.requestBytes) ? opened.requestBytes : null,
           responseBytes: Number.isFinite(opened.responseBytes) ? opened.responseBytes : null,
           elapsedMs,
@@ -3936,8 +4713,22 @@ async function openHadalDisposableCopy({ adapter, copyPath, helperPath, scenario
           offsetMs: elapsedMs,
           errorCode: null,
         },
-      ].map((event) => sanitizeEvent(event))
-  return { summary, setupEvents }
+      ]
+  const setupEvents = rawSetupEvents.map((event) =>
+    sanitizeEvent({
+      ...event,
+      phase: event?.phase ?? 'harness-setup',
+    }),
+  )
+  return {
+    summary,
+    freshSummary,
+    transition,
+    copySha256,
+    setupEvents,
+    elapsedMs,
+    inspectElapsedMs,
+  }
 }
 
 async function collectHadalBaseline({ adapter, helperPath, scenario, runId, summary }) {
@@ -4020,19 +4811,31 @@ async function readHadalSummary(adapter, { helperPath, scenario, runId, purpose 
   }
 }
 
-function hadalSingleStages({ armId, scenario, finalRevision, handoffBoundaries, sessionId }) {
+function hadalSingleStages({
+  armId,
+  scenario,
+  finalRevision,
+  handoffBoundaries,
+  sessionId,
+  baselineRevision = scenario.resetPolicy.editorRevisionAtStart,
+}) {
   const stageDefinitions = scenario.stages
   const stages = []
-  let previous = 0
+  const startRevision = Number.isSafeInteger(baselineRevision)
+    ? baselineRevision
+    : scenario.resetPolicy.editorRevisionAtStart
+  let previous = startRevision
   for (let index = 0; index < stageDefinitions.length; index += 1) {
     const definition = stageDefinitions[index]
     let raw = previous
-    if (index === 0) raw = 0
+    if (index === 0) raw = previous
     else if (index === stageDefinitions.length - 1) raw = finalRevision
     else if (armId === 'B' && handoffBoundaries.has(definition.id)) {
       raw = Math.max(previous, handoffBoundaries.get(definition.id))
     } else if (armId === 'A' && index > 0) raw = previous
-    if (raw > 0 && armId === 'A' && index < stageDefinitions.length - 1) raw = previous
+    if (raw > startRevision && armId === 'A' && index < stageDefinitions.length - 1) {
+      raw = previous
+    }
     const resultRevision = Math.max(previous, Math.min(raw, finalRevision))
     stages.push({
       stageId: definition.id,
@@ -4060,6 +4863,7 @@ async function runHadalSingleContextArm({
   host,
   opened,
   baseline,
+  baselineIdentity = null,
   runDeadline,
 }) {
   const runDir = path.join(evidenceDir, 'runs', runId)
@@ -4127,6 +4931,7 @@ async function runHadalSingleContextArm({
       deadlineMs: runDeadline,
       maxCalls: scenario.budget.maxCalls ?? 120,
       priorCallCount: 0,
+      env: adapter.helperEnv?.() ?? null,
     },
   })
   const parsedLog = parseOpencodeLinesDetailed(turn.rawText)
@@ -4211,6 +5016,7 @@ async function runHadalSingleContextArm({
     finalRevision: evaluator.revision,
     handoffBoundaries,
     sessionId,
+    baselineRevision: opened.summary.revision,
   })
   const capabilities = compactCapabilities(null, helperProbe)
   const session = {
@@ -4234,6 +5040,9 @@ async function runHadalSingleContextArm({
     capabilities: compactCapabilities(null, helperProbe),
     budget: { ...scenario.budget },
     harnessSetup: opened.setupEvents,
+    ...(baselineIdentity
+      ? { baselineIdentity: { digest: baselineIdentity.digest, ...baselineIdentity.identity } }
+      : {}),
     sessions: [session],
     stages,
     finish: { revision: evaluator.revision, status: finishStatus },
@@ -4285,7 +5094,11 @@ async function runHadalSingleContextArm({
     runLive,
     evaluator,
     baseline: baseline.receipt,
+    baselineIdentity: baselineIdentity
+      ? { digest: baselineIdentity.digest, ...baselineIdentity.identity }
+      : null,
     opened: opened.summary,
+    transition: opened.transition ?? null,
     helperProbe,
     promptSha256,
     logIntegrity,
@@ -4315,6 +5128,7 @@ async function runHadalIsolatedArm({
   host,
   opened,
   baseline,
+  baselineIdentity = null,
   runDeadline,
 }) {
   const armId = 'C'
@@ -4336,7 +5150,7 @@ async function runHadalIsolatedArm({
   }))
   let cumulativeCalls = 0
   let directorSessionId = null
-  let currentRevision = opened.summary.revision ?? 0
+  let currentRevision = opened.summary.revision ?? scenario.resetPolicy.editorRevisionAtStart
   let finishStatus = 'completed'
   const revisionsByIndex = []
   const prompts = []
@@ -4412,6 +5226,7 @@ async function runHadalIsolatedArm({
         deadlineMs: runDeadline,
         maxCalls: scenario.budget.maxCalls ?? 120,
         priorCallCount: cumulativeCalls,
+        env: adapter.helperEnv?.() ?? null,
       },
     })
     const parsedLog = parseOpencodeLinesDetailed(turn.rawText)
@@ -4529,7 +5344,7 @@ async function runHadalIsolatedArm({
   const finalRevision = evaluator.revision
   const stageSessionIds = sessions.map((session) => session.sessionId)
   const stages = []
-  let previous = 0
+  let previous = opened.summary.revision ?? scenario.resetPolicy.editorRevisionAtStart
   for (let index = 0; index < scenario.stages.length; index += 1) {
     const definition = scenario.stages[index]
     const raw =
@@ -4582,6 +5397,9 @@ async function runHadalIsolatedArm({
     capabilities: compactCapabilities(null, primaryHelperProbe),
     budget: { ...scenario.budget },
     harnessSetup: opened.setupEvents,
+    ...(baselineIdentity
+      ? { baselineIdentity: { digest: baselineIdentity.digest, ...baselineIdentity.identity } }
+      : {}),
     sessions,
     stages,
     finish: { revision: finalRevision, status: finishStatus },
@@ -4627,7 +5445,11 @@ async function runHadalIsolatedArm({
     runLive,
     evaluator,
     baseline: baseline.receipt,
+    baselineIdentity: baselineIdentity
+      ? { digest: baselineIdentity.digest, ...baselineIdentity.identity }
+      : null,
     opened: opened.summary,
+    transition: opened.transition ?? null,
     contexts,
     sessions,
     logIntegrity: contexts.map((context) => context.logIntegrity),
@@ -4944,17 +5766,52 @@ function hadalCapabilityGapDocument({ gap, scenario, host = null, editor = null 
 }
 
 export async function runHadalScenarioLive(options, io = { stdout: process.stdout }, deps = {}) {
-  const adapter = deps.adapter ?? createDefaultHadalAdapter()
   const scenario = deps.scenario ?? loadHadalScenario()
-  if (!options.app) throw new Error('--app is required')
-  const appPath = path.resolve(options.app)
-  const helperPath = options.helper
-    ? path.resolve(options.helper)
-    : path.join(appPath, 'Contents', 'MacOS', 'modler-mcp')
   const evidenceDir = path.resolve(options.evidenceDir)
   const scratchRoot = path.resolve(options.scratchRoot)
   mkdirSync(evidenceDir, { recursive: true })
   mkdirSync(scratchRoot, { recursive: true })
+  let adapter = deps.adapter ?? null
+  let isolatedHost = null
+  if (!adapter) {
+    const wdioTestBuild =
+      typeof options.wdioTestBuild === 'string' && options.wdioTestBuild.length > 0
+        ? options.wdioTestBuild
+        : null
+    if (wdioTestBuild) {
+      try {
+        isolatedHost = provisionIsolatedWdioHost({
+          testBuildDir: wdioTestBuild,
+          scratchRoot,
+        })
+      } catch (error) {
+        const gap =
+          error instanceof HadalCapabilityError
+            ? error.gap
+            : isolatedWdioGap(
+                error instanceof Error ? error.message : 'isolated wdio test build is invalid',
+              )
+        writeJson(
+          path.join(evidenceDir, 'capability-gap.json'),
+          hadalCapabilityGapDocument({ gap, scenario }),
+        )
+        if (error instanceof HadalCapabilityError) throw error
+        throw new HadalCapabilityError(gap.code, gap.detail, gap)
+      }
+      adapter = createDefaultHadalAdapter({
+        wdioTestBuild,
+        scratchRoot,
+        isolatedHost,
+      })
+    } else {
+      adapter = createDefaultHadalAdapter()
+    }
+  }
+  if (!options.app && !isolatedHost) throw new Error('--app is required')
+  const appPath = isolatedHost ? isolatedHost.appPath : path.resolve(options.app)
+  const helperPath = options.helper
+    ? path.resolve(options.helper)
+    : path.join(appPath, 'Contents', 'MacOS', 'modler-mcp')
 
   const provisioning = checkHadalInputProvisioning({ scenarioDoc: scenario })
   if (provisioning.status === 'altered-source') {
@@ -4978,6 +5835,11 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
     scenario,
   })
   if (!capability.ok) {
+    try {
+      await adapter.closeHost?.()
+    } catch {
+      // Ignore cleanup failure on capability rejection.
+    }
     writeJson(
       path.join(evidenceDir, 'capability-gap.json'),
       hadalCapabilityGapDocument({ gap: capability, scenario }),
@@ -4990,6 +5852,11 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
     host = await adapter.readHostIdentity()
     editor = await adapter.readEditorIdentity(appPath)
   } catch (error) {
+    try {
+      await adapter.closeHost?.()
+    } catch {
+      // Ignore cleanup failure.
+    }
     const gap = {
       ok: false,
       code: 'host-identity-unavailable',
@@ -5014,6 +5881,26 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
   const rawRuns = []
   const armFailures = []
   const capturedOrder = []
+  const baselineIdentities = []
+  let firstBaselineIdentity = null
+  const writeBaselineIdentities = () => {
+    const captured = baselineIdentities.filter((entry) => entry.status === 'captured')
+    const mismatched = baselineIdentities.some((entry) => entry.status === 'mismatch')
+    writeJson(path.join(evidenceDir, 'baseline-identities.json'), {
+      schemaVersion: 1,
+      kind: 'specialist-benchmark-hadal-baseline-identities',
+      scenarioId: scenario.id,
+      sourceSha256: scenario.source.sha256,
+      exactMatch:
+        captured.length > 0 &&
+        !mismatched &&
+        captured.every(
+          (entry) => !firstBaselineIdentity || entry.digest === firstBaselineIdentity.digest,
+        ),
+      firstDigest: firstBaselineIdentity?.digest ?? null,
+      arms: baselineIdentities,
+    })
+  }
   for (let orderIndex = 0; orderIndex < sequence.length; orderIndex += 1) {
     const armId = sequence[orderIndex]
     armOccurrences[armId] = (armOccurrences[armId] ?? 0) + 1
@@ -5023,6 +5910,38 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
     const runPath = path.join(evidenceDir, 'runs', runId, 'run.json')
     const existing = options.useExisting ? readJsonFile(runPath, null) : null
     if (existing) {
+      if (existing.baselineIdentity?.digest) {
+        const existingDigest = existing.baselineIdentity.digest
+        if (firstBaselineIdentity && existingDigest !== firstBaselineIdentity.digest) {
+          baselineIdentities.push({
+            runId,
+            armId,
+            status: 'mismatch',
+            digest: existingDigest,
+            identity: existing.baselineIdentity,
+            expectedDigest: firstBaselineIdentity.digest,
+          })
+          armFailures.push({
+            armId,
+            code: 'baseline-identity-mismatch',
+            reason: `reused arm ${runId} baseline identity does not match the first captured baseline`,
+            attemptedRealCalls: 0,
+          })
+          writeBaselineIdentities()
+          continue
+        }
+        if (!firstBaselineIdentity) {
+          firstBaselineIdentity = { digest: existingDigest }
+        }
+        baselineIdentities.push({
+          runId,
+          armId,
+          status: 'captured',
+          digest: existingDigest,
+          identity: existing.baselineIdentity,
+        })
+        writeBaselineIdentities()
+      }
       console.error(`[hadal] reusing ${runId}`)
       rawRuns.push(existing)
       continue
@@ -5030,6 +5949,7 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
     console.error(`[hadal] starting ${runId} (order ${orderIndex + 1}/${sequence.length})`)
     let copy = null
     let fatal = null
+    let failureCode = null
     try {
       copy = stageHadalDisposableCopy({
         scenario,
@@ -5042,6 +5962,7 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
         helperPath,
         scenario,
         appPath,
+        runId,
       })
       const baseline = await collectHadalBaseline({
         adapter,
@@ -5050,6 +5971,35 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
         runId,
         summary: opened.summary,
       })
+      const baselineIdentity = buildHadalBaselineIdentity({
+        baseline,
+        opened,
+        copy,
+        scenario,
+      })
+      const identityRecord = {
+        runId,
+        armId,
+        status: 'captured',
+        digest: baselineIdentity.digest,
+        identity: { digest: baselineIdentity.digest, ...baselineIdentity.identity },
+      }
+      if (firstBaselineIdentity && firstBaselineIdentity.digest !== baselineIdentity.digest) {
+        baselineIdentities.push({
+          ...identityRecord,
+          status: 'mismatch',
+          expectedDigest: firstBaselineIdentity.digest,
+        })
+        writeBaselineIdentities()
+        throw hadalArmError(
+          'baseline-identity-mismatch',
+          `arm ${runId} baseline identity does not match the first captured baseline`,
+          { attemptedRealCalls: 0 },
+        )
+      }
+      if (!firstBaselineIdentity) firstBaselineIdentity = baselineIdentity
+      baselineIdentities.push(identityRecord)
+      writeBaselineIdentities()
       const runDeadline = Date.now() + (scenario.budget.maxWallMs ?? 900000)
       const raw =
         armId === 'C'
@@ -5065,6 +6015,7 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
               host,
               opened,
               baseline,
+              baselineIdentity,
               runDeadline,
             })
           : await runHadalSingleContextArm({
@@ -5080,6 +6031,7 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
               host,
               opened,
               baseline,
+              baselineIdentity,
               runDeadline,
             })
       rawRuns.push(raw)
@@ -5097,9 +6049,10 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
       ) {
         fatal = error
       } else {
+        failureCode = typeof error?.code === 'string' ? error.code : 'arm-failed'
         const failure = {
           armId,
-          code: typeof error?.code === 'string' ? error.code : 'arm-failed',
+          code: failureCode,
           reason: safeReportText(
             error instanceof Error ? error.message : 'arm failed',
             'arm failed',
@@ -5113,6 +6066,21 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
         console.error(`[hadal] arm ${runId} unavailable: ${failure.code}`)
       }
     } finally {
+      try {
+        await adapter.closeHost?.({ runId, armId })
+      } catch (cleanupError) {
+        if (!fatal) {
+          fatal = hadalArmError(
+            typeof cleanupError?.code === 'string' ? cleanupError.code : 'host-cleanup-failed',
+            safeReportText(
+              cleanupError instanceof Error ? cleanupError.message : 'isolated host cleanup failed',
+              'isolated host cleanup failed',
+              240,
+            ),
+            { attemptedRealCalls: 0 },
+          )
+        }
+      }
       if (copy) {
         try {
           discardHadalDisposableCopy({
@@ -5125,6 +6093,15 @@ export async function runHadalScenarioLive(options, io = { stdout: process.stdou
           if (discardError?.code === 'source-digest-mismatch') fatal = discardError
         }
       }
+      if (!baselineIdentities.some((entry) => entry.runId === runId)) {
+        baselineIdentities.push({
+          runId,
+          armId,
+          status: 'unavailable',
+          code: failureCode ?? fatal?.code ?? 'not-captured',
+        })
+      }
+      writeBaselineIdentities()
     }
     if (fatal) throw fatal
   }

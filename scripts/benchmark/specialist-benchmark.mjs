@@ -3398,13 +3398,42 @@ export function validateHadalScenario(doc) {
   ]) {
     if (reset[flag] !== true) fail('scenario reset policy must require disposable reset')
   }
-  if (reset.editorRevisionAtStart !== 0) {
-    fail('scenario reset policy must start at revision 0')
+  if (reset.freshSessionRevision !== 0) {
+    fail('scenario reset policy must start from fresh session revision 0')
   }
-  safeText(reset.note, 'scenario reset note', { max: 300 })
-  requiredCount(doc.requestedFinishRevision, 'scenario requested finish revision', {
+  if (reset.editorRevisionAtStart !== reset.freshSessionRevision + 1) {
+    fail('scenario reset policy loaded baseline must be revision 1 after fresh revision 0')
+  }
+  const expectedBaseline = assertObject(
+    reset.expectedBaseline,
+    'scenario reset expected baseline',
+  )
+  safeText(expectedBaseline.projectName, 'scenario reset expected project name', {
+    max: 160,
+  })
+  requiredCount(expectedBaseline.partCount, 'scenario reset expected part count', {
     min: 1,
   })
+  requiredCount(expectedBaseline.groupCount, 'scenario reset expected group count', {
+    min: 1,
+  })
+  requiredCount(expectedBaseline.clipCount, 'scenario reset expected clip count', {
+    min: 1,
+  })
+  requiredCount(
+    expectedBaseline.normalMapCount,
+    'scenario reset expected normal map count',
+    { min: 1 },
+  )
+  safeText(reset.note, 'scenario reset note', { max: 300 })
+  const requestedFinishRevision = requiredCount(
+    doc.requestedFinishRevision,
+    'scenario requested finish revision',
+    { min: 1 },
+  )
+  if (requestedFinishRevision <= reset.editorRevisionAtStart) {
+    fail('scenario requested finish revision must exceed loaded baseline revision')
+  }
   const brief = assertObject(doc.refinementBrief, 'scenario refinement brief')
   safeText(brief.prompt, 'scenario refinement prompt', { max: 2000 })
   if (!Array.isArray(brief.goals) || brief.goals.length === 0) {
@@ -3452,6 +3481,9 @@ export function validateHadalScenario(doc) {
   )
   if (protectedProps.normalMapCount !== 22) {
     fail('scenario protected properties require 22 normal maps')
+  }
+  if (expectedBaseline.normalMapCount !== protectedProps.normalMapCount) {
+    fail('scenario reset expected baseline normal map count mismatch')
   }
   if (!Array.isArray(protectedProps.properties) || protectedProps.properties.length === 0) {
     fail('invalid scenario protected properties list')
@@ -4069,8 +4101,8 @@ function hadalArmFromInput(rawArm, { scenario, fixture, armIndex }) {
     const baselineRevision = requiredCount(stage.baselineRevision, 'stage baseline revision')
     const resultRevision = requiredCount(stage.resultRevision, 'stage result revision')
     if (resultRevision < baselineRevision) fail('stage revision moved backwards')
-    if (index === 0 && baselineRevision !== 0) {
-      fail('first stage baseline revision must be zero')
+    if (index === 0 && baselineRevision !== scenario.resetPolicy.editorRevisionAtStart) {
+      fail('first stage baseline revision must match loaded baseline revision')
     }
     if (index > 0) {
       const previous = arm.stages[index - 1]
