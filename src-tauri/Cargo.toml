@@ -15,6 +15,15 @@ members = [
   "crates/modler-normal-bake-wasm",
 ]
 
+# The test profile inherits these settings. Keep workspace backtraces useful
+# without retaining incremental caches or full debug symbols for Tauri.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = 0
+
 [features]
 # A13 promotion: the desktop host ships the measured native Rust normal-bake
 # executor by default (off-thread raw IPC with the TypeScript worker fallback).
@@ -29,7 +38,7 @@ wdio-webdriver = [
 
 [lib]
 name = "lowpoly_modler_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

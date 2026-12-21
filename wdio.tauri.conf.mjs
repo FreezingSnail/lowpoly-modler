@@ -1,3 +1,4 @@
+import { maintainStorage } from './scripts/storage-hook.mjs'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -74,6 +75,11 @@ export const config = {
     timeout: 360000,
   },
   reporters: ['spec'],
+  onComplete: () => {
+    if (!process.env.LOWPOLY_WDIO_APP && process.env.MODLER_KEEP_WDIO !== '1') {
+      maintainStorage('wdio')
+    }
+  },
   beforeSession: () => {
     if (!process.env.LOWPOLY_WDIO_FILE_MODE) {
       process.env.LOWPOLY_WDIO_FILE_MODE = 'success'

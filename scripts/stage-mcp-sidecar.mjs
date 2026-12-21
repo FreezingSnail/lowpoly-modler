@@ -8,6 +8,7 @@
  * script so a clean checkout builds the helper it needs.
  */
 
+import { maintainStorage } from './storage-hook.mjs'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -58,35 +59,32 @@ function hostTriple() {
   return line.slice('host:'.length).trim()
 }
 
-function run(command, args, env) {
-  const result = spawnSync(command, args, {
-    cwd: ROOT,
-    env,
-    stdio: 'inherit',
+// Cargo reports the executable even for custom target directories. Native
+// builds share the desktop dependency tree. Cross builds keep their triple.
+function buildHelpers(target, profile, check) {
+  const args = [
+    'build', '--manifest-path', 'src-tauri/Cargo.toml', '--package', 'modler-mcp',
+    '--message-format=json-render-diagnostics', '--bin', 'modler-mcp-diagnose',
+  ]
+  if (!check) args.push('--bin', 'modler-mcp')
+  if (target !== hostTriple() || process.env.CARGO_BUILD_TARGET) args.push('--target', target)
+  if (profile === 'release') args.push('--release')
+  const result = spawnSync('cargo', args, {
+    cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 32 * 1024 * 1024,
   })
   if (result.error) throw result.error
-  if (result.status !== 0) {
-    throw new Error(`${command} ${args.join(' ')} failed with status ${result.status}`)
+  if (result.status !== 0) throw new Error(`cargo build failed with status ${result.status}`)
+  const bins = new Map()
+  for (const line of result.stdout.trim().split('\n')) {
+    const message = JSON.parse(line)
+    if (message.reason === 'compiler-artifact' && message.executable) {
+      bins.set(message.target.name, message.executable)
+    }
   }
-}
-
-function buildDiagnose(target, profile) {
-  run(
-    'cargo',
-    [
-      'build',
-      '--manifest-path',
-      'src-tauri/Cargo.toml',
-      '--package',
-      'modler-mcp',
-      '--bin',
-      'modler-mcp-diagnose',
-      '--target',
-      target,
-      ...(profile === 'release' ? ['--release'] : []),
-    ],
-    process.env,
-  )
+  const diagnose = bins.get('modler-mcp-diagnose')
+  const built = bins.get('modler-mcp')
+  if (!diagnose || (!check && !built)) throw new Error('missing Cargo helper executable')
+  return { diagnose, built }
 }
 
 function remedy(helper, profile) {
@@ -107,18 +105,13 @@ function describeMismatch(mismatch) {
 // Compare the helper the host launches with this checkout. The checkout
 // schema directory is passed explicitly so an older diagnostic binary can
 // never certify a stale helper against its own stale copy.
-function verifyStagedHelper(stagedFile, { profile, target }) {
+function verifyStagedHelper(stagedFile, { profile, diagnose }) {
   if (!existsSync(stagedFile)) {
     const steps = remedy(stagedFile, profile)
     throw new Error(
       `no staged helper at ${stagedFile}\nrestage: ${steps.restage}\nrestart: ${steps.restart}`,
     )
   }
-  const diagnose = path.join(SRC_TAURI, 'target', target, profile, 'modler-mcp-diagnose')
-  // `--check` must not trust an existing diagnostic binary: build it from
-  // this checkout so the comparison cannot use stale embedded artifacts.
-  buildDiagnose(target, profile)
-
   function verifyCatalog(catalogProfile) {
     const extra = catalogProfile === 'full'
       ? ['--catalog-profile', 'full', '--helper-arg', '--profile', '--helper-arg', 'full']
@@ -201,27 +194,11 @@ function main() {
   }
 
   const staged = path.join(BINARIES, `modler-mcp-${target}`)
+  if (!options.check) maintainStorage('auto')
+  const { diagnose, built } = buildHelpers(target, profile, options.check)
   if (options.check) {
-    verifyStagedHelper(staged, { profile, target })
+    verifyStagedHelper(staged, { profile, diagnose })
     return
-  }
-
-  const cargoArgs = [
-    'build',
-    '--manifest-path',
-    'src-tauri/Cargo.toml',
-    '--package',
-    'modler-mcp',
-    '--target',
-    target,
-  ]
-  if (profile === 'release') cargoArgs.push('--release')
-
-  run('cargo', cargoArgs, process.env)
-
-  const built = path.join(SRC_TAURI, 'target', target, profile, 'modler-mcp')
-  if (!existsSync(built) || !statSync(built).isFile()) {
-    throw new Error(`expected built helper at ${built}`)
   }
 
   mkdirSync(BINARIES, { recursive: true })
@@ -231,7 +208,7 @@ function main() {
     throw new Error(`staged helper is empty: ${staged}`)
   }
   process.stdout.write(`staged ${staged}\n`)
-  verifyStagedHelper(staged, { profile, target })
+  verifyStagedHelper(staged, { profile, diagnose })
 }
 
 try {

@@ -79,6 +79,42 @@ npm run desktop:build
 
 Desktop flow, packaged-app and browser regression scripts are listed in `package.json` and [`test/desktop/README.md`](test/desktop/README.md). Generated test evidence is written under `evidence/`, which is ignored by git.
 
+### Development disk usage
+
+Use `npm run dev` for browser work, `npm run rust:check` for Rust diagnostics and
+`npm run rust:test -- -p modler-mcp` for a single crate. The desktop and native
+MCP helper share Cargo outputs. The desktop library builds as an rlib only.
+Development and test builds keep line information for workspace crates, omit
+dependency debug symbols and disable incremental compilation. Use
+`CARGO_INCREMENTAL=1 npm run rust:test -- -p modler-mcp` to trade disk space
+for faster rebuilds.
+
+Storage commands use Python 3.9+ on macOS or Linux. Add `-- --dry-run` to
+preview cleanup. Stop desktop sessions before manual cleanup. Busy Cargo
+profiles are skipped.
+
+| Command | Effect |
+| --- | --- |
+| `npm run disk:usage` | Report local build, evidence and frontend sizes. |
+| `npm run clean:dev` | Remove incremental caches, old pre-300.5 snapshots, superseded native MCP outputs, obsolete desktop libraries and WebDriver intermediates. |
+| `npm run clean:wdio` | Remove WebDriver intermediates while keeping the runnable app, fixture and helper. |
+| `npm run clean:deep` | Clear known Cargo profiles including release bundles, WebDriver executables and generated Wasm assets. Rebuild before running packaged tests. |
+| `npm run clean:auto` | Run the same daily budget check as desktop staging. |
+| `npm run archive:evidence` | Replace inactive evidence directories named `lowpoly-modler-*` with verified ZIP files under `evidence/`. Extract there to restore the original paths. |
+
+Desktop helper staging checks disk use at most once per day. Above
+`MODLER_TARGET_GIB` (default 8 GiB), it removes old snapshots and build
+intermediates from profiles idle for `MODLER_STALE_DAYS` (default 7 days).
+This is a soft budget. Recent profiles and current app binaries can exceed it.
+WebDriver also drops its build intermediates after local tests by default.
+Set `MODLER_KEEP_WDIO=1` to keep them for repeated packaged builds or
+`MODLER_TARGET_GIB=0` to disable both automatic hooks.
+
+Evidence archiving is manual and separate from all cleanup commands.
+`MODLER_EVIDENCE_DAYS` defaults to 30 days. Existing ZIP files are never
+overwritten. Folders containing symlinks or sockets are skipped.
+Run `python3 -B scripts/test_dev_storage.py` to exercise cleanup in temporary directories.
+
 ## Repository layout
 
 | Path | Contents |
