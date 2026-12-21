@@ -17,6 +17,8 @@
  *
  * Helper/app paths are runtime arguments and never written into the report.
  */
+import { inspectionData } from '../inspection-result.mjs'
+import { createModelingSession } from '../modeling-session.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import {
   existsSync,
@@ -193,6 +195,7 @@ class McpClient {
     this.pending = new Map()
     this.stderr = ''
     this.records = []
+    this.modeling = createModelingSession({ callTool: (...callArgs) => this.callTool(...callArgs), client: 'deepseek-compact-capture' })
     this.child.stdout.on('data', (chunk) => {
       this.buffer += chunk.toString('utf8')
       let index = this.buffer.indexOf('\n')
@@ -290,7 +293,9 @@ class McpClient {
     let structured = result.structuredContent
     if (structured === undefined && textBlocks.length > 0) {
       try {
-        structured = JSON.parse(textBlocks[0])
+        structured = textBlocks[0].startsWith('# TOON 4.4\n')
+          ? inspectionData(textBlocks[0])
+          : JSON.parse(textBlocks[0])
       } catch {
         structured = undefined
       }
@@ -356,7 +361,10 @@ async function queryWithPagination(client, tool, baseArgs, maxPages = 30) {
                 ? { ...baseArgs.query, cursor }
                 : { cursor },
           }
-    const result = await client.callTool(tool, args)
+    const cacheableKind = ['keys', 'clips', 'cameras', 'parts', 'groups', 'camera-keys'].includes(args?.query?.kind)
+    const result = cacheableKind
+      ? await client.modeling.call(tool, args, { pinned: true })
+      : await client.callTool(tool, args)
     if (result.isError) {
       return { error: result.errorCode ?? 'tool-error', items, structured: firstStructured }
     }
@@ -855,7 +863,7 @@ export async function resetApp({ appPath, appBundleHelper, priorHelper, updatedH
     try {
       client = new McpClient(appBundleHelper)
       await client.initialize()
-      const summaryResult = await client.callTool('inspect_scene', {
+      const summaryResult = await client.modeling.refreshSummary({
         query: { kind: 'summary' },
       })
       if (summaryResult.isError) {
@@ -889,7 +897,7 @@ async function captureEvaluator({ appBundleHelper, appPath, brief, evidenceDir }
   const client = new McpClient(appBundleHelper)
   await client.initialize()
   const evaluatorCallsStart = client.records.length
-  const summaryResult = await client.callTool('inspect_scene', {
+  const summaryResult = await client.modeling.refreshSummary({
     query: { kind: 'summary' },
   })
   if (summaryResult.isError) fail(`evaluator summary failed: ${summaryResult.errorCode}`)
@@ -1042,10 +1050,10 @@ async function captureEvaluator({ appBundleHelper, appPath, brief, evidenceDir }
     const detailParts = []
     for (const item of detailItems.slice(0, 32)) {
       let size = null
-      const inspected = await client.callTool('inspect_object', {
+      const inspected = await client.modeling.call('inspect_object', {
         nodeId: item.id,
         baseRevision: revision,
-      })
+      }, { pinned: true })
       if (!inspected.isError && inspected.structuredContent) {
         const row = inspected.structuredContent
         const extents = row.object?.bounds?.extents
