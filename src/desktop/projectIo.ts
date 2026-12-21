@@ -25,6 +25,7 @@ import { spriteSheetFileName } from '../ui/spriteSheetFile'
 // decode as dominant on open (see evidence/lowpoly-modler-a8h.9/output.md);
 // writes use raw request bodies and bounded headers below.
 interface PickedProjectFile {
+  pendingToken?: string
   filename: string
   bytes: number[]
 }
@@ -117,10 +118,10 @@ async function activeProjectDestinationToken(): Promise<string | null> {
 /** Show the native open dialog and decode the selected project. */
 export async function openProjectFileDesktop(
   options: OpenProjectFileOptions = {},
-): Promise<OpenedProjectFile | null> {
+): Promise<(OpenedProjectFile & { pendingToken?: string }) | null> {
   let picked: PickedProjectFile | null
   try {
-    picked = await invoke<PickedProjectFile | null>('open_project_file')
+    picked = await invoke<PickedProjectFile | null>('open_project_file', { stage: true })
   } catch (cause) {
     throw invokeError(cause, 'Could not open project file')
   }
@@ -132,11 +133,17 @@ export async function openProjectFileDesktop(
   // The native command hands us only the bytes and display name; decode them
   // directly (off the UI thread) instead of wrapping them in a File/Blob and
   // copying through arrayBuffer() again.
-  return openProjectFileBytes(
+  const opened = await openProjectFileBytes(
     Uint8Array.from(picked.bytes),
     picked.filename,
     options,
   )
+  return { ...opened, pendingToken: picked.pendingToken }
+}
+
+/** Activate only after the lifecycle accepts a validated UI open. */
+export async function activateProjectFileDesktop(token: string): Promise<void> {
+  await invoke('activate_project_file', { token })
 }
 
 /**
@@ -168,6 +175,20 @@ export interface SaveProjectFileDesktopOptions
    * dispatched; returning false suppresses the write (project replaced).
    */
   canDispatch?: () => boolean
+}
+
+/** UI Save prompts once. MCP saves still require an authorized destination. */
+export async function saveCurrentProjectDesktop(
+  project: ProjectDocument,
+  options: SaveProjectFileDesktopOptions = {},
+): Promise<EncodedProjectFile | null> {
+  const token = await activeProjectDestinationToken()
+  if (options.canDispatch && !options.canDispatch()) return null
+  if (token === null) return saveProjectFileDesktop(project, options)
+  const { canDispatch, ...encodeOptions } = options
+  const encoded = await encodeProjectFileAsync(project, encodeOptions)
+  if (canDispatch && !canDispatch()) return null
+  return writeActiveProject(encoded, token)
 }
 
 /** Encode the project and let the native save dialog write it. */
@@ -221,6 +242,13 @@ export async function saveActiveProjectFileDesktop(
   if (canDispatch !== undefined && !canDispatch()) {
     return null
   }
+  return writeActiveProject(encoded, token)
+}
+
+async function writeActiveProject(
+  encoded: EncodedProjectFile,
+  token: string,
+): Promise<EncodedProjectFile | null> {
   let savedName: string | null
   try {
     savedName = await invokeRawWrite<string | null>(
@@ -244,32 +272,26 @@ export async function hasActiveProjectFileDesktop(): Promise<boolean> {
   }
 }
 
-/**
- * Show the native open dialog and return the picked file's raw archive
- * bytes without decoding them (the MCP `open_project` picker hook). The
- * native side remembers the picked file as the active destination on
- * read, exactly like `openProjectFileDesktop`; decoding and committing
- * are the caller's lifecycle path. `null` means the user canceled.
- */
-export async function pickProjectFileBytesDesktop(): Promise<{
+/** Only a project open stages a destination. Components are read-only. */
+export async function pickProjectFileBytesDesktop(stage = true): Promise<{
   bytes: Uint8Array
+  pendingToken?: string
 } | null> {
   let picked: PickedProjectFile | null
   try {
-    picked = await invoke<PickedProjectFile | null>('open_project_file')
+    picked = await invoke<PickedProjectFile | null>('open_project_file', { stage })
   } catch (cause) {
     throw invokeError(cause, 'Could not open project file')
   }
   if (picked === null) {
     return null
   }
-  return { bytes: Uint8Array.from(picked.bytes) }
+  return { bytes: Uint8Array.from(picked.bytes), pendingToken: picked.pendingToken }
 }
 
 /**
- * Restore the destination remembered before the last native-dialog read
- * (depth-1 stack, Rust-side). Used by MCP `open_project` when picked
- * bytes were read but discarded, so the previous destination survives.
+ * Restore the previous native dialog destination. Staged opens leave the
+ * active destination untouched until commit and do not need this fallback.
  * No path crosses to the webview.
  */
 export async function restoreActiveProjectFileDesktop(): Promise<void> {

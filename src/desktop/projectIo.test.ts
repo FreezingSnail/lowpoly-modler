@@ -30,6 +30,8 @@ import {
   saveWebpFileDesktop,
   saveGlbFileDesktop,
   saveProjectFileDesktop,
+  saveCurrentProjectDesktop,
+  activateProjectFileDesktop,
   saveSpriteSheetPngDesktop,
 } from './projectIo'
 
@@ -288,7 +290,7 @@ describe('openProjectFileDesktop', () => {
     invokeMock.mockResolvedValue(null)
 
     await expect(openProjectFileDesktop()).resolves.toBeNull()
-    expect(invokeMock).toHaveBeenCalledWith('open_project_file')
+    expect(invokeMock).toHaveBeenCalledWith('open_project_file', { stage: true })
   })
 
   it('decodes the selected bytes before returning a document', async () => {
@@ -341,6 +343,48 @@ describe('openProjectFileDesktop', () => {
     expect(worker.requests[0]!.bytes.length).toBe(bytes.length)
     expect(worker.transfers[0]).toEqual([worker.requests[0]!.bytes.buffer])
     expect(worker.terminated).toBe(1)
+  })
+})
+
+describe('desktop UI Save', () => {
+  it('prompts once then uses the authorized token without a second dialog', async () => {
+    let token: string | null = null
+    mockInvokeCommands({
+      active_project_file_token: () => token,
+      save_project_file: () => {
+        token = '19'
+        return 'chosen.lowpoly'
+      },
+      save_active_project_file: () => 'chosen.lowpoly',
+    })
+    expect((await saveCurrentProjectDesktop(project))?.filename).toBe('chosen.lowpoly')
+    expect((await saveCurrentProjectDesktop(project))?.filename).toBe('chosen.lowpoly')
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'save_project_file')).toHaveLength(1)
+    expect(invokeMock).toHaveBeenCalledWith(
+      'save_active_project_file', expect.any(Uint8Array), tokenHeaders('19'),
+    )
+  })
+
+  it('keeps a picked file pending until the editor commits the open', async () => {
+    mockInvokeCommands({
+      open_project_file: () => ({
+        filename: 'other.lowpoly', pendingToken: '8', bytes: Array.from(encodeProjectArchive(project)),
+      }),
+      activate_project_file: () => undefined,
+    })
+    const picked = await openProjectFileDesktop()
+    expect(invokeMock).toHaveBeenCalledTimes(1)
+    await activateProjectFileDesktop(picked!.pendingToken!)
+    expect(invokeMock).toHaveBeenCalledWith('activate_project_file', { token: '8' })
+  })
+
+  it('does not open a dialog when a stale write was suppressed', async () => {
+    mockInvokeCommands({
+      active_project_file_token: () => '2',
+      save_active_project_file: () => null,
+    })
+    expect(await saveCurrentProjectDesktop(project)).toBeNull()
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'save_project_file')).toBe(false)
   })
 })
 
@@ -580,7 +624,7 @@ describe('active project destination', () => {
     await expect(pickProjectFileBytesDesktop()).resolves.toEqual({
       bytes: Uint8Array.from([80, 75, 3, 4]),
     })
-    expect(invokeMock).toHaveBeenCalledWith('open_project_file')
+    expect(invokeMock).toHaveBeenCalledWith('open_project_file', { stage: true })
 
     invokeMock.mockResolvedValue(null)
     await expect(pickProjectFileBytesDesktop()).resolves.toBeNull()

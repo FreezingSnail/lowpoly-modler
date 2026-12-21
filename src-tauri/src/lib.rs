@@ -73,6 +73,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             files::open_project_file,
+            files::activate_project_file,
             files::open_png_file,
             files::save_project_file,
             files::save_active_project_file,
