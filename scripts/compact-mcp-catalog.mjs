@@ -1037,6 +1037,10 @@ function renderSceneSchema() {
       baseRevision: int({ description: 'Revision pin from inspect_scene.' }),
       width: { type: 'integer', minimum: 16, maximum: 1024, default: 512 },
       height: { type: 'integer', minimum: 16, maximum: 1024, default: 512 },
+      thumbnail: {
+        type: 'boolean',
+        description: 'When true, cap the output long edge at 320px while preserving aspect ratio and use 0.08 safe padding unless explicit padding or a fixed/saved/sequence camera applies. Single render only; incompatible with views and frames sheets; rejects results below the 16px minimum dimension.',
+      },
       yawDegrees: number({ default: 0 }),
       tiltDegrees: number({ default: -20 }),
       clipId: string(),

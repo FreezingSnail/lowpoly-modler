@@ -432,6 +432,8 @@ export interface SceneRenderRequest {
   baseRevision: number
   width: number
   height: number
+  /** Opt-in compact raster; preserves aspect ratio and caps the long edge at 320px. */
+  thumbnail?: boolean
   /** Render heading: world +Y scene rotation (0 = front). */
   yawDegrees: number
   tiltDegrees: number
@@ -1513,6 +1515,7 @@ const REQUEST_FIELDS = new Set([
   'baseRevision',
   'width',
   'height',
+  'thumbnail',
   'yawDegrees',
   'tiltDegrees',
   'clipId',
@@ -2236,7 +2239,7 @@ function requireCameraMode(value: unknown): SceneRenderCameraMode | undefined {
 
 function requireRenderBoolean(
   value: unknown,
-  field: 'ditheredLighting' | 'antialias' | 'outline' | 'visiblePixelMasks',
+  field: 'ditheredLighting' | 'antialias' | 'outline' | 'visiblePixelMasks' | 'thumbnail',
 ): boolean | undefined {
   if (value === undefined) {
     return undefined
@@ -3352,8 +3355,28 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     }
   }
 
-  const width = requireDimension(value.width, 'width', DEFAULT_SCENE_RENDER_WIDTH)
-  const height = requireDimension(value.height, 'height', DEFAULT_SCENE_RENDER_HEIGHT)
+  const thumbnail = requireRenderBoolean(value.thumbnail, 'thumbnail')
+  if (thumbnail === true && (contactViews !== undefined || contactFrames !== undefined)) {
+    throw new SceneRenderError(
+      'invalid-arguments',
+      'render_scene.thumbnail is incompatible with views and frames sheets.',
+    )
+  }
+  let width = requireDimension(value.width, 'width', DEFAULT_SCENE_RENDER_WIDTH)
+  let height = requireDimension(value.height, 'height', DEFAULT_SCENE_RENDER_HEIGHT)
+  if (thumbnail === true) {
+    const scale = Math.min(1, 320 / Math.max(width, height))
+    const thumbnailWidth = Math.round(width * scale)
+    const thumbnailHeight = Math.round(height * scale)
+    if (thumbnailWidth < MIN_SCENE_RENDER_DIMENSION || thumbnailHeight < MIN_SCENE_RENDER_DIMENSION) {
+      throw new SceneRenderError(
+        'invalid-arguments',
+        `render_scene.thumbnail would produce ${thumbnailWidth}x${thumbnailHeight}, below the ${MIN_SCENE_RENDER_DIMENSION}px minimum dimension.`,
+      )
+    }
+    width = thumbnailWidth
+    height = thumbnailHeight
+  }
   if (contactViews !== undefined) {
     // Reject oversized composites at parse, before any rendering (V03).
     contactSheetLayout(contactViews.length, contactColumns, width, height)
@@ -3367,9 +3390,13 @@ export function parseSceneRenderRequest(value: unknown): SceneRenderRequest {
     baseRevision,
     width,
     height,
+    ...(thumbnail === undefined ? {} : { thumbnail }),
     yawDegrees,
     tiltDegrees,
-    padding: requirePadding(value.padding),
+    padding: value.padding === undefined && thumbnail === true
+      && camera === undefined && cameraId === undefined && storedCamera === undefined && source === undefined
+      ? 0.08
+      : requirePadding(value.padding),
     zoom: requireZoom(value.zoom),
     ...(view === undefined ? {} : { view }),
     ...(targetPartIds === undefined ? {} : { targetPartIds }),

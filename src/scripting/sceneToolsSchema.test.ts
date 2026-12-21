@@ -475,6 +475,7 @@ describe('MCP scene tool schema', () => {
       'baseRevision',
       'width',
       'height',
+      'thumbnail',
       'yawDegrees',
       'tiltDegrees',
       'clipId',

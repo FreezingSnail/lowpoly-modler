@@ -315,6 +315,42 @@ describe('parseSceneRenderRequest', () => {
       )
     }
   })
+
+  it('caps opt-in thumbnails at 320px while preserving aspect ratio', () => {
+    expect(parseSceneRenderRequest({ baseRevision: 1, width: 800, height: 400, thumbnail: true }))
+      .toMatchObject({ width: 320, height: 160, thumbnail: true, padding: 0.08 })
+    expect(parseSceneRenderRequest({ baseRevision: 1, width: 200, height: 100, thumbnail: true }))
+      .toMatchObject({ width: 200, height: 100, thumbnail: true })
+    expect(() => parseSceneRenderRequest({ baseRevision: 1, thumbnail: true, views: [{ view: 'front' }] }))
+      .toThrow(/thumbnail is incompatible with views and frames sheets/)
+    expect(parseSceneRenderRequest({ baseRevision: 1, thumbnail: true, padding: 0.2 }))
+      .toMatchObject({ padding: 0.2 })
+    expect(parseSceneRenderRequest({
+      baseRevision: 1,
+      thumbnail: true,
+      targetPartIds: ['part-a'],
+      targetGroupIds: ['group-a'],
+    })).toMatchObject({
+      width: 320,
+      height: 320,
+      padding: 0.08,
+      targetPartIds: ['part-a'],
+      targetGroupIds: ['group-a'],
+    })
+    expect(parseSceneRenderRequest({
+      baseRevision: 1,
+      thumbnail: true,
+      width: 1024,
+      height: 512,
+      cameraId: 'saved-camera',
+    })).toMatchObject({ width: 320, height: 160, padding: 0, cameraId: 'saved-camera' })
+    expect(() => parseSceneRenderRequest({
+      baseRevision: 1,
+      thumbnail: true,
+      width: 1024,
+      height: 16,
+    })).toThrow(/thumbnail would produce 320x5, below the 16px minimum dimension/)
+  })
 })
 
 describe('renderScenePng', () => {
