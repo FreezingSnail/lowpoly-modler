@@ -7,6 +7,7 @@
  * replacement and a fresh grant. A second connection is
  * rejected as busy while the first client is connected.
  */
+import { inspectionData } from '../../../scripts/inspection-result.mjs'
 import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 
@@ -222,6 +223,8 @@ class McpClient {
 }
 
 function resultValue(result) {
+  const text = result.content?.[0]?.text
+  if (text?.startsWith('# TOON 4.4\n')) return inspectionData(text)
   return result.structuredContent ?? {}
 }
 

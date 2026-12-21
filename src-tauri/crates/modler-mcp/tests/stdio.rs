@@ -77,6 +77,16 @@ impl McpClient {
     }
 
     fn start(mut command: Command) -> Self {
+        // Keep detached child processes isolated from a running desktop app.
+        // An absent endpoint makes app-unavailable behavior deterministic even
+        // when the parent environment points at the live editor socket.
+        let isolated_socket = std::env::temp_dir().join(format!(
+            "modler-mcp-stdio-{}-absent.sock",
+            std::process::id()
+        ));
+        command
+            .env_remove("MODLER_SCENE_SOCKET")
+            .env("MODLER_SCENE_SOCKET", isolated_socket);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -153,11 +163,33 @@ impl McpClient {
     }
 
     fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
-        self.request(
+        let mut result = self.request(
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
-        )["result"]
-            .clone()
+        )["result"].clone();
+        if name == "inspect_scene" && result["isError"] == false {
+            // Validate the actual wire shape before adapting it for existing
+            // semantic assertions. The client alone decodes the text.
+            assert!(result.get("structuredContent").is_none());
+            assert_eq!(result["content"].as_array().unwrap().len(), 1);
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(text.starts_with("# TOON 4.4\n"));
+            let mut decoder = Command::new("node")
+                .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+                .args(["--input-type=module", "-e", r#"
+                    import { inspectionData } from './scripts/inspection-result.mjs'
+                    import { readFileSync } from 'node:fs'
+                    process.stdout.write(JSON.stringify(inspectionData(readFileSync(0, 'utf8'))))
+                "#])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn().unwrap();
+            decoder.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+            let decoded = decoder.wait_with_output().unwrap();
+            assert!(decoded.status.success());
+            result["structuredContent"] = serde_json::from_slice(&decoded.stdout).unwrap();
+        }
+        result
     }
 
     fn call_tool_without_arguments(&mut self, name: &str) -> Value {
@@ -253,6 +285,11 @@ fn named_valid_batch(name: &str) -> Value {
 }
 
 fn assert_text_matches_structured(result: &Value) {
+    if result["content"][0]["text"].as_str().is_some_and(|text| text.starts_with("# TOON 4.4\n")) {
+        // call_tool decoded this document with the official TOON reader.
+        assert!(result["structuredContent"].is_object());
+        return;
+    }
     assert_eq!(
         result["content"][0]["text"],
         compact(&result["structuredContent"]),

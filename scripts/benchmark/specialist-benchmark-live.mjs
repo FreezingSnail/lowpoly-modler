@@ -18,6 +18,7 @@
  *     --sequence A,B,C --evidence-dir evidence/lowpoly-modler-ej2.14 \
  *     --report-out scripts/benchmark/specialist-benchmark-live-report.json
  */
+import { inspectionData } from '../inspection-result.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import {
   accessSync,
@@ -407,7 +408,9 @@ class McpClient {
     let structured = result.structuredContent
     if (structured === undefined && textBlocks.length > 0) {
       try {
-        structured = JSON.parse(textBlocks[0])
+        structured = textBlocks[0].startsWith('# TOON 4.4\n')
+          ? inspectionData(textBlocks[0])
+          : JSON.parse(textBlocks[0])
       } catch {
         structured = undefined
       }

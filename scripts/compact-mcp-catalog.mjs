@@ -1624,7 +1624,7 @@ function compactToolSchemas(commandTypes, exportSchema) {
   return {
     inspect_scene: {
       description:
-        'Read-only scene inspection. Prefer {query:{kind:"summary"}} for revision, identity and counts; use scoped parts/faces, weld-preview and query kinds from get_modeling_reference topic=query. inspect_object covers one object; review_model covers multi-check reviews. No arguments returns the full inspection. Works disconnected only for summary discovery via initialize/tools/list; scene calls need the app.',
+        'Read-only scene inspection. Success returns TOON 4.4 text only (# TOON 4.4), no structuredContent. Prefer {query:{kind:"summary"}} for revision, identity and counts; use scoped parts/faces, weld-preview and query kinds from get_modeling_reference topic=query. inspect_object covers one object; review_model covers multi-check reviews. No arguments returns the full inspection. Works disconnected only for summary discovery via initialize/tools/list; scene calls need the app.',
       inputSchema: inspectSceneSchema(),
     },
     apply_edits: {

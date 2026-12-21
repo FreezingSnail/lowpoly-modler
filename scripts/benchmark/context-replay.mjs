@@ -1,6 +1,10 @@
 /**
  * Versioned offline Modler MCP inspection replay runner (C1).
  *
+ * The replay is offline, but its inspect_scene responses exercise the current
+ * TOON 4.4 text-only wire contract. Historical compact-JSON sizes are kept as
+ * labeled decoded-data measurements for apples-to-apples baseline comparison.
+ *
  * Decodes checked-in public project archives through the production archive
  * codec and EditorSession/createLiveEditorApi, generates ordered inspection
  * pages for the replay recipe, writes a transient fixture transport file,
@@ -25,6 +29,7 @@ import {
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { performance } from 'node:perf_hooks'
+import { inspectionData } from '../inspection-result.mjs'
 
 import { encode as officialToonEncode } from '@toon-format/toon'
 import { build as esbuildBuild } from 'esbuild'
@@ -1388,7 +1393,6 @@ async function runProjectReplay({
         tokens: tokenField(tokenStatus, 0, tokenizerReason),
         drift: {
           editorVsText: emptyDriftBucket(),
-          editorVsStructured: emptyDriftBucket(),
         },
       }
       queryToonAccumulators[recipe.id] = createToonMetricsAccumulator(
@@ -1438,45 +1442,32 @@ async function runProjectReplay({
         })
       }
       const text = textBlock.text
-      const structured = result.structuredContent
-      if (!structured || typeof structured !== 'object' || Array.isArray(structured)) {
-        throw new ReplayError('inspection-missing-structured-channel', {
-          sourceId,
-          recipeId: entry.recipeId,
-          pageIndex: entry.pageIndex,
-        })
-      }
-      let textParsed
+      let decoded
       try {
-        textParsed = JSON.parse(text)
+        decoded = inspectionData(text)
       } catch {
-        throw new ReplayError('inspection-text-not-json', {
+        throw new ReplayError('inspection-text-not-toon', {
           sourceId,
           recipeId: entry.recipeId,
           pageIndex: entry.pageIndex,
         })
       }
-      if (canonicalJson(textParsed) !== canonicalJson(structured)) {
-        const diff = diffJsonValues(textParsed, structured)
-        throw new ReplayError('channel-mismatch', {
-          sourceId,
-          recipeId: entry.recipeId,
-          pageIndex: entry.pageIndex,
-          path: diff.firstPath,
-          kind: diff.firstKind,
+      if (result.structuredContent !== undefined) {
+        throw new ReplayError('inspection-unexpected-structured-channel', {
+          sourceId, recipeId: entry.recipeId, pageIndex: entry.pageIndex,
         })
       }
-      if (structured.kind !== entry.recipeKind) {
+      if (decoded.kind !== entry.recipeKind) {
         throw new ReplayError('inspection-kind-mismatch', {
           sourceId,
           recipeId: entry.recipeId,
           pageIndex: entry.pageIndex,
           expected: entry.recipeKind,
-          actual: structured.kind ?? null,
+          actual: decoded.kind ?? null,
         })
       }
       const rowArrayName = entry.recipeKind === 'summary' ? 'groups' : 'items'
-      const rows = structured[rowArrayName]
+      const rows = decoded[rowArrayName]
       if (!Array.isArray(rows)) {
         throw new ReplayError('inspection-shape-mismatch', {
           sourceId,
@@ -1485,7 +1476,7 @@ async function runProjectReplay({
           array: rowArrayName,
         })
       }
-      if (!Number.isSafeInteger(structured.revision)) {
+      if (!Number.isSafeInteger(decoded.revision)) {
         throw new ReplayError('inspection-revision-mismatch', {
           sourceId,
           recipeId: entry.recipeId,
@@ -1493,8 +1484,8 @@ async function runProjectReplay({
         })
       }
       const nextCursor = validateNextCursor(
-        structured.nextCursor,
-        structured.revision,
+        decoded.nextCursor,
+        decoded.revision,
         sourceId,
         entry.recipeId,
         entry.pageIndex,
@@ -1524,17 +1515,18 @@ async function runProjectReplay({
       }
       previousNextCursorByRecipe.set(entry.recipeId, nextCursor)
 
-      const editorDiffText = diffJsonValues(entry.editorResult, textParsed)
-      const editorDiffStructured = diffJsonValues(entry.editorResult, structured)
+      const editorDiffText = diffJsonValues(entry.editorResult, decoded)
       const observation = queryObservations[entry.recipeId]
       observation.pages += 1
       observation.rows += rows.length
       observation.textBytes += utf8Bytes(text)
-      observation.structuredBytes += utf8Bytes(JSON.stringify(structured))
+      // Historical baselines retain a compact JSON size for comparison. This
+      // is an offline decoded-data metric, not a second current wire channel.
+      observation.structuredBytes += utf8Bytes(canonicalJson(decoded))
       observation.envelopeBytes += responseBytes
       const projection = evaluateToonInspectionPage({
         kind: entry.recipeKind,
-        canonical: structured,
+        canonical: decoded,
         originalText: text,
         allowedColumns: allowedColumnsForEntry(entry),
         tokenizerEngine,
@@ -1553,11 +1545,6 @@ async function runProjectReplay({
         : null
       observation.tokens = tokenField(tokenStatus, observation.tokenCount, tokenizerReason)
       addDrift(observation.drift.editorVsText, entry.recipeId, editorDiffText)
-      addDrift(
-        observation.drift.editorVsStructured,
-        entry.recipeId,
-        editorDiffStructured,
-      )
     }
 
     const queries = {}
@@ -1704,7 +1691,7 @@ export function buildDriftExplanation({
     explanations.push({
       id: 'token-baseline-comparison',
       description:
-        'Observed token counts use helper-emitted compact JSON result text with the verified offline o200k_base vocabulary. Historical counts in research/replay.md came from the scratch reconstruction; the local supported compact vocabulary has a different file SHA-256 but produced the same replay token counts in this run.',
+        'Observed token counts use the helper-emitted TOON 4.4 text-only inspect_scene response with the verified offline o200k_base vocabulary. Historical compact-JSON token counts remain comparison baselines; they describe their original encoding and are not current-wire measurements.',
       summaryDelta,
       nonSummaryDelta: nonSummaryObserved - nonSummaryHistorical,
       totalDelta: observedCorpus.tokens.count - historical.jsonTokens,
@@ -1730,9 +1717,9 @@ export function buildDriftExplanation({
     })
   }
   explanations.push({
-    id: 'pre-helper-float-drift',
+    id: 'fixture-to-toon-fidelity',
     description:
-      'Editor fixture values are compared separately against post-helper parsed text and structuredContent. The fixture transport parses the serialized editor value through Rust JSON and re-emits compact JSON, so a last-digit floating-point difference can appear only in the pre-helper/editor comparison; helper text remains the token/byte baseline.',
+      'Editor fixture values are compared with the native TOON 4.4 text decoded through scripts/inspection-result.mjs. Any reported numeric drift is between the pre-helper editor fixture and the decoded current wire data. Historical JSON byte/token baselines remain separate and do not imply a JSON wire channel.',
   })
   return explanations
 }
@@ -1881,22 +1868,10 @@ export async function runReplayCorpus(options = {}) {
   }
 
   const editorVsText = buildDriftBucketFromReport(projects, 'editorVsText')
-  const editorVsStructured = buildDriftBucketFromReport(
-    projects,
-    'editorVsStructured',
-  )
   const drift = {
-    channelTextVsStructured: {
-      pagesCompared: Object.values(projects).reduce(
-        (total, project) => total + project.pages,
-        0,
-      ),
-      mismatches: 0,
-    },
     editorVsText,
-    editorVsStructured,
     numericPrecisionNote:
-      'Rust fixture transport parses the serialized editor fixture and re-emits compact JSON; editor-to-helper diffs are recorded separately and helper text is the baseline.',
+      'Current inspect_scene wire results are TOON 4.4 text only. The report separately records the offline decoded canonical JSON size to retain historical baseline comparability; it is not a current MCP response channel.',
   }
 
   const report = {
@@ -1911,10 +1886,12 @@ export async function runReplayCorpus(options = {}) {
       version: baseline.protocolVersion,
       catalogProfile: baseline.catalogProfile,
       fixtureTransportEnv: FIXTURE_ENV,
+      inspectionWireFormat: 'TOON 4.4 text only',
+      replayMode: 'offline historical fixtures through current wire encoder',
     },
     measurementBasis: {
       textBytes: 'UTF-8 bytes of the first text content block emitted by the helper',
-      structuredBytes: 'UTF-8 bytes of compact JSON.stringify(structuredContent)',
+      structuredBytes: 'offline canonical JSON bytes of TOON-decoded inspection data, retained for historical baseline comparability; not a current wire channel',
       envelopeBytes: 'exact observed JSON-RPC response line bytes per tools/call',
       toolListBytes: 'canonical JSON bytes of the tools array from tools/list',
       toolListResponseBytes: 'exact observed JSON-RPC response line bytes for tools/list',

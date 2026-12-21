@@ -43,6 +43,7 @@ mod compact_repeat;
 mod compact_style_parts;
 mod compact_review_model;
 mod socket;
+mod toon;
 
 pub use socket::SocketTransport;
 
@@ -6706,11 +6707,16 @@ impl SceneServer {
 
         match self.transport.inspect(query).await {
             Ok(value) => {
-                let text = compact_json(&value);
+                // Bound both the incoming document and the emitted text. Never
+                // fall back to JSON or duplicate it in structuredContent.
+                if compact_json(&value).len() > MAX_INSPECTION_RESPONSE_BYTES {
+                    return tool_error(codes::SCENE_TOO_LARGE, INSPECTION_TOO_LARGE_MESSAGE);
+                }
+                let text = toon::encode(&value);
                 if text.len() > MAX_INSPECTION_RESPONSE_BYTES {
                     return tool_error(codes::SCENE_TOO_LARGE, INSPECTION_TOO_LARGE_MESSAGE);
                 }
-                tool_result_with_text(value, text, false)
+                CallToolResult::success(vec![ContentBlock::text(text)])
             }
             Err(error) => transport_error_result(error),
         }
@@ -16565,7 +16571,7 @@ mod tests {
                 "{name} description must be shorter"
             );
             assert!(
-                compact_desc.len() <= 420,
+                compact_desc.len() <= 500,
                 "{name} compact description stays bounded, got {}",
                 compact_desc.len()
             );
@@ -20480,8 +20486,8 @@ mod tests {
         )
         .await;
         assert_eq!(summary.is_error, Some(false));
-        assert_eq!(structured(&summary)["revision"], 7);
-        let mut revision = structured(&summary)["revision"].as_u64().unwrap();
+        assert!(text_of(&summary).contains("revision: 7"));
+        let mut revision = 7;
 
         // build_assembly: named group plus ordered atomic steps.
         transport.push_apply(apply_success(revision + 1, json!({"groupIds": ["group-root"]})));
@@ -20843,7 +20849,7 @@ mod tests {
         )
         .await;
         assert_eq!(recovered.is_error, Some(false));
-        assert_eq!(structured(&recovered)["revision"], revision);
+        assert!(text_of(&recovered).contains(&format!("revision: {revision}")));
 
         // Retry recomputed at the fresh revision, then final review with preview.
         transport.push_apply(apply_success(24, json!({ "partIds": ["part-beam"] })));
@@ -20963,7 +20969,8 @@ mod tests {
         )
         .await;
         assert_eq!(summary.is_error, Some(false));
-        let mut revision = structured(&summary)["revision"].as_u64().unwrap();
+        assert!(text_of(&summary).contains("revision: 7"));
+        let mut revision = 7;
 
         transport.push_apply(apply_success(8, json!({ "partIds": ["part-new"] })));
         let applied = workflow_call(

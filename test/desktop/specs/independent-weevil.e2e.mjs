@@ -7,6 +7,7 @@
  * atlas spots. It then checks inspection, revision-pinned PNG views, GLB
  * hierarchy and sampled animation, stale/late-failure atomicity and one Undo.
  */
+import { inspectionData } from '../../../scripts/inspection-result.mjs'
 import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -174,6 +175,8 @@ class McpClient {
 }
 
 function resultValue(result) {
+  const text = result.content?.[0]?.text
+  if (text?.startsWith('# TOON 4.4\n')) return inspectionData(text)
   return result.structuredContent ?? {}
 }
 

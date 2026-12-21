@@ -127,10 +127,12 @@ describe('context replay corpus', () => {
   it('regenerates the 60-page, 2,445-row baseline through real modler-mcp stdio fixtures', () => {
     expect(report.schemaVersion).toBe(1)
     expect(report.runnerVersion).toBe(RUNNER_VERSION)
-    expect(report.protocol).toEqual({
+    expect(report.protocol).toMatchObject({
       version: '2025-11-25',
       catalogProfile: 'compact',
       fixtureTransportEnv: 'MODLER_MCP_FIXTURE_TRANSPORT',
+      inspectionWireFormat: 'TOON 4.4 text only',
+      replayMode: 'offline historical fixtures through current wire encoder',
     })
     expect(report.observations.corpus.projectIds).toEqual([
       'garden',
@@ -142,9 +144,7 @@ describe('context replay corpus', () => {
     expect(report.comparison.pagesMatch).toBe(true)
     expect(report.comparison.rowsMatch).toBe(true)
     expect(report.observations.corpus.textBytes).toBeGreaterThan(0)
-    expect(report.observations.corpus.structuredBytes).toBe(
-      report.observations.corpus.textBytes,
-    )
+    expect(report.observations.corpus.structuredBytes).toBeGreaterThan(0)
     expect(report.observations.corpus.envelopeBytes).toBeGreaterThan(
       report.observations.corpus.textBytes,
     )
@@ -199,7 +199,7 @@ describe('context replay corpus', () => {
     )
   })
 
-  it('covers the small control project and both JSON channels without mismatch', () => {
+  it('covers control fixtures and decodes current TOON text without a JSON channel', () => {
     expect(report.observations.control).toMatchObject({
       projectId: 'control',
       pages: 8,
@@ -213,26 +213,14 @@ describe('context replay corpus', () => {
     expect(report.observations.projects.control.helperRun.toolList.toolsSha256).toBe(
       baseline.helper.toolList.canonicalToolsSha256,
     )
-    expect(report.observations.drift.channelTextVsStructured.mismatches).toBe(0)
-    expect(report.observations.drift.channelTextVsStructured.pagesCompared).toBe(
-      68,
-    )
-    expect(report.observations.drift.editorVsText.pagesWithDrift).toBe(1)
-    expect(report.observations.drift.editorVsText.occurrences).toBe(1)
-    expect(report.observations.drift.editorVsText.byKind).toEqual({
-      'last-digit-float': 1,
+    expect(report.observations.drift.channelTextVsStructured).toBeUndefined()
+    expect(report.observations.drift.editorVsText).toMatchObject({
+      pagesWithDrift: 0,
+      occurrences: 0,
+      byKind: {},
     })
-    expect(report.observations.drift.editorVsText.byRecipe.transforms).toEqual({
-      pagesWithDrift: 1,
-      occurrences: 1,
-      byKind: { 'last-digit-float': 1 },
-    })
-    expect(
-      report.observations.drift.editorVsText.samplePaths[0].path,
-    ).toMatch(/rotation\.x$/)
-    expect(report.observations.drift.editorVsStructured.pagesWithDrift).toBe(1)
     expect(report.observations.projects.colony.queries.transforms.drift.editorVsText)
-      .toMatchObject({ pagesWithDrift: 1, occurrences: 1 })
+      .toMatchObject({ pagesWithDrift: 0, occurrences: 0 })
   })
 
   it('emits explicit unavailable token fields without zero or inferred totals', () => {
@@ -260,7 +248,7 @@ describe('context replay corpus', () => {
       expect.arrayContaining([
         'summary-repair-j0q',
         'tokenizer-unavailable',
-        'pre-helper-float-drift',
+        'fixture-to-toon-fidelity',
       ]),
     )
     const summaryRepair = report.comparison.explanations.find(

@@ -614,12 +614,11 @@ independent of any optional model-context/TOON host plugin.
 
 #### TOON support decision (2026-12-20)
 
-**Keep JSON for all clients.** OpenCode 2.5.1 cannot establish which
-individual MCP results reach the model in an isolated request copy.
-No real host qualified. Provider token usage, end-to-end latency and
-modeling quality remain unmeasured for the requested 30 matched pairs.
-The [adapter status and rollback instructions](../integrations/opencode-context/README.md)
-cover the disabled default, removal and criteria for reconsideration.
+Successful `inspect_scene` calls in both MCP profiles return one `# TOON 4.4`
+text document. They do not include `structuredContent` or a JSON fallback.
+Decode the text with `scripts/inspection-result.mjs`. JSON-RPC framing,
+other tools and error results are unchanged. The historical OpenCode adapter
+remains disabled; see the [adapter status](../integrations/opencode-context/README.md).
 
 Run `node scripts/benchmark/toon-read-replay.mjs` to reproduce this offline
 comparison on Hadal Garden Titanium. The counts include the entire response

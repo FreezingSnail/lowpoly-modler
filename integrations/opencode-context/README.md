@@ -20,9 +20,12 @@ inspection, zero provider calls).
 
 ### Support decision, 2026-12-20
 
-**Hold TOON for OpenCode 2.5.1.** The CLI report check reproduced the
-unsupported result. The list of qualified real hosts is empty. Use canonical
-JSON for all models, including hierarchy, animation keys and surface analysis.
+**The historical OpenCode adapter remains disabled.** Successful `inspect_scene`
+calls in both Modler MCP profiles now return one `# TOON 4.4` text document,
+with no `structuredContent` or JSON fallback. Decode it with
+`scripts/inspection-result.mjs`. JSON-RPC framing, other tools and error
+results are unchanged. This server behavior does not enable the OpenCode
+adapter; OpenCode v2.5.1 still has no qualified host context hook.
 
 A small offline GPT-6 Luna trial used separate readers for JSON and TOON.
 Each answered five questions correctly on the same three Hadal Garden
