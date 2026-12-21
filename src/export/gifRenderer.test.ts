@@ -1004,6 +1004,35 @@ describe('explicit GIF shot sources', () => {
     expect(withCamera.cameras?.[0].up).toEqual(up)
   })
 
+  it('does not scan every frame to open an explicit camera', async () => {
+    stubCanvas()
+    const { document, clip } = animatedFixture()
+    const rig = new ViewportCamera()
+    rig.setViewportSize(256, 256)
+    let reads = 0
+    const tracked = {
+      ...document,
+      get parts() {
+        reads++
+        return document.parts
+      },
+    }
+    const snapshot = snapshotWithSource(tracked, clip, {
+      kind: 'viewport',
+      pose: rig.getShotCameraState(),
+    })
+    async function open(endFrame: number) {
+      const plan = planGifExport(tracked, clip.id, { size: 256, endFrame })
+      reads = 0
+      const session = await openGifCaptureSession({ ...snapshot, plan }, {
+        rendererFactory: () => new FakeRenderer() as unknown as THREE.WebGLRenderer,
+      })
+      session.dispose()
+      return reads
+    }
+    expect(await open(clip.endFrame)).toBe(await open(1))
+  })
+
   it('keeps hidden parts out of explicit captures and rejects missing camera ids before allocation', async () => {
     stubCanvas()
     const { document, clip } = animatedFixture()
@@ -1571,9 +1600,9 @@ describe('reusable GIF capture sessions and draft preview', () => {
     const secondReads = partsReads
     second.dispose()
 
-    // Reusing the same plan avoids the per-sample union bounds scan but
-    // produces the same fixed framing and camera.
-    expect(firstReads).toBeGreaterThan(secondReads * 2)
+    // A cold fit walks the part list once to build the geometry sampler.
+    // Reusing the plan skips even that traversal.
+    expect(firstReads).toBe(secondReads + 1)
     expect(secondReads).toBeGreaterThan(0)
     expect(second.framing.halfWidth).toBeCloseTo(first.framing.halfWidth, 12)
     expect(second.framing.halfHeight).toBeCloseTo(first.framing.halfHeight, 12)
@@ -1734,8 +1763,8 @@ describe('GIF palette budget, dithering and bounded size estimate', () => {
     expect(estimate.bytes).toBeGreaterThan(
       estimate.headerBytes + estimate.trailerBytes,
     )
-    // Palette sampling (64) plus bounded compressed estimate frames (8).
-    expect(estimateFake.partIdsByFrame).toHaveLength(64 + 8)
+    // Estimate palette sampling (8) plus bounded compressed estimate frames (8).
+    expect(estimateFake.partIdsByFrame).toHaveLength(2 * MAX_GIF_ESTIMATE_SAMPLE_FRAMES)
     expect(estimateFake.disposed).toBe(true)
     expect(estimateFake.contextLost).toBe(true)
 
@@ -1785,7 +1814,7 @@ describe('GIF palette budget, dithering and bounded size estimate', () => {
     })
     expect(bounded.sampledFrames).toBe(MAX_GIF_ESTIMATE_SAMPLE_FRAMES)
     expect(bounded.totalFrames).toBe(1000)
-    expect(boundedFake.partIdsByFrame.length).toBe(64 + 8)
+    expect(boundedFake.partIdsByFrame.length).toBe(2 * MAX_GIF_ESTIMATE_SAMPLE_FRAMES)
 
     const controller = new AbortController()
     const cancelled = new FakeRenderer()
@@ -1793,7 +1822,7 @@ describe('GIF palette budget, dithering and bounded size estimate', () => {
     cancelled.onRender = () => {
       renders += 1
       // Cancel after palette sampling, during the bounded estimate pass.
-      if (renders === 65) {
+      if (renders === MAX_GIF_ESTIMATE_SAMPLE_FRAMES + 1) {
         controller.abort()
       }
     }
@@ -1803,7 +1832,7 @@ describe('GIF palette budget, dithering and bounded size estimate', () => {
         rendererFactory: () => cancelled as unknown as THREE.WebGLRenderer,
       }),
     ).rejects.toMatchObject({ name: 'AbortError' })
-    expect(cancelled.partIdsByFrame.length).toBeLessThan(64 + 8)
+    expect(cancelled.partIdsByFrame.length).toBeLessThan(2 * MAX_GIF_ESTIMATE_SAMPLE_FRAMES)
     expect(cancelled.disposed).toBe(true)
     expect(cancelled.contextLost).toBe(true)
   })

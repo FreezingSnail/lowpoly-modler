@@ -57,33 +57,37 @@ export function visiblePosedBounds(
   hiddenPartIds: ReadonlySet<string> = EMPTY_HIDDEN_PART_IDS,
   poseOverrides?: PoseOverrideMap,
 ): THREE.Box3 | null {
-  const bounds = new THREE.Box3()
+  return createPosedBoundsSampler(document, hiddenPartIds)(poseOverrides)
+}
+
+/** One immutable capture snapshot. Rigid animation changes matrices only.
+ * Retain just the position attributes for this scan, never GPU resources. */
+export function createPosedBoundsSampler(
+  document: ProjectDocument,
+  hiddenPartIds: ReadonlySet<string>,
+): (poses?: PoseOverrideMap) => THREE.Box3 | null {
+  const meshes = document.parts
+    .filter(part => !hiddenPartIds.has(part.id))
+    .map(part => {
+      const { geometry } = derivePartGeometry(part)
+      try {
+        return { part, positions: geometry.getAttribute('position') }
+      } finally {
+        geometry.dispose()
+      }
+    })
   const point = new THREE.Vector3()
-
-  for (const part of document.parts) {
-    if (hiddenPartIds.has(part.id)) {
-      continue
-    }
-
-    const derived = derivePartGeometry(part)
-    try {
-      const positions = derived.geometry.getAttribute('position')
-      const worldMatrix = createPartWorldMatrix(
-        part,
-        document,
-        poseOverrides,
-      )
-
+  return poses => {
+    const bounds = new THREE.Box3()
+    for (const { part, positions } of meshes) {
+      const matrix = createPartWorldMatrix(part, document, poses)
       for (let index = 0; index < positions.count; index += 1) {
-        point.fromBufferAttribute(positions, index).applyMatrix4(worldMatrix)
+        point.fromBufferAttribute(positions, index).applyMatrix4(matrix)
         bounds.expandByPoint(point)
       }
-    } finally {
-      derived.geometry.dispose()
     }
+    return bounds.isEmpty() ? null : bounds
   }
-
-  return bounds.isEmpty() ? null : bounds
 }
 
 /** Camera basis for a fixed editor-style tilt with zero camera yaw. */

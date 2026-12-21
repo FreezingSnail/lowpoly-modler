@@ -31,6 +31,7 @@ import { evaluateTextureKeys } from '../editor/textureKeys'
 import { DocumentScene } from '../viewport/sceneObjects'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
 import {
+  createPosedBoundsSampler,
   planTurntableFraming,
   visiblePosedBounds,
   type TurntableFraming,
@@ -226,7 +227,7 @@ export interface GifSizeEstimate {
  * total sampled RGBA stays near the ~16M pixel budget (about 64 MiB), so the
  * palette pass is bounded regardless of clip length.
  */
-function paletteSampleIndices(plan: GifExportPlan): number[] {
+function paletteSampleIndices(plan: GifExportPlan, limit = MAX_PALETTE_SAMPLE_FRAMES): number[] {
   const pixelsPerFrame = plan.width * plan.height
   const budgetFrames = Math.max(
     1,
@@ -235,7 +236,7 @@ function paletteSampleIndices(plan: GifExportPlan): number[] {
   const scheduleSamples = plan.schedule.samples
   const count = Math.min(
     scheduleSamples.length,
-    MAX_PALETTE_SAMPLE_FRAMES,
+    limit,
     budgetFrames,
   )
   if (count <= 1) {
@@ -298,10 +299,11 @@ async function capturePaletteSamples(
   session: GifCaptureSession,
   plan: GifExportPlan,
   signal: AbortSignal | undefined,
+  limit = MAX_PALETTE_SAMPLE_FRAMES,
 ): Promise<GifPaletteSamplingResult> {
   const frames: GifRgbaFrame[] = []
   let paletteSamplingMs = 0
-  for (const sampleIndex of paletteSampleIndices(plan)) {
+  for (const sampleIndex of paletteSampleIndices(plan, limit)) {
     throwIfAborted(signal)
     const started = nowMs()
     const rgba = session.captureFrame(scheduleSourceFrame(plan, sampleIndex))
@@ -642,11 +644,12 @@ export async function openGifCaptureSession(
     ) {
       union = cached.union
     } else {
+      const boundsAt = createPosedBoundsSampler(snapshot.document, hiddenPartIds)
       union = new THREE.Box3()
       for (const sample of plan.schedule.samples) {
         throwIfAborted(options.signal)
         const poses: PoseOverrideMap = sampleClipPose(tracks, sample.sourceFrame)
-        const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
+        const bounds = boundsAt(poses)
         if (bounds === null) {
           throw new Error('Cannot export a GIF without visible parts.')
         }
@@ -694,14 +697,12 @@ export async function openGifCaptureSession(
     if (explicitShot === null) {
       throw new Error('Cannot resolve the selected GIF camera.')
     }
-    // Preserve the all-hidden rejection without union-fitting the scene.
-    for (const sample of plan.schedule.samples) {
-      throwIfAborted(options.signal)
-      const poses: PoseOverrideMap = sampleClipPose(tracks, sample.sourceFrame)
-      const bounds = visiblePosedBounds(snapshot.document, hiddenPartIds, poses)
-      if (bounds === null) {
-        throw new Error('Cannot export a GIF without visible parts.')
-      }
+    // Clip tracks only transform rigid parts. Hidden IDs and geometry are
+    // fixed throughout capture, so visibility needs one check per session.
+    if (!snapshot.document.parts.some(part =>
+      !hiddenPartIds.has(part.id) && part.mesh.faces.length > 0
+    )) {
+      throw new Error('Cannot export a GIF without visible parts.')
     }
     framing = framingFromResolvedShot(explicitShot, plan.width, plan.height)
   }
@@ -1096,6 +1097,7 @@ export async function estimateAnimationGifBytes(
       session,
       plan,
       options.signal,
+      MAX_GIF_ESTIMATE_SAMPLE_FRAMES,
     )
     const paletteSamples = palettePass.frames
     const paletteSamplesCount = paletteSamples.length

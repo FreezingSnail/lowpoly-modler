@@ -304,8 +304,9 @@ repeating output.
 
 ### Approximate size estimate
 
-A bounded estimate is computed for the current plan before encoding: the
-palette sample pass runs as usual, then at most 8 evenly spaced compressed
+After settings settle for 450 ms the dialog samples up to 8 frames for
+the estimate palette. Final exports retain the full palette pass.
+At most 8 evenly spaced compressed
 sample frames are encoded and their average is extrapolated across all
 planned frames, adding the actual header/global table/loop-extension bytes
 plus the trailer. The dialog labels this value **Approximate GIF size** and

@@ -1388,8 +1388,10 @@ export default function GifExportDialog({
     const controller = new AbortController()
     estimateAbortRef.current = controller
     setSizeEstimate(null)
-    setEstimateRunning(true)
-    void (async () => {
+    // Let the draft paint and coalesce edits before allocating another renderer.
+    const estimate = async () => {
+      if (controller.signal.aborted) return
+      setEstimateRunning(true)
       try {
         const estimate = await estimateGif(activeSnapshot, {
           signal: controller.signal,
@@ -1417,8 +1419,10 @@ export default function GifExportDialog({
           setEstimateRunning(false)
         }
       }
-    })()
+    }
+    const timer = window.setTimeout(estimate, 450)
     return () => {
+      window.clearTimeout(timer)
       controller.abort()
       if (estimateAbortRef.current === controller) {
         estimateAbortRef.current = null
