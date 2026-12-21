@@ -744,7 +744,11 @@ describe('MCP scene tool schema', () => {
     expect(inspect.inputSchema.required).toBeUndefined()
     expect(inspect.inputSchema.additionalProperties).toBe(false)
     const properties = object(inspect.inputSchema.properties)
-    expect(Object.keys(properties)).toEqual(['query'])
+    expect(Object.keys(properties)).toEqual(['remember', 'ifUnchanged', 'query'])
+    expect(properties.remember).toMatchObject({ const: true })
+    expect(properties.ifUnchanged).toMatchObject({
+      type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$',
+    })
     const query = object(properties.query)
     expect((query.oneOf as JsonObject[]).map((entry) => entry.$ref)).toEqual([
       '#/$defs/summaryQuery',

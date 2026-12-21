@@ -297,6 +297,79 @@ fn assert_text_matches_structured(result: &Value) {
     );
 }
 
+#[test]
+fn native_inspection_cache_round_trips_over_stdio_for_both_profiles() {
+    for (profile, args) in [
+        ("full", vec![]),
+        ("compact", vec!["--profile", "compact"]),
+    ] {
+        let mut client = McpClient::spawn_profile(
+            Some("transport-success.json"),
+            &args,
+            None,
+        );
+        client.initialize();
+
+        let remembered = client.call_tool(
+            "inspect_scene",
+            json!({"query":{"kind":"clips"},"remember":true}),
+        );
+        assert_eq!(remembered["isError"], false, "{profile}");
+        assert_text_matches_structured(&remembered);
+        let first_token = remembered["structuredContent"]["cacheToken"]
+            .as_str()
+            .expect("remembered result returns a cache token")
+            .to_owned();
+
+        let unknown = client.call_tool(
+            "inspect_scene",
+            json!({"query":{"kind":"clips"},"ifUnchanged":"unknown-token"}),
+        );
+        assert_eq!(unknown["isError"], false, "{profile}");
+        assert_text_matches_structured(&unknown);
+        assert!(unknown["structuredContent"].get("parts").is_some(), "{unknown}");
+        let fresh_token = unknown["structuredContent"]["cacheToken"]
+            .as_str()
+            .expect("unknown token falls back to full result and stores a new token");
+        assert_ne!(fresh_token, "unknown-token");
+        assert_ne!(fresh_token, first_token);
+
+        let ordinary = client.call_tool("inspect_scene", json!({"query":{"kind":"clips"}}));
+        assert_eq!(ordinary["isError"], false, "{profile}");
+        assert!(ordinary["structuredContent"].get("cacheToken").is_none());
+        let mut remembered_without_token = remembered["structuredContent"].clone();
+        remembered_without_token.as_object_mut().unwrap().remove("cacheToken");
+        assert_eq!(ordinary["structuredContent"], remembered_without_token);
+
+        for invalid_args in [
+            json!({"query":{"kind":"clips"},"ifUnchanged":"bad token!"}),
+            json!({"query":{"kind":"clips"},"remember":true,"ifUnchanged":first_token}),
+            json!({"query":{"kind":"unsupported-cache-test"},"remember":true}),
+            json!({"query":{"kind":"clips","_modlerCache":{"match":first_token}}}),
+        ] {
+            let invalid = client.call_tool("inspect_scene", invalid_args);
+            assert_eq!(invalid["isError"], true, "{profile}: {invalid}");
+            assert_text_matches_structured(&invalid);
+            assert!(
+                !invalid["content"][0]["text"].as_str().unwrap().contains(&first_token),
+                "private cache token leaked into error"
+            );
+        }
+        client.finish();
+    }
+
+    let mut detached = McpClient::spawn_profile(None, &[], None);
+    detached.initialize();
+    let offline = detached.call_tool(
+        "inspect_scene",
+        json!({"query":{"kind":"clips"},"ifUnchanged":"well-formed-token"}),
+    );
+    assert_eq!(offline["isError"], true);
+    assert_eq!(offline["structuredContent"]["code"], "app-unavailable");
+    assert_text_matches_structured(&offline);
+    detached.finish();
+}
+
 fn bounded_review_summary(result: &Value) -> Value {
     let text = result["content"][0]["text"]
         .as_str()
@@ -5024,13 +5097,13 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 7);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 36502);
-    assert_eq!(tools_bytes["blockout"], 52220);
-    assert_eq!(tools_bytes["geometry"], 62987);
-    assert_eq!(tools_bytes["surface"], 45674);
-    assert_eq!(tools_bytes["animation"], 37702);
-    assert_eq!(tools_bytes["cinematographer"], 37585);
-    assert_eq!(tools_bytes["reviewer"], 33982);
+    assert_eq!(tools_bytes["director"], 37034);
+    assert_eq!(tools_bytes["blockout"], 52752);
+    assert_eq!(tools_bytes["geometry"], 63519);
+    assert_eq!(tools_bytes["surface"], 46206);
+    assert_eq!(tools_bytes["animation"], 38234);
+    assert_eq!(tools_bytes["cinematographer"], 38117);
+    assert_eq!(tools_bytes["reviewer"], 34514);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -8393,7 +8466,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 77_364);
+    assert_eq!(initial_list_bytes, 77_896);
     assert_eq!(initial_brief_line_bytes, 25_300);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 11_208);

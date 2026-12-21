@@ -966,6 +966,17 @@ function inspectSceneSchema() {
     type: 'object',
     additionalProperties: false,
     properties: {
+      remember: {
+        const: true,
+        description: 'Opt in to retaining this successful TOON read for an unchanged receipt. Applies only to clips, cameras, keys, camera-keys, parts and groups; mutually exclusive with ifUnchanged.',
+      },
+      ifUnchanged: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 64,
+        pattern: '^[A-Za-z0-9_-]+$',
+        description: 'Conditional read token. Requires query; mutually exclusive with remember. Exact retained query returns {kind,revision,unchanged:true,cacheToken}; stale, missing or mismatched tokens return fresh full rows.',
+      },
       query: {
         type: 'object',
         additionalProperties: true,

@@ -42,8 +42,12 @@ mod compact_inspect_object;
 mod compact_repeat;
 mod compact_style_parts;
 mod compact_review_model;
+mod native_cache;
 mod socket;
 mod toon;
+
+#[cfg(test)]
+mod native_cache_tests;
 
 pub use socket::SocketTransport;
 
@@ -195,11 +199,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 415_159;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 415_691;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 68_034;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 68_566;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -6458,6 +6462,7 @@ pub struct SceneServer {
     specialist: Option<Arc<specialist::SpecialistHost>>,
     /// Generation-scoped in-memory comparison baselines (lowpoly-modler-2uz.3).
     pub(crate) baseline_cache: Mutex<compact_review_model::BaselineCache>,
+    native_cache: Mutex<native_cache::NativeCache>,
 }
 
 impl SceneServer {
@@ -6478,6 +6483,7 @@ impl SceneServer {
             transport,
             specialist: None,
             baseline_cache: Mutex::new(compact_review_model::BaselineCache::new()),
+            native_cache: Mutex::new(native_cache::NativeCache::new()),
         }
     }
 
@@ -6501,6 +6507,10 @@ impl SceneServer {
     /// to that role's capability matrix before the four tools are appended.
     pub fn with_specialist(mut self, host: Arc<specialist::SpecialistHost>) -> Self {
         if self.specialist.is_none() {
+            self.native_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clear_all();
             if self.catalog_profile == CatalogProfile::Compact {
                 if let Some(role) = host.configured_role() {
                     self.tools
@@ -6635,6 +6645,15 @@ impl SceneServer {
     }
 
     fn modeling_reference_value(&self, arguments: JsonObject) -> CallToolResult {
+        let cache_key = compact_json(&Value::Object(arguments.clone()));
+        if let Some(value) = self
+            .native_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_reference(&cache_key)
+        {
+            return tool_result(value, false);
+        }
         let role = self.role_filter();
         let is_command = matches!(
             arguments.get("topic"),
@@ -6642,7 +6661,13 @@ impl SceneServer {
         );
         if is_command {
             return match modeling_reference_command(&arguments, self.catalog_profile, role) {
-                Ok(value) => tool_result(value, false),
+                Ok(value) => tool_result(
+                    self.native_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .reference(cache_key, value),
+                    false,
+                ),
                 Err(error) => tool_result(error, true),
             };
         }
@@ -6652,7 +6677,13 @@ impl SceneServer {
         );
         if is_primitives {
             return match modeling_reference_primitives(&arguments, role) {
-                Ok(value) => tool_result(value, false),
+                Ok(value) => tool_result(
+                    self.native_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .reference(cache_key, value),
+                    false,
+                ),
                 Err(error) => tool_result(error, true),
             };
         }
@@ -6662,7 +6693,13 @@ impl SceneServer {
         );
         if is_query {
             return match modeling_reference_query(&arguments, self.catalog_profile, role) {
-                Ok(value) => tool_result(value, false),
+                Ok(value) => tool_result(
+                    self.native_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .reference(cache_key, value),
+                    false,
+                ),
                 Err(error) => tool_result(error, true),
             };
         }
@@ -6672,7 +6709,13 @@ impl SceneServer {
         );
         if is_examples {
             return match modeling_reference_examples(&arguments, self.catalog_profile, role) {
-                Ok(value) => tool_result(value, false),
+                Ok(value) => tool_result(
+                    self.native_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .reference(cache_key, value),
+                    false,
+                ),
                 Err(error) => tool_result(error, true),
             };
         }
@@ -6682,31 +6725,193 @@ impl SceneServer {
         );
         if is_intent {
             return match modeling_reference_intent(&arguments, self.catalog_profile, role) {
-                Ok(value) => tool_result(value, false),
+                Ok(value) => tool_result(
+                    self.native_cache
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .reference(cache_key, value),
+                    false,
+                ),
                 Err(error) => tool_result(error, true),
             };
         }
         match modeling_reference_index(&arguments, role) {
-            Ok(value) => tool_result(value, false),
+            Ok(value) => tool_result(
+                self.native_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reference(cache_key, value),
+                false,
+            ),
             Err(message) => tool_error("invalid-arguments", message),
         }
     }
 
     async fn inspect_value(&self, arguments: JsonObject) -> CallToolResult {
-        let query = match inspect_query(&arguments) {
+        if arguments.contains_key("_modlerCache") {
+            return tool_error(
+                "invalid-arguments",
+                "_modlerCache is reserved for the editor protocol.",
+            );
+        }
+        let remember = arguments.get("remember").and_then(Value::as_bool) == Some(true);
+        let conditional = arguments.get("ifUnchanged").and_then(Value::as_str);
+        if arguments.contains_key("remember") && !remember
+            || arguments.contains_key("ifUnchanged") && conditional.is_none()
+            || remember && conditional.is_some()
+        {
+            return tool_error("invalid-arguments", "remember:true and ifUnchanged:string are mutually exclusive; ifUnchanged must be a valid cache token.");
+        }
+        if let Some(token) = conditional {
+            if !native_cache::NativeCache::token_valid(token) {
+                return tool_error(
+                    "invalid-arguments",
+                    "ifUnchanged must be a 1–64 character ASCII cache token.",
+                );
+            }
+        }
+        let mut forwarded = arguments.clone();
+        forwarded.remove("remember");
+        forwarded.remove("ifUnchanged");
+        let query = match inspect_query(&forwarded) {
             Ok(query) => query,
             Err(error) => {
                 return tool_argument_error(&error.message, error.path, &error.guidance);
             }
         };
+        if query
+            .as_ref()
+            .is_some_and(|q| q.contains_key("_modlerCache"))
+        {
+            return tool_error(
+                "invalid-arguments",
+                "_modlerCache is reserved for the editor protocol.",
+            );
+        }
         if let (Some(role), Some(query_value)) = (self.enforcement_role(), query.as_ref()) {
             if let Err(denial) = specialist::validate_role_inspect_query(role, query_value) {
                 return specialist::role_denial_result(role, denial);
             }
         }
-
-        match self.transport.inspect(query).await {
+        let stable_kind = query
+            .as_ref()
+            .and_then(|q| q.get("kind").and_then(Value::as_str))
+            .filter(|k| {
+                matches!(
+                    *k,
+                    "clips" | "cameras" | "keys" | "camera-keys" | "groups" | "parts"
+                )
+            })
+            .map(str::to_owned);
+        if (remember || conditional.is_some()) && stable_kind.is_none() {
+            return tool_error("invalid-arguments", "Conditional caching is supported only for clips, cameras, keys, camera-keys, groups, and parts queries.");
+        }
+        let qstr = (remember || conditional.is_some())
+            .then(|| compact_json(&query.clone().map(Value::Object).unwrap_or(Value::Null)));
+        let previous = conditional.and_then(|token| {
+            let key = qstr.as_deref()?;
+            self.native_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .matching(token, key)
+                .cloned()
+        });
+        let fresh_token = if remember || conditional.is_some() {
+            Some(
+                self.native_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reserve(),
+            )
+        } else {
+            None
+        };
+        let mut wire_query = query;
+        if remember || conditional.is_some() {
+            let mut q = wire_query.take().unwrap_or_default();
+            let mut marker = json!({"store":fresh_token});
+            if let Some(token) = previous.as_ref().map(|e| e.token.clone()) {
+                marker["match"] = json!(token);
+            }
+            q.insert("_modlerCache".into(), marker);
+            wire_query = Some(q);
+        }
+        match self.transport.inspect(wire_query).await {
             Ok(value) => {
+                if !remember && conditional.is_none() && value.get("_modlerUnchanged").is_some() {
+                    self.native_cache
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .clear_all();
+                    return tool_error(
+                        "incompatible",
+                        "The editor returned a private conditional cache marker without a cache request.",
+                    );
+                }
+                if remember || conditional.is_some() {
+                    if value.get("_modlerUnchanged").is_some() {
+                        let verified = value.get("_modlerUnchanged").and_then(Value::as_bool)
+                            == Some(true)
+                            && value.as_object().is_some_and(|o| {
+                                o.len() == 3 && o.contains_key("kind") && o.contains_key("revision")
+                            })
+                            && value
+                                .get("revision")
+                                .and_then(Value::as_u64)
+                                .zip(value.get("kind").and_then(Value::as_str))
+                                .is_some_and(|(r, k)| {
+                                    previous.as_ref().is_some_and(|e| {
+                                        e.revision == r
+                                            && Some(&e.kind) == stable_kind.as_ref()
+                                            && e.kind == k
+                                    })
+                                });
+                        if verified {
+                            let old = previous.expect("verified cache entry");
+                            let result = json!({"kind":old.kind,"revision":old.revision,"unchanged":true,"cacheToken":old.token});
+                            let text = toon::encode(&result);
+                            if text.len() <= MAX_INSPECTION_RESPONSE_BYTES {
+                                return CallToolResult::success(vec![ContentBlock::text(text)]);
+                            }
+                        }
+                        self.native_cache
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear_reads();
+                        return tool_error("incompatible", "The editor returned an unverified conditional cache marker. Retry inspect_scene without remember or ifUnchanged.");
+                    }
+                    let mut full = value.clone();
+                    let pending = fresh_token.clone().and_then(|token| {
+                        value
+                            .get("revision")
+                            .and_then(Value::as_u64)
+                            .zip(stable_kind.clone())
+                            .map(|(revision, kind)| (token, kind, revision))
+                    });
+                    if let Some((token, _, _)) = &pending {
+                        if let Some(o) = full.as_object_mut() {
+                            o.insert("cacheToken".into(), json!(token));
+                        }
+                    }
+                    let text = toon::encode(&full);
+                    if compact_json(&full).len() > MAX_INSPECTION_RESPONSE_BYTES
+                        || text.len() > MAX_INSPECTION_RESPONSE_BYTES
+                    {
+                        return tool_error(codes::SCENE_TOO_LARGE, INSPECTION_TOO_LARGE_MESSAGE);
+                    }
+                    if let Some((token, kind, revision)) = pending {
+                        self.native_cache
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .store(
+                                token,
+                                qstr.clone().expect("cache query exists"),
+                                kind,
+                                revision,
+                            );
+                    }
+                    return CallToolResult::success(vec![ContentBlock::text(text)]);
+                }
                 // Bound both the incoming document and the emitted text. Never
                 // fall back to JSON or duplicate it in structuredContent.
                 if compact_json(&value).len() > MAX_INSPECTION_RESPONSE_BYTES {
@@ -6718,7 +6923,13 @@ impl SceneServer {
                 }
                 CallToolResult::success(vec![ContentBlock::text(text)])
             }
-            Err(error) => transport_error_result(error),
+            Err(error) => {
+                self.native_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear_all();
+                transport_error_result(error)
+            }
         }
     }
 
@@ -8347,46 +8558,9 @@ fn snapshot_result(value: Value) -> CallToolResult {
 /// the safety/revision rules from the long form while pointing at
 /// offline `get_modeling_reference` lookups and validated examples
 /// instead of repeating tool/query detail inline.
-const SERVER_INSTRUCTIONS: &str = "Lowpoly Modler scene tools. Creation workflow: blockout \
-(stable ids, parent-local placement) -> silhouette -> paint -> motion -> delivery. \
-Start summary first: inspect_scene {query:{kind:\"summary\"}} gives revision, identity, totals; \
-for named targets use scoped parts/faces reads, not blanket full inspect_scene({}). \
-Summary selection has counts only; resolve selected ids with full inspect_scene({}). \
-Scale to request/tools; keep inspections and advice read-only. \
-Pin every edit, render and export to an inspected revision — apply_edits never infers \
-revision, never retries an edit; on stale-revision or \
-uncertain writes reinspect and recompute, never replay. \
-Conventions: +Y up, +Z front, parent-local placement, XYZW quaternions; scale and \
-palette from request. Reference: get_modeling_reference topic=primitives (axes), \
-topic=query, topic=examples (rotate-child-group), topic=command, topic=index. \
-Render early in two views to check silhouette before surface detail; add repetition/detail, then final contact and \
-appearance checks. Paint a known unmapped face in one undoable batch: \
-make-face-paintable then fill-face. Preserve unsaved projects: save/snapshot \
-revision-pinned, save returns no path. After project-replaced/scene-reset reconnect \
-with fresh summary (no cursor) or query-free full inspect_scene; verify identity, \
-reacquire revision, inspect uncertain edits. Never replay prior ids.";
+const SERVER_INSTRUCTIONS: &str = "Lowpoly Modler: blockout -> silhouette -> paint -> motion -> delivery. Start summary first: inspect_scene {query:{kind:\"summary\"}} gives revision/identity/totals; use scoped parts/faces, not blanket reads. Summary selection has counts only; resolve selected ids with full inspect_scene({}). Keep reads/advice read-only. Pin edits/renders/exports to revision; apply_edits never infers revision, never retries. On stale-revision/uncertain writes reinspect and recompute; never replay. remember:true on explicit clips/cameras/keys/camera-keys/parts/groups query adds cacheToken; repeat query with ifUnchanged for unchanged receipt. Stale/missing tokens return full rows; omit options to recover. Refresh after compaction; never reuse across role or project changes. Conventions +Y up, +Z front, parent-local, XYZW; scale/palette from request. get_modeling_reference topic=primitives, topic=query, topic=examples; also command/index. Render early, two views, silhouette before surface detail; final contact/appearance. Paint unmapped faces in one undoable batch: make-face-paintable then fill-face. unsaved save/snapshot pinned (no path). project-replaced/scene-reset: fresh summary or query-free full inspect_scene; verify identity/reacquire. Never replay prior ids.";
 
-/// Compact-profile creation guide: same safety/revision rules plus the
-/// advertised compact wrappers, text-only review default and apply_edits
-/// fallback. Kept bounded like the full-profile guide.
-const COMPACT_SERVER_INSTRUCTIONS: &str = "summary first: inspect_scene summary gives revision/identity/totals; \
-scoped parts/faces; summary selection has counts only; resolve selected ids via full read. \
-blockout->silhouette->paint->delivery. create_part->assemble, repeat, style_parts, \
-build_assembly, render_preview, inspect_object, review_model (text-only; visibilityChecks \
-composition/moving-camera/seam; focusIds/detailPairs; includePreview:true; \
-captureBaseline->baselineId; compareTo->IoU/visibility/counts/area/appearance/composition). \
-apply_edits advanced fallback. \
-Identify important features; captureBaseline before major changes; inspect small view set; \
-correct one supported issue; remeasure; skip extras for simple edits. \
-Destructive: weld-preview first; separate explicit authorization to apply. \
-Pin edits/renders/exports to inspected revision; apply_edits never infers revision, never retries. \
-stale-revision/uncertain writes: reinspect/recompute; never replay/reuse prior ids. \
-Conventions: +Y up, +Z front, parent-local, XYZW. \
-get_modeling_reference topic=primitives, topic=query, topic=examples. \
-Render early two views; silhouette before surface detail; final contact/appearance checks. \
-Paint unmapped faces one undoable batch: make-face-paintable then fill-face. \
-unsaved: save/snapshot pinned, no path. project-replaced: fresh summary or query-free \
-full inspect_scene; verify identity/reacquire revision. reads read-only.";
+const COMPACT_SERVER_INSTRUCTIONS: &str = "summary first: inspect_scene summary gives revision/identity/totals; scoped parts/faces; summary selection has counts only; resolve selected ids via full read. blockout->silhouette->paint->delivery. create_part, assemble, repeat, style_parts, build_assembly, render_preview, inspect_object, review_model (text-only; visibilityChecks, focusIds/detailPairs, includePreview:true, captureBaseline->baselineId, compareTo). apply_edits advanced fallback. Name important features; captureBaseline before major changes; inspect small view set; correct one supported issue; remeasure; simple edits. weld-preview; separate explicit authorization. Pin edits/renders/exports; apply_edits never infers revision, never retries. stale-revision/uncertain writes: reinspect/recompute; never replay/reuse prior ids. remember:true adds cacheToken. Repeat query with ifUnchanged only while rows are retained. Stale/missing tokens return full rows; omit both to refresh after compaction. Never reuse across role/project changes. +Y up, +Z front, parent-local, XYZW. get_modeling_reference topic=primitives, topic=query, topic=examples. Render early: two views; silhouette before surface detail; final contact/appearance. Paint: undoable batch: make-face-paintable then fill-face. unsaved save/snapshot pinned (no path). project-replaced: fresh summary or query-free inspect_scene; verify identity/reacquire. read-only.";
 
 impl ServerHandler for SceneServer {
     fn get_info(&self) -> ServerConfig {
@@ -16213,6 +16387,9 @@ mod tests {
             "reacquire",
             "Never replay",
             "prior ids",
+            "remember:true",
+            "ifUnchanged",
+            "role or project changes",
         ] {
             assert!(instructions.contains(marker), "guide must mention {marker}");
         }
@@ -16224,6 +16401,12 @@ mod tests {
         ] {
             assert!(instructions.contains(marker), "guide keeps rule: {marker}");
         }
+        let schema: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
+        let props = &schema["tools"][0]["inputSchema"]["properties"];
+        assert_eq!(props["remember"]["const"], true);
+        assert_eq!(props["ifUnchanged"]["minLength"], 1);
+        assert_eq!(props["ifUnchanged"]["maxLength"], 64);
+        assert_eq!(props["ifUnchanged"]["pattern"], "^[A-Za-z0-9_-]+$");
         for marker in [
             "scoped parts/faces",
             "selection has counts only",
@@ -16414,6 +16597,9 @@ mod tests {
             "baselineid",
             "focusids",
             "detailpairs",
+            "remember:true",
+            "ifunchanged",
+            "role/project changes",
         ] {
             assert!(
                 acp_lower.contains(marker),

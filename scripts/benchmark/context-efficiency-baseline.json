@@ -37,11 +37,11 @@
   "controlProjectId": "control",
   "helper": {
     "relativePath": "src-tauri/target/debug/modler-mcp",
-    "bytes": 24281592,
-    "sha256": "06a62f11d6158ef8aa7e70b0575ca6d4c132102db726f3454985ceaffc4d7967",
+    "bytes": 24562104,
+    "sha256": "b2eb2fa73fc3c1515988301595ed849ed6c27b3c1076ad2625b3ec6aaabe0e47",
     "identity": {
-      "buildId": "006be3995f3fe541",
-      "catalogFingerprint": "8a2d3250bc686e2a",
+      "buildId": "f9d0b3db22031d34",
+      "catalogFingerprint": "30761b40cba9da40",
       "catalogProfile": "compact",
       "profile": "debug"
     },
@@ -51,9 +51,9 @@
     },
     "toolList": {
       "toolCount": 22,
-      "canonicalToolsBytes": 67990,
-      "canonicalToolsSha256": "b7cf9cd126c146f91a3ff0da6a5c94a0c7f1d412791e0402da177ff2dc71a3b4",
-      "inspectSceneSchemaSha256": "494ae70ebc74165e74b5d60d2949c132f061a402ab88f8c5ed4987dd53d562ad"
+      "canonicalToolsBytes": 68522,
+      "canonicalToolsSha256": "65c474d4821c877283f1bd32677f1e035c7f48e4b0532638993776ce5e0cbef1",
+      "inspectSceneSchemaSha256": "8085e5c43a8833bc3881a60a441d58c099941a88fd8572640fcfa45466ec2f09"
     }
   },
   "tokenizer": {

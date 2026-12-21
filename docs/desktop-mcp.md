@@ -148,7 +148,7 @@ The Manta audit observed 599 inspections, 177 identical repeats, 340 renders,
 that might be reusable, not as 177 proven cache hits: scope, revision and
 generation determine eligibility. Audit totals are observed workload counts;
 they do not imply token savings. The current tool catalogs contain 14 full
-tools / 415,159 bytes and 22 compact tools / 68,034 bytes. Catalog byte and
+tools / 415,691 bytes and 22 compact tools / 68,566 bytes. Catalog byte and
 tool counts are measured artifact sizes, not prompt-token counts.
 
 The server instructions are a short creation guide rather than a
@@ -677,8 +677,8 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 415,159 | baseline |
-| compact | 68,034 | −347,125 bytes (−83.61%) |
+| full | 415,691 | baseline |
+| compact | 68,566 | −347,125 bytes (−83.51%) |
 
 These measurements cover the JSON-RPC response. Token usage also depends on the host framing and tokenizer. Regression tests pin both measured wire sizes.
 
@@ -689,6 +689,18 @@ explicit compact example above. The server catalog profile selection is
 independent of any optional model-context/TOON host plugin.
 
 #### TOON support decision (2026-12-20)
+
+`inspect_scene` reads are full by default. Clients may opt in per query with
+top-level `remember:true` for `clips`, `cameras`, `keys`, `camera-keys`,
+`parts` or `groups`; a successful TOON response adds `cacheToken`. To check
+the same query, send top-level `ifUnchanged` with that token. These options
+are mutually exclusive, and `ifUnchanged` requires an explicit `query`.
+When retained authorized rows are unchanged, the TOON receipt reports
+`{kind,revision,unchanged:true,cacheToken}`. A stale, missing, evicted or
+mismatched token returns the fresh full rows with a new token. Omit both
+options for an ordinary full read and recovery. After compaction, make a fresh
+query; never carry tokens across role or project changes. Retention is
+session-local and bounded.
 
 Successful `inspect_scene` calls in both MCP profiles return one `# TOON 4.4`
 text document. They do not include `structuredContent` or a JSON fallback.
