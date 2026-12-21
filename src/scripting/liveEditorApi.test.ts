@@ -426,6 +426,16 @@ function intersectionProject(parts: PartRecord[]): ProjectDocument {
 }
 
 describe('live editor api revision and execution', () => {
+  it('exposes committed inspection stamps across edits and undo', () => {
+    const session = new EditorSession(createSampleDocument())
+    const api = createLiveEditorApi({ session })
+    expect(api.getInspectionStamp?.()).toMatchObject({ revision: 0 })
+    api.execute(mixedBatch(0))
+    expect(api.getInspectionStamp?.()).toMatchObject({ revision: 1 })
+    expect(session.undo()).toBe(true)
+    expect(api.getInspectionStamp?.()).toMatchObject({ revision: 2 })
+  })
+
   it('applies a mixed resize and fill batch as one undo step', () => {
     const start = createSampleDocument()
     const session = new EditorSession(start)

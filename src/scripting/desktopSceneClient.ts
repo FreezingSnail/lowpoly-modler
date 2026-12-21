@@ -145,6 +145,19 @@ export interface DesktopSceneClient {
 }
 
 const MAX_HANDLED_REQUESTS = 128
+const MAX_INSPECTION_CACHE_ENTRIES = 128
+const MAX_INSPECTION_CACHE_BYTES = 2_000_000
+const CACHEABLE_INSPECTION_KINDS = new Set(['clips', 'cameras', 'keys', 'camera-keys', 'parts', 'groups'])
+const CACHE_TOKEN = /^[A-Za-z0-9_-]{1,64}$/
+
+interface InspectionCacheEntry {
+  query: string
+  revision: number
+  generation: string
+  attachmentId: string
+  grantId: string
+  bytes: number
+}
 
 function defaultInvoke(
   command: string,
@@ -209,6 +222,62 @@ export function createDesktopSceneClient(
   let activeGrants: SceneActiveGrant[] = []
   let writeOwner: SceneWriteOwnerState | null = null
   let disposed = false
+  const inspectionCache = new Map<string, InspectionCacheEntry>()
+  let inspectionCacheBytes = 0
+
+  function clearInspectionCache(): void {
+    inspectionCache.clear()
+    inspectionCacheBytes = 0
+  }
+
+  function cacheInspection(request: SceneRequestEvent): SceneReplyPayload | null {
+    const raw = request.query
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const privateCache = raw._modlerCache
+    if (privateCache === undefined) return null
+    const kind = raw.kind
+    if (typeof privateCache !== 'object' || privateCache === null || Array.isArray(privateCache)) {
+      return { kind: 'error', code: 'invalid-arguments', message: 'invalid inspection query' }
+    }
+    const { store, match } = privateCache as { store?: unknown; match?: unknown }
+    if (typeof store !== 'string' || !CACHE_TOKEN.test(store) ||
+        (match !== undefined && (typeof match !== 'string' || !CACHE_TOKEN.test(match))) ||
+        Object.keys(privateCache).some((key) => key !== 'store' && key !== 'match')) {
+      return { kind: 'error', code: 'invalid-arguments', message: 'invalid inspection query' }
+    }
+    const clean = { ...raw }
+    delete clean._modlerCache
+    if (typeof kind !== 'string' || !CACHEABLE_INSPECTION_KINDS.has(kind) || validateInspectionQuery(clean).length > 0) {
+      return { kind: 'error', code: 'invalid-arguments', message: 'invalid inspection query' }
+    }
+    const stamp = api.getInspectionStamp?.()
+    if (!stamp) return { kind: 'result', data: asRecord(api.inspectDetails(clean)) }
+    const query = JSON.stringify(clean)
+    const prior = match === undefined ? undefined : inspectionCache.get(match)
+    if (prior && prior.query === query && prior.revision === stamp.revision &&
+        prior.generation === stamp.generation && prior.attachmentId === request.attachmentId &&
+        prior.grantId === request.grantId) {
+      return { kind: 'result', data: { _modlerUnchanged: true, revision: stamp.revision, kind } }
+    }
+    const result = asRecord(api.inspectDetails(clean))
+    const finalStamp = api.getInspectionStamp?.()
+    if (finalStamp && finalStamp.revision === stamp.revision && finalStamp.generation === stamp.generation) {
+      const bytes = new TextEncoder().encode(query).byteLength
+      if (bytes <= MAX_INSPECTION_CACHE_BYTES) {
+        const old = inspectionCache.get(store)
+        if (old) inspectionCacheBytes -= old.bytes
+        inspectionCache.set(store, { query, revision: stamp.revision, generation: stamp.generation, attachmentId: request.attachmentId, grantId: request.grantId, bytes })
+        inspectionCacheBytes += bytes
+        while (inspectionCache.size > MAX_INSPECTION_CACHE_ENTRIES || inspectionCacheBytes > MAX_INSPECTION_CACHE_BYTES) {
+          const first = inspectionCache.keys().next().value
+          if (first === undefined) break
+          inspectionCacheBytes -= inspectionCache.get(first)?.bytes ?? 0
+          inspectionCache.delete(first)
+        }
+      }
+    }
+    return { kind: 'result', data: result }
+  }
   let stateEvents = 0
   // The newest identity the app has asked Rust to present. Unlike `state`, this
   // must survive a stale event or a pending registration snapshot so the
@@ -617,11 +686,16 @@ export function createDesktopSceneClient(
               }
             }
           } else {
-            const inspection: SceneInspectionQueryResult =
-              api.inspectDetails(request.query)
-            result = {
-              kind: 'result',
-              data: asRecord(inspection),
+            const cached = cacheInspection(request)
+            if (cached) {
+              result = cached
+            } else {
+              const inspection: SceneInspectionQueryResult =
+                api.inspectDetails(request.query)
+              result = {
+                kind: 'result',
+                data: asRecord(inspection),
+              }
             }
           }
         }
@@ -1014,6 +1088,7 @@ export function createDesktopSceneClient(
     if (projectGeneration !== state.projectGeneration) {
       abortActiveApplies()
       clearAccessState()
+      clearInspectionCache()
     }
     requestedGeneration = projectGeneration
     requestedName = projectName
@@ -1073,6 +1148,7 @@ export function createDesktopSceneClient(
       throw new Error('This window is not registered for scene access.')
     }
     const generation = state.projectGeneration
+    clearInspectionCache()
     abortActiveApplies()
     activeGrants = activeGrants.filter((grant) => grant.grantId !== grantId)
     if (writeOwner?.grantId === grantId) {
@@ -1100,6 +1176,7 @@ export function createDesktopSceneClient(
       return
     }
     clearAccessState()
+    clearInspectionCache()
     publish({
       status: 'idle',
       registrationId: null,

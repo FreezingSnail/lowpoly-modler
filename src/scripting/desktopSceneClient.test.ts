@@ -171,7 +171,10 @@ function setup(
     status: 'running',
     revision: 7,
   }))
+  let revision = 7
+  let generationToken = 'project#1.1.session.0'
   const api = {
+    getInspectionStamp: () => ({ revision, generation: generationToken }),
     inspect,
     inspectDetails,
     ...(options.withoutInspectDetailsAsync ? {} : { inspectDetailsAsync }),
@@ -202,7 +205,7 @@ function setup(
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, inspectDetailsAsync, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, assignNormalMap, bakeSurfaceNormals, cameraView, emit, calls }
+  return { client, invoke, inspect, inspectDetails, inspectDetailsAsync, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, assignNormalMap, bakeSurfaceNormals, cameraView, emit, calls, setRevision: (value: number) => { revision = value }, setGenerationToken: (value: string) => { generationToken = value } }
 }
 
 function requestEvent(
@@ -586,6 +589,63 @@ describe('desktop scene client', () => {
         nextCursor: null,
       },
     })
+  })
+
+  it('serves a matching retained stable inspection inside authorized dispatch', async () => {
+    const { client, inspectDetails, emit, calls, setRevision } = setup()
+    await client.subscribeScene('Project')
+    const query = { kind: 'clips' }
+    emit(requestEvent({ requestId: 'cache-store', query: { ...query, _modlerCache: { store: 'token_new' } } }))
+    await flush()
+    expect(inspectDetails).toHaveBeenCalledTimes(1)
+    emit(requestEvent({ requestId: 'cache-hit', query: { ...query, _modlerCache: { store: 'token_next', match: 'token_new' } } }))
+    await flush()
+    expect(inspectDetails).toHaveBeenCalledTimes(1)
+    expect(calls.find((call) => call.args.requestId === 'cache-hit')?.args.result).toEqual({
+      kind: 'result', data: { _modlerUnchanged: true, revision: 7, kind: 'clips' },
+    })
+    setRevision(8)
+    emit(requestEvent({ requestId: 'cache-changed', query: { ...query, _modlerCache: { store: 'token_next2', match: 'token_new' } } }))
+    await flush()
+    expect(inspectDetails).toHaveBeenCalledTimes(2)
+  })
+
+  it('requires exact query and generation matches, and rejects private cache misuse', async () => {
+    const { client, inspectDetails, emit, calls, setGenerationToken } = setup()
+    await client.subscribeScene('Project')
+    const send = async (requestId: string, query: Record<string, unknown>) => {
+      emit(requestEvent({ requestId, query }))
+      await flush()
+      return calls.find((call) => call.args.requestId === requestId)?.args.result
+    }
+    await send('exact-store', { kind: 'parts', _modlerCache: { store: 'exact_1' } })
+    await send('offset-mismatch', { kind: 'parts', partId: 'other-part', _modlerCache: { store: 'next_1', match: 'exact_1' } })
+    expect(inspectDetails).toHaveBeenCalledTimes(2)
+    await send('gen-store', { kind: 'clips', _modlerCache: { store: 'gen_1' } })
+    setGenerationToken('replacement-same-revision')
+    await send('gen-mismatch', { kind: 'clips', _modlerCache: { store: 'gen_2', match: 'gen_1' } })
+    expect(inspectDetails).toHaveBeenCalledTimes(4)
+    expect(await send('bad-token', { kind: 'clips', _modlerCache: { store: 'bad.dot' } })).toMatchObject({ kind: 'error' })
+    expect(await send('unsupported-kind', { kind: 'faces', _modlerCache: { store: 'unsupported' } })).toMatchObject({ kind: 'error' })
+    expect(await send('unknown-option', { kind: 'clips', _modlerCache: { store: 'unknown', extra: true } })).toMatchObject({ kind: 'error' })
+  })
+
+  it('evicts old retained queries and checks access before looking up a hit', async () => {
+    const { client, inspectDetails, emit, calls } = setup()
+    await client.subscribeScene('Project')
+    for (let index = 0; index <= 128; index += 1) {
+      emit(requestEvent({ requestId: `evict-${index}`, query: { kind: 'clips', _modlerCache: { store: `evict_${index}` } } }))
+      await flush()
+    }
+    emit(requestEvent({ requestId: 'evicted-match', query: { kind: 'clips', _modlerCache: { store: 'fresh_1', match: 'evict_0' } } }))
+    await flush()
+    expect(inspectDetails).toHaveBeenCalledTimes(130)
+    const beforeDenied = inspectDetails.mock.calls.length
+    await client.revoke('grant-1')
+    emit(requestEvent({ requestId: 'revoked-match', query: { kind: 'clips', _modlerCache: { store: 'fresh_2', match: 'evict_128' } } }))
+    await flush()
+    expect(inspectDetails).toHaveBeenCalledTimes(beforeDenied)
+    expect(calls.find((call) => call.args.requestId === 'revoked-match')?.args.result).toMatchObject({ kind: 'error' })
   })
 
   it('routes a weld-preview query through the async worker path bound to the deadline and grant', async () => {

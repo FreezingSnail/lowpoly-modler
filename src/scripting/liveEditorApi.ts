@@ -1333,6 +1333,8 @@ export type SceneExportDeliveryHostOutcome = { filename: string } | null
 
 /** Inspection and revision-checked execution surface for agents. */
 export interface LiveEditorApi {
+  /** Synchronous committed inspection stamp used by the desktop dispatch cache. */
+  getInspectionStamp?(): { revision: number; generation: string }
   /** Snapshot of the open revision, selection, hierarchy and faces. */
   inspect(): SceneInspection
   /**
@@ -32492,6 +32494,14 @@ export function createLiveEditorApi(
             inspectionFace(part.id, face, textureIds),
           ),
         ),
+      }
+    },
+
+    getInspectionStamp() {
+      const document = session.committedDocument
+      return {
+        revision: session.revision,
+        generation: currentGenerationToken(document),
       }
     },
 
