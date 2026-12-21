@@ -1257,6 +1257,177 @@
         ]
       }
     },
+    "target-preview": {
+      "query": {
+        "kind": "target-preview",
+        "baseRevision": 0,
+        "clipId": "hop",
+        "rootId": "hip",
+        "jointId": "knee",
+        "tipId": "foot",
+        "startFrame": 0,
+        "endFrame": 0,
+        "target": null,
+        "pole": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "result": {
+        "kind": "target-preview",
+        "revision": 0,
+        "clipId": "hop",
+        "affectedNodeIds": [
+          "hip",
+          "knee"
+        ],
+        "frameCount": 1,
+        "replacedKeyCount": 0,
+        "commands": [
+          {
+            "type": "set-key",
+            "clipId": "hop",
+            "nodeId": "hip",
+            "frame": 0,
+            "position": {
+              "x": 0,
+              "y": 1,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": -2.498001805406602e-16,
+              "w": 1
+            },
+            "scale": {
+              "x": 1,
+              "y": 1,
+              "z": 1
+            }
+          },
+          {
+            "type": "set-key",
+            "clipId": "hop",
+            "nodeId": "knee",
+            "frame": 0,
+            "position": {
+              "x": 0.3,
+              "y": -1,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 4.996003610813204e-16,
+              "w": 1
+            },
+            "scale": {
+              "x": 1,
+              "y": 1,
+              "z": 1
+            }
+          }
+        ],
+        "pointError": 3.510833468576701e-16,
+        "angleError": 0,
+        "worstPointFrame": 0,
+        "worstAngleFrame": 0
+      }
+    },
+    "saved-poses": {
+      "query": {
+        "kind": "saved-poses",
+        "baseRevision": 0
+      },
+      "result": {
+        "kind": "saved-poses",
+        "revision": 0,
+        "items": [
+          {
+            "id": "peace",
+            "name": "Peace",
+            "rigNamespace": "figure",
+            "bindings": [
+              "index",
+              "middle"
+            ]
+          }
+        ]
+      }
+    },
+    "pose-preview": {
+      "query": {
+        "kind": "pose-preview",
+        "baseRevision": 0,
+        "clipId": "hop",
+        "poseId": "peace",
+        "frame": 12
+      },
+      "result": {
+        "kind": "pose-preview",
+        "revision": 0,
+        "clipId": "hop",
+        "affectedNodeIds": [
+          "index",
+          "middle"
+        ],
+        "frameCount": 1,
+        "replacedKeyCount": 0,
+        "commands": [
+          {
+            "type": "set-key",
+            "clipId": "hop",
+            "nodeId": "index",
+            "frame": 12,
+            "position": {
+              "x": -0.12,
+              "y": 0,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": 0.19866933079506122,
+              "w": 0.9800665778412416
+            },
+            "scale": {
+              "x": 1,
+              "y": 1,
+              "z": 1
+            }
+          },
+          {
+            "type": "set-key",
+            "clipId": "hop",
+            "nodeId": "middle",
+            "frame": 12,
+            "position": {
+              "x": 0.12,
+              "y": 0,
+              "z": 0
+            },
+            "rotation": {
+              "x": 0,
+              "y": 0,
+              "z": -0.19866933079506122,
+              "w": 0.9800665778412416
+            },
+            "scale": {
+              "x": 1,
+              "y": 1,
+              "z": 1
+            }
+          }
+        ]
+      }
+    },
     "shot-plan": {
       "query": {
         "kind": "shot-plan",

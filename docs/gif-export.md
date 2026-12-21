@@ -235,6 +235,25 @@ Toggling guides never changes the settings identity, triggers no capture or
 encode, and is never baked into draft pixels, the encoded GIF, its displayed
 preview or saved bytes.
 
+For an explicit current view, saved camera or camera sequence, open **Subject
+clearance** under the scrubber. Select a group or multiple parts, including
+props that move separately. Leave out the scenery. Choose **Check displayed
+frames**. The check projects each selected mesh vertex through the resolved
+camera for each scheduled sample, including cuts, reverse playback and repeated
+frames. A loop's omitted boundary stays omitted. The first warning and worst
+margin for each edge are buttons that pause and scrub to that output sample.
+
+**Clear** means the selected geometry stays within the 5% safe inset.
+**Unsafe** means it leaves that inset but stays in the frame. **Clipped**
+means it leaves the frame or crosses the camera depth limits. Negative margins
+are pixels outside the image. Transparent and occluded geometry counts, so
+inspect the flagged samples for intent. The check does not change the camera,
+output settings or encoded pixels. It has an eight-million-vertex work limit
+across samples. **Incomplete** means clearance could not be verified, for
+example because of hidden subjects or exhausted budget. Narrow the selection
+or trim the range to investigate. Changing the shot or selection discards
+the prior analysis. **Cancel check** stops the scan.
+
 The editor viewport also offers a collapsible **Output monitor** that reuses
 this same private clean capture path and resolved output-camera source. It is
 keyed by output camera (or a frozen current view), output gate, committed

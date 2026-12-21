@@ -76,6 +76,7 @@ import {
 } from '../export/webmVideoEncoder'
 import type { ShotCameraPose } from '../export/shotResolution'
 import { planShotSeamReport, type ShotSeamReport } from '../export/shotSeam'
+import { GifClearance } from './GifClearance'
 import { GifSeamReportPanel } from './GifSeamReport'
 import {
   browserGifExportPresetStorage,
@@ -1972,6 +1973,11 @@ export default function GifExportDialog({
                   : 'No frames'}
               </span>
             </div>
+            {plan.plan && sourceResolution.source && sourceResolution.source.kind !== 'fit' && (
+              <GifClearance document={snapshot.document} hiddenPartIds={snapshot.hiddenPartIds}
+                plan={plan.plan} source={sourceResolution.source} disabled={dialogBusy}
+                jump={handleScrubberChange} />
+            )}
             {seamReport !== null && (
               <GifSeamReportPanel report={seamReport} />
             )}

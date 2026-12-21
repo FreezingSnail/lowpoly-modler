@@ -5867,6 +5867,29 @@ export interface ScreenLayoutInspectionQuery {
   frame?: number
 }
 
+/** Read-only previews share the editor's request shape and emit ordinary pose keys. */
+export type AnimationPreviewQuery =
+  | ({ kind: 'target-preview'; baseRevision: number } & import('../editor/chainBake').ChainRequest)
+  | { kind: 'saved-poses'; baseRevision: number }
+  | { kind: 'pose-preview'; baseRevision: number; clipId: string; poseId: string; frame: number;
+      counterparts?: Record<string, string> }
+
+interface KeyPreview {
+  revision: number
+  clipId: string
+  commands: SetKeyCommand[]
+  affectedNodeIds: string[]
+  replacedKeyCount: number
+  frameCount: number
+}
+
+export type AnimationPreviewResult =
+  | (KeyPreview & { kind: 'target-preview'; pointError: number; angleError: number;
+      worstPointFrame: number; worstAngleFrame: number })
+  | (KeyPreview & { kind: 'pose-preview' })
+  | { kind: 'saved-poses'; revision: number;
+      items: Array<{ id: string; name: string; rigNamespace: string; bindings: string[] }> }
+
 /**
  * Read-only bounded shot plan (FL8.16): resolves explicit view/camera+frame
  * pairs in one comparison sheet against the shared output clock, gate and
@@ -5874,6 +5897,7 @@ export interface ScreenLayoutInspectionQuery {
  * coverage and normalized dialog settings; never renders pixels or mutates.
  */
 export interface ShotPlanInspectionQuery {
+  clearance?: { subjectIds: string[]; safeInset?: number }
   kind: 'shot-plan'
   /** Optional revision pin; stale values reject stale-revision. */
   baseRevision?: number
@@ -7487,6 +7511,7 @@ export type SceneInspectionQuery =
   | ContactGraphInspectionQuery
   | SharedRigInspectionQuery
   | PartTopologyInspectionQuery
+  | AnimationPreviewQuery
   | ShotPlanInspectionQuery
 
 /** Result of a clips inspection query. */
@@ -8847,6 +8872,7 @@ export interface ShotPlanCell {
 
 /** Result of a shot-plan query (FL8.16). */
 export interface ShotPlanInspectionResult {
+  clearance?: import('../export/shotClearance').ShotClearanceReport
   kind: 'shot-plan'
   revision: ProjectRevision
   clipId: string
@@ -8926,6 +8952,7 @@ export type SceneInspectionQueryResult =
   | SharedRigInspectionResult
   | PartTopologyInspectionResult
   | ScreenLayoutInspectionResult
+  | AnimationPreviewResult
   | ShotPlanInspectionResult
 
 /** Stable machine-readable inspection failure categories. */
@@ -28295,12 +28322,57 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'target-preview':
+    case 'saved-poses':
+    case 'pose-preview': {
+      const reject = (field: string, message: string) =>
+        issues.push(inspectionQueryIssue(field, field, message))
+      for (const field of Object.keys(value)) {
+        if (!INSPECTION_QUERY_ALLOWED_FIELDS[value.kind].includes(field)) reject(field, 'unknown query field')
+      }
+      if (!isRevision(value.baseRevision)) reject('baseRevision', 'expected a non-negative safe integer revision')
+      if (value.kind === 'saved-poses') return issues
+      validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      if (value.kind === 'pose-preview') {
+        validateInspectionReference(value.poseId, 'poseId', 'poseId', issues)
+        if (!isRevision(value.frame)) reject('frame', 'expected a non-negative safe integer')
+        const map = value.counterparts
+        if ('counterparts' in value && (!isRecord(map) || Object.keys(map).length === 0 ||
+            Object.entries(map).some(([a,b]) => !a.trim() || typeof b !== 'string' || !b.trim()))) {
+          reject('counterparts', 'expected a nonempty map of binding names')
+        }
+        return issues
+      }
+      for (const field of ['rootId', 'jointId', 'tipId']) {
+        validateInspectionReference(value[field], field, field, issues)
+      }
+      if (!isRevision(value.startFrame) || !isRevision(value.endFrame) || value.startFrame > value.endFrame) {
+        reject('startFrame', 'expected an ordered range of non-negative integer frames')
+      }
+      const vector = (field: string, v: unknown) => {
+        if (!isRecord(v) || Object.keys(v).length !== 3 ||
+            !['x', 'y', 'z'].every(axis => isFiniteNumber(v[axis]))) reject(field, 'expected a finite xyz vector')
+      }
+      if (value.target !== null) vector('target', value.target)
+      vector('pole', value.pole)
+      vector('offset', value.offset)
+      if ('aim' in value) {
+        const aim = value.aim
+        if (!isRecord(aim) || Object.keys(aim).length !== 2) reject('aim', 'expected axis and direction')
+        else {
+          vector('aim.axis', aim.axis)
+          vector('aim.direction', aim.direction)
+        }
+      }
+      return issues
+    }
     case 'shot-plan': {
       const allowed = [
         'kind',
         'baseRevision',
         'clipId',
         'views',
+        'clearance',
         'width',
         'height',
         'columns',
@@ -28348,6 +28420,22 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       } else {
         validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
       }
+      if ('clearance' in value) {
+        const spec = value.clearance
+        if (!isRecord(spec) || Object.keys(spec).some(k => !['subjectIds', 'safeInset'].includes(k))
+            || !Array.isArray(spec.subjectIds) || !spec.subjectIds.length || spec.subjectIds.length > 128
+            || ('safeInset' in spec && (!isFiniteNumber(spec.safeInset) || spec.safeInset < 0 || spec.safeInset >= 0.5))) {
+          issues.push(inspectionQueryIssue('clearance', 'clearance', 'Expected 1–128 subjectIds and optional safeInset in [0, 0.5).'))
+        } else {
+          spec.subjectIds.forEach((id, index) =>
+            validateInspectionReference(id, `clearance.subjectIds[${index}]`, 'clearance', issues))
+        }
+        if (!('baseRevision' in value) || !Array.isArray(value.views) || value.views.length !== 1
+            || !isRecord(value.views[0]) || 'view' in value.views[0]
+            || ('clipId' in value.views[0] && value.views[0].clipId !== value.clipId)) {
+          issues.push(inspectionQueryIssue('clearance', 'clearance', 'Pin baseRevision and supply one saved camera or sequence for the scheduled clip.'))
+        }
+      }
       if (!('views' in value)) {
         issues.push(inspectionQueryIssue('views', 'views', 'missing views'))
       } else if (!Array.isArray(value.views)) {
@@ -28368,7 +28456,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             return
           }
           for (const field of Object.keys(entry)) {
-            if (!['view', 'cameraId', 'clipId', 'frame', 'animated'].includes(field)) {
+            if (!['view', 'cameraId', 'source', 'clipId', 'frame', 'animated'].includes(field)) {
               issues.push(
                 inspectionQueryIssue(
                   `${path}.${field}`,
@@ -28380,12 +28468,17 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           }
           const hasView = 'view' in entry
           const hasCameraId = 'cameraId' in entry
-          if (hasView === hasCameraId) {
+          const hasSequence = 'source' in entry
+          if (hasSequence && (!isRecord(entry.source) || entry.source.kind !== 'sequence'
+              || Object.keys(entry.source).length !== 1 || !('frame' in entry))) {
+            issues.push(inspectionQueryIssue(path, 'views', 'Sequence cells require source {kind: "sequence"} and a frame.'))
+          }
+          if ([hasView, hasCameraId, hasSequence].filter(Boolean).length !== 1) {
             issues.push(
               inspectionQueryIssue(
                 path,
                 'views',
-                'expected exactly one of view or cameraId',
+                'expected exactly one of view, cameraId or sequence source',
               ),
             )
           }
@@ -28821,7 +28914,12 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   'materials': ['kind', 'cursor'],
   instances: ['kind', 'cursor'],
   'relief-pages': ['kind', 'cursor'],
+  'saved-poses': ['kind', 'baseRevision'],
+  'pose-preview': ['kind', 'baseRevision', 'clipId', 'poseId', 'frame', 'counterparts'],
+  'target-preview': ['kind', 'baseRevision', 'clipId', 'rootId', 'jointId', 'tipId',
+    'startFrame', 'endFrame', 'target', 'pole', 'offset', 'aim'],
   'shot-plan': [
+    'clearance',
     'kind',
     'baseRevision',
     'clipId',
@@ -28979,7 +29077,7 @@ export function explainInspectionQueryRejection(
     allowedValues = Object.keys(INSPECTION_QUERY_ALLOWED_FIELDS)
     example = JSON.stringify({ kind: 'summary' })
     reference = modelingReferenceCall({ topic: 'query' })
-    baseGuidance = 'Kind.'
+    baseGuidance = 'Choose a query kind from allowedValues.'
   } else if (first.field === 'rankBy') {
     allowedValues = [...GEOMETRY_RANK_BY_VALUES]
     example = JSON.stringify({ kind: 'geometry', rankBy: 'triangles' })
@@ -29016,7 +29114,7 @@ export function explainInspectionQueryRejection(
   }
 
   let guidance = baseGuidance
-  if (allowedValues !== undefined) {
+  if (allowedValues !== undefined && !unknownKind) {
     guidance += ` Allowed: ${allowedValues.join(', ')}.`
   }
   if (reference !== undefined) {

@@ -68,7 +68,7 @@ profile was selected:
 
 Their presence is visible in `tools/list` and in the initialize instructions;
 the helper build identity and base catalog fingerprint stay unchanged. The
-diagnostic helper continues to expect the 13/21 base tools, so the four
+diagnostic helper continues to expect the 14/22 base tools, so the four
 opt-in tools appear as `extraTools` without changing the compatibility verdict.
 
 ### Roles and role-filtered compact catalogs
@@ -211,7 +211,7 @@ helpers skip role dispatch and keep their usual tools and commands.
   command names, ids, secrets or file paths.
 - **Unconfigured and legacy behavior:** an unconfigured helper or guided
   config without `"role"` bypasses role dispatch entirely; unconfigured helpers
-  preserve their exact 13/21 base tools, wire bytes, fingerprints and
+  preserve their exact 14/22 base tools, wire bytes, fingerprints and
   instructions. Configured role `tools/list` and reference snapshots remain
   unchanged. Malformed/unknown role configuration still fails closed at
   startup.
@@ -381,14 +381,14 @@ role-filtered compact session separately keeps its filtered catalog and
 escalation attempts without permission or approval changes.
 
 Measured guided compact bytes (debug helper stdio UTF-8 JSON-RPC response line
-without trailing newline; unconfigured compact `tools/list` stays 65,799 bytes
-and full stays 409,977 bytes): guided compact `tools/list` 75,129 bytes
-(21 base + 4 specialist tools, identical across stages), initial guided
-`specialist_brief` line 24,004 bytes, prompt `textBytes` 2,630, prompt JSON
-10,560 bytes and prompt `sections` JSON 5,424 bytes. Guided stage prompt text
+without trailing newline; unconfigured compact `tools/list` stays 66,409 bytes
+and full stays 413,524 bytes): guided compact `tools/list` 75,739 bytes
+(22 base + 4 specialist tools, identical across stages), initial guided
+`specialist_brief` line 25,300 bytes, prompt `textBytes` 2,630, prompt JSON
+11,208 bytes and prompt `sections` JSON 6,072 bytes. Guided stage prompt text
 bytes stay complete under the 4,096-byte cap: geometry 4,028, surface 4,019,
-reviewer 2,068. Configured surface prompt measurements (33,812-byte line,
-3,525-byte text, 15,364-byte prompt JSON, 10,376-byte sections) are unchanged.
+reviewer 2,068. Configured surface prompt measurements (34,068-byte line,
+3,525-byte text, 15,492-byte prompt JSON, 10,504-byte sections) include the character workflow guidance.
 
 ## Isolated specialist orchestration and bounded review loops (mode C)
 
@@ -1788,13 +1788,13 @@ director/reviewer report `schemaStatus: "not-applicable"` because `apply_edits`
 is not advertised. Unexpected role tools are reported as
 `role-tool-not-allowed` mismatches, malformed role metadata fails compatibility
 with `invalid-specialist-metadata`, and legacy/unconfigured diagnostics keep
-the existing 13/21 base expectations and `extraTools` behavior.
+the existing 14/22 base expectations and `extraTools` behavior.
 
 ## Measured compact role catalog and reference bytes
 
 UTF-8 bytes of one stdio JSON-RPC response line without the trailing newline
 (debug helper, detached transport; unconfigured compact `tools/list` stays
-65,799 bytes and full stays 409,977 bytes):
+66,409 bytes and full stays 413,524 bytes):
 
 | Role | `tools/list` wire bytes | `index` | `query` summary | `examples` list | `intent` "paint a face" | allowed `command` | denied `command` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1812,20 +1812,20 @@ tests pin these measured tool-list and reference byte snapshots.
 
 Configured surface prompt byte snapshots (compact stdio, fixture
 `specialist-config-role-surface.json` with the kiosk brief, UTF-8 JSON-RPC
-response line without trailing newline): `specialist_brief` line 33,812 bytes,
+response line without trailing newline): `specialist_brief` line 34,068 bytes,
 prompt `textBytes` 3,525 (`truncated: false`, ceiling 4,096), prompt JSON
-15,364 bytes and prompt `sections` JSON 10,376 bytes. Configured animation
+15,492 bytes and prompt `sections` JSON 10,504 bytes. Configured animation
 prompt byte snapshots (compact stdio, motion fixture
 `specialist-config-role-animation-motion.json`): `specialist_brief` line
-29,457 bytes, prompt `textBytes` 3,026, prompt JSON 13,172 bytes and prompt
-`sections` JSON 9,102 bytes; the guided motion brief prompt text is 2,694 bytes
+29,733 bytes, prompt `textBytes` 3,026, prompt JSON 13,310 bytes and prompt
+`sections` JSON 9,240 bytes; the guided motion brief prompt text is 2,694 bytes
 (`stageSequence` adds `animation`). Guided single-context compact measurements
 are recorded in
 [Deterministic guided single-context demonstration](#deterministic-guided-single-context-demonstration):
-`tools/list` 75,129 bytes, initial `specialist_brief` line 24,004 bytes and
+`tools/list` 75,739 bytes, initial `specialist_brief` line 25,300 bytes and
 guided prompt text bytes 2,630/4,028/4,019/2,068 for
-blockout/geometry/surface/reviewer. Unconfigured full (409,977) and compact
-(65,799) tool-list wire bytes, role tool-list bytes and role reference bytes
+blockout/geometry/surface/reviewer. Unconfigured full (413,524) and compact
+(66,409) tool-list wire bytes, role tool-list bytes and role reference bytes
 above are the measured configured snapshots. The added `cinematographer`
 role and its `suggestedOwnerRole` enum entry in the shared
 `specialist_review` tool schema account for the +18-byte role `tools/list`

@@ -18,6 +18,7 @@ import {
   type TextureRecord,
 } from '../editor/document'
 import type { AnimationClip } from '../editor/animationTypes'
+import { createCharacterFixture } from '../editor/characterFixture'
 import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
 import { createPrimitivePart } from '../editor/primitives'
@@ -291,7 +292,7 @@ const examples = (
 describe('published inspection query recipes', () => {
   it('covers every advertised kind with parser-valid examples and next pages', () => {
     const kinds = advertisedKinds()
-    expect(kinds.length).toBe(39)
+    expect(kinds.length).toBe(42)
     expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
     for (const kind of kinds) {
       const example = examples[kind]
@@ -397,7 +398,11 @@ describe('published inspection query recipes', () => {
     for (const kind of advertisedKinds()) {
       if (ASYNC_ONLY_QUERY_KINDS.has(kind)) continue
       const example = examples[kind]
-      const result = api.inspectDetails(example.query) as { kind: string; revision?: number }
+      const fixture = ['target-preview', 'saved-poses', 'pose-preview'].includes(kind)
+        ? setup(createCharacterFixture()) : { api, session }
+      const result = fixture.api.inspectDetails(example.query) as { kind: string; revision?: number }
+      expect(fixture.session.canUndo, kind).toBe(false)
+      expect(fixture.session.revision, kind).toBe(0)
       expect(result.kind, kind).toBe(kind)
       if ('revision' in result) {
         expect(result.revision, kind).toBe(revision)

@@ -14,6 +14,7 @@
  * reused by accident.
  */
 
+import { inspectAnimationPreview } from './animationPreview'
 import type {
   ChangesInspectionQuery,
   ChangesInspectionResult,
@@ -6364,6 +6365,7 @@ function inspectShotPlan(
   document: ProjectDocument,
   revision: number,
   query: Extract<SceneInspectionQuery, { kind: 'shot-plan' }>,
+  hiddenPartIds: ReadonlySet<string>,
 ): ShotPlanInspectionResult {
   if (query.baseRevision !== undefined && query.baseRevision !== revision) {
     failInspection(
@@ -6399,7 +6401,7 @@ function inspectShotPlan(
       ...(query.dither === undefined ? {} : { dither: query.dither }),
       ...(query.alphaPolicy === undefined ? {} : { alphaPolicy: query.alphaPolicy }),
     })
-    const plan = computeShotPlan(document, request)
+    const plan = computeShotPlan(document, request, query.clearance && { ...query.clearance, hiddenPartIds })
     return {
       kind: 'shot-plan',
       revision,
@@ -32552,8 +32554,12 @@ export function createLiveEditorApi(
           )
         case 'screen-layout':
           return inspectScreenLayout(document, revision, query)
+        case 'target-preview':
+        case 'saved-poses':
+        case 'pose-preview':
+          return inspectAnimationPreview(document, revision, query)
         case 'shot-plan':
-          return inspectShotPlan(document, revision, query)
+          return inspectShotPlan(document, revision, query, (getPartViewState?.() ?? EMPTY_PART_VIEW_STATE).hiddenPartIds)
         case 'materials':
           return inspectMaterials(document, revision, query)
         case 'relief-pages':

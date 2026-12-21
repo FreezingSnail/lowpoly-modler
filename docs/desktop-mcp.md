@@ -121,6 +121,54 @@ For the bundle/build internals see
 [desktop-mcp-bundle.md](./desktop-mcp-bundle.md). For the old browser and Vite
 development path see [local-bridge.md](./local-bridge.md).
 
+## Character workflow
+
+Start with a scene summary and use the actual IDs and revision from the editor. For role-specific checks see [the specialist workflow](specialist-workflow.md#character-workflow). In either helper profile, request `get_modeling_reference` with `{"topic":"intent","intent":"character silhouette attachment proportions"}`. Check the query index for the installed version before using the examples below.
+
+| Pass | Check before proceeding |
+| --- | --- |
+| Reference | Pick the clearest evidence for each view. Measure shoulder, waist, hip, knee and ankle levels from crown to sole, excluding props and ornaments. Record footwear, perspective and inferred depth. Ask for a missing view only when it affects a decision. |
+| Blockout | Compare neutral front, profile and rear silhouettes at consistent scale. Verify each attachment's parent and point of contact. Keep moving or projecting parts separate. |
+| Surfaces | Model the head contour and paint facial features. Check asymmetric markings on the intended side and inspect translucent layers from both sides. Review each change up close and in context. |
+| Motion | Check rest, compression, release, apex, landing and recovery. Inspect support points, grips and prop tips before secondary motion. |
+| Delivery | Keep scenery outside the animated root. Check the saved shot at the requested aspect, including the actual last and first displayed samples. Report any missing coverage. Respect requests for in-editor review without exports. |
+
+On a revision conflict inspect the intervening edits and rebuild only the affected commands. Preserve unrelated IDs, tracks, rest transforms and the save destination.
+
+### Align an editor reference
+
+Open **Reference** in the viewport and choose front, side or rear. Choose a local PNG, JPEG or WebP, then **Align**. Click two distinct landmarks on the image and the corresponding two model points in the same order. Adjust opacity, position or scale, then lock the result. Each view has its own alignment. Hide helpers for an unobstructed view. Images remain local to the session and disappear on project replacement. They are excluded from the project file, clean renders and exports.
+
+### Preview a plant or saved gesture
+
+The following `inspect_scene` arguments use the synthetic figure in `src/editor/characterFixture.ts`. Each request is independent at revision zero.
+
+```json
+{"query":{"kind":"target-preview","baseRevision":0,"clipId":"hop","rootId":"hip","jointId":"knee","tipId":"foot","startFrame":0,"endFrame":6,"target":null,"pole":{"x":3,"y":0,"z":0},"offset":{"x":0,"y":0,"z":0}}}
+```
+
+A null target holds the initial point. Set a world-space target to reach a fixed location. The pole selects the bend direction. Offset is local to the tip. Optional `aim` pairs a local `axis` with a world `direction`. Use a direct three-node chain and at most 121 inclusive frames. Inspect affected nodes, replacements and worst point and angle errors before applying.
+
+```json
+{"query":{"kind":"saved-poses","baseRevision":0}}
+```
+
+```json
+{"query":{"kind":"pose-preview","baseRevision":0,"clipId":"hop","poseId":"peace","frame":12}}
+```
+
+Capture reusable poses in the editor on a shared rig. Only compatible controls can be keyed. To mirror, provide explicit symmetric binding pairs in `counterparts`. Unpaired controls are excluded. A rigid hand requires articulated controls before it can change gesture.
+
+Both previews return ordinary `set-key` commands. When authorized, submit the reviewed commands in one `apply_edits` transaction with the same revision, at most four chunks and 64 commands per chunk. Discard stale previews. A failed solve or over-budget request returns no partial edits.
+
+### Check scheduled frames
+
+```json
+{"query":{"kind":"shot-plan","baseRevision":0,"clipId":"hop","views":[{"cameraId":"front","frame":0}],"width":256,"height":256,"repeat":true,"fps":24,"clearance":{"subjectIds":["figure"],"safeInset":0.05}}}
+```
+
+Use one saved camera, a saved camera with `animated:true`, or a sequence cell with `source:{"kind":"sequence"}` and a frame. The cell anchors the comparison sheet. The clearance scan covers the displayed schedule independently. Include detached props in `subjectIds` and exclude the set. Check `clearance.complete` before interpreting the worst signed pixel margin per edge. Use the reported source frames for a follow-up contact sheet. The sample above detects a cropped prop at frame 11. A camera height of 8 restores 22.4 px on the right. See [GIF export](gif-export.md) for the dialog and limits.
+
 ## Supported test host
 
 Verified for this ticket on:
@@ -553,14 +601,10 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 409,977 | baseline |
-| compact | 65,799 | −344,178 bytes (−83.95%) |
+| full | 413,524 | baseline |
+| compact | 66,409 | −347,115 bytes (−83.94%) |
 
-The compact catalog artifact itself is 117,095 bytes vs 615,038 bytes for the
-pretty-printed full catalog. These are **wire bytes**, not context-usage or
-token counts: token usage depends on the host/model tokenizer and the host's
-own request framing, so it is tracked separately and is not claimed to equal
-these byte totals. Regression tests pin both measured wire sizes.
+These measurements cover the JSON-RPC response. Token usage also depends on the host framing and tokenizer. Regression tests pin both measured wire sizes.
 
 In-app ACP sessions launch the same bundled helper explicitly with
 `--profile compact` (see [In-app agent sessions](#in-app-agent-sessions-acp));

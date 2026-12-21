@@ -194,7 +194,7 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 410_849;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 413_524;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
@@ -3368,6 +3368,21 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["screen", "layout", "rectangles", "screen-space", "nodes"],
     },
     ReferenceQueryIntent {
+        kind: "target-preview",
+        phrases: &["plant foot", "preview two-bone target keys"],
+        keywords: &["ik", "target-preview"],
+    },
+    ReferenceQueryIntent {
+        kind: "saved-poses",
+        phrases: &["saved poses", "list saved gestures"],
+        keywords: &["gestures", "saved-poses"],
+    },
+    ReferenceQueryIntent {
+        kind: "pose-preview",
+        phrases: &["apply gesture", "preview a saved gesture"],
+        keywords: &["pose", "pose-preview"],
+    },
+    ReferenceQueryIntent {
         kind: "shot-plan",
         phrases: &["shot plan", "camera comparison sheet", "preview shot timing", "gif output clock plan", "camera frame pairs"],
         keywords: &["shot", "plan", "shotplan", "camera", "comparison", "sheet", "preview", "timing", "clock", "coverage", "gate", "frames", "gif", "settings"],
@@ -5328,7 +5343,11 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "frame",
             "items",
         ],
+        "target-preview" => vec!["kind", "revision", "clipId", "commands", "affectedNodeIds", "replacedKeyCount", "frameCount", "pointError", "angleError", "worstPointFrame", "worstAngleFrame"],
+        "saved-poses" => vec!["kind", "revision", "items"],
+        "pose-preview" => vec!["kind", "revision", "clipId", "commands", "affectedNodeIds", "replacedKeyCount", "frameCount"],
         "shot-plan" => vec![
+            "clearance",
             "kind",
             "revision",
             "clipId",
@@ -5798,10 +5817,37 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
             paginated: false,
             projection: None,
         },
+        "target-preview" => ReferenceQueryMeta {
+            title: "Preview two-bone target keys",
+            units: "Integer clip frames at 24 fps, positions in meters and angular errors in degrees.",
+            scope: "Preview a direct root, joint and tip chain over at most 121 inclusive frames. A null target plants the initial world point. Target and pole use world space, offset and aim axis use tip space, direction uses world space.",
+            continuation: "Not paginated. Pin baseRevision again after a change.",
+            notes: &["Read-only. Preview commands are ordinary set-key edits. Use the same baseRevision and at most 64 commands per chunk in one batch."],
+            paginated: false,
+            projection: None,
+        },
+        "saved-poses" => ReferenceQueryMeta {
+            title: "List saved gestures",
+            units: "Integer clip frames at 24 fps, positions in meters and angular errors in degrees.",
+            scope: "Read the saved pose library with pose IDs, namespaces and shared rig bindings. No active clip needed.",
+            continuation: "Not paginated. Pin baseRevision again after a change.",
+            notes: &["Read-only. Preview commands are ordinary set-key edits. Use the same baseRevision and at most 64 commands per chunk in one batch."],
+            paginated: false,
+            projection: None,
+        },
+        "pose-preview" => ReferenceQueryMeta {
+            title: "Preview a saved gesture",
+            units: "Integer clip frames at 24 fps, positions in meters and angular errors in degrees.",
+            scope: "Resolve a stored pose against compatible shared controls for one clip frame. Supply explicit counterpart bindings to mirror.",
+            continuation: "Not paginated. Pin baseRevision again after a change.",
+            notes: &["Read-only. Preview commands are ordinary set-key edits. Use the same baseRevision and at most 64 commands per chunk in one batch."],
+            paginated: false,
+            projection: None,
+        },
         "shot-plan" => ReferenceQueryMeta {
             title: "Plan a bounded shot comparison sheet read-only",
             units: "gate/sheet/cell dimensions are pixels (cell 16..1024, composite sides <=1024); source frames and timing ticks are integer authored frames at 24 fps; durationSeconds is output seconds after speed scaling and GIF centisecond quantization; matrices are column-major 16-number view/projection matrices; coverage counts are integers.",
-            scope: "Required clipId (committed clip driving the output clock and default cell sampling) and views: 1..9 ordered cells, each exactly one preset view, saved cameraId or sequence source {kind:\"sequence\"} plus optional frame, per-cell clipId (requires frame) and animated:true (cameraId + frame + clip lane). Sequence cells select the clip cameraCuts last cut at or before the cell frame and validate the cut lane against saved cameras; explicit cameraId cells ignore cuts. Optional width/height (16..1024 default 512), columns, fit controls for view cells (projection/fovDegrees/cameraMode/padding/zoom/targetPartIds/targetGroupIds), and output-clock fields repeat/frameStep/fps/startFrame/endFrame/speed/direction/background/paletteBudget/dither/alphaPolicy. Optional baseRevision rejects stale-revision. Missing/unknown cameras, missing/empty/invalid cuts, missing clips, out-of-range frames, conflicting fit/camera combinations and oversized sheets reject before any work.",
+            scope: "Optional clearance {subjectIds, safeInset?} requires baseRevision and a single saved camera or sequence. Reports per-edge margins over the full displayed schedule. Required clipId (committed clip driving the output clock and default cell sampling) and views: 1..9 ordered cells, each exactly one preset view, saved cameraId or sequence source {kind:\"sequence\"} plus optional frame, per-cell clipId (requires frame) and animated:true (cameraId + frame + clip lane). Sequence cells select the clip cameraCuts last cut at or before the cell frame and validate the cut lane against saved cameras; explicit cameraId cells ignore cuts. Optional width/height (16..1024 default 512), columns, fit controls for view cells (projection/fovDegrees/cameraMode/padding/zoom/targetPartIds/targetGroupIds), and output-clock fields repeat/frameStep/fps/startFrame/endFrame/speed/direction/background/paletteBudget/dither/alphaPolicy. Optional baseRevision rejects stale-revision. Missing/unknown cameras, missing/empty/invalid cuts, missing clips, out-of-range frames, conflicting fit/camera combinations and oversized sheets reject before any work.",
             continuation: "Not paginated; no cursor. One-shot read-only plan; rerun after any edit or history movement. rendered previews use the same cell request shape through render_scene or compact render_preview.",
             notes: &[
                 "Read-only: never allocates WebGL/PNG pixels, writes files or media, or changes revision, selection, viewport, playhead, dirty state or Undo history.",
@@ -9233,6 +9279,9 @@ mod tests {
                 "#/$defs/camerasQuery",
                 "#/$defs/cameraKeysQuery",
                 "#/$defs/screenLayoutQuery",
+                "#/$defs/targetPreviewQuery",
+                "#/$defs/savedPosesQuery",
+                "#/$defs/posePreviewQuery",
                 "#/$defs/shotPlanQuery",
                 "#/$defs/instancesQuery",
                 "#/$defs/lightingQuery",
@@ -14034,7 +14083,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 39, "every advertised query kind is covered");
+        assert_eq!(available.len(), 42, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -15772,7 +15821,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 39);
+        assert_eq!(query_rows.len(), 42);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),

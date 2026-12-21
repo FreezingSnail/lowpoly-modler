@@ -53,6 +53,9 @@
               { "$ref": "#/$defs/camerasQuery" },
               { "$ref": "#/$defs/cameraKeysQuery" },
               { "$ref": "#/$defs/screenLayoutQuery" },
+              { "$ref": "#/$defs/targetPreviewQuery" },
+              { "$ref": "#/$defs/savedPosesQuery" },
+              { "$ref": "#/$defs/posePreviewQuery" },
               { "$ref": "#/$defs/shotPlanQuery" },
               { "$ref": "#/$defs/instancesQuery" },
               { "$ref": "#/$defs/lightingQuery" },
@@ -721,12 +724,177 @@
               }
             }
           },
+          "targetPreviewQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "baseRevision",
+              "clipId",
+              "rootId",
+              "jointId",
+              "tipId",
+              "startFrame",
+              "endFrame",
+              "target",
+              "pole",
+              "offset"
+            ],
+            "description": "Preview a direct root, joint and tip chain over at most 121 inclusive frames. A null target plants the initial world point. Target and pole use world space, offset and aim axis use tip space, direction uses world space.",
+            "properties": {
+              "kind": {
+                "const": "target-preview"
+              },
+              "baseRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "rootId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "jointId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "tipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "startFrame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "endFrame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/vec3"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pole": {
+                "$ref": "#/$defs/vec3"
+              },
+              "offset": {
+                "$ref": "#/$defs/vec3"
+              },
+              "aim": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "axis",
+                  "direction"
+                ],
+                "properties": {
+                  "axis": {
+                    "$ref": "#/$defs/vec3"
+                  },
+                  "direction": {
+                    "$ref": "#/$defs/vec3"
+                  }
+                }
+              }
+            }
+          },
+          "savedPosesQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "baseRevision"
+            ],
+            "description": "Read the saved pose library with pose IDs, namespaces and shared rig bindings. No active clip needed.",
+            "properties": {
+              "kind": {
+                "const": "saved-poses"
+              },
+              "baseRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            }
+          },
+          "posePreviewQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "baseRevision",
+              "clipId",
+              "poseId",
+              "frame"
+            ],
+            "description": "Resolve a stored pose against compatible shared controls for one clip frame. Supply explicit counterpart bindings to mirror.",
+            "properties": {
+              "kind": {
+                "const": "pose-preview"
+              },
+              "baseRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "poseId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "counterparts": {
+                "minProperties": 1,
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/$defs/referenceId"
+                }
+              }
+            }
+          },
           "shotPlanQuery": {
             "type": "object",
             "additionalProperties": false,
+            "dependentRequired": { "clearance": ["baseRevision"] },
             "required": ["kind", "clipId", "views"],
             "description": "Read-only validated bounded shot plan (FL8.16): resolves 1-9 explicit view/cameraId + frame cell pairs through the same contact-sheet parser, output clock, gate, shot camera resolver and GIF planner as render_scene without allocating WebGL pixels. Returns revision, clipId, effective cell gate, sheet layout, per-cell source frames/matrices/framing, output-clock timing, honest coverage (never inferring unsampled frames) and normalized settings suitable for the export dialog. Optional baseRevision rejects stale-revision; stale camera ids, missing clips, out-of-range frames, invalid output settings and oversized composites reject before any work. Never writes files, media or mutates revision, selection, playhead or history.",
             "properties": {
+              "clearance": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "subjectIds"
+                ],
+                "properties": {
+                  "subjectIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 128,
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    }
+                  },
+                  "safeInset": {
+                    "type": "number",
+                    "minimum": 0,
+                    "exclusiveMaximum": 0.5
+                  }
+                },
+                "description": "Scan the displayed schedule with one saved camera or sequence. Requires baseRevision. Signed margins are in output pixels."
+              },
               "kind": { "const": "shot-plan" },
               "baseRevision": {
                 "type": "integer",

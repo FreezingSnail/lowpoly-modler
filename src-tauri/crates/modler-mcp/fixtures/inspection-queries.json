@@ -1152,6 +1152,47 @@
       }
     },
     {
+      "name": "recipe-target-preview-example",
+      "query": {
+        "kind": "target-preview",
+        "baseRevision": 0,
+        "clipId": "hop",
+        "rootId": "hip",
+        "jointId": "knee",
+        "tipId": "foot",
+        "startFrame": 0,
+        "endFrame": 0,
+        "target": null,
+        "pole": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    },
+    {
+      "name": "recipe-saved-poses-example",
+      "query": {
+        "kind": "saved-poses",
+        "baseRevision": 0
+      }
+    },
+    {
+      "name": "recipe-pose-preview-example",
+      "query": {
+        "kind": "pose-preview",
+        "baseRevision": 0,
+        "clipId": "hop",
+        "poseId": "peace",
+        "frame": 12
+      }
+    },
+    {
       "name": "recipe-shot-plan-example",
       "query": {
         "kind": "shot-plan",

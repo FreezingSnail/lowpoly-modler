@@ -33,6 +33,7 @@ import {
   type GifExportSettingsInput,
   type GifPaletteBudget,
 } from '../export/gifPlan'
+import { planShotClearance, type ShotClearanceReport } from '../export/shotClearance'
 import {
   buildFixedShotCamera,
   planFixedShotCamera,
@@ -5245,7 +5246,8 @@ function computePreparedCellMetadata(
 export function computeShotPlan(
   document: ProjectDocument,
   request: SceneRenderRequest,
-): SceneShotPlanMetadata & { cells: SceneShotPlanCell[] } {
+  clearance?: { subjectIds: string[]; safeInset?: number; hiddenPartIds: ReadonlySet<string> },
+): SceneShotPlanMetadata & { cells: SceneShotPlanCell[]; clearance?: ShotClearanceReport } {
   if (request.views === undefined || request.views.length === 0) {
     throw new SceneRenderError(
       'invalid-arguments',
@@ -5302,7 +5304,20 @@ export function computeShotPlan(
     columns: layout.columns,
     rows: layout.rows,
   }
+  let report: ShotClearanceReport | undefined
+  if (clearance) {
+    const source = cells[0].source
+    if (cells.length !== 1 || source.kind === 'view') {
+      throw new SceneRenderError('invalid-arguments', 'Clearance requires one saved camera or sequence.')
+    }
+    report = planShotClearance({
+      ...clearance, document, clip: gifPlan.clip, schedule: gifPlan.schedule,
+      source: source.kind === 'sequence' ? { kind: 'sequence' } : source,
+      width: gifPlan.width, height: gifPlan.height,
+    })
+  }
   return {
+    ...(report ? { clearance: report } : {}),
     ...buildShotPlanMetadata(request, gifPlan, cells, sheet),
     cells,
   }
