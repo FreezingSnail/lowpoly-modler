@@ -190,7 +190,7 @@ export interface ViewportCameraHelpers {
   readonly cameras: readonly NamedCameraRecord[]
   readonly selectedCameraId: string | null
   readonly outputCameraId: string | null
-  /** Dedicated camera mode: frustum/target picks are live only here. */
+  /** Dedicated camera mode: show and pick frusta and targets only here. */
   readonly cameraMode: boolean
   readonly onSelectCamera?: (cameraId: string) => void
   readonly onTargetDragEnd?: (drag: ViewportCameraHelperTargetDrag) => void
@@ -1196,7 +1196,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     // FL8.6 helper layer: saved-camera frusta, aim lines and DOM target
-    // handles. Stored outside DocumentScene (separate scene child), picked
+    // handles. Stored outside DocumentScene (separate scene child), shown and picked
     // only while cameraMode is on, and never part of clean shot capture.
     const cameraHelperGroup = new THREE.Group()
     cameraHelperGroup.name = 'CameraHelperLayer'
@@ -1268,15 +1268,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const rebuildCameraHelperGeometry = (): void => {
       disposeCameraHelperGeometry()
       const helpers = cameraHelpersRef.current
-      if (
-        helpersVisibleRef.current === false ||
-        helpers === undefined ||
-        helpers.cameras.length === 0
-      ) {
-        return
-      }
+      if (helpersVisibleRef.current === false || helpers === undefined) return
       const aspect = Math.max(host.clientWidth, 1) / Math.max(host.clientHeight, 1)
-      for (const record of helpers.cameras) {
+      for (const record of helpers.cameraMode ? helpers.cameras : []) {
         const preview =
           cameraHelperDragPreview?.cameraId === record.id
             ? cameraHelperDragPreview.target
@@ -1607,14 +1601,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       cameraHelperButtons.clear()
       cameraPathButtons.clear()
       const helpers = cameraHelpersRef.current
-      if (
-        helpersVisibleRef.current === false ||
-        helpers === undefined ||
-        helpers.cameras.length === 0
-      ) {
-        return
-      }
-      for (const record of helpers.cameras) {
+      if (helpersVisibleRef.current === false || helpers === undefined) return
+      for (const record of helpers.cameraMode ? helpers.cameras : []) {
         const button = document.createElement('button')
         button.type = 'button'
         button.className = 'camera-helper-target'
@@ -1669,11 +1657,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const updateCameraHelperOverlayNow = (): void => {
       const helpers = cameraHelpersRef.current
-      const visible =
-        helpersVisibleRef.current !== false &&
-        helpers !== undefined &&
-        helpers.cameras.length > 0
-      host.dataset.cameraHelpers = visible ? 'frustum' : 'none'
+      const visible = helpersVisibleRef.current !== false && helpers !== undefined
+      const showCameras = visible && helpers.cameraMode && helpers.cameras.length > 0
+      host.dataset.cameraHelpers = showCameras ? 'frustum' : 'none'
       host.dataset.cameraHelpersMode =
         helpers?.cameraMode === true ? 'true' : 'false'
       host.dataset.cameraHelperSelected = helpers?.selectedCameraId ?? ''
@@ -1693,7 +1679,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           : String(path.selectedIndex)
       host.dataset.cameraPathLoopClosed =
         path?.closed === true ? 'true' : 'false'
-      if (!visible) {
+      if (!visible || (!showCameras && (path?.points.length ?? 0) < 2)) {
         host.dataset.cameraHelperCount = '0'
         host.dataset.cameraPathPointCount = '0'
         cameraHelperOverlay.style.display = 'none'
@@ -1703,7 +1689,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       let shown = 0
       const width = Math.max(host.clientWidth, 1)
       const height = Math.max(host.clientHeight, 1)
-      for (const record of helpers.cameras) {
+      for (const record of helpers.cameraMode ? helpers.cameras : []) {
         const button = cameraHelperButtons.get(record.id)
         if (button === undefined) continue
         const target =

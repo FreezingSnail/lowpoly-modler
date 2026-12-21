@@ -291,6 +291,10 @@ try {
   evidence.steps.orbit = { before: orbitBefore, after: orbitAfter, previewBefore: previewBeforeOrbit, previewAfter: previewAfterOrbit }
   await screenshot('02-monitor-fixed-after-orbit.png'); evidence.screenshots.push('02-monitor-fixed-after-orbit.png')
 
+  // A saved output camera alone must not clutter the modeling viewport.
+  const helpersHidden = `document.querySelector('.viewport-host')?.getAttribute('data-camera-helpers') === 'none' && document.querySelector('[data-camera-helper-handle]') === null`
+  await waitFor(helpersHidden, 'camera helpers hidden by default')
+
   // Enable camera helpers and drag the output camera target once.
   await click('[data-output-monitor-camera-helpers]')
   await waitFor(`document.querySelector('.viewport-host')?.getAttribute('data-camera-helpers-mode') === 'true' && document.querySelector('[data-camera-helper-handle]') !== null`, 'camera helpers enabled')
@@ -313,6 +317,9 @@ try {
   const undoneTarget = await targetFields()
   check('single-undo-restores-target', undoneTarget.x === originalTarget.x && undoneTarget.y === originalTarget.y && undoneTarget.z === originalTarget.z, { originalTarget, draggedTarget, undoneTarget })
   evidence.steps.undo = { originalTarget, draggedTarget, undoneTarget }
+
+  await click('[data-output-monitor-camera-helpers]')
+  await waitFor(helpersHidden, 'camera helpers removed when camera editing ends')
 
   // Hide monitor: preview work stops while hidden and resources release.
   await click('[data-output-monitor-toggle]')
