@@ -29,15 +29,19 @@
       "sha256": "e88e196c38428623b3f2380468c3bc8e21173e93fb39f1f9b6c5abb3941b1192"
     }
   },
-  "corpusProjectIds": ["garden", "colony", "abyss"],
+  "corpusProjectIds": [
+    "garden",
+    "colony",
+    "abyss"
+  ],
   "controlProjectId": "control",
   "helper": {
     "relativePath": "src-tauri/target/debug/modler-mcp",
-    "bytes": 23988024,
-    "sha256": "c9b40f76b3fc08f3c6ed0e4eacdcfa7d1ad56d3843364ba8d0c7835d3cffd3eb",
+    "bytes": 24281592,
+    "sha256": "06a62f11d6158ef8aa7e70b0575ca6d4c132102db726f3454985ceaffc4d7967",
     "identity": {
-      "buildId": "291d94b4c57ed96e",
-      "catalogFingerprint": "a46280cab5632c49",
+      "buildId": "006be3995f3fe541",
+      "catalogFingerprint": "8a2d3250bc686e2a",
       "catalogProfile": "compact",
       "profile": "debug"
     },
@@ -47,9 +51,9 @@
     },
     "toolList": {
       "toolCount": 22,
-      "canonicalToolsBytes": 66365,
-      "canonicalToolsSha256": "579a85ff8e9de7394cb9713e4a73f06757868c392245c99a0b1d47d20cae30ae",
-      "inspectSceneSchemaSha256": "6725b7f818662f423b46afc942e7792bca7dd9fce2b27c18e803917f9e4bc096"
+      "canonicalToolsBytes": 67990,
+      "canonicalToolsSha256": "b7cf9cd126c146f91a3ff0da6a5c94a0c7f1d412791e0402da177ff2dc71a3b4",
+      "inspectSceneSchemaSha256": "494ae70ebc74165e74b5d60d2949c132f061a402ab88f8c5ed4987dd53d562ad"
     }
   },
   "tokenizer": {
@@ -64,19 +68,63 @@
     "rows": 2445,
     "jsonTokens": 70425,
     "byQuery": {
-      "summary": { "pages": 5, "rows": 91, "jsonTokens": 4349 },
-      "parts": { "pages": 9, "rows": 366, "jsonTokens": 9871 },
-      "ids": { "pages": 8, "rows": 488, "jsonTokens": 5627 },
-      "names": { "pages": 8, "rows": 453, "jsonTokens": 8633 },
-      "transforms": { "pages": 9, "rows": 181, "jsonTokens": 15630 },
-      "faces": { "pages": 9, "rows": 366, "jsonTokens": 12036 },
-      "colors": { "pages": 9, "rows": 497, "jsonTokens": 14094 },
-      "single": { "pages": 3, "rows": 3, "jsonTokens": 185 }
+      "summary": {
+        "pages": 5,
+        "rows": 91,
+        "jsonTokens": 4349
+      },
+      "parts": {
+        "pages": 9,
+        "rows": 366,
+        "jsonTokens": 9871
+      },
+      "ids": {
+        "pages": 8,
+        "rows": 488,
+        "jsonTokens": 5627
+      },
+      "names": {
+        "pages": 8,
+        "rows": 453,
+        "jsonTokens": 8633
+      },
+      "transforms": {
+        "pages": 9,
+        "rows": 181,
+        "jsonTokens": 15630
+      },
+      "faces": {
+        "pages": 9,
+        "rows": 366,
+        "jsonTokens": 12036
+      },
+      "colors": {
+        "pages": 9,
+        "rows": 497,
+        "jsonTokens": 14094
+      },
+      "single": {
+        "pages": 3,
+        "rows": 3,
+        "jsonTokens": 185
+      }
     },
     "byProject": {
-      "garden": { "pages": 20, "rows": 953, "jsonTokens": 23246 },
-      "colony": { "pages": 22, "rows": 789, "jsonTokens": 27582 },
-      "abyss": { "pages": 18, "rows": 703, "jsonTokens": 19597 }
+      "garden": {
+        "pages": 20,
+        "rows": 953,
+        "jsonTokens": 23246
+      },
+      "colony": {
+        "pages": 22,
+        "rows": 789,
+        "jsonTokens": 27582
+      },
+      "abyss": {
+        "pages": 18,
+        "rows": 703,
+        "jsonTokens": 19597
+      }
     }
   },
   "repairs": [
@@ -120,6 +168,15 @@
   ],
   "replayLimits": {
     "maxPagesPerQuery": 3,
-    "queries": ["summary", "parts", "ids", "names", "transforms", "faces", "colors", "single"]
+    "queries": [
+      "summary",
+      "parts",
+      "ids",
+      "names",
+      "transforms",
+      "faces",
+      "colors",
+      "single"
+    ]
   }
 }

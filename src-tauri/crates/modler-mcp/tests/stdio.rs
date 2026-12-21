@@ -782,6 +782,23 @@ fn fixture_transport_returns_png_image_content_over_stdio() {
 }
 
 #[test]
+fn fixture_transport_returns_a_gif_artifact_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-gif.json"));
+    client.initialize();
+    let exported = client.call_tool(
+        "export_scene",
+        json!({"format":"gif", "baseRevision":7, "requestId":"gif-test", "artifactIndex":0}),
+    );
+    assert_eq!(exported["isError"], false);
+    assert_eq!(exported["structuredContent"]["outcome"], "ready");
+    assert!(exported["structuredContent"].get("gif").is_none());
+    let resource = &exported["content"][0]["resource"];
+    assert_eq!(resource["mimeType"], "image/gif");
+    assert_eq!(resource["blob"], fixture("gif-result.json")["gif"]);
+    client.finish();
+}
+
+#[test]
 fn fixture_transport_returns_a_parseable_glb_resource_over_stdio() {
     let mut client = McpClient::spawn(Some("transport-export.json"));
     client.initialize();
@@ -841,23 +858,6 @@ fn fixture_transport_returns_a_parseable_glb_resource_over_stdio() {
     assert_eq!(document["scenes"][0]["name"], "Self Contained");
     assert!(!document["meshes"].as_array().unwrap().is_empty());
 
-    client.finish();
-}
-
-#[test]
-fn fixture_transport_returns_a_gif_artifact_over_stdio() {
-    let mut client = McpClient::spawn(Some("transport-gif.json"));
-    client.initialize();
-    let exported = client.call_tool(
-        "export_scene",
-        json!({"format":"gif", "baseRevision":7, "requestId":"gif-test", "artifactIndex":0}),
-    );
-    assert_eq!(exported["isError"], false);
-    assert_eq!(exported["structuredContent"]["outcome"], "ready");
-    assert!(exported["structuredContent"].get("gif").is_none());
-    let resource = &exported["content"][0]["resource"];
-    assert_eq!(resource["mimeType"], "image/gif");
-    assert_eq!(resource["blob"], fixture("gif-result.json")["gif"]);
     client.finish();
 }
 
@@ -5024,13 +5024,13 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
     }
     assert_eq!(tools_bytes.len(), 7);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 34877);
-    assert_eq!(tools_bytes["blockout"], 51368);
-    assert_eq!(tools_bytes["geometry"], 62135);
-    assert_eq!(tools_bytes["surface"], 44822);
-    assert_eq!(tools_bytes["animation"], 36850);
-    assert_eq!(tools_bytes["cinematographer"], 36733);
-    assert_eq!(tools_bytes["reviewer"], 33130);
+    assert_eq!(tools_bytes["director"], 36502);
+    assert_eq!(tools_bytes["blockout"], 52220);
+    assert_eq!(tools_bytes["geometry"], 62987);
+    assert_eq!(tools_bytes["surface"], 45674);
+    assert_eq!(tools_bytes["animation"], 37702);
+    assert_eq!(tools_bytes["cinematographer"], 37585);
+    assert_eq!(tools_bytes["reviewer"], 33982);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -8393,7 +8393,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 75_739);
+    assert_eq!(initial_list_bytes, 77_364);
     assert_eq!(initial_brief_line_bytes, 25_300);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 11_208);
