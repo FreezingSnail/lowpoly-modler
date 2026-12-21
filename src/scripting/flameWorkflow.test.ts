@@ -297,12 +297,12 @@ describe('flame fixture live-API workflow', () => {
         const key = nodeKeys.find(
           (candidate) => candidate.frame === FLAME_PHASE_FRAMES[phaseStep],
         )!
-        expectVecClose(key.position, expected.position)
-        expectVecClose(key.scale, expected.scale)
-        expect(key.rotation.x).toBeCloseTo(expected.rotation.x, 9)
-        expect(key.rotation.y).toBeCloseTo(expected.rotation.y, 9)
-        expect(key.rotation.z).toBeCloseTo(expected.rotation.z, 9)
-        expect(key.rotation.w).toBeCloseTo(expected.rotation.w, 9)
+        expectVecClose(key.position!, expected.position)
+        expectVecClose(key.scale!, expected.scale)
+        expect(key.rotation!.x).toBeCloseTo(expected.rotation.x, 9)
+        expect(key.rotation!.y).toBeCloseTo(expected.rotation.y, 9)
+        expect(key.rotation!.z).toBeCloseTo(expected.rotation.z, 9)
+        expect(key.rotation!.w).toBeCloseTo(expected.rotation.w, 9)
       }
       const start = sampleAt(
         session.document,

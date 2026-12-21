@@ -851,9 +851,19 @@ describe('MCP scene tool schema', () => {
       'kind',
       'clipId',
       'nodeId',
+      'nodeIds',
+      'channels',
       'includeDescendants',
       'cursor',
     ])
+    expect(object(object(keysQuery.properties).nodeIds)).toMatchObject({
+      type: 'array', minItems: 1, maxItems: 32, uniqueItems: true,
+      items: { $ref: '#/$defs/referenceId' },
+    })
+    expect(object(object(keysQuery.properties).channels)).toMatchObject({
+      type: 'array', minItems: 1, uniqueItems: true,
+      items: { enum: ['position', 'rotation', 'scale'] },
+    })
     expect(inspect.inputSchema.description).toContain('groups')
     expect(object(definitions.facePaintQuery).required).toEqual(['kind'])
     expect(object(definitions.facePaintQuery).additionalProperties).toBe(false)

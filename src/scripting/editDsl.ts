@@ -5293,14 +5293,17 @@ export interface SceneInspectionSharedRigControl {
 export interface SceneInspectionKey {
   nodeId: string
   frame: number
-  position: Vec3
-  rotation: Quaternion
+  /** Omitted when the keys query projects only other channels. */
+  position?: Vec3
+  /** Omitted when the keys query projects only other channels. */
+  rotation?: Quaternion
   /**
    * Effective absolute local pose scale at this frame. A key authored without
    * scale reports the target node's rest scale, matching the absolute-pose
    * rule used by preview and export.
    */
-  scale: Vec3
+  /** Omitted when the keys query projects only other channels. */
+  scale?: Vec3
   /**
    * Whether the stored key authored `scale` (true) or inherited the target
    * node's rest scale (false). Present only on filtered keys query rows; the
@@ -7349,6 +7352,10 @@ export interface KeysInspectionQuery {
   clipId: string
   /** Exact stored part or group id filter applied before counting and paging. */
   nodeId?: string
+  /** Exact stored ids to include; mutually exclusive with nodeId and includeDescendants. */
+  nodeIds?: string[]
+  /** Unique transform channels to include; defaults to all three. */
+  channels?: Array<'position' | 'rotation' | 'scale'>
   /** With `nodeId` only: true folds descendant groups and parts into the filter. */
   includeDescendants?: boolean
   cursor?: SceneInspectionCursor
@@ -27652,7 +27659,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'keys': {
       for (const field of Object.keys(value)) {
-        if (!['kind', 'clipId', 'nodeId', 'includeDescendants', 'cursor'].includes(field)) {
+        if (!['kind', 'clipId', 'nodeId', 'nodeIds', 'channels', 'includeDescendants', 'cursor'].includes(field)) {
           issues.push(
             inspectionQueryIssue(
               `${field}`,
@@ -27675,6 +27682,29 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       if ('nodeId' in value) {
         validateInspectionReference(value.nodeId, 'nodeId', 'nodeId', issues)
+      }
+      if ('nodeIds' in value) {
+        if (!Array.isArray(value.nodeIds) || value.nodeIds.length < 1 || value.nodeIds.length > 32) {
+          issues.push(inspectionQueryIssue('nodeIds', 'nodeIds', 'expected 1-32 distinct stored ids'))
+        } else {
+          const seen = new Set<string>()
+          value.nodeIds.forEach((id, index) => {
+            validateInspectionReference(id, `nodeIds[${index}]`, 'nodeIds', issues)
+            if (typeof id === 'string' && seen.has(id)) {
+              issues.push(inspectionQueryIssue('nodeIds', `nodeIds[${index}]`, 'nodeIds must be distinct'))
+            }
+            if (typeof id === 'string') seen.add(id)
+          })
+        }
+        if ('nodeId' in value || 'includeDescendants' in value) {
+          issues.push(inspectionQueryIssue('nodeIds', 'nodeIds', 'nodeIds cannot be combined with nodeId or includeDescendants'))
+        }
+      }
+      if ('channels' in value) {
+        const allowed = ['position', 'rotation', 'scale']
+        if (!Array.isArray(value.channels) || value.channels.length < 1 || value.channels.some((channel) => !allowed.includes(channel as string)) || new Set(value.channels).size !== value.channels.length) {
+          issues.push(inspectionQueryIssue('channels', 'channels', 'expected a nonempty unique subset of position, rotation, scale'))
+        }
       }
       if ('includeDescendants' in value) {
         if (typeof value.includeDescendants !== 'boolean') {
@@ -28809,7 +28839,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   cameras: ['kind', 'cameraId', 'cursor'],
   'camera-keys': ['kind', 'cameraId', 'clipId', 'frame', 'cursor'],
   lighting: ['kind'],
-  keys: ['kind', 'clipId', 'nodeId', 'includeDescendants', 'cursor'],
+  keys: ['kind', 'clipId', 'nodeId', 'nodeIds', 'channels', 'includeDescendants', 'cursor'],
   'face-paint': ['kind', 'faceId', 'faceRef'],
   'sheet-layout': ['kind', 'textureId'],
   'uv-layout': ['kind', 'textureId', 'cursor'],

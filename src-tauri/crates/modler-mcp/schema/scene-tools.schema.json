@@ -216,11 +216,26 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["kind", "clipId"],
-            "description": "Paged authored keys for one clip in stored track order then ascending frame. Optional nodeId filters rows to one exact stored part or group before counting and paging (unknown ids reject unknown-node); includeDescendants:true (nodeId only) folds a group's descendant groups and parts into the filter. Filtered rows always report authoredScale (true when the stored key authored scale, false when resolved from the rest scale); omitting nodeId preserves the legacy unfiltered response and row shape. Pages hold at most 64 rows with revision-pinned cursors; stale cursors reject stale-revision. Read-only.",
+            "description": "Paged authored keys for one clip in stored track order then ascending frame. nodeId filters one exact stored node, or nodeIds filters 1-32 distinct exact stored nodes; nodeIds cannot combine with nodeId/includeDescendants. Filters apply before counting and paging. includeDescendants:true (nodeId only) folds a group's descendant groups and parts into the filter. channels optionally projects a nonempty unique subset of position, rotation and scale; identity and frame remain. Filtered rows report authoredScale only when scale is included. Pages hold at most 64 rows with revision-pinned cursors; stale cursors reject stale-revision. Read-only.",
             "properties": {
               "kind": { "const": "keys" },
               "clipId": { "$ref": "#/$defs/referenceId" },
               "nodeId": { "$ref": "#/$defs/referenceId" },
+              "nodeIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "uniqueItems": true,
+                "items": { "$ref": "#/$defs/referenceId" },
+                "description": "Filter to 1-32 distinct exact stored part or group ids. Mutually exclusive with nodeId and includeDescendants."
+              },
+              "channels": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "enum": ["position", "rotation", "scale"] },
+                "description": "Nonempty unique transform channel subset to include; omitted means all channels."
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With nodeId only: true includes keys on descendant groups and parts of a group node."

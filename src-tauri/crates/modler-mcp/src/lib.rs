@@ -5473,11 +5473,11 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
         "keys" => ReferenceQueryMeta {
             title: "Page authored keys for one clip",
             units: "Frames are integer 0..endFrame; positions/scales are parent-local in world units (meters); rotations are XYZW quaternions.",
-            scope: "One existing clip named by required clipId; unknown clips reject unknown-clip. Optional nodeId filters rows to one exact stored part or group (unknown filtered ids reject unknown-node) before counting and paging; includeDescendants:true (requires nodeId) folds a group's descendant groups and parts into the filter. Rows are authored keys in clip/track order with effective absolute local pose; filtered rows include authoredScale (true when the stored key authored scale, false when resolved from the node rest scale). Omitting nodeId preserves the legacy unfiltered response and row shape.",
-            continuation: "Reuse nextCursor verbatim as cursor with the same clipId, nodeId and includeDescendants until nextCursor is null; cursors are pinned to revision and reject stale-revision. Filtering happens before counting and cursor offsets, so pages cover only matching rows.",
+            scope: "One existing clip named by required clipId; unknown clips reject unknown-clip. Optional nodeId filters one exact stored part or group; nodeIds filters 1-32 distinct exact stored ids. Unknown filtered ids reject unknown-node. nodeIds cannot combine with nodeId/includeDescendants. includeDescendants:true (requires nodeId) folds a group's descendant groups and parts into the filter. Filters apply before counting and paging. Rows follow clip/track order. channels optionally projects a nonempty unique subset of position, rotation and scale; nodeId/frame always remain. Scale rows include the effective absolute local pose and filtered rows include authoredScale (true when the stored key authored scale, false when resolved from the node rest scale), only when scale is included. Omitted channels preserve the full legacy row shape.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same clipId, nodeId/nodeIds, includeDescendants and channels until nextCursor is null; cursors are pinned to revision and reject stale-revision. Filtering happens before counting and cursor offsets, so pages cover only matching rows.",
             notes: &[
-                "No limit or field-projection fields are accepted.",
-                "authoredScale appears only on filtered rows; the envelope stays {kind, revision, clipId, items, nextCursor} in both modes.",
+                "No limit field is accepted; channels is the only row projection field.",
+                "authoredScale appears only on filtered rows when scale is included; the envelope stays {kind, revision, clipId, items, nextCursor}.",
             ],
             paginated: true,
             projection: None,
@@ -9433,6 +9433,12 @@ mod tests {
             keys["properties"]["nodeId"]["$ref"],
             "#/$defs/referenceId"
         );
+        assert_eq!(keys["properties"]["nodeIds"]["minItems"], 1);
+        assert_eq!(keys["properties"]["nodeIds"]["maxItems"], 32);
+        assert_eq!(keys["properties"]["nodeIds"]["uniqueItems"], true);
+        assert_eq!(keys["properties"]["nodeIds"]["items"]["$ref"], "#/$defs/referenceId");
+        assert_eq!(keys["properties"]["channels"]["minItems"], 1);
+        assert_eq!(keys["properties"]["channels"]["uniqueItems"], true);
         assert_eq!(keys["properties"]["includeDescendants"]["type"], "boolean");
         assert_eq!(
             keys["properties"]["cursor"]["$ref"],

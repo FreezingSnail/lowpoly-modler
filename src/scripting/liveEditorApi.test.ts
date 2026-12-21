@@ -1236,6 +1236,50 @@ describe('live editor api detail inspection', () => {
     )
   })
 
+  it('filters keys by multiple node ids and projects requested channels', () => {
+    const session = new EditorSession({
+      ...createSampleDocument(),
+      clips: [makeClip('clip-a', [['part-wall', [0, 24]], ['part-sign', [12]]])],
+    })
+    const api = createLiveEditorApi({ session })
+    const page = detail<KeysInspectionResult>(api.inspectDetails({
+      kind: 'keys', clipId: 'clip-a', nodeIds: ['part-sign', 'part-wall'], channels: ['scale'],
+    }))
+    expect(page.items.map(({ nodeId, frame }) => [nodeId, frame])).toEqual([
+      ['part-wall', 0], ['part-wall', 24], ['part-sign', 12],
+    ])
+    expect(page.items[0]).toMatchObject({ nodeId: 'part-wall', frame: 0, scale: { x: 1, y: 1, z: 1 } })
+    expect(page.items[0]).not.toHaveProperty('position')
+    expect(page.items[0]).not.toHaveProperty('rotation')
+    expect(page.items[0]).toHaveProperty('authoredScale', false)
+  })
+
+  it('pages multi-node key filters using the filtered row count', () => {
+    const frames = (count: number) => Array.from({ length: count }, (_, i) => i)
+    const api = createLiveEditorApi({
+      session: new EditorSession({
+        ...createSampleDocument(),
+        clips: [makeClip('clip-a', [
+          ['part-wall', frames(40)], ['part-sign', frames(30)],
+        ])],
+      }),
+    })
+    const first = detail<KeysInspectionResult>(api.inspectDetails({
+      kind: 'keys', clipId: 'clip-a', nodeIds: ['part-sign', 'part-wall'], channels: ['position'],
+    }))
+    expect(first.items).toHaveLength(MAX_INSPECTION_PAGE_ROWS)
+    expect(first.nextCursor).toEqual({ revision: 0, offset: MAX_INSPECTION_PAGE_ROWS })
+    const second = detail<KeysInspectionResult>(api.inspectDetails({
+      kind: 'keys', clipId: 'clip-a', nodeIds: ['part-sign', 'part-wall'], channels: ['position'],
+      cursor: first.nextCursor!,
+    }))
+    expect(second.items).toHaveLength(6)
+    expect(second.items.every((row) => row.nodeId === 'part-sign')).toBe(true)
+    expect(second.items[0]).not.toHaveProperty('scale')
+    expect(second.items[0]).not.toHaveProperty('authoredScale')
+    expect(second.nextCursor).toBeNull()
+  })
+
   it('keeps key rows isolated from the stored pose records', () => {
     const document = {
       ...createSampleDocument(),
@@ -1247,9 +1291,9 @@ describe('live editor api detail inspection', () => {
     const page = detail<KeysInspectionResult>(
       api.inspectDetails({ kind: 'keys', clipId: 'clip-a' }),
     )
-    page.items[0].position.x = 99
-    page.items[0].rotation.w = 0
-    page.items[0].scale.x = 99
+    page.items[0].position!.x = 99
+    page.items[0].rotation!.w = 0
+    page.items[0].scale!.x = 99
     page.items[0].frame = 12
 
     const stored = session.document.clips[0].tracks[0].keys[0]

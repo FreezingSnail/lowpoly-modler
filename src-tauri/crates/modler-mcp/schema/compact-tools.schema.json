@@ -47,6 +47,30 @@
                 "minLength": 1,
                 "description": "Committed clip id scope (keys, camera-keys, spatial)."
               },
+              "nodeIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "For keys, filter to 1-32 distinct exact stored node ids; cannot combine with nodeId or includeDescendants."
+              },
+              "channels": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "position",
+                    "rotation",
+                    "scale"
+                  ]
+                },
+                "description": "For keys, project this nonempty unique transform channel subset; omitted means all channels."
+              },
               "frame": {
                 "type": "integer",
                 "minimum": 0,

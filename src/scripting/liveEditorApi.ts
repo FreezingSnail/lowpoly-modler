@@ -2976,7 +2976,7 @@ function inspectSharedRig(
  * Stored track order, then ascending frame. Iteration stops after the
  * requested page so one page does not flatten every key in the clip.
  *
- * Optional `nodeId` filtering precedes counting and offsets, so cursor
+ * Optional node filtering precedes counting and offsets, so cursor
  * offsets address only matching rows. `includeDescendants` folds a group's
  * descendant groups and parts into the filter; missing filtered node ids
  * reject `unknown-node`. Filtered rows report `authoredScale`; unfiltered
@@ -2994,9 +2994,17 @@ function inspectKeys(
     failInspection('unknown-clip', 'unknown clip')
   }
 
-  const filtered = query.nodeId !== undefined
+  const filtered = query.nodeId !== undefined || query.nodeIds !== undefined
   let targetNodeIds: Set<string> | null = null
-  if (filtered) {
+  if (query.nodeIds !== undefined) {
+    targetNodeIds = new Set<string>()
+    for (const id of query.nodeIds) {
+      if (findNode(document, id) === undefined) {
+        failInspection('unknown-node', `unknown node "${id}"`)
+      }
+      targetNodeIds.add(id)
+    }
+  } else if (query.nodeId !== undefined) {
     const target = findNode(document, query.nodeId!)
     if (target === undefined) {
       failInspection('unknown-node', `unknown node "${query.nodeId}"`)
@@ -3061,12 +3069,16 @@ function inspectKeys(
       items.push({
         nodeId: track.nodeId,
         frame: key.frame,
-        position: cloneVec3(key.position),
-        rotation: cloneQuaternion(key.rotation),
-        scale: cloneVec3(
-          key.scale ?? findNode(document, track.nodeId)?.scale ?? UNIT_SCALE,
-        ),
-        ...(filtered ? { authoredScale: key.scale !== undefined } : {}),
+        ...(query.channels === undefined || query.channels.includes('position')
+          ? { position: cloneVec3(key.position) } : {}),
+        ...(query.channels === undefined || query.channels.includes('rotation')
+          ? { rotation: cloneQuaternion(key.rotation) } : {}),
+        ...(query.channels === undefined || query.channels.includes('scale')
+          ? { scale: cloneVec3(
+            key.scale ?? findNode(document, track.nodeId)?.scale ?? UNIT_SCALE,
+          ) } : {}),
+        ...(filtered && (query.channels === undefined || query.channels.includes('scale'))
+          ? { authoredScale: key.scale !== undefined } : {}),
       })
       row += 1
     }
