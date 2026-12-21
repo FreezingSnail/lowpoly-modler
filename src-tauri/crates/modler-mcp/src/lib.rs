@@ -2228,11 +2228,15 @@ const REFERENCE_INTENTS: &[ReferenceIntent] = &[
             "group objects",
             "parent objects",
             "organize into a group",
+            "group character parts",
+            "character silhouette attachment proportions",
+            "character attachment parent group",
+            "attach character parts under a group",
         ],
         keywords: &[
-            "create", "make", "new", "group", "organize", "hierarchy", "parent",
+            "create", "make", "new", "group", "organize", "hierarchy", "parent", "character", "attachment",
         ],
-        when: "Creates a named empty group with a stable id; use group-parts to group existing sibling parts, or pass parentGroupId when adding new parts.",
+        when: "Creates a named empty group with a stable id for a character assembly or attachment parent; use group-parts to group existing sibling parts, or pass parentGroupId when adding new parts. For characters, compare crown-to-sole landmarks and the neutral silhouette against available views. Verify attachment roots by parent ID before detailing. Model contours, paint surface motifs, then check contacts and framing through the displayed loop.",
         minimal: r#"{"type":"create-group","groupId":"group-1","name":"Group 1"}"#,
         example: None,
         prerequisites: &[],
@@ -13178,8 +13182,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn character_workflow_is_discoverable_in_both_profiles() {
+        for profile in [CatalogProfile::Full, CatalogProfile::Compact] {
+            let server = SceneServer::with_profile(Arc::new(DetachedTransport), profile);
+            let result = reference_command(
+                &server,
+                json!({"topic":"intent","intent":"character silhouette attachment proportions"}),
+            )
+            .await;
+            let value = structured(&result);
+            let entry = &value["matches"][0];
+            assert_eq!(entry["command"], "create-group", "{value}");
+            assert!(entry["when"].as_str().unwrap().contains("attachment roots"));
+        }
+    }
+
+    #[tokio::test]
     async fn detached_transport_reports_app_unavailable() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
+
         let result = server.inspect_value(Map::new()).await;
         assert_eq!(result.is_error, Some(true));
         assert_eq!(structured(&result)["code"], codes::APP_UNAVAILABLE);
@@ -13407,6 +13428,22 @@ mod tests {
                 .await
                 .expect("modeling reference requests are tool results, not dispatch errors"),
         )
+    }
+
+    #[tokio::test]
+    async fn presentation_reference_advertises_output_camera_independently() {
+        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let result = reference_command(
+            &server,
+            json!({"topic":"command","name":"set-presentation"}),
+        )
+        .await;
+        let variant = &structured(&result)["variants"][0];
+        assert!(variant["properties"]["outputCameraId"].is_object());
+        assert!(variant["anyOf"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"required":["outputCameraId"]})));
     }
 
     #[tokio::test]

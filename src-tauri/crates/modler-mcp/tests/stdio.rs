@@ -7199,10 +7199,10 @@ fn specialist_surface_kiosk_paints_unmapped_faces_and_guards_keys_and_bakes_over
     assert_eq!(prompt["activeRole"], "surface");
     assert_eq!(prompt["exportAuthorized"], false);
     assert_eq!(prompt["approvalChanged"], false);
-    assert_eq!(brief_line_bytes, 33_812);
+    assert_eq!(brief_line_bytes, 34_068);
     assert_eq!(prompt["textBytes"], 3_525);
-    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 15_364);
-    assert_eq!(serde_json::to_string(&prompt["sections"]).unwrap().len(), 10_376);
+    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 15_492);
+    assert_eq!(serde_json::to_string(&prompt["sections"]).unwrap().len(), 10_504);
     assert_eq!(
         prompt["allowedTools"],
         json!(modler_mcp::specialist::role_capability(
@@ -8319,10 +8319,10 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
     assert_eq!(initial_list_bytes, 75_129);
-    assert_eq!(initial_brief_line_bytes, 24_004);
+    assert_eq!(initial_brief_line_bytes, 25_300);
     assert_eq!(initial_prompt_text_bytes, 2_630);
-    assert_eq!(initial_prompt_json_bytes, 10_560);
-    assert_eq!(initial_sections_bytes, 5_424);
+    assert_eq!(initial_prompt_json_bytes, 11_208);
+    assert_eq!(initial_sections_bytes, 6_072);
     assert!(prompt["text"].as_str().unwrap().len() <= modler_mcp::specialist::MAX_SPECIALIST_PROMPT_BYTES);
     assert_eq!(prompt["truncated"], false);
     assert_eq!(prompt["approvalChanged"], false);
@@ -8663,10 +8663,10 @@ fn specialist_animation_kiosk_loops_indicator_samples_poses_and_requests_geometr
     assert_eq!(prompt["approvalSource"], "trusted-host-config");
     assert_eq!(prompt["approvalChanged"], false);
     // Measured configured animation prompt byte snapshot.
-    assert_eq!(brief_line_bytes, 29_457);
+    assert_eq!(brief_line_bytes, 29_733);
     assert_eq!(prompt["textBytes"], 3_026);
-    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 13_172);
-    assert_eq!(serde_json::to_string(&prompt["sections"]).unwrap().len(), 9_102);
+    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 13_310);
+    assert_eq!(serde_json::to_string(&prompt["sections"]).unwrap().len(), 9_240);
     assert_eq!(prompt["truncated"], false);
     assert_eq!(
         prompt["allowedTools"],

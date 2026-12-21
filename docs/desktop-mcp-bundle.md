@@ -165,3 +165,9 @@ MODLER_MCP_BUNDLED_PATH="$MOVED_APP/Contents/MacOS/modler-mcp" \
 
 The packaged WebDriver smoke can additionally invoke `mcp_setup_command` from
 the real WKWebView; see `test/desktop/README.md`.
+
+### Checking character workflow capabilities
+
+Check the actual helper's build ID and catalog fingerprint before relying on a feature seen in the editor. For example, request `get_modeling_reference` with `{"topic":"command","name":"set-presentation"}`. The command should advertise `outputCameraId` both in its properties and as an independent alternative to setting the startup camera. The reference is embedded in the helper. An editor accepting a field does not prove a connected host advertises it.
+
+Run `npm run mcp:schema:check` in the checkout and verify the configured executable with `npm run mcp:verify -- --config opencode.json`. Follow the verifier's rebuild guidance if stale, restart the host connection and repeat the lookup. Compare the fresh reference before changing schema sources. For solver and gesture operations check the query index for the active profile and role. Existing editor panels can be available even when an older helper only offers ordinary pose-key edits. Reference artwork stays in the editor.

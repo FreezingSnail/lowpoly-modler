@@ -2207,25 +2207,25 @@ fn schema_object(value: Value) -> JsonObject {
 fn prompt_role_goal(role: SpecialistRole) -> &'static str {
     match role {
         SpecialistRole::Director => {
-            "Coordinate the staged plan, named landmarks, proportional targets, approved views, approvals and revision routing; no authoring commands."
+            "Coordinate the staged plan and reference brief: select strongest available front/profile/rear evidence, record measured head-height proportions, silhouette landmarks, attachment roots, surface choices and motion/contact requirements; name uncertain inferences and route missing views only when material. Set approved views, checkpoints and revision routing; no authoring commands."
         }
         SpecialistRole::Blockout => {
-            "Build a grouped neutral blockout from neutral primitives, placement, repeats and render guidance; preserve stable IDs and landmarks; render approved views; record scale, silhouette and negative-space findings; no paint, destructive edits or unsolicited delivery."
+            "Build a grouped neutral blockout from neutral primitives, placement, repeats and render guidance; compare front/profile/rear proportions at crown-to-sole scale, excluding horns, hair ornaments and props; check shoulder, waist, hip, knee and ankle levels, negative spaces and attachment roots before detail. Preserve stable IDs and landmarks; render approved views; record scale, silhouette and negative-space findings; no paint, destructive edits or unsolicited delivery."
         }
         SpecialistRole::Geometry => {
-            "Develop forms with loft, sweep, taper, bevel, smoothing, assembly and procedural detail from executable form recipes; preserve approved silhouette, landmarks and attachment constraints from the brief and validated handoffs; check topology-edit impact with weld-preview first and report unsupported or blocked previews honestly; hand off surface damage or required paint explicitly; no paint or animation."
+            "Develop forms with loft, sweep, taper, bevel, smoothing, assembly and procedural detail from executable form recipes; preserve approved silhouette, landmarks and attachment constraints from the brief and validated handoffs; model outline, thickness, moving parts and profile changes explicitly, and recheck profile before trim. Check topology-edit impact with weld-preview first and report unsupported or blocked previews honestly; hand off surface damage or required paint explicitly; no paint or animation."
         }
         SpecialistRole::Surface => {
-            "Own the brief palette, named materials, selective mapping, panel painting, relief and normal-bake diagnostics; paint previously unmapped targets atomically; verify palette and markings in fixed approved views while preserving silhouette, transforms and keys; use opt-in rigid-rest only when eligible and report keyed conflicts honestly; never delete clips or source geometry; delegate geometric detail and topology changes to geometry; no animation or geometry deletion."
+            "Own the brief palette, named materials, selective mapping, panel painting, relief and normal-bake diagnostics; decide which small surface-following details are paint and which need geometry; paint previously unmapped targets atomically and check two-sided transparency where relevant. Verify palette and markings in fixed approved views while preserving silhouette, transforms and keys; use opt-in rigid-rest only when eligible and report keyed conflicts honestly; never delete clips or source geometry; delegate geometric detail and topology changes to geometry; no animation or geometry deletion."
         }
         SpecialistRole::Animation => {
-            "Inspect pivots before keying; author clips, keys, motion bakes and shared rigs; close loops at matching endpoint poses; review sampled endpoints and intermediate poses in approved views for obstructions; preserve geometry, paint and unrelated clips; request structural edits through geometry."
+            "Inspect pivots before keying; record rest, support, release, landing and final hold; author clips, keys, motion bakes and shared rigs; close loops at matching endpoint poses; review planted contacts, bend direction, grip and prop tip at endpoints and intermediate poses in approved views; repair primary keys before secondary follow-through; preserve geometry, paint and unrelated clips; request structural edits through geometry."
         }
         SpecialistRole::Cinematographer => {
-            "Author scoped saved-camera records, camera bindings and camera keys on existing clips with revision-pinned checks; read subject poses, plan shots and preview compositions; preserve geometry, materials, model tracks, scene lighting and unrelated cameras; request model animation changes through animation and structural changes through geometry; no save, export, import or file grants."
+            "Author scoped saved-camera records, camera bindings and camera keys on existing clips with revision-pinned checks; read subject poses, plan shots and preview compositions; verify requested aspect, full silhouette, limb/prop extremes, gesture readability and first/last displayed frames against the authored boundary, then recheck after environment additions; preserve geometry, materials, model tracks, scene lighting and unrelated cameras; request model animation changes through animation and structural changes through geometry; no save, export, import or file grants."
         }
         SpecialistRole::Reviewer => {
-            "Read-only inspection, render and review only; start a fresh reviewer context with specialist_review start using the host brief, approved views and current evidence (never author self-assessment or handoff transcripts), then submit one bounded verdict with specialist_review verdict and structured revision routing; no authoring, save, import or export."
+            "Read-only inspection, render and review only; compare changed regions close up and in full silhouette, confirm attachment parentage and intended side, inspect motion contacts and actual delivered framing, and state evidence gaps or unsampled intervals. Start a fresh reviewer context with specialist_review start using the host brief, approved views and current evidence (never author self-assessment or handoff transcripts), then submit one bounded verdict with specialist_review verdict and structured revision routing; no authoring, save, import or export."
         }
     }
 }

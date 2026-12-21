@@ -1,0 +1,29 @@
+{
+  "budget": 48,
+  "views": ["front", "side", "rear", "shot-4x5"],
+  "lateRequest": "Replace the hand wave with an index-and-middle-finger V at the apex. Preserve the lower body, prop motion and rest pose. Review inside the editor only.",
+  "briefs": {
+    "courier": {
+      "brief": "Build a tall courier with twin rear hair clasps, a painted star on the left boot and a rigid staff. Hop while waving. Plant the staff at rest, lift it during the hop and plant it again on landing.",
+      "landmarks": { "chin": 0.86, "shoulder": 0.80, "hip": 0.52, "knee": 0.27 },
+      "tolerance": 0.025,
+      "parents": { "leftTail": "leftRearClasp", "rightTail": "rightRearClasp", "staff": "rightGrip" },
+      "surfaces": { "bootStar": "paint", "clasps": "geometry", "staff": "geometry" },
+      "paintSide": "left",
+      "contact": { "point": "staffTip", "heights": { "0": 0, "12": 0.10, "18": 0, "24": 0 } },
+      "croppedTip": "staffTip",
+      "cropFrame": 11
+    },
+    "robot": {
+      "brief": "Build a squat robot with an oversized head, a painted right cheek indicator and a hinged spanner. Wave while hopping. Keep the spanner attached throughout.",
+      "landmarks": { "chin": 0.56, "shoulder": 0.49, "hip": 0.25, "knee": 0.12 },
+      "tolerance": 0.02,
+      "parents": { "spanner": "wristHinge", "wristHinge": "rightForearm" },
+      "surfaces": { "indicator": "paint", "wristHinge": "geometry", "spanner": "geometry" },
+      "paintSide": "right",
+      "contact": { "point": "leftSole", "heights": { "0": 0, "12": 0.15, "18": 0, "24": 0 } },
+      "croppedTip": "spannerTip",
+      "cropFrame": 13
+    }
+  }
+}

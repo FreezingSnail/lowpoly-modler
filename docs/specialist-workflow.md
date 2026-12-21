@@ -14,6 +14,14 @@ helpers keep the exact full (13-tool) and compact (21-tool) catalogs, their
 instructions. Nothing in this contract is part of the default full or compact
 catalog.
 
+## Character workflow
+
+For character briefs, the director records the strongest available reference for each view, proportions in head heights or crown-to-sole fractions, silhouette landmarks, attachment roots, surface decisions and motion/contact needs. Exclude horns, hair ornaments and weapons from body-height measurement; note footwear and perspective. Continue on visible evidence and label inferred depth; request another view only when it could materially change the work. Keep user assets local unless instructed otherwise.
+
+Blockout compares neutral front/profile/rear views at consistent scale, including shoulder, waist, hip, knee and ankle levels, negative spaces and attachment roots. Geometry preserves the approved outline while making thickness, profile changes and moving parts explicit. Surface decides whether small details follow a surface as paint, maps only intended targets, and checks transparency from both sides where relevant. Animation records rest, support, release, landing and final hold, then checks planted points, bend direction, grips and prop tips through the loop. Cinematography verifies the requested aspect, full silhouette, limb and prop extremes, gesture readability and first/last displayed frames. Review compares close changed regions and whole-figure views and names missing or unsampled evidence.
+
+At each correction, preserve unrelated IDs, rest pose, tracks and destination; inspect revision conflicts before rebuilding affected edits. Check the live catalog for supported operations and report unavailable views or unsampled intervals. These are internal checks and do not add approval steps. The workflow is discoverable via [the desktop MCP guide](desktop-mcp.md#character-workflow) and `get_modeling_reference` `intent` search for `character silhouette attachment proportions`.
+
 ## Choose the level of guidance
 
 | Workflow | Host configuration | Effect |
