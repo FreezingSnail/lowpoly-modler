@@ -13,7 +13,12 @@
     "summary": {
       "calls": 12,
       "failures": 0,
+      "invalidCalls": 0,
       "successes": 12,
+      "retries": 0,
+      "successfulRetries": 0,
+      "retryFailures": 0,
+      "completed": true,
       "callsByTool": {
         "apply_edits": 3,
         "export_scene": 1,
@@ -24,9 +29,9 @@
       "failuresByErrorCode": {},
       "requestBytes": 1883,
       "responseBytes": 24383,
-      "firstRenderMs": 22.682,
-      "deliveryMs": 79.777,
-      "durationMs": 89.404
+      "firstRenderMs": 10.585,
+      "deliveryMs": 39.339,
+      "durationMs": 47.368
     }
   },
   "baselineComparison": {
@@ -94,7 +99,7 @@
   "nativeReload": {
     "verified": true,
     "byteLength": 2121,
-    "sha256": "5cbec2d32cb3ef30edd9d30fd03be083aad142b1ac5fe1a83bb07445b8e2c100",
+    "sha256": "3351e20c02da23c80af3f66f54d2634a4876d20edb63112894d43f11c105b801",
     "parts": 3,
     "groups": 2,
     "clips": 1,
