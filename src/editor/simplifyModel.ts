@@ -414,6 +414,12 @@ function collectComponents(
     neighbors.set(edge.b, b)
   }
 
+  const edgesByFace = new Map<string, Adjacency[]>()
+  for (const edge of edges) {
+    const list = edgesByFace.get(edge.a) ?? []
+    list.push(edge)
+    edgesByFace.set(edge.a, list)
+  }
   const seen = new Set<string>()
   const components: Component[] = []
 
@@ -439,13 +445,10 @@ function collectComponents(
       continue
     }
 
-    const idSet = new Set(faceIds)
     components.push({
       faceIds,
       faces: faceIds.map((id) => infos.get(id)!.face),
-      edges: edges.filter(
-        (edge) => idSet.has(edge.a) && idSet.has(edge.b),
-      ),
+      edges: faceIds.flatMap((id) => edgesByFace.get(id) ?? []),
     })
   }
 
@@ -682,6 +685,49 @@ function mergeComponent(
 }
 
 /**
+ * Solid components with shared vertex ids can be planned independently.
+ * Join only needs the selected faces and their incident neighbours to detect
+ * occupied seams and retain shared boundary vertices. Split positions need
+ * the normal whole-part weld because it can rewrite other components.
+ */
+function solidJoinPlanner(document: ProjectDocument, part: PartRecord) {
+  const vertices = new Map(part.mesh.vertices.map((v) => [v.id, v]))
+  const positions = new Set<string>()
+  const split = new Set<string>()
+  for (const vertex of part.mesh.vertices) {
+    const key = positionKey(vertex.position)
+    if (positions.has(key)) split.add(key)
+    positions.add(key)
+  }
+  const incident = new Map<string, Face[]>()
+  const order = new Map<string, number>()
+  part.mesh.faces.forEach((face, index) => {
+    order.set(face.id, index)
+    for (const id of face.vertexIds) {
+      const list = incident.get(id) ?? []
+      list.push(face)
+      incident.set(id, list)
+    }
+  })
+  return (component: Component): Face | null => {
+    const ids = new Set(component.faces.flatMap((face) => face.vertexIds))
+    const neighbours = new Set<Face>()
+    for (const id of ids) {
+      if (split.has(positionKey(vertices.get(id)!.position))) return null
+      for (const face of incident.get(id)!) neighbours.add(face)
+    }
+    const faces = [...neighbours].sort((a, b) => order.get(a.id)! - order.get(b.id)!)
+    const localIds = new Set(faces.flatMap((face) => face.vertexIds))
+    const mesh = { faces, vertices: [...localIds].map((id) => vertices.get(id)!) }
+    const local = { ...document, parts: [{ ...part, mesh }] }
+    const joined = joinSolidFaces(local, part.id, component.faceIds)
+    const anchor = component.faces[0]
+    const result = joined.parts[0].mesh.faces.find((face) => face.id === anchor.id)!
+    return copyAuthoredFaceAppearance(result, anchor)
+  }
+}
+
+/**
  * Remove redundant seams within one part. Returns the same document reference
  * when there is nothing safe to merge.
  */
@@ -705,6 +751,10 @@ export function simplifyPart(
 
     const analysis = analyzePart(part)
     let mergedThisPass = false
+    const replacements = new Map<string, Face | null>()
+    const planSolid = analysis.components.length > 1
+      ? solidJoinPlanner(current, part)
+      : null
 
     for (const component of analysis.components) {
       const signature = component.faceIds.join('\u0000')
@@ -725,7 +775,17 @@ export function simplifyPart(
       }
 
       try {
-        const next = mergeComponent(current, partId, component, strategy)
+        const planned = strategy.kind === 'solid' && planSolid
+          ? planSolid(component)
+          : null
+        // Flush independent plans before any weld or paint-changing merge.
+        if (!planned && replacements.size > 0) break
+        if (planned) {
+          for (const id of component.faceIds) replacements.set(id, null)
+          replacements.set(planned.id, planned)
+        } else {
+          current = mergeComponent(current, partId, component, strategy)
+        }
         const anchor = component.faceIds[0]
         for (const id of component.faceIds) {
           faceRemap.set(id, anchor)
@@ -738,15 +798,25 @@ export function simplifyPart(
         mergedFaceIds.add(anchor)
         mergedRegions += 1
         removedFaces += component.faceIds.length - 1
-        current = next
         mergedThisPass = true
-        break
+        if (!planned) break
       } catch {
         // A hole, overlap, ambiguous seam or unsupported outline is left as-is.
         skipped.add(signature)
       }
     }
 
+    if (replacements.size > 0) {
+      const faces = part.mesh.faces.flatMap((face) =>
+        replacements.has(face.id) ? replacements.get(face.id) ?? [] : face,
+      )
+      current = pruneOrphanedVertices({
+        ...current,
+        parts: current.parts.map((entry) => entry === part
+          ? { ...part, mesh: { ...part.mesh, faces } }
+          : entry),
+      }, partId)
+    }
     if (!mergedThisPass) {
       break
     }

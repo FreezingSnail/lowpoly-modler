@@ -183,6 +183,34 @@ function slotHasColor(
 }
 
 describe('simplifyModel', () => {
+  it('merges independent solid islands while retaining their face order and remaps', () => {
+    const base = splitRectangle(false)
+    const islands = Array.from({ length: 128 }, (_, index) => {
+      const prefix = (id: string) => index + '-' + id
+      return {
+        vertices: base.mesh.vertices.map(({ id, position }) => ({
+          id: prefix(id), position: { ...position, x: position.x + 4 * index },
+        })),
+        faces: base.mesh.faces.map((face) => ({
+          ...face, id: prefix(face.id), vertexIds: face.vertexIds.map(prefix),
+        })),
+      }
+    })
+    const part = createPart({ id: 'tiles', name: 'Tiles', mesh: {
+      vertices: islands.flatMap((island) => island.vertices),
+      faces: islands.flatMap((island) => island.faces),
+    } })
+    const result = simplifyModel(documentWith(part), createPartViewState())
+    assertValidProjectDocument(result.document)
+    expect(result.mergedRegions).toBe(islands.length)
+    const mesh = findPart(result.document, part.id).mesh
+    expect(mesh.vertices).toHaveLength(4 * islands.length)
+    islands.forEach(({ faces }, index) => {
+      expect(mesh.faces[index].id).toBe(faces[0].id)
+      expect(result.faceRemap.get(faces[1].id)).toBe(faces[0].id)
+    })
+  })
+
   it('merges a coplanar split rectangle with shared ids and is a no-op when rerun', () => {
     const start = documentWith(splitRectangle(false))
     const first = simplifyModel(start, createPartViewState())
