@@ -75,6 +75,82 @@ opt-in compact profile adds eight modeling workflow wrappers (22 total, see
   at the correct kind/topic or direct tool call; the recorded phrase
   “normal map bake surface normals” ranks `bake_surface_normals` first.
 
+### Opt-in modeling session replay and reduced context
+
+Clients that make repeated reads can wrap their host `callTool(tool, args)`
+function with `createModelingSession` from `scripts/modeling-session.mjs`.
+The wrapper is opt-in and local to a client session. Start with
+`session.refreshSummary()`; it pins the current revision and generation.
+Cacheable scene reads require `{ pinned: true }` and are limited to the
+documented stable kinds (including clips, cameras and keys). Identical reads
+reuse the result only while generation, client, role and revision match.
+Selection and other volatile reads remain fresh. Call `session.reset(...)`
+after reconnecting as another client or changing role. A successful edit
+receipt carrying `compact.revision` advances the pin and invalidates old
+reads without a follow-up summary. Use `session.reference(id, loader)` or
+`get_modeling_reference` through the wrapper to coalesce repeated reference
+fetches. Keep writes explicit and revision-pinned; the wrapper never retries
+an edit.
+
+For animation inspection, read clips, cameras and keys once at the pinned
+revision, use native `motion-analysis` for targeted contact/clearance triage,
+and request only its suggested `render_scene` thumbnails. The thumbnail
+request reduces a 512 × 512 image (262,144 pixels) to 320 × 320 (102,400
+pixels), a 60.94% pixel reduction; this is image area only, not a token or
+latency estimate. See `node scripts/benchmark/modeling-session-replay.mjs`
+for a deterministic simulated replay using TOON-encoded summary data. It
+measures fixture calls, cache reuse, receipt revision reuse and pixel math;
+it does not contact a live editor or measure model tokens.
+
+For keys, use `inspect_scene` with `{"query":{"kind":"keys","clipId":"clip-id","nodeIds":["part-id"],"channels":["rotation"]}}`.
+`clipId` scopes the committed clip; `nodeIds` takes 1–32 distinct exact node
+ids and cannot be combined with `nodeId` or `includeDescendants`; `channels`
+is a nonempty unique subset of `position`, `rotation`, and `scale` (omit it
+for all channels). A `set-key` command uses `clipId`, `nodeId`, a nonnegative
+`frame`, and authored transform values such as a position vector and XYZW
+rotation quaternion.
+
+With `includeCompactResult:true`, a successful `apply_edits` reply includes
+the exact revision, added/removed counts and totals, plus bounded created,
+removed and journal-derived `modifiedPartIds`, `modifiedGroupIds`, and
+`modifiedClipIds`. `journalAvailable:false` means those modified-id lists
+cannot be trusted as a complete account; use `inspect_scene` with
+`{"query":{"kind":"changes","sinceRevision":N,"generation":"generation-token"}}`
+to resync, using the generation returned by a prior changes result. Id lists are
+capped at 64 per list and share a 4,000-byte budget; `truncated` signals a
+cap, while counts stay exact. Only successful replies have this block.
+
+For portable, caller-owned context, use `createModelingCheckpoint` and
+`restoreModelingCheckpoint` from `scripts/modeling-checkpoint.mjs`. Create a
+checkpoint with `{projectName,revision,generation,client,role,ids}` from the
+current summary and caller-selected IDs. Store the returned object and IDs
+yourself. Restore with `{checkpoint,refreshSummary:session.refreshSummary,
+client,role}`; it refreshes the summary and returns matching project identity,
+revision, generation and IDs, or `null` when stale, malformed or out of scope.
+It does not restore or mutate the editor, and a valid result does not replace
+revision pinning on later edits.
+
+The reusable helpers are `analyzeMotion` and `renderMotionPreviews` from
+`scripts/modeling-motion.mjs`. `analyzeMotion(session,{clipId,targetIds,
+frameRange,pairs,thumbnail:true})` requires a clip, frame range, and target
+ids or pairs (up to 16 distinct targets). It returns native triage plus up to
+four suggested worst-frame previews. `thumbnail:true` only marks those
+suggested preview requests; it does not render inline. Pass the result to
+`renderMotionPreviews(session,triage)` to issue targeted `render_scene` calls
+with `thumbnail:true`, the triage revision and its clip id. These helpers are
+client-side opt-in utilities, not separate MCP tools. For `render_scene`,
+`thumbnail:true` rejects `views` and `frames` contact sheets. It caps the
+larger output dimension at 320 while preserving aspect ratio, then rejects
+either resulting dimension below 16 pixels.
+
+The Manta audit observed 599 inspections, 177 identical repeats, 340 renders,
+74 edits and 87 reference calls. Treat 177 as an upper bound on repeat reads
+that might be reusable, not as 177 proven cache hits: scope, revision and
+generation determine eligibility. Audit totals are observed workload counts;
+they do not imply token savings. The current tool catalogs contain 14 full
+tools / 415,159 bytes and 22 compact tools / 68,034 bytes. Catalog byte and
+tool counts are measured artifact sizes, not prompt-token counts.
+
 The server instructions are a short creation guide rather than a
 repetition of every tool description: workflow stages are blockout →
 silhouette → paint → motion → delivery; start with the compact
@@ -601,8 +677,8 @@ line without the trailing newline, measured over stdio):
 
 | Profile | `tools/list` wire bytes | Compared with full |
 | --- | ---: | --- |
-| full | 413,524 | baseline |
-| compact | 66,409 | −347,115 bytes (−83.94%) |
+| full | 415,159 | baseline |
+| compact | 68,034 | −347,125 bytes (−83.61%) |
 
 These measurements cover the JSON-RPC response. Token usage also depends on the host framing and tokenizer. Regression tests pin both measured wire sizes.
 
