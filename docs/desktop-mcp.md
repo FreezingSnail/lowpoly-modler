@@ -1,8 +1,68 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The default full profile exposes fourteen scene tools; the
-opt-in compact profile adds eight modeling workflow wrappers (22 total, see
+stdio MCP helper.
+
+## Quick start
+
+**Choose compact for routine modeling.** Its tool definitions take 68,566
+bytes versus 415,691 for full, an 83.51% reduction on the wire. Model token
+cost depends on how the host presents those definitions.
+
+Open a project in Modler and choose **one** connection.
+
+- **In-app agent** — Open **Agent session**, select the local agent, allow
+  access to this project and click **Start session**. Compact is automatic.
+- **OpenCode** — In **Agent access**, switch from **Full** to **Compact**
+  before copying the [configuration](#open-a-project-and-copy-the-setup).
+  Replace an existing entry for the same server.
+- **Codex** — Edit `~/.codex/config.toml`. If the server is already configured,
+  keep its command and update only `args`. For a first installation, use
+  the absolute path to the helper inside your copy of the app.
+
+```toml
+[mcp_servers.lowpoly_modler]
+command = "/Applications/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
+args = ["--profile", "compact"]
+```
+
+To try compact for one Codex session with the server already configured, run
+
+```sh
+codex -c 'mcp_servers.lowpoly_modler.args=["--profile","compact"]'
+```
+
+After updating Modler, save your work and reopen the app with its matching
+helper. Restart or reconnect the external host so it loads the new catalog.
+Allow the connection in Modler when prompted. Test with a read-only request.
+
+> Read the scene summary once and describe it. Skip renders and edits.
+
+### Keep the session small
+
+1. Start with `inspect_scene` and `{"query":{"kind":"summary"}}`. Reuse IDs
+   and the revision from successful edit receipts. Avoid listing clips or
+   cameras just to get a revision.
+2. Request only the nodes and channels you need. For example, use one
+   `keys` query with `nodeIds` and `channels:["rotation"]` for a moving assembly.
+3. If you still have the rows and need to check freshness, use a
+   [conditional read](#conditional-scene-reads). It still makes one call.
+4. For contact or clearance, use `motion-analysis` first. Inspect the
+   relevant frames with `thumbnail:true` and `targetPartIds`. Reserve
+   full resolution for detail checks and final review.
+
+From a source checkout, optionally verify the OpenCode configuration with
+`npm run mcp:verify -- --config opencode.json`. To check a compact helper
+directly, substitute its absolute path in this command.
+
+```sh
+MODLER_MCP_PROFILE=compact npm run mcp:verify -- --helper "/absolute/path/to/modler-mcp" --catalog-profile compact
+```
+
+## Tool catalog
+
+The default full profile exposes fourteen scene tools. The opt-in compact
+profile adds eight modeling workflow wrappers (22 total; see
 [Catalog profiles](#catalog-profiles-full-and-compact)):
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
@@ -681,6 +741,8 @@ line without the trailing newline, measured over stdio):
 | compact | 68,566 | −347,125 bytes (−83.51%) |
 
 These measurements cover the JSON-RPC response. Token usage also depends on the host framing and tokenizer. Regression tests pin both measured wire sizes.
+The compact profile includes eight extra workflow tools while sending an
+83.51% smaller catalog response; this measures schema bytes, not model tokens.
 
 In-app ACP sessions launch the same bundled helper explicitly with
 `--profile compact` (see [In-app agent sessions](#in-app-agent-sessions-acp));
@@ -688,19 +750,44 @@ the external setup panel defaults to the full configuration and offers the
 explicit compact example above. The server catalog profile selection is
 independent of any optional model-context/TOON host plugin.
 
-#### TOON support decision (2026-12-20)
+#### Conditional scene reads
 
-`inspect_scene` reads are full by default. Clients may opt in per query with
-top-level `remember:true` for `clips`, `cameras`, `keys`, `camera-keys`,
-`parts` or `groups`; a successful TOON response adds `cacheToken`. To check
-the same query, send top-level `ifUnchanged` with that token. These options
-are mutually exclusive, and `ifUnchanged` requires an explicit `query`.
-When retained authorized rows are unchanged, the TOON receipt reports
-`{kind,revision,unchanged:true,cacheToken}`. A stale, missing, evicted or
-mismatched token returns the fresh full rows with a new token. Omit both
-options for an ordinary full read and recovery. After compaction, make a fresh
-query; never carry tokens across role or project changes. Retention is
-session-local and bounded.
+By default, `inspect_scene` returns the requested rows. To reuse them, send
+`remember:true` alongside a `clips`, `cameras`, `keys`, `camera-keys`, `parts`
+or `groups` query. The full TOON response includes a `cacheToken`.
+
+```json
+{"remember":true,"query":{"kind":"groups"}}
+```
+
+Keep the rows and token together. When you need a freshness check, repeat
+the exact query, including filters and cursor, replacing `remember` with
+`ifUnchanged`. Substitute the token from the first response for the example.
+
+```json
+{"ifUnchanged":"m123-0000000000000000","query":{"kind":"groups"}}
+```
+
+If the editor confirms the same authorized project and revision, reuse the
+rows when you see a receipt like this.
+
+```text
+# TOON 4.4
+cacheToken: m123-0000000000000000
+kind: groups
+revision: 7
+unchanged: true
+```
+
+A valid but unknown, mismatched or evicted token usually returns fresh rows
+and a new token. Stale cursors and revoked access still produce errors.
+After context compaction, a role change or project replacement, discard
+the token, refresh the summary and request needed rows again. Omit both
+options to force a full response for that query.
+
+The native helper manages these checks without a plugin. The optional
+`createModelingSession` JavaScript wrapper can also skip requests entirely
+when a client explicitly pins and reuses a known snapshot.
 
 Successful `inspect_scene` calls in both MCP profiles return one `# TOON 4.4`
 text document. They do not include `structuredContent` or a JSON fallback.

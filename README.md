@@ -5,6 +5,20 @@ A client-side low-poly 3D modeler for the web, with an optional Tauri desktop sh
 **Manual & examples:** <https://freezingsnail.github.io/lowpoly-modler/>  
 **Open web app:** <https://freezingsnail.github.io/lowpoly-modler/app/>
 
+## Desktop agent setup
+
+Choose **Compact** to reduce the tool catalog by 83.51% in wire bytes.
+The in-app **Agent session** already uses it. In **Agent access**, select
+**Compact** before copying the OpenCode configuration.
+
+For Codex, set `args = ["--profile", "compact"]` in the existing
+`[mcp_servers.lowpoly_modler]` entry and reconnect. See the
+[setup guide](docs/desktop-mcp.md#quick-start) for a first installation,
+verification and [conditional reads](docs/desktop-mcp.md#conditional-scene-reads).
+
+> Inspect the summary once. Reuse IDs and revisions from earlier results.
+> Ask for scoped details only when needed. Skip renders unless a visual check matters.
+
 ![Lowpoly Modler space station scene with lighting](docs/images/station-retro-lighting.gif)
 
 ## Features
@@ -15,7 +29,7 @@ A client-side low-poly 3D modeler for the web, with an optional Tauri desktop sh
 - **Normal maps and relief** — Assign tangent-space normal PNGs or author editable grayscale height fields per texture page, seed height from paint, bake mesh detail to normals, and preview under a movable light with a temporary lit view.
 - **Animation** — Rigid part/group animation at 24 fps with position, rotation and scale keys, loop flags, Shared Rigs for reusable clip libraries and animated GLB export.
 - **Import/export** — Self-contained `.lowpoly` ZIP archives, glTF/GLB import, bundled/model-only/animation-library GLB export, animated GIF recording and turntable sprite sheets.
-- **Desktop extras** — Native file dialogs and in-place saves, bundled stdio MCP helper with 13 scene tools, an in-app agent panel, and a live Aseprite texture link.
+- **Desktop extras** — Native file dialogs and in-place saves, bundled stdio MCP helper with 14 full-profile tools (22 in compact), an in-app agent panel, and a live Aseprite texture link.
 
 Examples live in [`example/`](example): the [Meridian](example/meridian) station scene, [The Last Pulse](example/the-last-pulse), [Resolute-808](example/resolute-808) and the standalone [Heliograph](example/heliograph) viewer.
 
