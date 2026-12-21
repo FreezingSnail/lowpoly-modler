@@ -835,6 +835,7 @@ async function main() {
         panelMax: panel.scrollHeight - panel.clientHeight,
         headingTop: headingBox.top,
         panelTop: panelBox.top,
+        tabsBottom: panel.querySelector('.sidebar-tabs').getBoundingClientRect().bottom,
       }
     })()`)
     assert(scrolled !== null, 'long list measurement')
@@ -847,8 +848,8 @@ async function main() {
       'panel scrolls vertically for long content',
     )
     assert(
-      Math.abs(scrolled.headingTop - scrolled.panelTop) <= 1,
-      'parts heading stays sticky at the top of the scrolled panel',
+      Math.abs(scrolled.headingTop - scrolled.tabsBottom) <= 1,
+      'parts heading stays sticky below the sidebar tabs',
     )
     evidence.parts.longListScroll = scrolled
 

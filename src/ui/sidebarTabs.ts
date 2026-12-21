@@ -1,31 +1,30 @@
-/**
- * Desktop sidebar tab model.
- *
- * The sidebar keeps both tab bodies mounted so switching views preserves the
- * Parts scroll position and the Agent session state (draft, transcript,
- * active ACP process). Only the tab strip is desktop-only; the browser layout
- * keeps its single scrolling sidebar plus Bridge access.
- */
+export type SidebarTab = 'parts' | 'animation' | 'agent'
 
-export type SidebarTab = 'parts' | 'agent'
-
-export const SIDEBAR_TABS: readonly SidebarTab[] = ['parts', 'agent']
+export const SIDEBAR_TABS: readonly SidebarTab[] = ['parts', 'animation', 'agent']
+export const WEB_SIDEBAR_TABS: readonly SidebarTab[] = ['parts', 'animation']
 
 export function agentAttentionLabel(count: number): string {
   return count > 0 ? 'Agent, 1 pending request' : 'Agent'
 }
 
-export function resolveSidebarTabKey(key: string, current: SidebarTab): SidebarTab | null {
+export function resolveSidebarTabKey(
+  key: string,
+  current: SidebarTab,
+  tabs: readonly SidebarTab[] = SIDEBAR_TABS,
+): SidebarTab | null {
+  const index = tabs.indexOf(current)
+  if (index < 0) return null
   switch (key) {
     case 'Home':
-      return SIDEBAR_TABS[0]
+      return tabs[0]
     case 'End':
-      return SIDEBAR_TABS[SIDEBAR_TABS.length - 1]
+      return tabs[tabs.length - 1]
     case 'ArrowLeft':
     case 'ArrowUp':
+      return tabs[(index + tabs.length - 1) % tabs.length]
     case 'ArrowRight':
     case 'ArrowDown':
-      return current === 'parts' ? 'agent' : 'parts'
+      return tabs[(index + 1) % tabs.length]
     default:
       return null
   }

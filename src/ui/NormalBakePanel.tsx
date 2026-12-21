@@ -178,9 +178,9 @@ export default function NormalBakePanel({
 
   return (
     <section className="panel-section" aria-label="Normal bake" data-normal-bake-panel="">
-      <div className="panel-hint" data-normal-bake-title="">
+      <h3 data-normal-bake-title="">
         Bake detail into normals
-      </div>
+      </h3>
       <div role="group" aria-label="Bake selections">
         <button
           type="button"

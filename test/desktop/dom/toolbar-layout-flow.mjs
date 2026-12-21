@@ -153,6 +153,20 @@ async function pointerClick(selector) {
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: c.x, y: c.y, button: 'left', buttons: 0, clickCount: 1 })
   await sleep(150); return c
 }
+async function jumpToSection(target) {
+  const selector = `.panel-jumps button[data-sidebar-jump="${target}"]`
+  await pointerClick(selector)
+  const reached = await evaluate(`(() => {
+    const section = document.querySelector(${JSON.stringify(target)})
+    const heading = section?.closest('[role=tabpanel]')?.querySelector('.panel-heading')
+    const footer = document.querySelector('.panel-footer')
+    if (!section || !heading || !footer || document.activeElement !== section) return false
+    const top = section.getBoundingClientRect().top
+    return top >= heading.getBoundingClientRect().bottom - 1 && top < footer.getBoundingClientRect().top
+  })()`)
+  assert(reached, `sidebar jump focuses and reveals ${target}`)
+}
+
 async function pressKey(key, code, vk) {
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk })
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk })
@@ -213,6 +227,10 @@ async function main() {
       await screenshot(`${w}x${h}-object.png`); evidence.screenshots.push(`${w}x${h}-object.png`)
     }
 
+    for (const target of ['[data-normal-bake-panel]', '[data-part-tools]', '[data-session-checkpoints]', '[data-parts-navigation]']) {
+      await jumpToSection(target)
+    }
+
     // Pointer mode tour at 1024x700 incl. explicit Object from each mode.
     await setViewport(1024, 700)
     assert(await modeIs('object'), 'starts in Object')
@@ -235,8 +253,27 @@ async function main() {
     await pointerClick('[data-mode="object"]'); assert(await modeIs('object'), 'Object button -> object from paint')
 
     await pointerClick('[data-mode="animate"]'); assert(await modeIs('animate'), 'Animate button -> animate')
+    const animationVisible = () => evaluate(`document.querySelector('[data-sidebar-panel="animation"]:not([hidden]) [data-animation-timeline]') !== null && document.querySelector('[data-sidebar-panel="parts"]').hidden`)
+    assert(await animationVisible(), 'Animate opens a separate animation panel')
+    await jumpToSection('[data-animation-timeline]')
+    await jumpToSection('.timeline-key-actions')
+    await jumpToSection('[data-rig-panel]')
+    await jumpToSection('[data-motion-review]')
+    await evaluate(`document.querySelector('[data-animation-new-clip-name]').dataset.mountProbe = 'original'`)
+    await pointerClick('[data-sidebar-tab="parts"]')
+    assert(await modeIs('animate'), 'browsing Parts keeps animation active')
+    await jumpToSection('[data-parts-navigation]')
+    await pointerClick('[data-sidebar-tab="animation"]')
+    assert(await animationVisible(), 'return to Animation')
+    assert(await evaluate(`document.querySelector('[data-animation-new-clip-name]').dataset.mountProbe === 'original'`), 'clip editor stays mounted between tabs')
+    await jumpToSection('[data-animation-timeline]')
     await measure('1024 animate'); await screenshot('1024x700-animate.png'); evidence.screenshots.push('1024x700-animate.png')
     await pointerClick('[data-mode="object"]'); assert(await modeIs('object'), 'Object button -> object from animate')
+
+    assert(await evaluate(`document.querySelector('[data-sidebar-tab="parts"]').getAttribute('aria-selected') === 'true'`), 'Object brings Parts back')
+    await pointerClick('[data-sidebar-tab="animation"]')
+    assert(await modeIs('animate') && await animationVisible(), 'Animation tab activates Animate')
+    await pointerClick('[data-mode="object"]')
 
     // Keyboard semantics preserved: 5 enters Paint, 5 again stays (existing).
     await evaluate(`document.querySelector('.titlebar')?.focus?.()`)

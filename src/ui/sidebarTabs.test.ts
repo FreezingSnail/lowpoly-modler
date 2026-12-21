@@ -1,36 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import {
-  SIDEBAR_TABS,
-  resolveSidebarTabKey,
-} from './sidebarTabs'
+import { SIDEBAR_TABS, WEB_SIDEBAR_TABS, resolveSidebarTabKey } from './sidebarTabs'
 
 describe('sidebar tabs', () => {
-  it('starts with Parts and keeps Agent as the second view', () => {
-    expect(SIDEBAR_TABS).toEqual(['parts', 'agent'])
+  it('offers animation next to Parts on both platforms and keeps Agent desktop-only', () => {
+    expect(SIDEBAR_TABS).toEqual(['parts', 'animation', 'agent'])
+    expect(WEB_SIDEBAR_TABS).toEqual(['parts', 'animation'])
   })
 
-  it('moves forward and wraps with Right/Down', () => {
-    expect(resolveSidebarTabKey('ArrowRight', 'parts')).toBe('agent')
-    expect(resolveSidebarTabKey('ArrowDown', 'parts')).toBe('agent')
-    expect(resolveSidebarTabKey('ArrowRight', 'agent')).toBe('parts')
-    expect(resolveSidebarTabKey('ArrowDown', 'agent')).toBe('parts')
-  })
+  for (const tabs of [SIDEBAR_TABS, WEB_SIDEBAR_TABS]) {
+    it(`wraps and jumps within ${tabs.join(', ')}`, () => {
+      tabs.forEach((tab, index) => {
+        for (const key of ['ArrowRight', 'ArrowDown']) {
+          expect(resolveSidebarTabKey(key, tab, tabs)).toBe(tabs[(index + 1) % tabs.length])
+        }
+        for (const key of ['ArrowLeft', 'ArrowUp']) {
+          expect(resolveSidebarTabKey(key, tab, tabs)).toBe(tabs[(index + tabs.length - 1) % tabs.length])
+        }
+        expect(resolveSidebarTabKey('Home', tab, tabs)).toBe('parts')
+        expect(resolveSidebarTabKey('End', tab, tabs)).toBe(tabs[tabs.length - 1])
+      })
+    })
+  }
 
-  it('moves backward and wraps with Left/Up', () => {
-    expect(resolveSidebarTabKey('ArrowLeft', 'agent')).toBe('parts')
-    expect(resolveSidebarTabKey('ArrowUp', 'agent')).toBe('parts')
-    expect(resolveSidebarTabKey('ArrowLeft', 'parts')).toBe('agent')
-    expect(resolveSidebarTabKey('ArrowUp', 'parts')).toBe('agent')
-  })
-
-  it('jumps to the first and last tab with Home/End', () => {
-    expect(resolveSidebarTabKey('Home', 'agent')).toBe('parts')
-    expect(resolveSidebarTabKey('End', 'parts')).toBe('agent')
-  })
-
-  it('ignores keys outside the tab pattern', () => {
-    expect(resolveSidebarTabKey('Enter', 'parts')).toBeNull()
-    expect(resolveSidebarTabKey(' ', 'parts')).toBeNull()
-    expect(resolveSidebarTabKey('Tab', 'parts')).toBeNull()
+  it('leaves activation and tabbing to native buttons', () => {
+    for (const key of ['Enter', ' ', 'Tab']) {
+      expect(resolveSidebarTabKey(key, 'parts')).toBeNull()
+    }
   })
 })
