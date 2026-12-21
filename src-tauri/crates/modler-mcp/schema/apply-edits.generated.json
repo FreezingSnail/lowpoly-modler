@@ -2025,6 +2025,18 @@
           "type": {
             "const": "update-clip"
           },
+          "capturePoseId": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Save the shared rig at poseFrame as a named pose. Supply poseName and omit clip metadata changes."
+          },
+          "poseName": {
+            "$ref": "#/$defs/clipName"
+          },
+          "poseFrame": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
           "clipId": {
             "$ref": "#/$defs/referenceId"
           },
@@ -2054,6 +2066,13 @@
           {
             "required": [
               "loop"
+            ]
+          },
+          {
+            "required": [
+              "capturePoseId",
+              "poseName",
+              "poseFrame"
             ]
           }
         ]
@@ -3126,6 +3145,35 @@
         "properties": {
           "type": {
             "const": "lathe-profile"
+          },
+          "replaceExisting": {
+            "type": "boolean",
+            "description": "Resample the solid part at partId and its current position. Preserve transforms and animation."
+          },
+          "bandColors": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/$defs/color"
+            },
+            "description": "Cycle these RGBA colors over the ordered profile bands."
+          },
+          "copies": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64,
+            "description": "Separate solid islands in one mesh. Requires spacing when above one."
+          },
+          "spacing": {
+            "$ref": "#/$defs/vec3",
+            "description": "Part-local offset per island."
+          },
+          "heightVariation": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 0.9,
+            "description": "Deterministic height variation across islands, from 0 to 0.9."
           },
           "position": {
             "$ref": "#/$defs/vec3"
@@ -4284,6 +4332,21 @@
           "type": {
             "const": "animate-oscillate"
           },
+          "rotationWave": {
+            "type": "boolean",
+            "description": "Bake a local rotation wave in degrees around direction. Uses nodeIds order, phaseCycles and staggerCycles (default one cycle across chain). Samples original position and scale. Locked targets reject."
+          },
+          "frameStep": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Rotation wave sample interval. Defaults to one frame, including the end frame."
+          },
+          "endAmplitude": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Rotation wave peak degrees on the last node. Amplitude varies linearly along the chain."
+          },
           "clipId": {
             "$ref": "#/$defs/referenceId"
           },
@@ -4408,6 +4471,16 @@
         "properties": {
           "type": {
             "const": "simplify-parts"
+          },
+          "targetRatio": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Fraction of triangles to retain, strictly between zero and one. Requires partId and candidateDigest from simplify-job."
+          },
+          "candidateDigest": {
+            "$ref": "#/$defs/referenceId",
+            "description": "Exact reduction candidate returned by the corresponding worker preview."
           },
           "groupId": {
             "$ref": "#/$defs/referenceId",
@@ -7729,6 +7802,10 @@
         "properties": {
           "type": {
             "const": "add-mesh"
+          },
+          "replaceExisting": {
+            "type": "boolean",
+            "description": "Replace only the named part mesh. Supply its current position and partId. Omit placement and name overrides. Unsupported painted or bound targets reject. Preview with edit-batch-preflight."
           },
           "position": {
             "$ref": "#/$defs/vec3"

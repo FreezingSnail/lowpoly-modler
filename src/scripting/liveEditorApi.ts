@@ -1,3 +1,12 @@
+import type { MotionAnalysisInspectionQuery } from './editDsl'
+import { runMotionReview } from './runMotionReview'
+import { reviewMotion, type AutomaticMotionReview } from '../editor/automaticMotionReview'
+import { capturePose, savedPoses } from '../editor/poseLibrary'
+import { planPhaseWave } from '../editor/phaseWave'
+import { rankPolygonSavings } from './polygonSavings'
+import { classifySimplifyPart as classifyPart, geometryPartCounts, type GeometryPartCounts } from './simplifyClassification'
+import { SimplifyJobRegistry } from './simplifyJobs'
+import { runSimplifyWorker } from './runSimplifyWorker'
 /**
  * Browser-side live editor API for agent inspection and revision-checked DSL
  * execution.
@@ -255,7 +264,6 @@ import {
   validateAssetProfile,
   socketOf,
   type AssetProfile,
-  faceMaterialId,
   findLayoutViolations,
   isEffectivelyTwoSided,
   isFaceSmoothShading,
@@ -281,7 +289,6 @@ import {
 import {
   compareFaceAppearance,
   faceAppearanceFields,
-  simplifyModel,
 } from '../editor/simplifyModel'
 import {
   inspectBulkEditMatch,
@@ -968,6 +975,8 @@ export type OpenProjectOutcomeKind =
 
 /** Raw bytes from the host picker hook; `null` means the user canceled. */
 export interface OpenProjectPick {
+  /** Opaque host-only staged destination, never sent to the requester. */
+  pendingToken?: string
   bytes: Uint8Array
 }
 
@@ -1157,6 +1166,7 @@ export interface LiveEditorBakeOptions {
  * All three are rechecked synchronously immediately before commit.
  */
 export interface LiveEditorExecutionContext {
+  jobOwner?: string
   signal?: AbortSignal
   deadlineAt?: number
   isCurrent?: () => boolean
@@ -1164,6 +1174,7 @@ export interface LiveEditorExecutionContext {
 
 /** Dependencies for {@link createLiveEditorApi}. */
 export interface LiveEditorApiOptions {
+  simplifyWorker?: typeof runSimplifyWorker
   /** Session bound to the currently open project. */
   session: EditorSession
   /** Current human selection; defaults to an empty selection. */
@@ -1242,8 +1253,7 @@ export interface LiveEditorApiOptions {
    * Host picker hook for `openProject`: shows the native open dialog and
    * returns the picked file's raw archive bytes, or `null` when the user
    * canceled. The desktop app wires this to the native dialog invoke
-   * (which also remembers the picked file as the active destination
-   * Rust-side). Omitted (or no `commitOpenedProject`) means `openProject`
+   * (which stages the picked file until commit). Omitted (or no `commitOpenedProject`) means `openProject`
    * reports `unsupported-host`. Never receives or returns a path to the
    * MCP caller.
    */
@@ -1253,11 +1263,10 @@ export interface LiveEditorApiOptions {
   /**
    * Host commit hook for `openProject`: commits one already-decoded and
    * validated document through the host project lifecycle's open path
-   * (prepare → dirty gate → commit; the picked file stays the active
-   * destination — nothing is cleared). Synchronous, so no edit can land
+   * (prepare → dirty gate → commit → activate destination). Synchronous, so no edit can land
    * between the api's resolve-time guards and the commit.
    */
-  commitOpenedProject?: (document: ProjectDocument) => OpenCommitOutcome
+  commitOpenedProject?: (document: ProjectDocument, pendingToken?: string) => OpenCommitOutcome
   /**
    * Asks the host to restore the destination remembered before the MCP
    * picker read its file. Called only when picked bytes were read but the
@@ -1333,6 +1342,7 @@ export type SceneExportDeliveryHostOutcome = { filename: string } | null
 
 /** Inspection and revision-checked execution surface for agents. */
 export interface LiveEditorApi {
+  disconnectJobs?(owner: string): void
   /** Synchronous committed inspection stamp used by the desktop dispatch cache. */
   getInspectionStamp?(): { revision: number; generation: string }
   /** Snapshot of the open revision, selection, hierarchy and faces. */
@@ -2957,9 +2967,16 @@ function inspectSharedRig(
   })
   const nextOffset = offset + items.length
 
+  const library = savedPoses(document).filter(pose => pose.rigNamespace === definition.exportNamespace)
   return {
     kind: 'shared-rig',
     revision,
+    ...(library.length ? {
+      savedPoseCount: library.length,
+      savedPoses: library.slice(0, MAX_INSPECTION_PAGE_ROWS).map(pose => ({
+        id: pose.id, name: pose.name, bindingCount: pose.poses.length,
+      })),
+    } : {}),
     rig: {
       rootGroupId: definition.rootGroupId,
       exportNamespace: definition.exportNamespace,
@@ -4680,32 +4697,6 @@ function inspectSurfaceAnalysis(
 /** Absolute tolerance for geometry-query world AABB containment/overlap. */
 const GEOMETRY_AABB_EPS = 1e-9
 
-interface GeometryPartCounts {
-  polygonCount: number
-  triangleCount: number
-  vertexCount: number
-  uniqueEdgeCount: number
-}
-
-/**
- * Per-part geometry counts from the local mesh only. Triangles use the
- * fan-equivalent `max(0, vertexCount - 2)` per face, matching the GLB
- * exporter's triangulation of simple polygons; unique edges reuse the
- * shared mesh adjacency (per-part undirected vertex-id dedupe only).
- */
-function geometryPartCounts(part: PartRecord): GeometryPartCounts {
-  let triangleCount = 0
-  for (const face of part.mesh.faces) {
-    triangleCount += Math.max(0, face.vertexIds.length - 2)
-  }
-  return {
-    polygonCount: part.mesh.faces.length,
-    triangleCount,
-    vertexCount: part.mesh.vertices.length,
-    uniqueEdgeCount: getMeshAdjacency(part.mesh).edges.length,
-  }
-}
-
 function geometryNumberKey(value: number): string {
   return Object.is(value, -0) ? '-0' : String(value)
 }
@@ -5413,6 +5404,24 @@ function resolveMotionPairDescriptors(
  * cancellation stop deterministically and report explicit partial results
  * with unmeasured frames/targets. Read-only: never touches session output.
  */
+function withMotionFindings(result: MotionAnalysisInspectionResult, automatic: AutomaticMotionReview) {
+  for (const row of automatic.pairs) {
+    if (row.worstFrame === null || row.firstFrame === null) continue
+    const frames = [...new Set([Math.max(result.frameRange.start, row.firstFrame - 1),
+      row.firstFrame, row.worstFrame, Math.min(result.frameRange.end, row.confirmedFrames.at(-1)! + 1)])]
+    row.preview = { baseRevision: result.revision, targetPartIds: row.partIds, isolateNodeIds: row.partIds,
+      width: 320, height: 320, padding: 0.15, cells: frames.map(frame => ({ view: 'three-quarter', frame, clipId: result.clipId })) }
+    row.sheet = { cameraMode: 'physical', baseRevision: result.revision, clipId: result.clipId, targetPartIds: row.partIds, isolateNodeIds: row.partIds,
+      width: 320, height: 320, padding: 0.15, frames }
+  }
+  const encoder = new TextEncoder()
+  while (automatic.pairs.length && encoder.encode(JSON.stringify(automatic)).length > MAX_MOTION_ANALYSIS_RESULT_BYTES) {
+    automatic.pairs.pop()
+    automatic.partial = true
+  }
+  return { ...result, automatic }
+}
+
 function inspectMotionAnalysis(
   session: EditorSession,
   document: ProjectDocument,
@@ -6946,164 +6955,9 @@ function inspectGeometry(
   }
 }
 
-/** Per-part mesh aggregates in preview-row shape (same counting as geometry). */
-function simplifyPartCounts(part: PartRecord): SimplifyPreviewRow['before'] {
-  const counts = geometryPartCounts(part)
-  return {
-    polygons: counts.polygonCount,
-    triangles: counts.triangleCount,
-    vertices: counts.vertexCount,
-    uniqueEdges: counts.uniqueEdgeCount,
-  }
-}
-
-/** Classification of one scoped part, shared by preview and `simplify-parts`. */
-interface SimplifyClassification {
-  row: SimplifyPreviewRow
-  /** Material-restored simplified part copy; present only when `simplifiable`. */
-  simplifiedPart: PartRecord | null
-  /**
-   * Texture records of the document the part was simplified against; the
-   * legacy paint-baking merge can allocate/copy into new texture records, so
-   * an apply must adopt these or the survivor's texture reference dangles.
-   * Present only when `simplifiable`.
-   */
-  simplifiedTextures: ProjectDocument['textures'] | null
-}
-
-function skippedClassification(
-  part: PartRecord,
-  before: SimplifyPreviewRow['before'],
-  skipReason: SimplifySkipReason,
-): SimplifyClassification {
-  return {
-    row: {
-      partId: part.id,
-      name: part.name,
-      status: 'skipped',
-      skipReason,
-      before,
-      savedTriangles: 0,
-    },
-    simplifiedPart: null,
-    simplifiedTextures: null,
-  }
-}
-
-/**
- * Classify one part by running the editor `simplifyModel` seam merge on a
- * copy of the part (parts are independent in `simplifyModel`, so a
- * single-part scope is exact). Hidden/locked parts skip by host view state,
- * mirroring `isPartEditable` (hidden reported first, as in
- * `editableBlockReason`). A part whose mesh `simplifyModel` cannot even
- * analyse (it throws, e.g. a face referencing a missing vertex) skips as
- * `unsupported`. Material guard: the join helpers behind a merge rebuild
- * the surviving face from its anchor and drop `materialId`, so when every
- * face a merged region consumes agrees on one material assignment it is
- * restored onto the survivor, and when they disagree the part skips as
- * `nonuniform-material` instead of silently dropping an assignment.
- * Component-level refusals inside `simplifyModel` (nonmanifold seams,
- * split shells with no clean seam, differing solid colours, detailed or
- * mixed paint) never reach this layer: they surface as `unchanged`, or as
- * `simplifiable` when a different clean seam still merges.
- */
-function classifySimplifyPart(
-  document: ProjectDocument,
-  part: PartRecord,
-  viewState: PartViewState,
-): SimplifyClassification {
+function classifySimplifyPart(document: ProjectDocument, part: PartRecord, view: PartViewState) {
   OPEN_LIVE_EDITOR_PERFORMANCE_COUNTERS.simplifyPartClassifications += 1
-  const before = simplifyPartCounts(part)
-  if (isPartHidden(part.id, viewState)) {
-    return skippedClassification(part, before, 'hidden')
-  }
-  if (isPartLocked(part.id, viewState)) {
-    return skippedClassification(part, before, 'locked')
-  }
-
-  const clonedPart = structuredClone(part)
-  const cloneDocument: ProjectDocument = { ...document, parts: [clonedPart] }
-  let result: ReturnType<typeof simplifyModel>
-  try {
-    result = simplifyModel(cloneDocument, viewState, [part.id])
-  } catch {
-    return skippedClassification(part, before, 'unsupported')
-  }
-
-  const appearanceConflict =
-    result.appearanceConflicts.find(
-      (conflict) => conflict === 'nonuniform-material',
-    ) ??
-    result.appearanceConflicts.find(
-      (conflict) => conflict === 'nonuniform-appearance',
-    )
-  if (appearanceConflict !== undefined) {
-    return skippedClassification(part, before, appearanceConflict)
-  }
-
-  if (!result.changed) {
-    return {
-      row: {
-        partId: part.id,
-        name: part.name,
-        status: 'unchanged',
-        before,
-        after: before,
-        savedTriangles: 0,
-      },
-      simplifiedPart: null,
-      simplifiedTextures: null,
-    }
-  }
-
-  const simplifiedRaw = result.document.parts.find((candidate) => candidate.id === part.id)
-  if (simplifiedRaw === undefined) {
-    return skippedClassification(part, before, 'unsupported')
-  }
-
-  // Consumed-face groups per survivor, from the merge remap.
-  const groupsBySurvivor = new Map<string, Face[]>()
-  for (const originalFace of part.mesh.faces) {
-    const survivorId = result.faceRemap.get(originalFace.id) ?? originalFace.id
-    const group = groupsBySurvivor.get(survivorId) ?? []
-    group.push(originalFace)
-    groupsBySurvivor.set(survivorId, group)
-  }
-
-  let restoredFaces: Face[] | null = null
-  for (const survivor of simplifiedRaw.mesh.faces) {
-    const group = groupsBySurvivor.get(survivor.id)
-    if (group === undefined || group.length < 2) {
-      continue
-    }
-    const materialIds = new Set(group.map((face) => faceMaterialId(face)))
-    if (materialIds.size > 1) {
-      return skippedClassification(part, before, 'nonuniform-material')
-    }
-    const [agreed] = materialIds
-    if (agreed !== null && agreed !== undefined && survivor.materialId !== agreed) {
-      restoredFaces ??= [...simplifiedRaw.mesh.faces]
-      const at = restoredFaces.findIndex((face) => face.id === survivor.id)
-      restoredFaces[at] = { ...survivor, materialId: agreed }
-    }
-  }
-
-  const simplifiedPart: PartRecord = restoredFaces === null
-    ? simplifiedRaw
-    : { ...simplifiedRaw, mesh: { ...simplifiedRaw.mesh, faces: restoredFaces } }
-  const after = simplifyPartCounts(simplifiedPart)
-  return {
-    row: {
-      partId: part.id,
-      name: part.name,
-      status: 'simplifiable',
-      before,
-      after,
-      savedTriangles: before.triangles - after.triangles,
-    },
-    simplifiedPart,
-    simplifiedTextures: result.document.textures,
-  }
+  return classifyPart(document, part, view)
 }
 
 /**
@@ -10827,9 +10681,10 @@ function applyCreateLathe(
   index: number,
   baseRevision: number,
   affected: MutableAffected,
+  viewState: PartViewState,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
-  const id = resolvePlannerCreationPartId(
+  const id = command.replaceExisting ? command.partId! : resolvePlannerCreationPartId(
     working, command.partId, 'lathe', baseRevision, index, commandPath,
   )
   const counts = countLatheGeometry({
@@ -10891,6 +10746,33 @@ function applyCreateLathe(
     baseColor: command.baseColor ? cloneRgba(command.baseColor) : undefined,
     transform,
   })
+  if (command.replaceExisting || command.bandColors || (command.copies ?? 1) > 1) {
+    const copies = command.copies ?? 1
+    const spacing = command.spacing ?? ZERO_PIVOT
+    const vertices: [number, number, number][] = []
+    const faces: Extract<EditCommand, { type: 'add-mesh' }>['faces'] = []
+    if (part.mesh.faces.length * copies > MAX_GENERATED_MESH_FACES ||
+        part.mesh.vertices.length * copies > MAX_GENERATED_MESH_VERTICES) {
+      fail(issue('expansion-budget-exceeded', commandPath, index, 'copies', 'Repeated profile exceeds mesh limits'))
+    }
+    const indices = new Map(part.mesh.vertices.map((v, i) => [v.id, i]))
+    for (let copy = 0; copy < copies; copy++) {
+      const start = vertices.length
+      const stretch = 1 + (command.heightVariation ?? 0) * Math.sin(copy * 2.399963229728653)
+      for (const { position: p } of part.mesh.vertices) vertices.push([
+        p.x + copy * spacing.x, p.y * stretch + copy * spacing.y, p.z + copy * spacing.z,
+      ])
+      part.mesh.faces.forEach((face, i) => {
+        const colors = command.bandColors
+        faces.push({ indices: face.vertexIds.map(vertex => start + indices.get(vertex)!),
+          baseColor: colors ? colors[Math.floor(i / command.segments) % colors.length] : face.baseColor,
+          smoothShading: face.smoothShading })
+      })
+    }
+    return applyAddMesh(working, { type: 'add-mesh', position: command.position, partId: id,
+      replaceExisting: command.replaceExisting, name: command.name, parentGroupId: command.parentGroupId,
+      rotation: command.rotation, scale: command.scale, vertices, faces }, index, baseRevision, affected, viewState)
+  }
   recordAffected(affected, 'part', part.id)
   if (parentGroupId !== null) {
     recordAffected(affected, 'group', parentGroupId)
@@ -11965,9 +11847,25 @@ function applyAddMesh(
   index: number,
   baseRevision: number,
   affected: MutableAffected,
+  viewState: PartViewState,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
-  const id = resolvePlannerCreationPartId(
+  const target = command.replaceExisting ? working.parts.find(part => part.id === command.partId) : undefined
+  if (command.replaceExisting) {
+    if (!target) fail(issue('unknown-part', commandPath + '.partId', index, 'partId', 'Unknown replacement part'))
+    requireModelingPartEditable(working, target, viewState, commandPath, index)
+    const bound = working.instanceLinks?.some(link => target.id in link.nodeIds ||
+      Object.values(link.nodeIds).includes(target.id)) ||
+      working.recipes?.some(recipe => 'partId' in recipe && recipe.partId === target.id)
+    if (bound || target.mesh.faces.some(face => face.textureId !== null || face.materialId != null) ||
+        working.textures.some(texture => texture.ownerPartId === target.id) ||
+        command.faces.some(face => face.mapping !== undefined) ||
+        (['x','y','z'] as const).some(axis => target.position[axis] !== command.position[axis])) {
+      fail(issue('invalid-mesh', commandPath + '.partId', index, 'partId',
+        'Replacement requires current position and an unbound solid mesh without mapped paint or owned textures'))
+    }
+  }
+  const id = target?.id ?? resolvePlannerCreationPartId(
     working, command.partId, 'mesh', baseRevision, index, commandPath,
   )
   // Count-first preflight (design section B): raw vertex/face/corner
@@ -12089,7 +11987,7 @@ function applyAddMesh(
     {
       id,
       parentGroupId,
-      occupiedIds,
+      occupiedIds: target ? new Set([...occupiedIds].filter(value => value !== target.id)) : occupiedIds,
       path: commandPath,
       materialIds: (working.materials ?? []).map((material) => material.id),
       textureIds: textureById.keys(),
@@ -12126,6 +12024,13 @@ function applyAddMesh(
   }
   const part = built.part
   recordAffected(affected, 'part', part.id)
+  if (target) {
+    if (target.parentGroupId !== null) recordAffected(affected, 'group', target.parentGroupId)
+    for (const face of part.mesh.faces) recordAffected(affected, 'face', face.id)
+    for (const vertex of part.mesh.vertices) recordAffected(affected, 'vertex', vertex.id)
+    return { ...working, parts: working.parts.map(original => original === target
+      ? { ...original, mesh: part.mesh } : original) }
+  }
   if (parentGroupId !== null) {
     recordAffected(affected, 'group', parentGroupId)
   }
@@ -21739,6 +21644,26 @@ function applyUpdateClip(
     )
   }
 
+  if (command.capturePoseId !== undefined) {
+    const name = command.poseName!.trim()
+    if (command.poseFrame! > clip.endFrame || !name || savedPoses(working).some(pose =>
+        pose.id === command.capturePoseId || pose.name === name)) {
+      fail(issue('edit-failed', commandPath, index, 'capturePoseId', 'Duplicate pose name or id, or frame outside clip'))
+    }
+    const sample = sampleClipPose(resolveClipTracks(working, clip), command.poseFrame!)
+    const poses = new Map(working.groups.map(group => {
+      const pose = sample.get(group.id)
+      return [group.id, { position: pose?.position ?? group.position,
+        rotation: pose?.rotation ?? group.rotation, scale: pose?.scale ?? group.scale }]
+    }))
+    try {
+      return capturePose(working, name, poses, command.capturePoseId)
+    } catch (error) {
+      fail(issue('edit-failed', commandPath, index, 'capturePoseId',
+        error instanceof Error ? error.message : 'Cannot capture pose'))
+    }
+  }
+
   let next = working
   let changed = false
   const endFrame = command.endFrame
@@ -28328,6 +28253,7 @@ function applySimplifyParts(
   baseRevision: number,
   viewState: PartViewState,
   affected: MutableAffected,
+  prepared?: { rows: SimplifyPreviewRow[]; document: ProjectDocument },
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
 
@@ -28354,6 +28280,11 @@ function applySimplifyParts(
     )
   }
 
+  if (command.targetRatio !== undefined && (!prepared || prepared.rows.length !== 1 ||
+      prepared.rows[0].candidateDigest !== command.candidateDigest)) {
+    fail(issue('stale-preview', commandPath, index, 'candidateDigest',
+      'Reduction requires a matching worker preview. Start a fresh simplify-job.'))
+  }
   const scoped = resolveSimplifyScope(working, command, commandPath, index)
   const scopeField = command.partId !== undefined
     ? 'partId'
@@ -28362,9 +28293,17 @@ function applySimplifyParts(
       : 'type'
 
   let next = working
-  for (const scopedPart of scoped) {
+  for (const [partIndex, scopedPart] of scoped.entries()) {
     const currentPart = next.parts.find((candidate) => candidate.id === scopedPart.id)!
-    const classification = classifySimplifyPart(next, currentPart, viewState)
+    const classification = prepared ? {
+      row: prepared.rows[partIndex],
+      simplifiedPart: prepared.document.parts[partIndex],
+      simplifiedTextures: prepared.document.textures,
+    } : classifySimplifyPart(next, currentPart, viewState)
+    if (classification.row.partId !== currentPart.id ||
+        (prepared && classification.simplifiedPart?.id !== currentPart.id)) {
+      throw new Error('Mismatched simplification worker result')
+    }
     if (classification.row.status === 'skipped') {
       fail(
         issue(
@@ -30308,6 +30247,26 @@ function applyPlannedCommand(
     case 'animate-orbit':
       return applyAnimateOrbit(working, command, index, affected)
     case 'animate-oscillate':
+      if (command.rotationWave) {
+        for (const id of command.nodeIds) {
+          requireUnlocked(nodeLockedBlock(working, id, viewState), `commands[${index}]`, index, 'nodeIds')
+        }
+        try {
+          const next = planPhaseWave(working, {
+            ...command, step: command.frameStep ?? 1, amplitudeDegrees: 1, axis: command.direction,
+            phaseDegrees: (command.phaseCycles ?? 0) * 360,
+            staggerDegrees: (command.staggerCycles ?? 1 / command.nodeIds.length) * 360,
+            envelope: command.nodeIds.map((_, i) => command.amplitude +
+              ((command.endAmplitude ?? command.amplitude) - command.amplitude) * i / Math.max(1, command.nodeIds.length - 1)),
+            overwrite: command.onConflict === 'overwrite',
+          })
+          recordAffected(affected, 'clip', command.clipId)
+          return next
+        } catch (error) {
+          fail(issue('animate-oscillate-conflict', `commands[${index}]`, index, 'nodeIds',
+            error instanceof Error ? error.message : 'Cannot bake rotation wave'))
+        }
+      }
       return applyAnimateOscillate(working, command, index, affected)
     case 'animate-pulse':
       return applyAnimatePulse(working, command, index, affected)
@@ -30386,7 +30345,7 @@ function applyPlannedCommand(
         affected,
       )
     case 'lathe-profile':
-      return applyCreateLathe(working, command, index, baseRevision, affected)
+      return applyCreateLathe(working, command, index, baseRevision, affected, viewState)
     case 'sweep-profile':
       return applyCreateSweep(working, command, index, baseRevision, affected)
     case 'extrude-profile':
@@ -30398,7 +30357,7 @@ function applyPlannedCommand(
     case 'loft-profile':
       return applyCreateLoft(working, command, index, baseRevision, affected)
     case 'add-mesh':
-      return applyAddMesh(working, command, index, baseRevision, affected)
+      return applyAddMesh(working, command, index, baseRevision, affected, viewState)
     case 'set-metadata':
       return applySetMetadata(working, command, index, viewState, affected)
     case 'set-asset-profile':
@@ -30806,6 +30765,8 @@ async function planBatchAsync(
   weldOptions: LiveEditorWeldOptions | undefined,
   gateRecords: WeldGateRecord[],
   observers?: {
+    simplifyWorker?: typeof runSimplifyWorker
+    simplifyTargets?: Set<string>
     onCommandPlanned?: (
       before: ProjectDocument,
       command: EditCommand,
@@ -30831,6 +30792,16 @@ async function planBatchAsync(
         gateRecords,
         observers?.onWeldCandidate,
       )
+    } else if (command.type === 'simplify-parts' && observers?.simplifyWorker &&
+               command.previewRevision === baseRevision) {
+      const parts = resolveSimplifyScope(working, command, `commands[${index}]`, index)
+      for (const part of parts) observers.simplifyTargets?.add(part.id)
+      const output = await observers.simplifyWorker({ ...working, parts }, viewState, true,
+        execution.signal ?? new AbortController().signal, () => {}, command.targetRatio)
+      if (!output.document || output.rows.length !== parts.length ||
+          output.document.parts.length !== parts.length) throw new Error('Incomplete worker result')
+      working = applySimplifyParts(working, command, index, baseRevision, viewState, affected,
+        { rows: output.rows, document: output.document })
     } else {
       working = applyPlannedCommand(
         working,
@@ -31627,6 +31598,11 @@ export function createLiveEditorApi(
 ): LiveEditorApi {
   const { session, getSelection, getPartViewState } = options
 
+  const weldEvidence = new Map<string, Parameters<typeof rankPolygonSavings>[2]>()
+  const jobs = new SimplifyJobRegistry<SimplifyPreviewRow>({
+    estimateBytes: row => new TextEncoder().encode(JSON.stringify(row)).length,
+  })
+
   // I07 propagation: batch commits (session.apply inside execute) and
   // UI commits share this publish-boundary hook.
   session.setBeforePublishHook?.((current, next) =>
@@ -31893,6 +31869,8 @@ export function createLiveEditorApi(
   if (typeof session.subscribe === 'function') {
     session.subscribe(() => {
       recordCommittedChange()
+      jobs.invalidateRevision(session.revision)
+      weldEvidence.clear()
       sheetEvidenceCache.clear()
     })
   }
@@ -32461,6 +32439,11 @@ export function createLiveEditorApi(
   }
 
   const api: LiveEditorApi = {
+    disconnectJobs(owner) {
+      const key = JSON.stringify([owner, currentGenerationToken(session.committedDocument)])
+      jobs.disconnect(key)
+      weldEvidence.delete(key)
+    },
     inspect(): SceneInspection {
       // Capture the committed pair before the live selection callback: that
       // callback may itself commit an edit.
@@ -32561,16 +32544,18 @@ export function createLiveEditorApi(
           return inspectNodeMetadata(document, revision, query)
         case 'spatial':
           return inspectSpatial(document, revision, query)
-        case 'motion-analysis':
-          return inspectMotionAnalysis(
-            session,
-            document,
-            revision,
-            query,
-            execution,
-            options.now ?? Date.now,
-            options.getProjectGeneration,
-          )
+        case 'motion-analysis': {
+          const result = inspectMotionAnalysis(session, document, revision, query, execution,
+            options.now ?? Date.now, options.getProjectGeneration)
+          if (!query.autoPairs) return result
+          try {
+            return withMotionFindings(result, reviewMotion(document, { clipId: query.clipId, ...query.frameRange,
+              partIds: query.targetIds, intendedPairs: query.pairs?.map(pair => pair.partIds),
+              tolerance: query.tolerance, maxPairs: 64 }))
+          } catch {
+            failInspection('invalid-arguments', 'Narrow automatic review to 128 parts and 256 samples.')
+          }
+        }
         case 'surface-analysis':
           return inspectSurfaceAnalysis(
             session,
@@ -32654,6 +32639,48 @@ export function createLiveEditorApi(
             query,
             getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,
           )
+        case 'simplify-job': {
+          const owner = JSON.stringify([execution?.jobOwner ?? 'local', currentGenerationToken(document)])
+          jobs.invalidateRevision(revision)
+          const kind = query.kind
+          const jobId = query.jobId ?? ''
+          const parts = query.action === 'start' ? resolveScopedParts(document, query) : []
+          try {
+            if (query.action === 'start') {
+              const view = getPartViewState?.() ?? EMPTY_PART_VIEW_STATE
+              const run = options.simplifyWorker ?? runSimplifyWorker
+              const welds = weldEvidence.get(owner) ?? []
+              return { kind, ...jobs.start({ owner, revision, run: async (signal, progress) => {
+                const { rows } = await run({ ...document, parts }, view, false, signal, progress, query.targetRatio)
+                if (!query.rankSavings || signal.aborted) return rows
+                const animated = new Set(document.clips.flatMap(clip => clip.tracks.map(track => track.nodeId)))
+                const groups = new Map(document.groups.map(group => [group.id, group]))
+                const keyed = new Set(parts.filter(part => animated.has(part.id) ||
+                  [...geometryAncestorGroupIds(part, groups)].some(id => animated.has(id))).map(part => part.id))
+                const byId = new Map(rows.map(row => [row.partId, row]))
+                const metadata = new Map(parts.map(part => [part.id, {
+                  groupId: part.parentGroupId, mappedPaint: part.mesh.faces.some(face => face.textureId !== null),
+                  topology: geometrySignatureHash(geometryMeshSignature(part)),
+                }]))
+                const counts = new Map<string, number>()
+                for (const { topology } of metadata.values()) counts.set(topology, (counts.get(topology) ?? 0) + 1)
+                return rankPolygonSavings(rows, keyed, welds).map(rank => {
+                  const info = metadata.get(rank.partId)!
+                  return { ...byId.get(rank.partId)!, savings: { ...rank, ...info, copies: counts.get(info.topology)! } }
+                })
+              } }) }
+            }
+            if (query.action === 'cancel') return { kind, revision, ...jobs.cancel(jobId, owner) }
+            const status = jobs.status(jobId, owner)
+            if (status.revision !== revision) throw new Error('stale-revision')
+            if (query.action === 'status') return { kind, revision, jobId, ...status }
+            return { kind, ...jobs.result(jobId, owner, revision, query.offset) }
+          } catch (error) {
+            const message = error instanceof Error ? error.message : 'unknown-job'
+            failInspection(message === 'stale-revision' ? 'stale-revision' : 'invalid-arguments',
+              'Simplify job: ' + message + '. Start a new job at the current revision.')
+          }
+        }
         case 'simplify-preview':
           // Classification reads the same session-only lock/hide state; the
           // merge runs on copies, so this stays read-only.
@@ -32721,6 +32748,22 @@ export function createLiveEditorApi(
       value: unknown,
       execution: LiveEditorExecutionContext = {},
     ): Promise<SceneInspectionQueryResult> {
+      if (typeof Worker === 'function' && (value as MotionAnalysisInspectionQuery | null)?.kind === 'motion-analysis'
+          && (value as MotionAnalysisInspectionQuery).autoPairs === true) {
+        if (validateInspectionQuery(value).length) failInspection('invalid-arguments', 'Invalid motion query')
+        const query = value as MotionAnalysisInspectionQuery
+        const document = session.committedDocument
+        const revision = session.revision
+        const generation = currentGenerationToken(document)
+        const result = api.inspectDetails({ ...query, autoPairs: false }, execution) as MotionAnalysisInspectionResult
+        const findings = await runMotionReview(document, { clipId: query.clipId, ...query.frameRange,
+          partIds: query.targetIds, intendedPairs: query.pairs?.map(pair => pair.partIds),
+          tolerance: query.tolerance, maxPairs: 64 }, execution.signal).catch(() =>
+            failInspection('invalid-arguments', 'Review interrupted or too large. Narrow the clip range or targets.'))
+        if (revision !== session.revision || generation !== currentGenerationToken(session.committedDocument) ||
+            execution.isCurrent?.() === false) failInspection('stale-revision', 'Inspect the current scene again')
+        return withMotionFindings(result, findings)
+      }
       if (
         typeof value !== 'object'
         || value === null
@@ -32890,18 +32933,16 @@ export function createLiveEditorApi(
         }
       }
 
+      const impact = buildWeldPreviewImpact(capturedDocument, planned.document, command)
+      const owner = JSON.stringify([execution.jobOwner ?? 'local', currentGenerationToken(capturedDocument)])
+      weldEvidence.set(owner, [...(weldEvidence.get(owner) ?? []).slice(-15), {
+        partIds: [...command.partIds],
+        beforeTriangles: impact.geometry.before.triangleCount,
+        afterTriangles: impact.geometry.after.triangleCount,
+      }])
       return {
-        kind: 'weld-preview',
-        ok: true,
-        status: 'ready',
-        revision: capturedRevision,
-        baseRevision: query.baseRevision,
-        command,
-        impact: buildWeldPreviewImpact(
-          capturedDocument,
-          planned.document,
-          command,
-        ),
+        kind: 'weld-preview', ok: true, status: 'ready', revision: capturedRevision,
+        baseRevision: query.baseRevision, command, impact,
       }
     },
 
@@ -34046,9 +34087,7 @@ export function createLiveEditorApi(
           finish('canceled', false)
           return
         }
-        // Bytes were read: the picked file is now the remembered
-        // destination. Every non-opened terminal restores the previous
-        // one so a discarded pick cannot strand the save target.
+        // Hosts that retarget on read can restore their previous destination.
         if (currentGenerationToken(session.committedDocument) !== state.pinGeneration) {
           finish('stale', true)
           return
@@ -34085,7 +34124,7 @@ export function createLiveEditorApi(
         }
         let commit: OpenCommitOutcome
         try {
-          commit = options.commitOpenedProject!(picked)
+          commit = options.commitOpenedProject!(picked, pick.pendingToken)
         } catch {
           commit = { outcome: 'failed' }
         }
@@ -35264,6 +35303,7 @@ export function createLiveEditorApi(
       const partViewState = getPartViewState?.() ?? EMPTY_PART_VIEW_STATE
       const newCommands = usesNewCommand(batch.commands)
       const gateRecords: WeldGateRecord[] = []
+      const simplifyTargets = new Set<string>()
       const weldFingerprints: WeldCandidateFingerprint[] = []
 
       let planned: PlannedBatch
@@ -35282,6 +35322,8 @@ export function createLiveEditorApi(
           options.weld,
           gateRecords,
           {
+            simplifyTargets,
+            simplifyWorker: options.simplifyWorker ?? (typeof Worker === 'function' ? runSimplifyWorker : undefined),
             onWeldCandidate: (index, candidate) => {
               weldFingerprints.push({
                 commandIndex: index,
@@ -35416,6 +35458,12 @@ export function createLiveEditorApi(
         session.document !== capturedDocument
       ) {
         return staleResult()
+      }
+      if (simplifyTargets.size > 0) {
+        const fresh = getPartViewState?.() ?? partViewState
+        for (const id of simplifyTargets) {
+          if (isPartHidden(id, fresh) || isPartLocked(id, fresh)) return staleResult()
+        }
       }
       if (gateRecords.length > 0) {
         const freshViewState = getPartViewState?.() ?? partViewState

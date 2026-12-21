@@ -240,8 +240,9 @@ impl SocketTransport {
     ///
     /// A lifecycle change leaves an `Ended` attachment frame buffered on the
     /// socket before the shutdown. Reading it here keeps the machine-readable
-    /// reason available across the idle path. A bare EOF has no reason and is
-    /// therefore treated as a terminal session end.
+    /// reason available across the idle path. A bare EOF after approval
+    /// requires a new handshake and a fresh inspection. A pending grant
+    /// never reopens its prompt on EOF.
     fn check_existing(&self, state: &mut ClientState) -> Result<(), SceneTransportError> {
         let mut connection = state.connection.take().expect("checked above");
 
@@ -253,6 +254,15 @@ impl SocketTransport {
             Ok(ExistingConnection::Changed(change)) => {
                 state.recovery = Some(change);
                 Ok(())
+            }
+            Err(error) if !connection.pending && error.code == codes::SCENE_RESET => {
+                state.recovery = Some(SceneChange::SceneReset);
+                Ok(())
+            }
+            Err(error) if error.code == codes::SCENE_RESET => {
+                Err(self.terminal(state, SceneTransportError::new(
+                    codes::SESSION_ENDED, "The pending attachment was closed.",
+                )))
             }
             Err(error) => Err(self.terminal(state, error)),
         }
@@ -405,7 +415,20 @@ impl SocketTransport {
         insert_component: Option<Map<String, Value>>,
         assign_normal_map: Option<Map<String, Value>>,
     ) -> Result<Value, SceneTransportError> {
-        if action == RequestAction::Apply && state.unknown_outcome {
+        // A bake commit (8ya.2) is a write like Apply: a lost result
+        // leaves the outcome unknown until a recovery inspection.
+        let bake_commit = action == RequestAction::BakeNormals
+            && query
+                .as_ref()
+                .and_then(|payload| payload.get("action"))
+                .and_then(Value::as_str)
+                == Some("commit");
+        let mutation = bake_commit || matches!(action,
+            RequestAction::Apply | RequestAction::SaveProject | RequestAction::NewProject |
+            RequestAction::OpenProject | RequestAction::ImportModel | RequestAction::InsertComponent |
+            RequestAction::AssignNormalMap);
+        let outcome_action = if mutation { RequestAction::Apply } else { action };
+        if mutation && state.unknown_outcome {
             return Err(SceneTransportError::new(
                 codes::EDIT_OUTCOME_UNKNOWN,
                 "A previous edit result was lost. Inspect the scene successfully before another edit.",
@@ -416,14 +439,6 @@ impl SocketTransport {
             action == RequestAction::Inspect && is_recovery_inspection(query.as_ref());
         self.connect(state, recovery_inspect)?;
 
-        // A bake commit (8ya.2) is a write like Apply: a lost result
-        // leaves the outcome unknown until a recovery inspection.
-        let bake_commit = action == RequestAction::BakeNormals
-            && query
-                .as_ref()
-                .and_then(|payload| payload.get("action"))
-                .and_then(Value::as_str)
-                == Some("commit");
         state.next_request += 1;
         let request_id = format!("modler-mcp-{}", state.next_request);
         let request = Envelope::Request(RequestFrame {
@@ -460,12 +475,15 @@ impl SocketTransport {
             // probe and before this write. Preserve the buffered reason.
             match self.probe_stream(&mut connection.stream) {
                 Ok(ExistingConnection::Changed(change)) => {
-                    return Err(self.handle_change(state, action, change));
+                    return Err(self.handle_change(state, outcome_action, change));
                 }
                 Err(error) if error.code == codes::ACCESS_DENIED => {
                     return Err(self.terminal(state, error));
                 }
                 _ => {}
+            }
+            if !connection.pending {
+                return Err(self.handle_change(state, outcome_action, SceneChange::SceneReset));
             }
             let error = self.terminal(
                 state,
@@ -485,8 +503,14 @@ impl SocketTransport {
             let envelope = match read_envelope(&mut &connection.stream, MAX_RESPONSE_BYTES) {
                 Ok(envelope) => envelope,
                 Err(modler_scene_ipc::FrameError::Io(error)) if is_timeout(&error) => {
-                    state.connection = Some(connection);
-                    if action == RequestAction::Apply || bake_commit {
+                    // Never reuse a timed-out inspection stream. A partial
+                    // frame or a late result cannot be parsed as a new reply.
+                    if !connection.pending && (action == RequestAction::Inspect || mutation) {
+                        state.recovery = Some(SceneChange::SceneReset);
+                    } else {
+                        state.connection = Some(connection);
+                    }
+                    if mutation {
                         state.unknown_outcome = true;
                         return Err(SceneTransportError::new(
                             codes::EDIT_OUTCOME_UNKNOWN,
@@ -495,10 +519,13 @@ impl SocketTransport {
                     }
                     return Err(SceneTransportError::new(
                         codes::TIMEOUT,
-                        "Modler did not return a scene result before the deadline.",
+                        "Modler did not return a scene result before the deadline. Inspect a fresh summary to check the current project and revision.",
                     ));
                 }
                 Err(modler_scene_ipc::FrameError::Io(error)) if is_eof(&error) => {
+                    if !connection.pending {
+                        return Err(self.handle_change(state, outcome_action, SceneChange::SceneReset));
+                    }
                     let error = self.terminal(
                         state,
                         SceneTransportError::new(
@@ -519,6 +546,7 @@ impl SocketTransport {
                     if id != request_id {
                         continue;
                     }
+                    connection.pending = false;
                     state.connection = Some(connection);
                     // An older desktop may send inspection results up to the
                     // generic native limit. Reject them before publishing a
@@ -544,9 +572,9 @@ impl SocketTransport {
                     }
                     let converted = SceneTransportError::new(error.code, error.message);
                     if let Some(change) = SceneChange::from_code(&converted.code) {
-                        return Err(self.handle_change(state, action, change));
+                        return Err(self.handle_change(state, outcome_action, change));
                     }
-                    if (action == RequestAction::Apply || bake_commit)
+                    if mutation
                         && converted.code == codes::EDIT_OUTCOME_UNKNOWN
                     {
                         state.unknown_outcome = true;
@@ -580,7 +608,7 @@ impl SocketTransport {
                     AttachmentState::Ended => {
                         return Err(self.end_request(
                             state,
-                            action,
+                            outcome_action,
                             Envelope::Attachment(attachment),
                         ));
                     }
@@ -1093,10 +1121,7 @@ fn is_eof(error: &io::Error) -> bool {
 }
 
 fn probe_closed() -> SceneTransportError {
-    SceneTransportError::new(
-        codes::SESSION_ENDED,
-        "The Modler scene connection closed. Restart the MCP server to reconnect.",
-    )
+    SceneChange::SceneReset.error()
 }
 
 fn io_error(error: io::Error) -> SceneTransportError {
@@ -1764,6 +1789,76 @@ mod tests {
         let applied = transport.apply(Value::Object(batch)).await.unwrap();
         assert_eq!(applied["ok"], true);
         assert_eq!(applies.load(Ordering::SeqCst), 2);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovery_pair_disconnect_stays_terminal() {
+        let transport = transport(Path::new("/unused"));
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
+        write_envelope(&mut peer, &Envelope::Attachment(AttachmentFrame {
+            state: AttachmentState::Ended, attachment_id: "previous".to_owned(),
+            code: Some(codes::ACCESS_DENIED.to_owned()), message: None,
+        })).unwrap();
+        for _ in 0..2 {
+            assert_eq!(transport.inspect(None).await.unwrap_err().code, codes::ACCESS_DENIED);
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_pair_idle_eof_blocks_writes_until_fresh_inspection() {
+        let transport = transport(Path::new("/unused"));
+        let (stream, peer) = UnixStream::pair().unwrap();
+        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
+        drop(peer);
+        let failure = transport.apply(Value::Object(Map::new())).await.unwrap_err();
+        assert_eq!(failure.code, codes::SCENE_RESET);
+        assert!(transport.state.lock().await.terminal.is_none());
+        assert!(transport.state.lock().await.connection.is_none());
+    }
+
+    #[tokio::test]
+    async fn recovery_pair_timeout_drops_late_reply_and_requires_summary() {
+        let transport = SocketTransport::with_timeouts(
+            "/unused", Duration::from_millis(100), Duration::from_millis(20),
+        );
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
+        assert_eq!(transport.inspect(None).await.unwrap_err().code, codes::TIMEOUT);
+        let Envelope::Request(request) = read_envelope(&mut peer, MAX_REQUEST_BYTES).unwrap() else { panic!() };
+        assert!(write_envelope(&mut peer, &Envelope::Result(ResultFrame {
+            id: request.id, data: Map::new(),
+        })).is_err());
+        let details = Map::from_iter([("kind".to_owned(), Value::from("parts"))]);
+        assert_eq!(transport.inspect(Some(details)).await.unwrap_err().code, codes::SCENE_RESET);
+
+        // Simulate the new, approved attachment without binding a filesystem socket.
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
+        let server = std::thread::spawn(move || {
+            let Envelope::Request(request) = read_envelope(&mut peer, MAX_REQUEST_BYTES).unwrap() else { panic!() };
+            assert_eq!(request.action, RequestAction::Inspect);
+            let data = Map::from_iter([("revision".to_owned(), Value::from(42))]);
+            write_envelope(&mut peer, &Envelope::Result(ResultFrame { id: request.id, data })).unwrap();
+        });
+        let summary = Map::from_iter([("kind".to_owned(), Value::from("summary"))]);
+        assert_eq!(transport.inspect(Some(summary)).await.unwrap()["revision"], 42);
+        assert!(transport.state.lock().await.recovery.is_none());
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovery_pair_lost_write_never_replays() {
+        let transport = transport(Path::new("/unused"));
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
+        let server = std::thread::spawn(move || {
+            assert!(matches!(read_envelope(&mut peer, MAX_REQUEST_BYTES), Ok(Envelope::Request(_))));
+        });
+        for _ in 0..2 {
+            assert_eq!(transport.apply(Value::Object(Map::new())).await.unwrap_err().code, codes::EDIT_OUTCOME_UNKNOWN);
+        }
         server.join().unwrap();
     }
 

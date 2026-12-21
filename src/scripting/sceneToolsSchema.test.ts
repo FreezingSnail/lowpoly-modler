@@ -766,6 +766,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/facesQuery',
       '#/$defs/changesQuery',
       '#/$defs/geometryQuery',
+      '#/$defs/simplifyJobQuery',
       '#/$defs/simplifyPreviewQuery',
       '#/$defs/packPreviewQuery',
       '#/$defs/deleteGroupPreviewQuery',
@@ -1254,6 +1255,7 @@ describe('MCP scene tool schema', () => {
     })
     expect(Object.keys(motionProperties)).toEqual([
       'kind',
+      'autoPairs',
       'clipId',
       'targetIds',
       'relativeTo',
@@ -2170,6 +2172,7 @@ describe('MCP scene tool schema', () => {
       ['name'],
       ['endFrame'],
       ['loop'],
+      ['capturePoseId', 'poseName', 'poseFrame'],
     ])
 
     const deleteClip = object(definitions.deleteClip)

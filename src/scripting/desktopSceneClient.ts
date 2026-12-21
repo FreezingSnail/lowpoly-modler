@@ -349,6 +349,12 @@ export function createDesktopSceneClient(
       previousOwner?.grantId !== owner?.grantId ||
       previousOwner?.projectGeneration !== owner?.projectGeneration ||
       previousOwner?.planInvalidated !== owner?.planInvalidated
+    for (const previous of previousGrants) {
+      if (!nextGrants.some(next => next.grantId === previous.grantId &&
+          next.attachmentId === previous.attachmentId && next.projectGeneration === previous.projectGeneration)) {
+        releaseJobs(previous)
+      }
+    }
     activeGrants = nextGrants
     writeOwner = owner
     if (grantsChanged || ownerChanged) {
@@ -356,7 +362,12 @@ export function createDesktopSceneClient(
     }
   }
 
+  function releaseJobs(grant: SceneActiveGrant): void {
+    api.disconnectJobs?.(JSON.stringify([grant.attachmentId, grant.grantId]))
+  }
+
   function clearAccessState(): void {
+    activeGrants.forEach(releaseJobs)
     activeGrants = []
     writeOwner = null
   }
@@ -603,6 +614,7 @@ export function createDesktopSceneClient(
     }
     try {
       const preview = await inspectAsync.call(api, request.query, {
+        jobOwner: JSON.stringify([request.attachmentId, request.grantId]),
         signal: controller.signal,
         deadlineAt: request.expiresAt,
         isCurrent: () => !disposed && isAuthorized(request),
@@ -637,6 +649,9 @@ export function createDesktopSceneClient(
       }
     }
 
+    // Rust removes expired dispatches. An inspection queued behind a long
+    // synchronous mesh operation must not send a reply to a retired id.
+    if (request.action === 'inspect' && now() >= request.expiresAt) return
     if (!hasGrantAuthorization(request)) {
       replyAttention(
         request,
@@ -667,7 +682,8 @@ export function createDesktopSceneClient(
             typeof request.query === 'object' && request.query !== null
               ? (request.query as { kind?: unknown }).kind
               : undefined
-          if (kind === 'weld-preview') {
+          if (kind === 'weld-preview' || kind === 'simplify-job' ||
+              (kind === 'motion-analysis' && (request.query as { autoPairs?: boolean }).autoPairs === true)) {
             if (typeof api.inspectDetailsAsync !== 'function') {
               result = {
                 kind: 'error',
@@ -992,7 +1008,7 @@ export function createDesktopSceneClient(
       }
     }
 
-    if (disposed) {
+    if (disposed || (request.action === 'inspect' && now() >= request.expiresAt)) {
       return
     }
     void invoke('scene_reply', {
@@ -1150,6 +1166,7 @@ export function createDesktopSceneClient(
     const generation = state.projectGeneration
     clearInspectionCache()
     abortActiveApplies()
+    activeGrants.filter(grant => grant.grantId === grantId).forEach(releaseJobs)
     activeGrants = activeGrants.filter((grant) => grant.grantId !== grantId)
     if (writeOwner?.grantId === grantId) {
       writeOwner = null

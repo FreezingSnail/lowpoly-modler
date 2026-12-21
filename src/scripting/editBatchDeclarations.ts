@@ -2479,6 +2479,10 @@ export const UPDATE_CLIP_DECLARATION: EditCommandDeclaration = {
   schemaName: 'updateClip',
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'update-clip' },
+    { name: 'capturePoseId', required: false, kind: 'referenceId',
+      description: 'Save the shared rig at poseFrame as a named pose. Supply poseName and omit clip metadata changes.' },
+    { name: 'poseName', required: false, kind: 'clipName' },
+    { name: 'poseFrame', required: false, kind: 'integer', minimum: 0, maximum: MAX_FRAME },
     { name: 'clipId', required: true, kind: 'referenceId' },
     { name: 'name', required: false, kind: 'clipName' },
     {
@@ -2490,7 +2494,7 @@ export const UPDATE_CLIP_DECLARATION: EditCommandDeclaration = {
     },
     { name: 'loop', required: false, kind: 'boolean' },
   ],
-  atLeastOneOf: [['name'], ['endFrame'], ['loop']],
+  atLeastOneOf: [['name'], ['endFrame'], ['loop'], ['capturePoseId', 'poseName', 'poseFrame']],
 }
 
 /** `delete-clip`: existing clip id. */
@@ -2672,6 +2676,12 @@ export const ANIMATE_OSCILLATE_DECLARATION: EditCommandDeclaration = {
   schemaName: 'animateOscillate',
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'animate-oscillate' },
+    { name: 'rotationWave', required: false, kind: 'boolean',
+      description: 'Bake a local rotation wave in degrees around direction. Uses nodeIds order, phaseCycles and staggerCycles (default one cycle across chain). Samples original position and scale. Locked targets reject.' },
+    { name: 'frameStep', required: false, kind: 'integer', minimum: 1, maximum: MAX_FRAME,
+      description: 'Rotation wave sample interval. Defaults to one frame, including the end frame.' },
+    { name: 'endAmplitude', required: false, kind: 'number', minimum: 0,
+      description: 'Rotation wave peak degrees on the last node. Amplitude varies linearly along the chain.' },
     { name: 'clipId', required: true, kind: 'referenceId' },
     {
       name: 'nodeIds',
@@ -3509,6 +3519,11 @@ export const LATHE_PROFILE_DECLARATION: EditCommandDeclaration = {
   schemaName: 'latheProfile',
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'lathe-profile' },
+    { name: 'replaceExisting', required: false, kind: 'boolean', description: 'Resample the solid part at partId and its current position. Preserve transforms and animation.' },
+    { name: 'bandColors', required: false, kind: 'colorList', description: 'Cycle these RGBA colors over the ordered profile bands.' },
+    { name: 'copies', required: false, kind: 'integer', minimum: 1, maximum: 64, description: 'Separate solid islands in one mesh. Requires spacing when above one.' },
+    { name: 'spacing', required: false, kind: 'vec3', description: 'Part-local offset per island.' },
+    { name: 'heightVariation', required: false, kind: 'number', minimum: 0, maximum: 0.9, description: 'Deterministic height variation across islands, from 0 to 0.9.' },
     { name: 'position', required: true, kind: 'vec3' },
     OPTIONAL_CREATION_PART_ID,
     { name: 'rotation', required: false, kind: 'quaternion' },
@@ -4639,6 +4654,10 @@ export const SIMPLIFY_PARTS_DECLARATION: EditCommandDeclaration = {
   schemaName: 'simplifyParts',
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'simplify-parts' },
+    { name: 'targetRatio', required: false, kind: 'number', minimum: 0, maximum: 1,
+      description: 'Fraction of triangles to retain, strictly between zero and one. Requires partId and candidateDigest from simplify-job.' },
+    { name: 'candidateDigest', required: false, kind: 'referenceId',
+      description: 'Exact reduction candidate returned by the corresponding worker preview.' },
     {
       name: 'groupId',
       required: false,
@@ -5413,6 +5432,8 @@ export const ADD_MESH_DECLARATION: EditCommandDeclaration = {
   schemaName: 'addMesh',
   fields: [
     { name: 'type', required: true, kind: 'const', constValue: 'add-mesh' },
+    { name: 'replaceExisting', required: false, kind: 'boolean',
+      description: 'Replace only the named part mesh. Supply its current position and partId. Omit placement and name overrides. Unsupported painted or bound targets reject. Preview with edit-batch-preflight.' },
     { name: 'position', required: true, kind: 'vec3' },
     OPTIONAL_CREATION_PART_ID,
     { name: 'rotation', required: false, kind: 'quaternion' },

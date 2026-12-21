@@ -1761,6 +1761,9 @@ export interface CreateClipCommand {
 /** Replace metadata on an existing clip; omitted fields keep their value. */
 export interface UpdateClipCommand {
   type: 'update-clip'
+  capturePoseId?: string
+  poseName?: string
+  poseFrame?: number
   /** Exact stored clip id from inspection. */
   clipId: string
   /** Replacement display name. */
@@ -1933,6 +1936,9 @@ export interface AnimateOrbitCommand extends AnimateMotionFields {
  */
 export interface AnimateOscillateCommand extends AnimateMotionFields {
   type: 'animate-oscillate'
+  rotationWave?: boolean
+  frameStep?: number
+  endAmplitude?: number
   /** Oscillation direction (normalized at apply time); must be nonzero. */
   direction: Vec3
   /** Peak offset in metres; finite and >= 0. */
@@ -4071,6 +4077,11 @@ export interface CreatePairedControlSurfacesCommand {
  */
 export interface LatheProfileCommand {
   type: 'lathe-profile'
+  replaceExisting?: boolean
+  bandColors?: Rgba[]
+  copies?: number
+  spacing?: Vec3
+  heightVariation?: number
   /** Local pivot position in the parent's space (required, as add-part). */
   position: Vec3
   /**
@@ -4439,6 +4450,7 @@ export interface AddMeshFaceCommand {
  * expansion budgets, charged once.
  */
 export interface AddMeshCommand {
+  replaceExisting?: boolean
   type: 'add-mesh'
   /** Local pivot position in the parent's space (required, as add-part). */
   position: Vec3
@@ -4735,6 +4747,8 @@ export interface DetachMaterialCommand {
  */
 export interface SimplifyPartsCommand {
   type: 'simplify-parts'
+  targetRatio?: number
+  candidateDigest?: string
   /** Exact stored group id scope; direct-child parts unless `includeDescendants` is true. */
   groupId?: string
   /** Exact stored part id scope; mutually exclusive with `groupId`. */
@@ -5829,6 +5843,7 @@ export interface MotionAnalysisPairSpec {
  * never changes revision, document, selection, playhead or history.
  */
 export interface MotionAnalysisInspectionQuery {
+  autoPairs?: boolean
   kind: 'motion-analysis'
   /** Exact stored clip id to sample. */
   clipId: string
@@ -5883,7 +5898,7 @@ export type AnimationPreviewQuery =
   | ({ kind: 'target-preview'; baseRevision: number } & import('../editor/chainBake').ChainRequest)
   | { kind: 'saved-poses'; baseRevision: number }
   | { kind: 'pose-preview'; baseRevision: number; clipId: string; poseId: string; frame: number;
-      counterparts?: Record<string, string> }
+      toPoseId?: string; endFrame?: number; overwrite?: boolean; counterparts?: Record<string, string> }
 
 interface KeyPreview {
   revision: number
@@ -6361,6 +6376,12 @@ export interface SimplifyPartCounts {
  * and possibly 0 for a simplifiable row that only removes polygons).
  */
 export interface SimplifyPreviewRow {
+  targetTriangles?: number
+  targetReached?: boolean
+  candidateDigest?: string
+  savings?: import('./polygonSavings').PolygonSavingsRank & {
+    groupId: string | null; mappedPaint: boolean; topology: string; copies: number
+  }
   partId: string
   name: string
   status: 'simplifiable' | 'skipped' | 'unchanged'
@@ -7504,6 +7525,7 @@ export type SceneInspectionQuery =
   | ScreenLayoutInspectionQuery
   | MaterialsInspectionQuery
   | InstancesInspectionQuery
+  | { kind: 'simplify-job'; targetRatio?: number; rankSavings?: boolean; action: 'start' | 'status' | 'result' | 'cancel'; jobId?: string; offset?: number; partId?: string; groupId?: string; includeDescendants?: boolean }
   | SimplifyPreviewQuery
   | PackPreviewQuery
   | DeleteGroupPreviewQuery
@@ -7839,6 +7861,8 @@ export interface SceneInspectionIntersection {
 
 /** Result of a shared-rig inspection query. `rig` is null when undeclared. */
 export interface SharedRigInspectionResult {
+  savedPoses?: { id: string; name: string; bindingCount: number }[]
+  savedPoseCount?: number
   kind: 'shared-rig'
   revision: ProjectRevision
   rig: SceneInspectionSharedRig | null
@@ -8183,6 +8207,7 @@ export interface MotionAnalysisWork {
 
 /** Result of a motion-analysis inspection query (4m0.2/4m0.3). */
 export interface MotionAnalysisInspectionResult {
+  automatic?: import('../editor/automaticMotionReview').AutomaticMotionReview
   kind: 'motion-analysis'
   revision: ProjectRevision
   clipId: string
@@ -8944,6 +8969,7 @@ export type SceneInspectionQueryResult =
   | ColorConsolidationProposalResult
   | MaterialsInspectionResult
   | InstancesInspectionResult
+  | { kind: 'simplify-job'; revision: number; jobId: string; state?: string; items?: SimplifyPreviewRow[]; nextOffset?: number | null }
   | SimplifyPreviewResult
   | PackPreviewResult
   | DeleteGroupPreviewResult
@@ -14576,6 +14602,15 @@ function validateUpdateClip(
   issues: EditDslIssue[],
 ): void {
   validateKnownFields(command, UPDATE_CLIP_FIELDS, path, commandIndex, issues)
+  if ('capturePoseId' in command || 'poseName' in command || 'poseFrame' in command) {
+    validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+    validateRequiredReferenceId(command, path, commandIndex, 'capturePoseId', issues)
+    validateName(command.poseName, path + '.poseName', commandIndex, issues)
+    validateFrameValue(command.poseFrame, path + '.poseFrame', commandIndex, 'poseFrame', false, issues)
+    if ('name' in command || 'loop' in command || 'endFrame' in command)
+      issues.push(issue('edit-failed', path, commandIndex, 'capturePoseId', 'Capture separately from clip metadata changes'))
+    return
+  }
 
   validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
 
@@ -15118,6 +15153,13 @@ function validateAnimateOscillate(
   issues: EditDslIssue[],
 ): void {
   validateKnownFields(command, ANIMATE_OSCILLATE_FIELDS, path, commandIndex, issues)
+  if (('rotationWave' in command && typeof command.rotationWave !== 'boolean') ||
+      ('frameStep' in command && (command.rotationWave !== true || typeof command.frameStep !== 'number' ||
+        !Number.isSafeInteger(command.frameStep) || command.frameStep < 1)) ||
+      ('endAmplitude' in command && (command.rotationWave !== true || !isFiniteNumber(command.endAmplitude) ||
+        command.endAmplitude < 0))) {
+    issues.push(issue('invalid-amplitude', path, commandIndex, 'rotationWave', 'Invalid rotation wave parameters'))
+  }
   validateAnimateMotionCommon(command, path, commandIndex, issues, MAX_ANIMATE_OSCILLATE_CYCLES)
 
   if (!('direction' in command)) {
@@ -15233,6 +15275,13 @@ function validateSimplifyParts(
   issues: EditDslIssue[],
 ): void {
   validateKnownFields(command, SIMPLIFY_PARTS_FIELDS, path, commandIndex, issues)
+  if (('targetRatio' in command || 'candidateDigest' in command) &&
+      (typeof command.partId !== 'string' || !isFiniteNumber(command.targetRatio) ||
+       command.targetRatio <= 0 || command.targetRatio >= 1 || typeof command.candidateDigest !== 'string' ||
+       !/^[a-f0-9]{64}$/.test(command.candidateDigest))) {
+    issues.push(issue('invalid-simplify-scope', path, commandIndex, 'partId',
+      'Reduction requires one partId, targetRatio and the preview candidateDigest'))
+  }
 
   if ('groupId' in command) {
     validateReferenceId(command.groupId, `${path}.groupId`, commandIndex, 'groupId', issues)
@@ -22005,6 +22054,24 @@ function validateLatheProfile(
   issues: EditDslIssue[],
 ): void {
   validateKnownFields(command, LATHE_PROFILE_FIELDS, path, commandIndex, issues)
+  const invalid = (field: string) => issues.push(issue('invalid-mesh', path + '.' + field,
+    commandIndex, field, 'Invalid lathe profile option ' + field))
+  if ('replaceExisting' in command && (typeof command.replaceExisting !== 'boolean' ||
+      (command.replaceExisting && (typeof command.partId !== 'string' ||
+        ['rotation','name','parentGroupId','scale'].some(key => key in command))))) invalid('replaceExisting')
+  if ('bandColors' in command) {
+    if (!Array.isArray(command.bandColors) || command.bandColors.length < 2 || command.bandColors.length > 32)
+      invalid('bandColors')
+    else command.bandColors.forEach((color, i) => validateColor(color, path + '.bandColors[' + i + ']', commandIndex, issues, 'bandColors'))
+  }
+  if ('copies' in command && (typeof command.copies !== 'number' || !Number.isSafeInteger(command.copies) ||
+      command.copies < 1 || command.copies > 64 || (command.copies > 1 && !command.spacing))) invalid('copies')
+  if ('spacing' in command) {
+    if (!isRecord(command.spacing) || !Object.values(command.spacing).some(n => isFiniteNumber(n) && n !== 0)) invalid('spacing')
+    else validateStrictVec3(command.spacing, path + '.spacing', commandIndex, 'spacing', issues)
+  }
+  if ('heightVariation' in command && (!isFiniteNumber(command.heightVariation) ||
+      command.heightVariation < 0 || command.heightVariation > 0.9)) invalid('heightVariation')
 
   if (!('position' in command)) {
     issues.push(
@@ -23883,6 +23950,12 @@ function validateAddMesh(
   issues: EditDslIssue[],
 ): void {
   validateKnownFields(command, ADD_MESH_FIELDS, path, commandIndex, issues)
+  if ('replaceExisting' in command && (typeof command.replaceExisting !== 'boolean' ||
+      (command.replaceExisting && (typeof command.partId !== 'string' ||
+        ['rotation', 'scale', 'name', 'parentGroupId'].some(key => key in command))))) {
+    issues.push(issue('invalid-mesh', path + '.replaceExisting', commandIndex, 'replaceExisting',
+      'Replacement requires partId, its current position and no placement or name overrides'))
+  }
 
   if (!('position' in command)) {
     issues.push(
@@ -26861,12 +26934,14 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       return issues
     }
     case 'motion-analysis': {
+      if ('autoPairs' in value && typeof value.autoPairs !== 'boolean')
+        issues.push(inspectionQueryIssue('autoPairs', 'autoPairs', 'expected boolean'))
       for (const field of Object.keys(value)) {
         if (
           ![
             'kind',
             'clipId',
-            'targetIds',
+            'targetIds', 'autoPairs',
             'relativeTo',
             'frameRange',
             'pairs',
@@ -27426,6 +27501,24 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           ),
         )
       }
+      return issues
+    }
+    case 'simplify-job': {
+      if (value.action === 'start' && !('cursor' in value)) {
+        validateScopedInspectionQuery(value, null, issues, ['action', 'rankSavings', 'targetRatio'])
+        if ('targetRatio' in value && (!isFiniteNumber(value.targetRatio) || value.targetRatio <= 0 || value.targetRatio >= 1))
+          issues.push(inspectionQueryIssue('targetRatio', 'targetRatio', 'expected a ratio between zero and one'))
+        if ('rankSavings' in value && typeof value.rankSavings !== 'boolean') {
+          issues.push(inspectionQueryIssue('rankSavings', 'rankSavings', 'expected a boolean'))
+        }
+      } else if (
+        !['status', 'result', 'cancel'].includes(String(value.action)) ||
+        typeof value.action !== 'string' ||
+        typeof value.jobId !== 'string' || !value.jobId.trim() ||
+        Object.keys(value).some(field => !['kind', 'action', 'jobId', 'offset'].includes(field)) ||
+        ('offset' in value && (value.action !== 'result' || typeof value.offset !== 'number' ||
+          !Number.isSafeInteger(value.offset) || value.offset < 0))
+      ) issues.push(inspectionQueryIssue('action', 'action', 'invalid simplify job action or fields'))
       return issues
     }
     case 'simplify-preview': {
@@ -28374,6 +28467,12 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       if (value.kind === 'pose-preview') {
         validateInspectionReference(value.poseId, 'poseId', 'poseId', issues)
         if (!isRevision(value.frame)) reject('frame', 'expected a non-negative safe integer')
+        if ('toPoseId' in value || 'endFrame' in value || 'overwrite' in value) {
+          validateInspectionReference(value.toPoseId, 'toPoseId', 'toPoseId', issues)
+          if (!isRevision(value.endFrame) || !isRevision(value.frame) || value.endFrame <= value.frame ||
+              'counterparts' in value || ('overwrite' in value && typeof value.overwrite !== 'boolean'))
+            reject('endFrame', 'Transition requires ordered frames and two unmirrored saved poses')
+        }
         const map = value.counterparts
         if ('counterparts' in value && (!isRecord(map) || Object.keys(map).length === 0 ||
             Object.entries(map).some(([a,b]) => !a.trim() || typeof b !== 'string' || !b.trim()))) {
@@ -28896,6 +28995,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'surfaceAngleToleranceDegrees',
     'cursor',
   ],
+  'simplify-job': ['kind', 'action', 'rankSavings', 'targetRatio', 'jobId', 'offset', 'partId', 'groupId', 'includeDescendants'],
   'simplify-preview': [
     'kind',
     'groupId',
@@ -28939,6 +29039,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   'node-metadata': ['kind', 'nodeId'],
   spatial: ['kind', 'nodeId', 'includeDescendants'],
   'motion-analysis': [
+    'autoPairs',
     'kind',
     'clipId',
     'targetIds',
@@ -28953,7 +29054,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
   instances: ['kind', 'cursor'],
   'relief-pages': ['kind', 'cursor'],
   'saved-poses': ['kind', 'baseRevision'],
-  'pose-preview': ['kind', 'baseRevision', 'clipId', 'poseId', 'frame', 'counterparts'],
+  'pose-preview': ['kind', 'baseRevision', 'clipId', 'poseId', 'frame', 'counterparts', 'toPoseId', 'endFrame', 'overwrite'],
   'target-preview': ['kind', 'baseRevision', 'clipId', 'rootId', 'jointId', 'tipId',
     'startFrame', 'endFrame', 'target', 'pole', 'offset', 'aim'],
   'shot-plan': [

@@ -6,6 +6,14 @@
   "description": "Client-side low-poly web modeler",
   "scripts": {
     "dev": "vite",
+    "disk:usage": "python3 scripts/dev_storage.py usage",
+    "clean:dev": "python3 scripts/dev_storage.py dev",
+    "clean:deep": "python3 scripts/dev_storage.py deep",
+    "clean:auto": "python3 scripts/dev_storage.py auto",
+    "clean:wdio": "python3 scripts/dev_storage.py wdio",
+    "archive:evidence": "python3 scripts/dev_storage.py archive",
+    "rust:check": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "rust:test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:aseprite": "node test/aseprite/roundtrip.e2e.mjs",
@@ -76,6 +84,7 @@
     "fast-png": "^7.0.1",
     "fflate": "^0.8.3",
     "manifold-3d": "4.0.0",
+    "meshoptimizer": "0.22.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "three": "^0.181.0"

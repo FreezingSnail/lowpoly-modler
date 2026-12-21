@@ -1,3 +1,4 @@
+import { exportRegisteredGifSheet } from '../export/registeredGifSheet'
 /**
  * Animated-GIF clip export dialog.
  *
@@ -1631,7 +1632,7 @@ export default function GifExportDialog({
     setQueueProgress(null)
   }
 
-  const handleRun = async (): Promise<void> => {
+  const handleRun = async (sheet = false): Promise<void> => {
     if (
       captureSnapshot === null ||
       plan.plan === null ||
@@ -1692,8 +1693,9 @@ export default function GifExportDialog({
           ? { capability: probedWebmCapability }
           : {}),
       }
-      const bytes =
-        runFormat === 'apng'
+      const bytes = sheet
+        ? await exportRegisteredGifSheet(activeSnapshot, renderOptions)
+        : runFormat === 'apng'
           ? await renderApng(activeSnapshot, renderOptions)
           : runFormat === 'webp'
             ? await renderWebp(activeSnapshot, webpRenderOptions)
@@ -1716,7 +1718,7 @@ export default function GifExportDialog({
         filename: animationExportFileName(
           runFormat,
           activeSnapshot.document.name,
-          activePlan.clip.name,
+          sheet ? 'animation-sheet' : activePlan.clip.name,
         ),
         format: runFormat,
         url,
@@ -2850,6 +2852,14 @@ export default function GifExportDialog({
               >
                 {running ? 'Exporting…' : 'Capture & Encode'}
               </button>
+              {format === 'gif' && snapshot.document.clips.length > 1 && (
+                <button type="button" data-gif-sheet=""
+                  title="All clips in project order, up to 12. Choose a static saved camera. Short clips hold their final pose. Maximum 20 MB."
+                  disabled={!canRun || captureSnapshot?.source?.kind !== 'camera' || captureSnapshot.source.animated}
+                  onClick={() => void handleRun(true)}>
+                  Encode clip sheet
+                </button>
+              )}
               {running && (
                 <button
                   type="button"

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -326,9 +327,9 @@ import {
   openProjectFileDesktop,
   pickNormalMapPngDesktop,
   pickProjectFileBytesDesktop,
-  restoreActiveProjectFileDesktop,
   saveActiveProjectFileDesktop,
-  saveProjectFileDesktop,
+  saveCurrentProjectDesktop,
+  activateProjectFileDesktop,
   saveGifFileDesktop,
   saveApngFileDesktop,
   saveWebpFileDesktop,
@@ -410,6 +411,8 @@ import type { AnimationClip } from './editor/animationTypes'
 import {
   agentAttentionLabel,
   resolveSidebarTabKey,
+  SIDEBAR_TABS,
+  WEB_SIDEBAR_TABS,
   type SidebarTab,
 } from './ui/sidebarTabs'
 import {
@@ -678,6 +681,7 @@ function isTextTarget(target: EventTarget | null): boolean {
  * dependent save that leaves the project clean) resolves it.
  */
 interface PendingDirtyReplacement {
+  pendingToken?: string
   prepared: PreparedProjectReplacement
   kind: 'open' | 'new'
   confirmation: DirtyReplacementConfirmation
@@ -1595,12 +1599,27 @@ export default function App() {
   const asepritePauseRef = useRef<
     (reason: AsepriteCoordinatorPauseReason, message?: string) => void
   >(() => {})
-  /** Desktop-only sidebar view. Both bodies stay mounted across switches. */
+  const sidebarTabs = desktopRuntime ? SIDEBAR_TABS : WEB_SIDEBAR_TABS
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('parts')
   const sidebarTabRefs = useRef<Record<SidebarTab, HTMLButtonElement | null>>({
     parts: null,
+    animation: null,
     agent: null,
   })
+  const sidebarRef = useRef<HTMLElement | null>(null)
+  const sidebarScroll = useRef<Record<SidebarTab, number>>({ parts: 0, animation: 0, agent: 0 })
+
+  useLayoutEffect(() => {
+    if (editorMode !== 'animate') {
+      sidebarScroll.current.animation = 0
+      if (sidebarTab === 'animation') setSidebarTab('parts')
+    }
+  }, [editorMode, sidebarTab])
+
+  useLayoutEffect(() => {
+    if (sidebarRef.current) sidebarRef.current.scrollTop = sidebarScroll.current[sidebarTab]
+  }, [sidebarTab])
+
   /** Requested width survives a temporary window shrink; live width is clamped. */
   const [requestedSidebarWidth, setRequestedSidebarWidth] = useState(
     SIDEBAR_DEFAULT_WIDTH,
@@ -1774,6 +1793,21 @@ export default function App() {
     gesture: AutoKeyGesture
     tool: AnimateTool
   } | null>(null)
+  const destinationReady = useRef(Promise.resolve())
+  const setDesktopDestination = (pendingToken?: string): void => {
+    const generation = projectLifecycle.generation
+    const change = pendingToken
+      ? activateProjectFileDesktop(pendingToken)
+      : clearActiveProjectFileDesktop()
+    destinationReady.current = change.catch(async () => {
+      if (projectLifecycle.isGenerationCurrent(generation)) {
+        setFileError('Save destination unavailable. Choose a file on next Save.')
+        await clearActiveProjectFileDesktop()
+      }
+    })
+    // A failed clear must block subsequent saves to the old project.
+    void destinationReady.current.catch(() => undefined)
+  }
   const projectGenerationRef = useRef(projectLifecycle.generation)
   /** Generation whose startup camera (R08) was already applied; -1 = none yet. */
   const startupCameraGenerationRef = useRef(-1)
@@ -1834,6 +1868,7 @@ export default function App() {
           // destination check or async archive encode never receives this
           // old project's write.
           const generation = projectLifecycle.generation
+          await destinationReady.current
           if (!(await hasActiveProjectFileDesktop())) {
             return { outcome: 'unsaved' }
           }
@@ -1912,7 +1947,7 @@ export default function App() {
               recoveryCoordinator.clear(browserUnsavedRecoveryStorage())
               syncRecoveryDiagnostics()
               if (desktopRuntime) {
-                void clearActiveProjectFileDesktop().catch(() => undefined)
+                setDesktopDestination()
               }
               return { outcome: 'created' }
             case 'busy':
@@ -1925,17 +1960,12 @@ export default function App() {
         },
         // MCP open_project (desktop only; the browser host has no native
         // picker, so the hooks are omitted there and the api reports
-        // unsupported-host). The picker reads raw bytes — the native
-        // side remembers the picked file as the active destination on
-        // read — and the commit hook runs the lifecycle open path
-        // (prepare → gate → commit) synchronously. Nothing is cleared:
-        // kind 'open' keeps the picked destination. Discarded picks ask
-        // Rust to restore the previous destination.
+        // unsupported-host). The picker stages the destination until commit.
         ...(desktopRuntime
           ? {
               openProjectFile: async () =>
                 pickProjectFileBytesDesktop(),
-              commitOpenedProject: (document) => {
+              commitOpenedProject: (document, pendingToken) => {
                 try {
                   const prepared = projectLifecycle.prepareReplacement({
                     filename: '',
@@ -1947,15 +1977,11 @@ export default function App() {
                     return { outcome: 'confirmation-required' as const }
                   }
                   projectLifecycle.commitPreparedReplacement(prepared)
+                  setDesktopDestination(pendingToken)
                   return { outcome: 'opened' as const }
                 } catch {
                   return { outcome: 'failed' as const }
                 }
-              },
-              restoreProjectDestination: async () => {
-                await restoreActiveProjectFileDesktop().catch(
-                  () => undefined,
-                )
               },
               // MCP import_model: reuse the manual importer's file input
               // verbatim (same dialog, same multi-select companions). The
@@ -1965,7 +1991,7 @@ export default function App() {
               // open_project, raw bytes only (decode happens in the api
               // through production archive validation).
               insertComponentFile: async () => {
-                const picked = await pickProjectFileBytesDesktop()
+                const picked = await pickProjectFileBytesDesktop(false)
                 return picked === null ? null : picked.bytes
               },
               // MCP assign_normal_map: native PNG picker, display name
@@ -4486,6 +4512,7 @@ export default function App() {
     animationWorkspace.setActive(true)
     setAnimateTool(transformTool)
     setEditorMode('animate')
+    setSidebarTab('animation')
     setSelectedFaceIds([])
     setSelectedCornerIds([])
     setShapePointEditing(false)
@@ -5839,6 +5866,7 @@ export default function App() {
           break
         case '6':
           if (editorMode === 'animate') {
+            setSidebarTab('animation')
             setStatus('Animate mode stays active · click Animate again to return to Object')
           } else {
             toggleAnimateMode()
@@ -5856,12 +5884,14 @@ export default function App() {
   const handleSidebarTabKeyDown = (
     event: ReactKeyboardEvent<HTMLButtonElement>,
   ): void => {
-    const next = resolveSidebarTabKey(event.key, sidebarTab)
+    // Moving focus past Animation to Agent must not change the editing mode.
+    const current = sidebarTabs.find((tab) => sidebarTabRefs.current[tab] === event.currentTarget)
+    if (!current) return
+    const next = resolveSidebarTabKey(event.key, current, sidebarTabs)
     if (next === null) {
       return
     }
     event.preventDefault()
-    setSidebarTab(next)
     sidebarTabRefs.current[next]?.focus()
   }
 
@@ -6032,7 +6062,9 @@ export default function App() {
     context: ProjectSaveContext,
   ): Promise<string | null> => {
     if (desktopRuntime) {
-      const saved = await saveProjectFileDesktop(document, {
+      await destinationReady.current
+      if (!context.isCurrent()) return null
+      const saved = await saveCurrentProjectDesktop(document, {
         canDispatch: () => context.isCurrent(),
       })
       return saved?.filename ?? null
@@ -6111,7 +6143,7 @@ export default function App() {
     try {
       projectLifecycle.newProject()
       if (desktopRuntime) {
-        void clearActiveProjectFileDesktop().catch(() => undefined)
+        setDesktopDestination()
       }
       setStatus('Recovered unsaved project discarded · new session ready')
     } catch (error) {
@@ -7071,14 +7103,12 @@ export default function App() {
   const commitPreparedReplacement = (
     prepared: PreparedProjectReplacement,
     kind: PendingDirtyReplacement['kind'],
+    pendingToken?: string,
   ): boolean => {
     try {
       const outcome = projectLifecycle.commitPreparedReplacement(prepared)
-      if (kind === 'new' && desktopRuntime) {
-        // A fresh project must never MCP-save over the previously opened
-        // file: forget its destination (best-effort; a later dialog save
-        // re-authorizes one).
-        void clearActiveProjectFileDesktop().catch(() => undefined)
+      if (desktopRuntime) {
+        setDesktopDestination(pendingToken)
       }
       setStatus(
         kind === 'open'
@@ -7109,13 +7139,14 @@ export default function App() {
   const offerReplacement = (
     prepared: PreparedProjectReplacement,
     kind: PendingDirtyReplacement['kind'],
+    pendingToken?: string,
   ): void => {
     const gate = projectLifecycle.gateReplacement()
     if (gate.status === 'clean') {
-      commitPreparedReplacement(prepared, kind)
+      commitPreparedReplacement(prepared, kind, pendingToken)
       return
     }
-    setDirtyReplacement({ prepared, kind, confirmation: gate.confirmation })
+    setDirtyReplacement({ prepared, kind, pendingToken, confirmation: gate.confirmation })
     setDirtySaveBusy(false)
     setDirtySaveMessage(null)
     setStatus('Unsaved changes · confirm replacement')
@@ -7123,7 +7154,7 @@ export default function App() {
 
   /** Finish the paused replacement and close its confirmation dialog. */
   const finishDirtyReplacement = (pending: PendingDirtyReplacement): void => {
-    if (commitPreparedReplacement(pending.prepared, pending.kind)) {
+    if (commitPreparedReplacement(pending.prepared, pending.kind, pending.pendingToken)) {
       setDirtyReplacement(null)
       setDirtySaveBusy(false)
       setDirtySaveMessage(null)
@@ -7238,16 +7269,21 @@ export default function App() {
   }
 
   const runOpenProject = async (
-    open: () => Promise<OpenedProjectFile | null>,
+    open: () => Promise<(OpenedProjectFile & { pendingToken?: string }) | null>,
   ): Promise<void> => {
     setFileError(null)
     // The lifecycle prepares and validates the candidate; only a clean
     // project commits immediately, a dirty one pauses for confirmation.
     // Cancelled and superseded picks change nothing.
-    const outcome = await projectLifecycle.prepareOpenFromPicker(open)
+    let pendingToken: string | undefined
+    const outcome = await projectLifecycle.prepareOpenFromPicker(async () => {
+      const picked = await open()
+      pendingToken = picked?.pendingToken
+      return picked
+    })
     switch (outcome.status) {
       case 'prepared':
-        offerReplacement(outcome.prepared, 'open')
+        offerReplacement(outcome.prepared, 'open', pendingToken)
         break
       case 'failed':
         setFileError(
@@ -9596,7 +9632,7 @@ export default function App() {
     } else {
       selectOnly(partId)
     }
-    if (desktopRuntime && sidebarTab !== 'parts') {
+    if (sidebarTab !== 'parts') {
       return
     }
     if (partsSearchActive) {
@@ -10479,45 +10515,6 @@ export default function App() {
           </div>
 
           <div
-            className="toolbar-group toolbar-group--transform"
-            aria-label="Transform and Snap"
-          >
-            {transformTools.map((tool) => (
-              <button
-                key={tool.id}
-                type="button"
-                aria-pressed={
-                  editorMode === 'animate'
-                    ? animateTool === tool.id
-                    : editorMode === 'object' && transformTool === tool.id
-                }
-                aria-keyshortcuts={
-                  tool.id === 'move' ? '1' : tool.id === 'rotate' ? '2' : '3'
-                }
-                title={`${tool.label} (${
-                  tool.id === 'move' ? 1 : tool.id === 'rotate' ? 2 : 3
-                })`}
-                onClick={() => chooseTransformTool(tool.id)}
-              >
-                {tool.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              aria-pressed={snapEnabled}
-              title="Toggle snapping for transform and shape drags"
-              onClick={() => setSnapEnabled((enabled) => !enabled)}
-            >
-              Snap
-            </button>
-            <SnapSettingsPanel
-              settings={snapSettings}
-              onCommit={handleSnapSettingCommit}
-              onRestoreDefaults={handleRestoreSnapDefaults}
-            />
-          </div>
-
-          <div
             className="toolbar-group toolbar-group--modes"
             aria-label="Edit modes"
           >
@@ -10592,26 +10589,45 @@ export default function App() {
           </div>
 
           <div
-            className="toolbar-group toolbar-group--view toolbar-group--right"
-            aria-label="View and history"
+            className="toolbar-group toolbar-group--transform"
+            aria-label="Transform and Snap"
           >
+            {transformTools.map((tool) => (
+              <button
+                key={tool.id}
+                type="button"
+                aria-pressed={
+                  editorMode === 'animate'
+                    ? animateTool === tool.id
+                    : editorMode === 'object' && transformTool === tool.id
+                }
+                aria-keyshortcuts={
+                  tool.id === 'move' ? '1' : tool.id === 'rotate' ? '2' : '3'
+                }
+                title={`${tool.label} (${
+                  tool.id === 'move' ? 1 : tool.id === 'rotate' ? 2 : 3
+                })`}
+                onClick={() => chooseTransformTool(tool.id)}
+              >
+                {tool.label}
+              </button>
+            ))}
             <button
               type="button"
-              aria-keyshortcuts="Meta+Z Control+Z"
-              onClick={handleUndo}
-              disabled={!canUndo && !session.isEditing}
+              aria-pressed={snapEnabled}
+              title="Toggle snapping for transform and shape drags"
+              onClick={() => setSnapEnabled((enabled) => !enabled)}
             >
-              Undo
+              Snap
             </button>
-            <button
-              type="button"
-              aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
-              data-redo=""
-              onClick={handleRedo}
-              disabled={!canRedo || session.isEditing}
-            >
-              Redo
-            </button>
+            <SnapSettingsPanel
+              settings={snapSettings}
+              onCommit={handleSnapSettingCommit}
+              onRestoreDefaults={handleRestoreSnapDefaults}
+            />
+          </div>
+
+          <div className="toolbar-group toolbar-display" role="group" aria-label="Display">
             <button
               type="button"
               aria-pressed={presentationAntialias}
@@ -10690,6 +10706,29 @@ export default function App() {
               }
               directionSpace={presentation?.directionSpace ?? 'world'}
             />
+          </div>
+
+          <div
+            className="toolbar-group toolbar-group--view"
+            aria-label="View and history"
+          >
+            <button
+              type="button"
+              aria-keyshortcuts="Meta+Z Control+Z"
+              onClick={handleUndo}
+              disabled={!canUndo && !session.isEditing}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
+              data-redo=""
+              onClick={handleRedo}
+              disabled={!canRedo || session.isEditing}
+            >
+              Redo
+            </button>
             <div
               className="toolbar-group camera-group"
               role="group"
@@ -11387,55 +11426,57 @@ export default function App() {
                 </div>
               </details>
             </div>
-            <button
-              type="button"
-              aria-pressed={interactionMode === 'orbit'}
-              data-camera-nav="orbit"
-              title="Orbit mode: drag to rotate around the chosen orbit pivot."
-              onClick={() => setInteractionMode('orbit')}
-            >
-              Orbit
-            </button>
-            <button
-              type="button"
-              aria-pressed={interactionMode === 'fly'}
-              data-camera-nav="fly"
-              title="Fly mode: drag to free-look with the eye fixed; WASD move locally, Q/E down/up, [ ] speed, F focus."
-              onClick={() =>
-                setInteractionMode((mode) =>
-                  mode === 'fly' ? 'orbit' : 'fly',
-                )
-              }
-            >
-              Fly
-            </button>
-            <button
-              type="button"
-              aria-pressed={interactionMode === 'pan'}
-              title="Pan mode: drag to pan. Shortcuts: right-drag or Alt+drag to pan, middle-drag or drag to orbit, wheel or pinch to zoom."
-              onClick={() =>
-                setInteractionMode((mode) =>
-                  mode === 'pan' ? 'orbit' : 'pan',
-                )
-              }
-            >
-              Pan
-            </button>
-            <button
-              type="button"
-              onClick={() => viewportRef.current?.frameSelection()}
-              disabled={primaryPartId === null && selectedGroupId === null}
-            >
-              Frame Selection
-            </button>
-            <button
-              type="button"
-              data-frame-scene=""
-              disabled={!sceneHasVisibleGeometry}
-              onClick={() => viewportRef.current?.frameScene()}
-            >
-              Frame Scene
-            </button>
+            <div className="toolbar-group camera-navigation" role="group" aria-label="Camera navigation">
+              <button
+                type="button"
+                aria-pressed={interactionMode === 'orbit'}
+                data-camera-nav="orbit"
+                title="Orbit mode: drag to rotate around the chosen orbit pivot."
+                onClick={() => setInteractionMode('orbit')}
+              >
+                Orbit
+              </button>
+              <button
+                type="button"
+                aria-pressed={interactionMode === 'fly'}
+                data-camera-nav="fly"
+                title="Fly mode: drag to free-look with the eye fixed; WASD move locally, Q/E down/up, [ ] speed, F focus."
+                onClick={() =>
+                  setInteractionMode((mode) =>
+                    mode === 'fly' ? 'orbit' : 'fly',
+                  )
+                }
+              >
+                Fly
+              </button>
+              <button
+                type="button"
+                aria-pressed={interactionMode === 'pan'}
+                title="Pan mode: drag to pan. Shortcuts: right-drag or Alt+drag to pan, middle-drag or drag to orbit, wheel or pinch to zoom."
+                onClick={() =>
+                  setInteractionMode((mode) =>
+                    mode === 'pan' ? 'orbit' : 'pan',
+                  )
+                }
+              >
+                Pan
+              </button>
+              <button
+                type="button"
+                onClick={() => viewportRef.current?.frameSelection()}
+                disabled={primaryPartId === null && selectedGroupId === null}
+              >
+                Frame Selection
+              </button>
+              <button
+                type="button"
+                data-frame-scene=""
+                disabled={!sceneHasVisibleGeometry}
+                onClick={() => viewportRef.current?.frameScene()}
+              >
+                Frame Scene
+              </button>
+            </div>
           </div>
 
           {editorMode === 'paint' && (
@@ -11971,53 +12012,38 @@ export default function App() {
         <aside
           className="parts-panel"
           id="workspace-sidebar"
-          aria-label="Parts panel"
+          aria-label="Editor sidebar"
+          ref={sidebarRef}
+          onScroll={(event) => {
+            sidebarScroll.current[sidebarTab] = event.currentTarget.scrollTop
+          }}
           data-editor-mode={editorMode}
           data-desktop-sidebar={desktopRuntime ? 'true' : undefined}
         >
-          {desktopRuntime && (
-            <div
-              className="sidebar-tabs"
-              role="tablist"
-              aria-label="Sidebar views"
-            >
+          <div className="sidebar-tabs" role="tablist" aria-label="Sidebar views">
+            {sidebarTabs.map((tab) => (
               <button
+                key={tab}
                 type="button"
-                id="sidebar-tab-parts"
+                id={`sidebar-tab-${tab}`}
                 className="sidebar-tab"
                 role="tab"
-                aria-selected={sidebarTab === 'parts'}
-                aria-controls="sidebar-panel-parts"
-                tabIndex={sidebarTab === 'parts' ? 0 : -1}
-                data-sidebar-tab="parts"
+                aria-selected={sidebarTab === tab}
+                aria-controls={`sidebar-panel-${tab}`}
+                tabIndex={sidebarTab === tab ? 0 : -1}
+                data-sidebar-tab={tab}
+                data-agent-attention={tab === 'agent' && agentPendingCount > 0 ? 'true' : undefined}
                 ref={(node) => {
-                  sidebarTabRefs.current.parts = node
+                  sidebarTabRefs.current[tab] = node
                 }}
-                onClick={() => setSidebarTab('parts')}
+                onClick={() => {
+                  if (tab === 'animation' && editorMode !== 'animate') toggleAnimateMode()
+                  else setSidebarTab(tab)
+                }}
                 onKeyDown={handleSidebarTabKeyDown}
               >
-                Parts
-              </button>
-              <button
-                type="button"
-                id="sidebar-tab-agent"
-                className="sidebar-tab"
-                role="tab"
-                aria-selected={sidebarTab === 'agent'}
-                aria-controls="sidebar-panel-agent"
-                tabIndex={sidebarTab === 'agent' ? 0 : -1}
-                data-sidebar-tab="agent"
-                data-agent-attention={
-                  agentPendingCount > 0 ? 'true' : undefined
-                }
-                ref={(node) => {
-                  sidebarTabRefs.current.agent = node
-                }}
-                onClick={() => setSidebarTab('agent')}
-                onKeyDown={handleSidebarTabKeyDown}
-              >
-                Agent
-                {agentPendingCount > 0 && (
+                {tab === 'parts' ? 'Parts' : tab === 'animation' ? 'Animation' : 'Agent'}
+                {tab === 'agent' && agentPendingCount > 0 && (
                   <span
                     className="sidebar-tab-badge"
                     data-agent-attention-count={agentPendingCount}
@@ -12027,20 +12053,41 @@ export default function App() {
                   </span>
                 )}
               </button>
-            </div>
-          )}
+            ))}
+          </div>
 
           <div
             id="sidebar-panel-parts"
             className="sidebar-tab-body"
-            role={desktopRuntime ? 'tabpanel' : undefined}
-            aria-labelledby={desktopRuntime ? 'sidebar-tab-parts' : undefined}
+            role="tabpanel"
+            aria-labelledby="sidebar-tab-parts"
             data-sidebar-panel="parts"
-            hidden={desktopRuntime ? sidebarTab !== 'parts' : undefined}
-            inert={desktopRuntime && sidebarTab !== 'parts'}
+            hidden={sidebarTab !== 'parts'}
+            inert={sidebarTab !== 'parts'}
           >
           <div className="panel-heading">
-            <h2>Parts</h2>
+            <nav className="panel-jumps" aria-label="Jump to sidebar section">
+              <SidebarJump target="[data-parts-navigation]">Parts</SidebarJump>
+              {selectedPartIds.length >= 2 && (
+                <SidebarJump target="[data-part-selection-actions]">Selection</SidebarJump>
+              )}
+              {recipePanelTarget !== null && recipePanelDraft !== null && (
+                <SidebarJump target="[data-recipe-panel]">Radial</SidebarJump>
+              )}
+              {editorMode === 'shape' && <SidebarJump target="[data-shape-hud]">Shape</SidebarJump>}
+              {editorMode === 'paint' && paintLinkedModel.kind !== 'none' && (
+                <SidebarJump target="[data-paint-linked-panel]">Linked paint</SidebarJump>
+              )}
+              {editorMode === 'object' && selectedGroupId === null && primaryPart !== null && selectedPartIds.length === 1 && (
+                <SidebarJump target="[data-transform-section]">Transform</SidebarJump>
+              )}
+              <SidebarJump target="[data-part-tools]">Tools</SidebarJump>
+              {editorMode === 'object' && socketDockPanelMounted && (
+                <SidebarJump target="[data-socket-dock-panel]">Dock</SidebarJump>
+              )}
+              <SidebarJump target="[data-normal-bake-panel]">Bake</SidebarJump>
+              <SidebarJump target="[data-session-checkpoints]">Checkpoints</SidebarJump>
+            </nav>
             <div className="add-menu-wrap" ref={addMenuRef}>
               <button
                 type="button"
@@ -12208,6 +12255,24 @@ export default function App() {
                 <span data-parts-reveal-override=""> · revealed</span>
               )}
             </span>
+          </div>
+
+          <div className="parts-list-scroll" id="parts-list" data-parts-list-scroll="">
+            <ul className="parts-list" aria-label="Parts and groups">
+              {document.parts.length === 0 && document.groups.length === 0 && (
+                <li className="parts-empty">
+                  No parts yet. Use Add to create one.
+                </li>
+              )}
+              {partsSearchActive &&
+                !partsFilter.hasMatches &&
+                (document.parts.length > 0 || document.groups.length > 0) && (
+                  <li className="parts-empty" data-parts-no-matches="">
+                    No parts or groups match “{partsSearch.trim()}”.
+                  </li>
+                )}
+              {renderLevel(null, 0)}
+            </ul>
           </div>
 
           {selectedPartIds.length >= 2 && (
@@ -12407,32 +12472,6 @@ export default function App() {
               </div>
             </div>
           )}
-
-          <NormalBakePanel
-            api={liveApi}
-            revision={session.revision}
-            parts={document.parts}
-            selectedPartIds={selectedPartIds}
-            onStatus={setStatus}
-          />
-
-          <div className="parts-list-scroll" id="parts-list" data-parts-list-scroll="">
-            <ul className="parts-list" aria-label="Parts and groups">
-              {document.parts.length === 0 && document.groups.length === 0 && (
-                <li className="parts-empty">
-                  No parts yet. Use Add to create one.
-                </li>
-              )}
-              {partsSearchActive &&
-                !partsFilter.hasMatches &&
-                (document.parts.length > 0 || document.groups.length > 0) && (
-                  <li className="parts-empty" data-parts-no-matches="">
-                    No parts or groups match “{partsSearch.trim()}”.
-                  </li>
-                )}
-              {renderLevel(null, 0)}
-            </ul>
-          </div>
 
           {recipePanelTarget !== null && recipePanelDraft !== null && (
             <RadialAssemblyPanel
@@ -12852,147 +12891,6 @@ export default function App() {
             </section>
           )}
 
-          {editorMode === 'animate' && (
-            <>
-              <section className="panel-section" aria-label="Motion Review" data-motion-review="">
-                <label><input type="checkbox" checked={motionReviewEnabled} onChange={(event) => setMotionReviewEnabled(event.target.checked)} /> Show Motion Trail and Onion Poses</label>
-                <label>Neighbor Frames <input type="number" min="0" max="12" step="1" value={motionReviewCount} onChange={(event) => setMotionReviewCount(Math.max(0, Math.min(12, Number(event.target.value) || 0)))} /></label>
-                <label>Local Offset X <input type="number" step="0.1" value={motionReviewOffset.x} onChange={(event) => setMotionReviewOffset((p) => ({ ...p, x: Number(event.target.value) || 0 }))} /></label>
-                <label>Local Offset Y <input type="number" step="0.1" value={motionReviewOffset.y} onChange={(event) => setMotionReviewOffset((p) => ({ ...p, y: Number(event.target.value) || 0 }))} /></label>
-                <label>Local Offset Z <input type="number" step="0.1" value={motionReviewOffset.z} onChange={(event) => setMotionReviewOffset((p) => ({ ...p, z: Number(event.target.value) || 0 }))} /></label>
-              </section>
-              <AnimationRigPanel
-                document={document}
-                selectedNodeId={selectedNodeId}
-                setPivotEnabled={setPivotEnabled}
-                attachPending={attachPending}
-                preserveMotionOnReparent={preserveMotionOnReparent}
-                onPreserveMotionOnReparentChange={setPreserveMotionOnReparent}
-                onToggleSetPivot={toggleSetPivot}
-                onAddPivot={handleAddPivot}
-                onBeginAttach={handleBeginAttach}
-                onCancelAttach={handleCancelAttach}
-                onDetach={handleDetach}
-                sharedRigNamespace={sharedRigNamespace}
-                onSharedRigNamespaceChange={setSharedRigNamespace}
-                onCreateSharedRig={handleCreateSharedRig}
-                onReviseSharedRig={handleReviseSharedRig}
-                onClearSharedRig={handleClearSharedRig}
-                reusablePoseNames={savedPoses(document).map(({ id, name }) => ({ id, name }))}
-                onCapturePose={handleCaptureReusablePose}
-                onRemovePose={(id) => applyAction(() => {
-                  session.apply((current) => removeSavedPose(current, id))
-                })}
-                onPreviewPose={handlePreviewReusablePose}
-                onApplyPose={handleApplyReusablePose}
-                onMirrorPose={handleMirrorReusablePose}
-                targetPreview={<TwoBoneTargetPreview
-                  key={JSON.stringify([projectLifecycle.generation, activeClip?.id])}
-                  document={document} clip={activeClip} frame={animation.frame}
-                  selectedNodeId={selectedNodeId} revision={session.revision} disabled={!canSolve}
-                  preview={currentPlan}
-                  onPreview={(plan) => {
-                    setChainPlan(plan)
-                    if (plan) animationWorkspace.setFrame(plan.keys[0].key.frame)
-                  }}
-                  onCommit={(plan) => applyAction(() => {
-                    if (plan !== currentPlan || !canSolve) throw new Error('Preview the range again')
-                    session.apply(bakeTargetKeysEdit(plan, session.revision))
-                    setChainPlan(null)
-                    setStatus(`Committed ${plan.keys.length} pose keys · Cmd/Ctrl+Z to undo`)
-                  })}
-                />}
-              />
-              <AnimationTimeline
-                document={document}
-                activeClip={activeClip}
-                selectedNodeId={selectedNodeId}
-                selectedNodeName={selectedNode?.name ?? null}
-                selectedNodeEditable={selectedNodeTransformable}
-                selectedScale={selectedAnimationScale}
-                frame={animation.frame}
-                playing={animation.playing}
-                staged={animationStaged}
-                autoKey={animation.autoKey}
-                onToggleAutoKey={(enabled) =>
-                  animationWorkspace.setAutoKey(enabled)
-                }
-                onCreateClip={handleCreateAnimationClip}
-                applyTextureEdit={(edit) => applyAction(() => {
-                  session.apply(edit)
-                  setStatus('Updated texture animation')
-                })}
-                geometryReview={activeClip && <GeometryReview
-                  key={JSON.stringify([projectLifecycle.generation, session.revision, activeClip.id])}
-                  clip={activeClip} parts={document.parts} selected={selectedPartIds}
-                  disabled={animation.playing || animationStaged || session.isEditing}
-                  inspect={(query) => liveApi.inspectDetails(query)}
-                  jump={(ids, frame) => {
-                    animationWorkspace.setFrame(frame)
-                    setSelectedGroupId(null)
-                    setSelectedPartIds([...ids])
-                    setSelectedFaceIds([])
-                    setSelectedCornerIds([])
-                  }}
-                />}
-                onEditMarker={(id, name, frame) => applyAction(() => {
-                  if (!activeClip) return
-                  session.apply(editMarker(activeClip.id, id ?? createNodeId('marker'), name === null ? null : { name, frame }))
-                  setStatus(name === null ? 'Removed marker' : 'Saved marker')
-                })}
-                onRenameClip={handleRenameAnimationClip}
-                onDeleteClip={handleDeleteAnimationClip}
-                onSelectNode={handleSelectAnimationNode}
-                onSelectClip={(clipId) =>
-                  animationWorkspace.setActiveClip(clipId)
-                }
-                onScrub={(nextFrame) =>
-                  animationWorkspace.setFrame(nextFrame)
-                }
-                onTogglePlay={() => animationWorkspace.togglePlay()}
-                onToggleLoop={handleAnimationToggleLoop}
-                onCloseLoop={handleAnimationCloseLoop}
-                vertexSnapEnabled={vertexSnapEnabled}
-                onToggleVertexSnap={handleToggleVertexSnap}
-                onSetLength={handleAnimationSetLength}
-                onSetKey={handleAnimationSetKey}
-                onMoveKey={handleAnimationMoveKey}
-                onDeleteKey={handleAnimationDeleteKey}
-                selectedCameraId={selectedNamedCameraId}
-                selectedCameraName={
-                  selectedNamedCamera === undefined
-                    ? null
-                    : selectedNamedCamera.name
-                }
-                selectedCameraLocked={
-                  selectedNamedCamera?.locked === true
-                }
-                onSelectCamera={(cameraId) => {
-                  setSelectedNamedCameraId(cameraId)
-                }}
-                onSetCameraKey={handleAnimationSetCameraKey}
-                onMoveCameraKey={handleAnimationMoveCameraKey}
-                onDeleteCameraKey={handleAnimationDeleteCameraKey}
-                onInsertCameraCut={handleAnimationInsertCameraCut}
-                onRetimeCameraCut={handleAnimationRetimeCameraCut}
-                onRemoveCameraCut={handleAnimationRemoveCameraCut}
-                onApplyCameraPreset={handleAnimationApplyCameraPreset}
-                onApplyCameraFollow={handleAnimationApplyCameraFollow}
-                onApplyCameraFlythrough={handleAnimationApplyCameraFlythrough}
-                cameraPathEditing={flythroughEditing}
-                cameraPathPoints={flythroughPoints}
-                cameraPathClosed={flythroughClosed}
-                cameraPathSelectedIndex={flythroughSelectedPoint}
-                onToggleCameraPathEditing={handleToggleCameraPathEditing}
-                onCameraPathClosedChange={setFlythroughClosed}
-                onCameraPathSelectPoint={setFlythroughSelectedPoint}
-                onCameraPathAddPoint={handleCameraPathAddPoint}
-                onCameraPathRemovePoint={handleCameraPathRemovePoint}
-                onCameraPathReset={handleCameraPathReset}
-              />
-            </>
-          )}
-
           {editorMode === 'object' &&
             selectedGroupId === null &&
             primaryPart !== null &&
@@ -13007,9 +12905,9 @@ export default function App() {
               />
             )}
 
-          <div className="panel-section">
+          <div className="panel-section" data-part-tools="">
             <div className="panel-section-heading">
-              <h3>Tools</h3>
+              <h3>Part tools</h3>
               <span className="tool-readout" data-snap-readout="">
                 {toolLabel} · Snap{' '}
                 {snapEnabled
@@ -13206,8 +13104,200 @@ export default function App() {
                 cancel={handleSocketDockCancel}
               />
             )}
-            <CheckpointPanel session={session} />
           </div>
+
+          <NormalBakePanel
+            api={liveApi}
+            revision={session.revision}
+            parts={document.parts}
+            selectedPartIds={selectedPartIds}
+            onStatus={setStatus}
+          />
+
+          <CheckpointPanel session={session} />
+          {!desktopRuntime && <BridgePanel api={liveApi} />}
+          </div>
+
+          <div
+            id="sidebar-panel-animation"
+            className="sidebar-tab-body"
+            role="tabpanel"
+            aria-labelledby="sidebar-tab-animation"
+            data-sidebar-panel="animation"
+            hidden={sidebarTab !== 'animation'}
+            inert={sidebarTab !== 'animation'}
+          >
+            {editorMode === 'animate' && (
+              <>
+                <div className="panel-heading">
+                  <nav className="panel-jumps" aria-label="Jump to animation section">
+                    <SidebarJump target="[data-animation-timeline]">Timeline</SidebarJump>
+                    <SidebarJump target=".timeline-key-actions">Keys</SidebarJump>
+                    {activeClip && <SidebarJump target="[data-animation-cut-lane]">Cameras</SidebarJump>}
+                    <SidebarJump target="[data-rig-panel]">Rig</SidebarJump>
+                    <SidebarJump target="[data-motion-review]">Motion</SidebarJump>
+                  </nav>
+                </div>
+                <AnimationTimeline
+                  document={document}
+                  activeClip={activeClip}
+                  selectedNodeId={selectedNodeId}
+                  selectedNodeName={selectedNode?.name ?? null}
+                  selectedNodeEditable={selectedNodeTransformable}
+                  selectedScale={selectedAnimationScale}
+                  frame={animation.frame}
+                  playing={animation.playing}
+                  staged={animationStaged}
+                  autoKey={animation.autoKey}
+                  onToggleAutoKey={(enabled) =>
+                    animationWorkspace.setAutoKey(enabled)
+                  }
+                  onCreateClip={handleCreateAnimationClip}
+                  applyTextureEdit={(edit) => applyAction(() => {
+                    session.apply(edit)
+                    setStatus('Updated texture animation')
+                  })}
+                  geometryReview={activeClip && <GeometryReview
+                    key={JSON.stringify([projectLifecycle.generation, session.revision, activeClip.id])}
+                    clip={activeClip} parts={document.parts} selected={selectedPartIds}
+                    disabled={animation.playing || animationStaged || session.isEditing}
+                    inspect={(query) => liveApi.inspectDetails(query)}
+                    inspectAsync={liveApi.inspectDetailsAsync}
+                    renderSheet={liveApi.renderScene}
+                    jump={(ids, frame) => {
+                      animationWorkspace.setFrame(frame)
+                      setSelectedGroupId(null)
+                      setSelectedPartIds([...ids])
+                      setSelectedFaceIds([])
+                      setSelectedCornerIds([])
+                    }}
+                  />}
+                  onEditMarker={(id, name, frame) => applyAction(() => {
+                    if (!activeClip) return
+                    session.apply(editMarker(activeClip.id, id ?? createNodeId('marker'), name === null ? null : { name, frame }))
+                    setStatus(name === null ? 'Removed marker' : 'Saved marker')
+                  })}
+                  onRenameClip={handleRenameAnimationClip}
+                  onDeleteClip={handleDeleteAnimationClip}
+                  onSelectNode={handleSelectAnimationNode}
+                  onSelectClip={(clipId) =>
+                    animationWorkspace.setActiveClip(clipId)
+                  }
+                  onScrub={(nextFrame) =>
+                    animationWorkspace.setFrame(nextFrame)
+                  }
+                  onTogglePlay={() => animationWorkspace.togglePlay()}
+                  onToggleLoop={handleAnimationToggleLoop}
+                  onCloseLoop={handleAnimationCloseLoop}
+                  vertexSnapEnabled={vertexSnapEnabled}
+                  onToggleVertexSnap={handleToggleVertexSnap}
+                  onSetLength={handleAnimationSetLength}
+                  onSetKey={handleAnimationSetKey}
+                  onMoveKey={handleAnimationMoveKey}
+                  onDeleteKey={handleAnimationDeleteKey}
+                  selectedCameraId={selectedNamedCameraId}
+                  selectedCameraName={
+                    selectedNamedCamera === undefined
+                      ? null
+                      : selectedNamedCamera.name
+                  }
+                  selectedCameraLocked={
+                    selectedNamedCamera?.locked === true
+                  }
+                  onSelectCamera={(cameraId) => {
+                    setSelectedNamedCameraId(cameraId)
+                  }}
+                  onSetCameraKey={handleAnimationSetCameraKey}
+                  onMoveCameraKey={handleAnimationMoveCameraKey}
+                  onDeleteCameraKey={handleAnimationDeleteCameraKey}
+                  onInsertCameraCut={handleAnimationInsertCameraCut}
+                  onRetimeCameraCut={handleAnimationRetimeCameraCut}
+                  onRemoveCameraCut={handleAnimationRemoveCameraCut}
+                  onApplyCameraPreset={handleAnimationApplyCameraPreset}
+                  onApplyCameraFollow={handleAnimationApplyCameraFollow}
+                  onApplyCameraFlythrough={handleAnimationApplyCameraFlythrough}
+                  cameraPathEditing={flythroughEditing}
+                  cameraPathPoints={flythroughPoints}
+                  cameraPathClosed={flythroughClosed}
+                  cameraPathSelectedIndex={flythroughSelectedPoint}
+                  onToggleCameraPathEditing={handleToggleCameraPathEditing}
+                  onCameraPathClosedChange={setFlythroughClosed}
+                  onCameraPathSelectPoint={setFlythroughSelectedPoint}
+                  onCameraPathAddPoint={handleCameraPathAddPoint}
+                  onCameraPathRemovePoint={handleCameraPathRemovePoint}
+                  onCameraPathReset={handleCameraPathReset}
+                />
+                <AnimationRigPanel
+                  document={document}
+                  selectedNodeId={selectedNodeId}
+                  setPivotEnabled={setPivotEnabled}
+                  attachPending={attachPending}
+                  preserveMotionOnReparent={preserveMotionOnReparent}
+                  onPreserveMotionOnReparentChange={setPreserveMotionOnReparent}
+                  onToggleSetPivot={toggleSetPivot}
+                  onAddPivot={handleAddPivot}
+                  onBeginAttach={handleBeginAttach}
+                  onCancelAttach={handleCancelAttach}
+                  onDetach={handleDetach}
+                  sharedRigNamespace={sharedRigNamespace}
+                  onSharedRigNamespaceChange={setSharedRigNamespace}
+                  onCreateSharedRig={handleCreateSharedRig}
+                  onReviseSharedRig={handleReviseSharedRig}
+                  onClearSharedRig={handleClearSharedRig}
+                  reusablePoseNames={savedPoses(document).map(({ id, name }) => ({ id, name }))}
+                  onCapturePose={handleCaptureReusablePose}
+                  onRemovePose={(id) => applyAction(() => {
+                    session.apply((current) => removeSavedPose(current, id))
+                  })}
+                  onPreviewPose={handlePreviewReusablePose}
+                  onApplyPose={handleApplyReusablePose}
+                  onMirrorPose={handleMirrorReusablePose}
+                  targetPreview={<TwoBoneTargetPreview
+                    key={JSON.stringify([projectLifecycle.generation, activeClip?.id])}
+                    document={document} clip={activeClip} frame={animation.frame}
+                    selectedNodeId={selectedNodeId} revision={session.revision} disabled={!canSolve}
+                    preview={currentPlan}
+                    onPreview={(plan) => {
+                      setChainPlan(plan)
+                      if (plan) animationWorkspace.setFrame(plan.keys[0].key.frame)
+                    }}
+                    onCommit={(plan) => applyAction(() => {
+                      if (plan !== currentPlan || !canSolve) throw new Error('Preview the range again')
+                      session.apply(bakeTargetKeysEdit(plan, session.revision))
+                      setChainPlan(null)
+                      setStatus(`Committed ${plan.keys.length} pose keys · Cmd/Ctrl+Z to undo`)
+                    })}
+                  />}
+                />
+                <section className="panel-section" aria-label="Motion Review" data-motion-review="">
+                  <h3>Motion review</h3>
+                  <label>
+                    <input type="checkbox" checked={motionReviewEnabled}
+                      onChange={(event) => setMotionReviewEnabled(event.target.checked)} />
+                    Show motion trail and onion poses
+                  </label>
+                  <label>
+                    Neighbor frames
+                    <input type="number" min="0" max="12" step="1" value={motionReviewCount}
+                      onChange={(event) => setMotionReviewCount(Math.max(0, Math.min(12, Number(event.target.value) || 0)))} />
+                  </label>
+                  <fieldset>
+                    <legend>Local offset</legend>
+                    {(['x', 'y', 'z'] as const).map((axis) => (
+                      <label key={axis}>
+                        {axis.toUpperCase()}
+                        <input type="number" step="0.1" aria-label={`Local Offset ${axis.toUpperCase()}`}
+                          value={motionReviewOffset[axis]}
+                          onChange={(event) => {
+                            const value = Number(event.target.value) || 0
+                            setMotionReviewOffset((current) => ({ ...current, [axis]: value }))
+                          }} />
+                      </label>
+                    ))}
+                  </fieldset>
+                </section>
+              </>
+            )}
           </div>
 
           {desktopRuntime && (
@@ -13235,8 +13325,6 @@ export default function App() {
               )}
             </div>
           )}
-
-          {!desktopRuntime && <BridgePanel api={liveApi} />}
 
           {(status !== null ||
             fileError !== null ||
@@ -13410,5 +13498,29 @@ export default function App() {
         />
       )}
     </div>
+  )
+}
+
+/** Keep panels mounted so jumping between tools preserves pending edits. */
+function SidebarJump({ target, children }: { target: string; children: string }) {
+  return (
+    <button
+      type="button"
+      data-sidebar-jump={target}
+      onClick={(event) => {
+        const heading = event.currentTarget.closest('.panel-heading')
+        const panel = heading?.closest('.parts-panel')
+        const section = panel?.querySelector<HTMLElement>(target)
+        if (!heading || !panel || !section) return
+        if (section instanceof HTMLDetailsElement) section.open = true
+        section.tabIndex = -1
+        section.focus({ preventScroll: true })
+        const tabs = panel.querySelector('.sidebar-tabs')
+        const top = tabs?.getBoundingClientRect().bottom ?? panel.getBoundingClientRect().top
+        panel.scrollTop += section.getBoundingClientRect().top - top - heading.getBoundingClientRect().height
+      }}
+    >
+      {children}
+    </button>
   )
 }

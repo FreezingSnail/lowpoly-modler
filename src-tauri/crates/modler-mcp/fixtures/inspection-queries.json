@@ -329,6 +329,10 @@
       "query": { "kind": "relief-pages" }
     },
     {
+      "name": "recipe-simplify-job-example",
+      "query": { "kind": "simplify-job", "action": "start", "partId": "part-wall" }
+    },
+    {
       "name": "simplify-preview-whole-scene",
       "query": { "kind": "simplify-preview" }
     },

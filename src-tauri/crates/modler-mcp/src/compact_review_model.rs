@@ -9785,6 +9785,11 @@ async fn execute_review(
         "pairChecksPerformed": geometry.get("pairChecksPerformed").cloned().unwrap_or(Value::Null),
         "searchTruncated": geometry_search_truncated,
         "rankedRowsComplete": geometry_ranked_rows_complete,
+        "largestParts": geometry["parts"].as_array().into_iter().flatten().take(5)
+            .map(|row| json!({"partId":row["partId"],"triangles":row["triangleCount"]})).collect::<Vec<_>>(),
+        "largestGroups": geometry["groups"].as_array().into_iter().flatten().take(5)
+            .map(|row| json!({"groupId":row["groupId"],"triangles":row["triangleCount"]})).collect::<Vec<_>>(),
+        "savingsQuery": {"kind":"simplify-job","action":"start","rankSavings":true},
     });
     if let Some(evidence) = &surface_evidence {
         geometry_facts["surfaceEvidence"] = evidence.clone();

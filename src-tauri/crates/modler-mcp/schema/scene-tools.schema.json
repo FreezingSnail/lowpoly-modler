@@ -46,6 +46,7 @@
               { "$ref": "#/$defs/facesQuery" },
               { "$ref": "#/$defs/changesQuery" },
               { "$ref": "#/$defs/geometryQuery" },
+              { "$ref": "#/$defs/simplifyJobQuery" },
               { "$ref": "#/$defs/simplifyPreviewQuery" },
               { "$ref": "#/$defs/packPreviewQuery" },
               { "$ref": "#/$defs/deleteGroupPreviewQuery" },
@@ -581,6 +582,7 @@
             "description": "Bounded sampled motion analysis over one committed clip range: samples 1-16 target part/group nodes at integer frames in frameRange {start,end,step} (positive integer step, endpoint included exactly once including a final short step, bounds inside the clip), composing parent/pivot transforms and converting target mesh vertices into the optional relativeTo node's frame (inverse(reference world) * target world). Returns per-target union bounds and axis extrema with frames in reference-frame coordinates, endpoint closure first/last bounds and positions, travel and delta distances in world metres, measured/evaluated frame counts and bounded work accounting. Optional pairs (1-16 independent explicit stored part pairs, each with optional tolerance/clearance overrides and request-level nonnegative finite tolerance/clearance defaults) resolve through the editor distance kernel at every sampled frame and report minimum world gap, worst frame, designed contact, clearance violation, surface intersection, AABB penetration candidate and containment caveat separately. Start caps are 16 targets, 16 pairs, 256 poses, 250000 vertex samples, 250000 shared triangle-pair surface checks and 12288 result-row bytes; pose/vertex/work/result caps and cancellation return explicit partial status with unmeasured frames/targets/pairs instead of silently truncating. Unknown ids, invalid ranges, invalid pair specs/tolerances and singular references reject. Read-only; never changes revision, selection, playhead or history. Sampled integer frames only; never proves between-sample motion, continuous collision absence or volume containment.",
             "properties": {
               "kind": { "const": "motion-analysis" },
+              "autoPairs": { "type": "boolean", "description": "Review candidate pairs among target descendants. Listed pairs mark intended contact. Returns automatic findings and frame sheet requests." },
               "clipId": { "$ref": "#/$defs/referenceId" },
               "targetIds": {
                 "type": "array",
@@ -882,6 +884,9 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
+              "toPoseId": { "$ref": "#/$defs/referenceId", "description": "Transition to a second saved pose at endFrame. Returns editable set-key commands." },
+              "endFrame": { "type": "integer", "minimum": 1 },
+              "overwrite": { "type": "boolean", "description": "Allow replacing existing keys in the transition interval." },
               "counterparts": {
                 "minProperties": 1,
                 "type": "object",
@@ -1078,6 +1083,23 @@
             "properties": {
               "kind": { "const": "node-metadata" },
               "nodeId": { "$ref": "#/$defs/referenceId" }
+            }
+          },
+          "simplifyJobQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "action"],
+            "description": "Start a background simplify preview with optional part or group scope. Poll status, result or cancel with jobId. Only result accepts offset.",
+            "properties": {
+              "kind": { "const": "simplify-job" },
+              "targetRatio": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Preview constrained triangle reduction on closed solid parts." },
+              "rankSavings": { "type": "boolean", "description": "On start, rank measured triangle savings and report repeated meshes, animation, paint and recent weld impact." },
+              "action": { "enum": ["start", "status", "result", "cancel"] },
+              "jobId": { "type": "string", "minLength": 1 },
+              "offset": { "type": "integer", "minimum": 0 },
+              "groupId": { "$ref": "#/$defs/referenceId" },
+              "partId": { "$ref": "#/$defs/referenceId" },
+              "includeDescendants": { "type": "boolean" }
             }
           },
           "simplifyPreviewQuery": {
@@ -3174,6 +3196,18 @@
               "type": {
                 "const": "update-clip"
               },
+              "capturePoseId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Save the shared rig at poseFrame as a named pose. Supply poseName and omit clip metadata changes."
+              },
+              "poseName": {
+                "$ref": "#/$defs/clipName"
+              },
+              "poseFrame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
               "clipId": {
                 "$ref": "#/$defs/referenceId"
               },
@@ -3203,6 +3237,13 @@
               {
                 "required": [
                   "loop"
+                ]
+              },
+              {
+                "required": [
+                  "capturePoseId",
+                  "poseName",
+                  "poseFrame"
                 ]
               }
             ]
@@ -4275,6 +4316,35 @@
             "properties": {
               "type": {
                 "const": "lathe-profile"
+              },
+              "replaceExisting": {
+                "type": "boolean",
+                "description": "Resample the solid part at partId and its current position. Preserve transforms and animation."
+              },
+              "bandColors": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 32,
+                "items": {
+                  "$ref": "#/$defs/color"
+                },
+                "description": "Cycle these RGBA colors over the ordered profile bands."
+              },
+              "copies": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64,
+                "description": "Separate solid islands in one mesh. Requires spacing when above one."
+              },
+              "spacing": {
+                "$ref": "#/$defs/vec3",
+                "description": "Part-local offset per island."
+              },
+              "heightVariation": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 0.9,
+                "description": "Deterministic height variation across islands, from 0 to 0.9."
               },
               "position": {
                 "$ref": "#/$defs/vec3"
@@ -5433,6 +5503,21 @@
               "type": {
                 "const": "animate-oscillate"
               },
+              "rotationWave": {
+                "type": "boolean",
+                "description": "Bake a local rotation wave in degrees around direction. Uses nodeIds order, phaseCycles and staggerCycles (default one cycle across chain). Samples original position and scale. Locked targets reject."
+              },
+              "frameStep": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "description": "Rotation wave sample interval. Defaults to one frame, including the end frame."
+              },
+              "endAmplitude": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Rotation wave peak degrees on the last node. Amplitude varies linearly along the chain."
+              },
               "clipId": {
                 "$ref": "#/$defs/referenceId"
               },
@@ -5557,6 +5642,16 @@
             "properties": {
               "type": {
                 "const": "simplify-parts"
+              },
+              "targetRatio": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Fraction of triangles to retain, strictly between zero and one. Requires partId and candidateDigest from simplify-job."
+              },
+              "candidateDigest": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Exact reduction candidate returned by the corresponding worker preview."
               },
               "groupId": {
                 "$ref": "#/$defs/referenceId",
@@ -8878,6 +8973,10 @@
             "properties": {
               "type": {
                 "const": "add-mesh"
+              },
+              "replaceExisting": {
+                "type": "boolean",
+                "description": "Replace only the named part mesh. Supply its current position and partId. Omit placement and name overrides. Unsupported painted or bound targets reject. Preview with edit-batch-preflight."
               },
               "position": {
                 "$ref": "#/$defs/vec3"

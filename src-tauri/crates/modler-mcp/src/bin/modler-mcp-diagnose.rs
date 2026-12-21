@@ -45,6 +45,7 @@ usage: modler-mcp-diagnose [--json] [--timeout-secs <n>] [--expected-schema-dir 
                             [--catalog-profile <full|compact>]
                             [--host-tools <name,name,...>]
                             [--helper <path>] [--helper-arg <arg>]... [helper-path]
+       modler-mcp-diagnose --scene-status
        modler-mcp-diagnose --help
 
 exit codes: 0 = helper matches expected, 1 = drift, 2 = diagnostic failure";
@@ -139,8 +140,32 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
     Ok(Some(cli))
 }
 
+/// Explicit probe only. A normal catalog diagnostic never opens a scene socket.
+fn scene_status() -> ExitCode {
+    use modler_mcp::{SceneTransport, SocketTransport};
+    use modler_scene_ipc::codes;
+    use serde_json::{json, Map, Value};
+    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+    let transport = SocketTransport::from_env();
+    let query = Map::from_iter([("kind".to_owned(), Value::from("summary"))]);
+    let (state, next, exit) = match runtime.block_on(transport.inspect(Some(query))) {
+        Ok(_) => ("connected", "Inspect the current project identity and revision before editing.", 0),
+        Err(error) => match error.code.as_str() {
+            codes::TIMEOUT => ("timeout", "Wait for the editor to respond, then inspect a fresh summary.", 1),
+            codes::APPROVAL_REQUIRED => ("pending", "Check the Modler access panel for this attachment.", 1),
+            codes::ACCESS_DENIED => ("denied", "Respect the disconnected session. Check the access panel.", 1),
+            codes::SCENE_RESET | codes::PROJECT_REPLACED => ("changed", "Inspect a new summary and discard old IDs.", 1),
+            codes::APP_UNAVAILABLE => ("unavailable", "Open Modler and check local IPC access.", 1),
+            _ => ("unverified", "Check the editor access panel and helper version.", 1),
+        },
+    };
+    println!("{}", json!({"state":state,"nextAction":next}));
+    ExitCode::from(exit)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--scene-status"] { return scene_status(); }
     let cli = match parse_args(&args) {
         Ok(Some(cli)) => cli,
         Ok(None) => {

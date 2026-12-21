@@ -1160,3 +1160,18 @@ describe('GIF encoder worker core parity and protocol', () => {
     ).toMatch(/background/)
   })
 })
+
+it('independently decodes eight registered sheet cells with loop and endpoint timing', async () => {
+  const { encodeGifSheet } = await import('./gifSheet')
+  const sheet = await encodeGifSheet({
+    clips: Array.from({ length: 8 }, (_, i) => ({ id: String(i), label: 'Clip ' + i, endFrame: 5 })),
+    columns: 4, cellWidth: 8, cellHeight: 8, tickDelayCs: 10, maxBytes: 20_000_000,
+    renderCell: async (clip, frame) => solidFrame(8, 8, [Number(clip.id) * 30, frame * 30, 20, 255], 10).rgba,
+  })
+  const decoded = decodeGif(sheet.bytes)
+  expect(decoded).toMatchObject({ width: 32, height: 16, hasLoopExtension: true, loopCount: 0 })
+  expect(decoded.frames.map(f => f.delayCs)).toEqual([10, 10, 10])
+  for (let i = 0; i < 8; i++) {
+    expect(pixelAt(decoded.frames[2], i % 4 * 8 + 4, Math.floor(i / 4) * 8 + 4, 32)).toEqual([i * 30, 150, 20, 255])
+  }
+})

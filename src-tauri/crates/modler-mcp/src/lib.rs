@@ -3283,6 +3283,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["geometry", "polygons", "triangles", "vertices", "budget", "redundant", "overhang", "surface"],
     },
     ReferenceQueryIntent {
+        kind: "simplify-job",
+        phrases: &["simplify job", "simplification job", "simplify progress"],
+        keywords: &["simplify", "job", "status", "result", "cancel", "progress"],
+    },
+    ReferenceQueryIntent {
         kind: "simplify-preview",
         phrases: &["simplify preview", "preview simplify savings", "coplanar simplify"],
         keywords: &["simplify", "preview", "coplanar", "savings", "budget"],
@@ -5112,6 +5117,18 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "surfaceEvidence",
             "nextCursor",
         ],
+        "simplify-job" => vec![
+            "kind",
+            "jobId",
+            "revision",
+            "state",
+            "completed",
+            "total",
+            "error",
+            "offset",
+            "nextOffset",
+            "items",
+        ],
         "simplify-preview" => vec![
             "kind",
             "revision",
@@ -5616,6 +5633,17 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
                 "surfaceEvidence detailPairs measure projected detail/support spans and overhang in the support face plane (a measurement, not defect proof); near-coplanar candidates require overlapping projected faces, nearly parallel normals within angle tolerance and small plane distance within tolerance. Face-pair (50000) and per-part face (512) budgets stop explicitly in search.truncated/incompleteReason.",
             ],
             paginated: true,
+            projection: None,
+        },
+        "simplify-job" => ReferenceQueryMeta {
+            title: "Control or inspect a bounded simplification job",
+            units: "completed, total and offset are integer item counts; jobId is an opaque identifier.",
+            scope: "action is required and is start, status, result or cancel. start accepts optional partId or groupId scope and includeDescendants; status, result and cancel require jobId. offset pages result items.",
+            continuation: "For result pages, pass nextOffset as offset until nextOffset is null. Job state, completed and total describe progress; terminal errors are returned in error.",
+            notes: &[
+                "Jobs are bounded and do not replay a completed mutation. Use status to reconcile progress and result to retrieve completed items.",
+            ],
+            paginated: false,
             projection: None,
         },
         "simplify-preview" => ReferenceQueryMeta {
@@ -9511,6 +9539,7 @@ mod tests {
                 "#/$defs/facesQuery",
                 "#/$defs/changesQuery",
                 "#/$defs/geometryQuery",
+                "#/$defs/simplifyJobQuery",
                 "#/$defs/simplifyPreviewQuery",
                 "#/$defs/packPreviewQuery",
                 "#/$defs/deleteGroupPreviewQuery",
@@ -14376,7 +14405,7 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 42, "every advertised query kind is covered");
+        assert_eq!(available.len(), 43, "every advertised query kind is covered");
         let examples_registry: Value =
             serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
@@ -16114,7 +16143,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 42);
+        assert_eq!(query_rows.len(), 43);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),

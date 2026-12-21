@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Vector3 } from 'three'
 import { createCharacterFixture } from '../editor/characterFixture'
 import { clipPoseOverrides } from '../editor/animationPose'
+import { planPoseTransition } from '../editor/poseTransition'
 import { planChainBake } from '../editor/chainBake'
 import { targetBakeSetKeyCommands } from '../editor/animationTargetEdits'
 import { EditorSession } from '../editor/session'
@@ -108,4 +109,42 @@ describe('read-only animation inspection', () => {
     expect(() => api.inspectDetails({ ...plant, endFrame: 90, offset: { ...zero, x: 0.1 } })).toThrow(/256 key/)
     expect(session.canUndo).toBe(false)
   })
+})
+
+it('captures named poses and emits an atomic transition after native archive reopen', () => {
+  const source = new EditorSession(createCharacterFixture())
+  const api = createLiveEditorApi({ session: source })
+  const capture = (id: string, frame: number) => ({
+    type: 'update-clip', clipId: 'hop', capturePoseId: id, poseName: id, poseFrame: frame,
+  })
+  const commands = [capture('down', 0), capture('up', 12)]
+  expect(api.execute({ dslVersion: 1, baseRevision: 0, commands })).toMatchObject({ ok: true })
+  expect(api.execute({ dslVersion: 1, baseRevision: 1, commands }).ok).toBe(false)
+  const reopened = decodeProjectArchive(encodeProjectArchive(source.document))
+  const session = new EditorSession(reopened)
+  const editor = createLiveEditorApi({ session })
+  expect(editor.inspectDetails({ kind: 'shared-rig' })).toMatchObject({
+    savedPoses: expect.arrayContaining([expect.objectContaining({ id: 'down' }), expect.objectContaining({ id: 'up' })]),
+  })
+  const query = { ...gesture, poseId: 'down', toPoseId: 'up', frame: 10, endFrame: 13 }
+  expect(() => editor.inspectDetails(query)).toThrow(/overlaps/)
+  for (const fault of ['missing', 'duplicate', 'namespace']) {
+    const broken = structuredClone(reopened)
+    const rig = broken.sharedRig!
+    if (fault === 'missing') rig.controls.pop()
+    if (fault === 'duplicate') rig.controls.push({ ...rig.controls[0] })
+    if (fault === 'namespace') rig.exportNamespace += '-other'
+    expect(() => planPoseTransition(broken, { fromPoseId: 'down', toPoseId: 'up',
+      clipId: 'hop', start: 10, end: 13, overwrite: true })).toThrow(/binding|rig|control/i)
+  }
+  const preview = editor.inspectDetails({ ...query, overwrite: true }) as Extract<AnimationPreviewResult, { kind: 'pose-preview' }>
+  expect(preview.frameCount).toBe(4)
+  expect(session.canUndo).toBe(false)
+  expect(editor.execute({ dslVersion: 1, baseRevision: 0, commands: preview.commands })).toMatchObject({ ok: true })
+  const keys = session.document.clips[0].tracks.find(track => track.nodeId === 'stand')!.keys
+  expect(keys.find(key => key.frame === 10)?.position.y).toBe(0)
+  expect(keys.find(key => key.frame === 13)?.position.y).toBe(0.4)
+  expect(keys.find(key => key.frame === 6)?.position.y).toBe(-0.15)
+  expect(session.undo()).toBe(true)
+  expect(session.document).toEqual(reopened)
 })

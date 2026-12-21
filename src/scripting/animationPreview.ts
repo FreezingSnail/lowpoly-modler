@@ -1,3 +1,4 @@
+import { planPoseTransition } from '../editor/poseTransition'
 import { previewTargetBake, targetBakeSetKeyCommands, type TargetBakePreview } from '../editor/animationTargetEdits'
 import { planChainBake } from '../editor/chainBake'
 import type { ProjectDocument } from '../editor/document'
@@ -50,6 +51,16 @@ export function inspectAnimationPreview(
     }
     const pose = counterparts ? mirrorPose(source, Object.assign(Object.create(null), counterparts)) : source
     const updates = resolvePoseBindings(document, pose)
+    if (query.toPoseId && query.endFrame !== undefined) {
+      const planned = planPoseTransition(document, { fromPoseId: poseId, toPoseId: query.toPoseId,
+        clipId, start: frame, end: query.endFrame, overwrite: query.overwrite })
+      const clip = planned.clips.find(item => item.id === clipId)!
+      const keys = clip.tracks.filter(track => updates.has(track.nodeId)).flatMap(track =>
+        track.keys.filter(key => key.frame >= frame && key.frame <= query.endFrame!)
+          .map(key => ({ nodeId: track.nodeId, key })))
+      const plan = previewTargetBake(document, { clipId, keys, baseRevision, currentRevision: revision })
+      return { kind: query.kind, ...describeKeys(plan, revision) }
+    }
     const keys = Array.from(updates, ([nodeId, { position, rotation, scale }]) =>
       ({ nodeId, key: { frame, position, rotation, scale } }))
     const plan = previewTargetBake(document, { clipId, keys, baseRevision, currentRevision: revision })

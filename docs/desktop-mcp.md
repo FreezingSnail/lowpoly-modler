@@ -3575,7 +3575,9 @@ basename) is ever returned**: the destination lives only in the desktop app,
 and a failed write reports a fixed path-free message. A project that has
 never been opened from or saved to such a destination reports `unsaved`;
 save it once through the editor (which shows the dialog and authorizes the
-destination). Starting a New project forgets the old destination, so an MCP
+destination). Subsequent desktop Save clicks reuse that file. Opening a
+project links Save to the opened file once the editor accepts it.
+Starting a New project forgets the old destination, so an MCP
 save can never overwrite the previously opened file.
 
 ```json
@@ -3724,11 +3726,11 @@ outcomes are delivered exactly once, then the next start is fresh:
 | `busy` | A gesture became active while the picker was open. Bytes discarded, destination restored. |
 | `failed` | The picked bytes were corrupt or the picker failed. Destination restored; the message is fixed and path-free. |
 
-Destination mechanics (Rust-side, invisible to MCP callers): reading a
-picked file remembers it as the active destination on a depth-1 stack over
-the previous destination. Any non-`opened` terminal outcome restores that
-previous destination, so a discarded pick can never strand later saves.
-A fresh New project clears both the destination and the stack. Demo: open
+The desktop app stages the selected path in Rust until the editor commits
+the open. During validation and dirty confirmation, Save still belongs to
+the current document. A canceled or rejected open leaves that destination
+unchanged. Inserting a component never selects a save destination.
+A fresh New project clears both the active and pending destinations. Open
 a saved chair project, observe the new generation token, then submit an
 edit batch pinned to the pre-open revision — it returns `stale-revision`
 and the opened chair document is untouched.
@@ -4678,3 +4680,102 @@ recorded fields, live sample results and commands
 The navigation, graphics, scene and MCP paths above are from the locally
 built ad-hoc-signed bundle. They are not a claim of a published or notarized
 release.
+
+### Animated stress benchmark
+
+Run `node --import tsx scripts/benchmark/agent-stress.mjs` from the checkout.
+The generated scene has 49 parts, 27,068 triangles, nine clips and two cameras.
+It includes a crossing at frame 11, touching pads, separate solid islands and
+a painted seam. Each inspection runs twice. The adapter measurements use an
+in-process structured-clone channel and exclude native socket and WebView IPC.
+The script checks revision and undo state after every pair of reads.
+
+One local run produced these observations. Times vary with host and runtime.
+
+| Query | First ms | Repeat ms | Response bytes |
+| --- | ---: | ---: | ---: |
+| summary | 2.06 | 0.25 | 536 |
+| simplify-preview, environment | 108.03 | 57.79 | 4,178 |
+| motion-analysis, fold-0 | 2.93 | 0.32 | 1,975 |
+
+### Background simplification
+
+Start a read-only worker with `inspect_scene({"query":{"kind":"simplify-job","action":"start","groupId":"environment"}})`.
+Omit the scope for the whole project or use a single partId. Poll with
+`{"kind":"simplify-job","action":"status","jobId":"simplify-1"}` using the
+returned jobId. When ready, use action `result` and pass each nextOffset as
+offset until null. The items use the same counts and skip reasons as
+simplify-preview. Use action `cancel` to terminate a running worker. Jobs expire
+after five minutes and are bound to the attachment, project and revision.
+Start again after a change or failed worker. Apply with a revision-pinned
+simplify-parts command after reviewing the rows.
+
+### Recovery and review workflows
+
+After a transport timeout or restart, request a fresh summary. A new connection
+uses the normal attachment handshake. Explicit revocation ends the connection.
+If a write loses its acknowledgement, check the returned project identity and
+revision, then inspect the affected parts before deciding whether any edit is
+still needed. Never replay a lost write automatically. The optional
+`modler-mcp-diagnose --scene-status` probe requests a summary and prints a
+path-free status and suggested next step.
+
+For measured polygon savings, set `rankSavings: true` on the simplify-job start
+request. The rows distinguish triangle savings from weld deltas and flag
+animation, repeated topology and mapped paint. For conservative reduction,
+start a job with `partId` and `targetRatio` (the fraction of triangles to
+retain). Check the achieved count, `targetReached` and `candidateDigest`.
+Submit a single-part `simplify-parts` command using the same ratio, digest
+and `previewRevision` at the reviewed base revision. Unsupported meshes are
+skipped, including open surfaces, disconnected shells, sharp transitions and
+mapped paint. Edits with a skipped target fail atomically.
+
+Use `motion-analysis` with `autoPairs: true`, `targetIds`, `clipId` and a
+`frameRange` containing start, end and step. A step of 1 checks every integer
+frame. Explicit pairs are tagged as intended. The automatic review expands
+groups up to 128 parts and samples up to 256 frames. Narrow the scope when
+coverage is partial. Bounds overlap ranks confirmed surface intersections.
+It cannot establish penetration depth or containment. Use a finding's
+`preview` with compact `render_preview` or its `sheet` with native
+`render_scene`. Remove `isolateNodeIds` for surrounding context.
+Animate → Geometry review → Scan pairs also offers frame jumps and sheets.
+Select 2–16 parts for a scoped scan. A revision change invalidates the result.
+
+`add-mesh` and `lathe-profile` support `replaceExisting: true` to retain a
+keyed part's identity. Supply its current position. Profiles also accept
+`copies`, `spacing`, `heightVariation` and `bandColors`. Use
+`animate-oscillate` with `rotationWave: true` for a local-axis wave in degrees.
+Use `update-clip` with `capturePoseId`, `poseName` and `poseFrame` to save a
+rig pose. Inspect `shared-rig` for the current namespace's pose count and
+first page of names and IDs. A `pose-preview` with `poseId`, `toPoseId`,
+`frame` and `endFrame` returns key commands. Overlapping keys require explicit
+`overwrite: true`.
+
+In GIF Export, select a static saved camera and choose **Encode clip sheet**.
+The grid uses project order, up to four columns and twelve clips. Short clips
+hold their last pose. Effects can leave the camera gate. The sheet uses the
+chosen sampling rate rounded to GIF centiseconds, caps cells at 256 pixels
+wide and reduces them to fit a 256 MiB frame buffer. Encodes over 20,000,000
+bytes report the actual size before any save. Review the preview before saving.
+
+### Local archive tools
+
+Run from the repository root with Node and the installed project dependencies.
+
+```sh
+node --import tsx scripts/headless/session.mjs --headless --out /tmp/modler-review --input source.lowpoly
+node --import tsx scripts/headless/compare.mjs source.lowpoly candidate.lowpoly 1 0.98
+```
+
+The session reads one JSON object per line. Start with
+`{"method":"inspect_scene","query":{"kind":"summary"}}`. Use `apply_edits`
+with batch fields at the top level and `save_project` with only `baseRevision`
+to publish a native archive under a private run directory. Omit the input
+for a blank scene. Desktop workers, rendering and GPU export require Modler.
+
+The comparison reads both archives without writing them. The optional
+arguments are integer frame stride and minimum silhouette intersection over
+union. It uses 96 × 96 CPU masks in the source's saved views and reports
+triangle changes, binding changes, clip coverage, worst frames and new sampled
+surface crossings. Geometry outside the saved views and subpixel changes may
+be invisible. Empty masks and incomplete scans cannot pass verification.

@@ -37,7 +37,7 @@ async function flush(): Promise<void> {
 }
 
 function setup(
-  options: { generation?: () => number; withoutInspectDetailsAsync?: boolean } = {},
+  options: { now?: () => number; generation?: () => number; withoutInspectDetailsAsync?: boolean } = {},
 ) {
   let channel: SceneChannel<SceneEvent> | null = null
   const calls: Array<{ command: string; args: Record<string, unknown> }> = []
@@ -200,7 +200,7 @@ function setup(
       channel = { onmessage: null } as SceneChannel<SceneEvent>
       return channel as unknown as SceneChannel<T>
     },
-    now: () => 1_000,
+    now: options.now ?? (() => 1_000),
   })
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
@@ -566,6 +566,25 @@ describe('desktop scene client', () => {
       kind: 'result',
       data: { ok: false, code: 'stale-revision', revision: 9, issues: [] },
     })
+  })
+
+  it('drops expired inspections and can still reply to a fresh summary', async () => {
+    let time = 1000
+    const { client, inspectDetails, emit, calls } = setup({ now: () => time })
+    await client.subscribeScene('Project')
+    const query = { kind: 'summary' }
+    const original = inspectDetails.getMockImplementation()!
+    inspectDetails.mockImplementationOnce((q) => {
+      time = 6000
+      return original(q)
+    })
+    emit(requestEvent({ query }))
+    emit(requestEvent({ query, requestId: 'expired' }))
+    emit(requestEvent({ query, requestId: 'fresh', expiresAt: 7000 }))
+    await flush()
+    expect(inspectDetails).toHaveBeenCalledTimes(2)
+    expect(calls.filter((c) => c.command === 'scene_reply').map((c) => c.args.requestId))
+      .toEqual(['fresh'])
   })
 
   it('routes an explicit inspection query to inspectDetails', async () => {

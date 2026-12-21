@@ -444,6 +444,10 @@
         "nextCursor": null
       }
     },
+    "simplify-job": {
+      "query": { "kind": "simplify-job", "action": "start", "partId": "part-wall" },
+      "result": { "kind": "simplify-job", "revision": 3, "jobId": "simplify-1", "state": "running" }
+    },
     "simplify-preview": {
       "query": { "kind": "simplify-preview", "partId": "part-wall" },
       "result": {
