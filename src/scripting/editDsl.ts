@@ -5101,12 +5101,20 @@ export interface CompactEditBatchResult {
   createdGroupIds: string[]
   /** Clip ids present after but not before, bounded. */
   createdClipIds: string[]
+  /** Existing part ids modified by this committed step, when journal evidence is available. */
+  modifiedPartIds: string[]
+  /** Existing group ids modified by this committed step, when journal evidence is available. */
+  modifiedGroupIds: string[]
+  /** Existing clip ids modified by this committed step, when journal evidence is available. */
+  modifiedClipIds: string[]
   /** Part ids present before but not after, bounded. */
   removedPartIds: string[]
   /** Group ids present before but not after, bounded. */
   removedGroupIds: string[]
   /** Clip ids present before but not after, bounded. */
   removedClipIds: string[]
+  /** False when the matching committed journal step is unavailable. */
+  journalAvailable: boolean
   /** Exact entities added by the applied diff. */
   added: CompactEditBatchCounts
   /** Exact entities removed by the applied diff. */

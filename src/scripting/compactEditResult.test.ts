@@ -178,6 +178,9 @@ function expectReconciles(
     compact.removedPartIds,
     compact.removedGroupIds,
     compact.removedClipIds,
+    compact.modifiedPartIds,
+    compact.modifiedGroupIds,
+    compact.modifiedClipIds,
   ]) {
     expect(list.length).toBeLessThanOrEqual(MAX_COMPACT_RESULT_IDS_PER_LIST)
   }
@@ -369,6 +372,7 @@ describe('compact edit-batch result', () => {
     expect(result.affected).toEqual({ partIds: [], faceIds: [] })
     expect(result.compact).toMatchObject({
       revision: 0,
+      journalAvailable: false,
       createdPartIds: [],
       removedPartIds: [],
       added: ZERO_COUNTS,
@@ -378,6 +382,53 @@ describe('compact edit-batch result', () => {
       totals: before,
     })
     expect(session.canUndo).toBe(false)
+  })
+
+  it('includes journal-backed modified ids and does not leak them into a later no-op', () => {
+    const { api } = apiFor(fixture())
+    const changed = executeOk(api, {
+      dslVersion: 1, baseRevision: 0, includeCompactResult: true,
+      commands: [{ type: 'transform-part', partId: 'part-a', position: { x: 3, y: 0, z: 0 } }],
+    })
+    expect(changed.compact).toMatchObject({
+      journalAvailable: true,
+      modifiedPartIds: ['part-a'],
+      modifiedGroupIds: [],
+      modifiedClipIds: [],
+    })
+
+    const noop = executeOk(api, {
+      dslVersion: 1, baseRevision: 1, includeCompactResult: true,
+      commands: [{ type: 'resize-part', partId: 'part-a', axis: 'x', factor: 1 }],
+    })
+    expect(noop.revision).toBe(1)
+    expect(noop.compact).toMatchObject({
+      journalAvailable: false,
+      modifiedPartIds: [],
+      modifiedGroupIds: [],
+      modifiedClipIds: [],
+    })
+  })
+
+  it('bounds journal-backed modified ids under the shared row cap', () => {
+    const base = fixture()
+    const manyParts = createProject({
+      ...base,
+      textures: [],
+      parts: Array.from({ length: MAX_COMPACT_RESULT_IDS_PER_LIST }, (_, index) =>
+        part(`many-${index}-${'x'.repeat(80)}`, null, 1)),
+    })
+    const { api } = apiFor(manyParts)
+    const result = executeOk(api, {
+      dslVersion: 1, baseRevision: 0, includeCompactResult: true,
+      commands: manyParts.parts.map((record, index) => ({
+        type: 'transform-part', partId: record.id,
+        position: { x: index + 1, y: 0, z: 0 },
+      })),
+    })
+    expect(result.compact?.journalAvailable).toBe(true)
+    expect(result.compact?.modifiedPartIds.length).toBeLessThan(MAX_COMPACT_RESULT_IDS_PER_LIST)
+    expect(result.compact?.truncated).toBe(true)
   })
 
   it('bounds created-id lists, flags truncation and keeps counts exact', () => {

@@ -8547,6 +8547,7 @@ function compactEditResult(
   before: ProjectDocument,
   after: ProjectDocument,
   revision: number,
+  journalEntry?: ChangeJournalEntry,
 ): CompactEditBatchResult {
   const parts = diffIdLists(
     before.parts.map((part) => part.id),
@@ -8570,6 +8571,9 @@ function compactEditResult(
     parts.removed,
     groups.removed,
     clips.removed,
+    journalEntry?.modifiedPartIds ?? [],
+    journalEntry?.modifiedGroupIds ?? [],
+    journalEntry?.modifiedClipIds ?? [],
   ])
   const [
     createdPartIds,
@@ -8578,12 +8582,19 @@ function compactEditResult(
     removedPartIds,
     removedGroupIds,
     removedClipIds,
+    modifiedPartIds,
+    modifiedGroupIds,
+    modifiedClipIds,
   ] = bounded
   return {
     revision,
+    journalAvailable: journalEntry !== undefined,
     createdPartIds,
     createdGroupIds,
     createdClipIds,
+    modifiedPartIds,
+    modifiedGroupIds,
+    modifiedClipIds,
     removedPartIds,
     removedGroupIds,
     removedClipIds,
@@ -32441,6 +32452,7 @@ export function createLiveEditorApi(
         capturedDocument,
         session.committedDocument,
         session.revision,
+        applied ? journal.entries.find((entry) => entry.fromRevision === transaction.baseRevision && entry.toRevision === session.revision) : undefined,
       )
     }
     return success
@@ -35159,6 +35171,7 @@ export function createLiveEditorApi(
           beforeDocument,
           session.committedDocument,
           session.revision,
+          applied ? journal.entries.find((entry) => entry.fromRevision === batch.baseRevision && entry.toRevision === session.revision) : undefined,
         )
       }
       return success
@@ -35482,6 +35495,7 @@ export function createLiveEditorApi(
           capturedDocument,
           session.committedDocument,
           session.revision,
+          applied ? journal.entries.find((entry) => entry.fromRevision === batch.baseRevision && entry.toRevision === session.revision) : undefined,
         )
       }
       return success
