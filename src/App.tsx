@@ -2051,7 +2051,9 @@ export default function App() {
   }, [animationWorkspace, editorMode])
 
   useEffect(() => {
-    if (!animation.playing) {
+    // The modal runs its own preview clock. Suspend the editor clock without
+    // snapping the frame or losing playback intent, then resume with a fresh timestamp.
+    if (!animation.playing || gifOpen) {
       return
     }
 
@@ -2068,7 +2070,7 @@ export default function App() {
 
     handle = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(handle)
-  }, [animationWorkspace, animation.playing])
+  }, [animationWorkspace, animation.playing, gifOpen])
 
   useEffect(() => {
     liveSelectionRef.current = {

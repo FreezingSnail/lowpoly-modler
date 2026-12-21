@@ -510,7 +510,12 @@ export default function GifExportDialog({
     readonly string[]
   >([])
 
-  const cameras = snapshot.document.cameras ?? []
+  // A fresh fallback on each preview update would invalidate the capture
+  // snapshot and restart the very session that published the update.
+  const cameras = useMemo(
+    () => snapshot.document.cameras ?? [],
+    [snapshot.document.cameras],
+  )
   const viewport = snapshot.viewport ?? null
   const explicitOutputCameraId = snapshot.document.presentation?.outputCameraId
   const initialOutputCameraId =

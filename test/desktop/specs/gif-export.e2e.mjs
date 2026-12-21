@@ -44,6 +44,7 @@ async function appState() {
       mode: app?.dataset.editorMode ?? '',
       activeClipId: app?.dataset.animationActiveClipId ?? '',
       animationFrame: Number(app?.dataset.animationFrame ?? 0),
+      playing: app?.dataset.animationPlaying === 'true',
       status:
         document.querySelector('.panel-status:not(.panel-status--error)')
           ?.textContent?.trim() ?? '',
@@ -419,10 +420,12 @@ async function runExportCase({ clipName, expectSummaryParts }) {
     { timeout: 30000, label: `gif summary for ${clipName}` },
   )
   const summary = (await appState()).gifSummary
+  const frameAtOpen = (await appState()).animationFrame
 
   // Scrub clean output previews at the first/middle/last planned samples,
   // toggle UI-only guides, then encode once below.
   const scrub = await exerciseScrubPreview()
+  expect((await appState()).animationFrame).toBe(frameAtOpen)
   const encodedPreviewBefore = await (async () => {
     await $('[data-gif-export]').click()
     await waitFor(
@@ -511,6 +514,27 @@ describe(`packaged animated GIF export (${MODE})`, () => {
     })
     const opened = await openFixture()
     await activateClip('ArmWave')
+    await $('[data-animation-play]').click()
+    await waitFor(async () => {
+      const state = await appState()
+      return state.playing && state.animationFrame > 0
+    }, { label: 'timeline advancing before GIF export' })
+
+    // Repeated dismissal must return ownership to exactly one playhead.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await clickButton('Export GIF')
+      await waitFor(async () => (await appState()).gifState !== '', {
+        label: 'GIF dialog responds during playback',
+      })
+      const frozen = (await appState()).animationFrame
+      await browser.pause(160)
+      expect((await appState()).animationFrame).toBe(frozen)
+      await $('[data-gif-cancel]').click()
+      await waitFor(async () => {
+        const state = await appState()
+        return state.gifState === '' && state.playing && state.animationFrame !== frozen
+      }, { label: 'playback resumes after cancel' })
+    }
 
     // ArmWave: endFrame 24, loop=true → frames 0..23 (24), delays sum to
     // 100 cs = 1.00 s, NETSCAPE infinite loop present.
@@ -525,6 +549,13 @@ describe(`packaged animated GIF export (${MODE})`, () => {
       totalDelayCs: 100,
       hasLoop: true,
     })
+
+    const resumedFrame = (await appState()).animationFrame
+    await waitFor(async () => {
+      const state = await appState()
+      return state.playing && state.animationFrame !== resumedFrame
+    }, { label: 'timeline resumes after GIF save' })
+    await $('[data-animation-play]').click()
 
     // DoorSwing: endFrame 24, loop=false → frames 0..24 (25), delays sum
     // to 104 cs ≈ 1.04 s, no loop metadata.
