@@ -12,7 +12,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use modler_mcp::specialist::{self, SpecialistRole};
-use modler_mcp::CatalogProfile;
+use modler_mcp::{CatalogProfile, DEFAULT_CATALOG_PROFILE};
 use serde::Serialize;
 
 /// Sidecar file name produced by Tauri from `binaries/modler-mcp-<triple>`.
@@ -25,14 +25,11 @@ pub const ACP_SERVER_NAME: &str = "lowpoly-modler";
 pub const ACP_ATTACH_TICKET_ENV: &str = "MODLER_MCP_ATTACH_TICKET";
 
 /// Environment variable selecting the sidecar catalog profile when no
-/// `--profile` flag is supplied (`full` default or `compact`).
+/// `--profile` flag is supplied (`compact` by default).
 pub const MCP_CATALOG_PROFILE_ENV: &str = "MODLER_MCP_PROFILE";
 
-/// Explicit argv for the in-app ACP session's compact catalog selection.
+/// Explicit argv for the compact catalog selection.
 pub const COMPACT_PROFILE_ARGS: [&str; 2] = ["--profile", "compact"];
-
-/// Verified helper default for the external full catalog selection: empty argv.
-pub const FULL_PROFILE_DEFAULT_ARGS: [&str; 0] = [];
 
 /// Explicit argv accepted by the helper for the full catalog selection.
 pub const EXPLICIT_FULL_PROFILE_ARGS: [&str; 2] = ["--profile", "full"];
@@ -92,16 +89,13 @@ pub struct McpCatalogIdentity {
     pub profile_args: Vec<String>,
 }
 
-/// Return the verified helper argv selecting one catalog profile. Full keeps
-/// the released empty default argv; compact adds explicit `--profile compact`.
+/// Return explicit helper argv selecting one catalog profile.
 pub fn profile_args(profile: CatalogProfile) -> Vec<String> {
-    match profile {
-        CatalogProfile::Full => Vec::new(),
-        CatalogProfile::Compact => COMPACT_PROFILE_ARGS
-            .iter()
-            .map(|arg| (*arg).to_owned())
-            .collect(),
-    }
+    let args = match profile {
+        CatalogProfile::Full => EXPLICIT_FULL_PROFILE_ARGS,
+        CatalogProfile::Compact => COMPACT_PROFILE_ARGS,
+    };
+    args.into_iter().map(str::to_owned).collect()
 }
 
 /// Static expected diagnostic identities for both catalog profiles.
@@ -206,7 +200,7 @@ fn role_advertised_tools(profile: CatalogProfile, role: SpecialistRole) -> Vec<S
             .filter(|name| capability.tools.contains(name))
             .map(|name| (*name).to_owned())
             .collect(),
-        // Full-profile role sessions keep the released 13-tool base catalog
+        // Full-profile role sessions keep the released 14-tool base catalog
         // unfiltered; compact discovery is the role-narrowed view.
         CatalogProfile::Full => base_tool_names(profile),
     };
@@ -361,10 +355,10 @@ impl McpCapabilities {
 }
 
 /// Read-only capability summary for the external OpenCode setup command
-/// (`mcp_setup_command`): the full default catalog, unconfigured standard mode.
+/// (`mcp_setup_command`): the compact default catalog, unconfigured standard mode.
 #[tauri::command]
 pub fn mcp_setup_capabilities() -> McpCapabilities {
-    McpCapabilities::standard(CatalogProfile::Full)
+    McpCapabilities::standard(DEFAULT_CATALOG_PROFILE)
 }
 
 /// Result handed to the frontend for OpenCode configuration.
@@ -397,16 +391,14 @@ impl McpSetupResult {
     }
 }
 
-/// Return the setup command for the current process (full catalog default,
-/// unchanged argv).
+/// Return the setup command for the current process (compact catalog default).
 #[tauri::command]
 pub fn mcp_setup_command() -> McpSetupResult {
-    mcp_setup_command_for_profile(CatalogProfile::Full)
+    mcp_setup_command_for_profile(DEFAULT_CATALOG_PROFILE)
 }
 
 /// Return the setup command for an explicit external full or compact catalog
-/// selection. Full preserves the released empty default argv (`--profile full`
-/// is also accepted by the helper); compact uses verified `--profile compact`.
+/// selection. Both profiles use explicit flags.
 pub fn mcp_setup_command_for_profile(profile: CatalogProfile) -> McpSetupResult {
     let development = cfg!(debug_assertions);
     match std::env::current_exe() {
@@ -425,13 +417,13 @@ pub fn mcp_setup_command_for_profile(profile: CatalogProfile) -> McpSetupResult 
 
 /// Return the setup command used by an in-app ACP session. It selects the
 /// compact catalog explicitly with `--profile compact`; the external setup
-/// panel keeps the full default (empty argv) unless the user selects compact.
+/// panel also defaults to compact.
 pub fn mcp_setup_compact_command() -> McpSetupResult {
     mcp_setup_command_for_profile(CatalogProfile::Compact)
 }
 
 /// Resolve the sidecar from an app executable path with the verified argv for
-/// one catalog profile, preserving the full default empty argv.
+/// one catalog profile.
 pub fn resolve_from_current_exe_for_profile(
     executable: &Path,
     development: bool,
@@ -480,12 +472,12 @@ pub fn merge_profile_args(existing: Vec<String>, profile: CatalogProfile) -> Vec
     preserved
 }
 
-/// Resolve the sidecar from an app executable path with the full default argv.
+/// Resolve the sidecar from an app executable path with the default catalog.
 ///
 /// This is split from the Tauri command so tests can exercise paths with
 /// spaces and missing helpers without changing the running process.
 pub fn resolve_from_current_exe(executable: &Path, development: bool) -> McpSetupResult {
-    resolve_from_current_exe_for_profile(executable, development, CatalogProfile::Full)
+    resolve_from_current_exe_for_profile(executable, development, DEFAULT_CATALOG_PROFILE)
 }
 
 fn resolve_from_current_exe_with_args(
@@ -585,7 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_space_preserving_sibling_with_empty_args() {
+    fn resolves_space_preserving_sibling_with_compact_args() {
         let dir = TestDir::new("path with spaces");
         let app = fixture_executable(&dir.0);
         fs::write(&app, b"app").unwrap();
@@ -608,7 +600,7 @@ mod tests {
             executable.contains("path with spaces"),
             "the executable stays one path string: {executable}"
         );
-        assert!(args.is_empty(), "the helper takes no arguments");
+        assert_eq!(args, COMPACT_PROFILE_ARGS);
         assert!(!development);
     }
 
@@ -660,9 +652,8 @@ mod tests {
             dir.0.join(MCP_EXECUTABLE_NAME).to_string_lossy()
         );
         assert!(executable.contains("external profile examples"));
-        assert!(args.is_empty(), "full external default keeps empty argv");
+        assert_eq!(args, EXPLICIT_FULL_PROFILE_ARGS);
         assert_eq!(args, profile_args(CatalogProfile::Full));
-        assert_eq!(FULL_PROFILE_DEFAULT_ARGS.len(), 0);
         assert!(!development);
 
         let compact =
@@ -712,6 +703,8 @@ mod tests {
                 "--specialist-config".to_owned(),
                 "/trusted/role config with spaces.json".to_owned(),
                 "--flag with space".to_owned(),
+                "--profile".to_owned(),
+                "full".to_owned(),
             ]
         );
         assert_eq!(
@@ -734,14 +727,14 @@ mod tests {
         let full = &identities[0];
         let compact = &identities[1];
         assert_eq!(full.catalog_profile, "full");
-        assert_eq!(full.base_tool_count, 13);
+        assert_eq!(full.base_tool_count, 14);
         assert_eq!(
             full.catalog_fingerprint,
             modler_mcp::expected_catalog_fingerprint_for(CatalogProfile::Full)
         );
-        assert!(full.profile_args.is_empty());
+        assert_eq!(full.profile_args, EXPLICIT_FULL_PROFILE_ARGS);
         assert_eq!(compact.catalog_profile, "compact");
-        assert_eq!(compact.base_tool_count, 21);
+        assert_eq!(compact.base_tool_count, 22);
         assert_eq!(
             compact.catalog_fingerprint,
             modler_mcp::expected_catalog_fingerprint_for(CatalogProfile::Compact)
@@ -781,7 +774,7 @@ mod tests {
 
         let value = serde_json::to_value(resolve_from_current_exe(&app, false)).unwrap();
         assert_eq!(value["status"], "ready");
-        assert_eq!(value["args"], serde_json::json!([]));
+        assert_eq!(value["args"], serde_json::json!(COMPACT_PROFILE_ARGS));
         assert_eq!(value["development"], false);
         assert!(value["executable"]
             .as_str()
@@ -836,18 +829,18 @@ mod tests {
     }
 
     #[test]
-    fn setup_capability_command_reports_standard_full_defaults() {
+    fn setup_capability_command_reports_standard_compact_defaults() {
         let capabilities = mcp_setup_capabilities();
-        assert_eq!(capabilities.catalog_profile, "full");
-        assert_eq!(capabilities.base_tool_count, 13);
+        assert_eq!(capabilities.catalog_profile, "compact");
+        assert_eq!(capabilities.base_tool_count, 22);
         assert_eq!(
             capabilities.catalog_fingerprint,
-            modler_mcp::expected_catalog_fingerprint_for(CatalogProfile::Full)
+            modler_mcp::expected_catalog_fingerprint_for(CatalogProfile::Compact)
         );
         assert_eq!(capabilities.catalog_identities.len(), 2);
         assert_eq!(
             capabilities.advertised_tools,
-            modler_mcp::CatalogProfile::Full
+            modler_mcp::CatalogProfile::Compact
                 .tool_names()
                 .iter()
                 .map(|name| (*name).to_owned())
@@ -881,15 +874,15 @@ mod tests {
     }
 
     #[test]
-    fn compact_standard_matrix_preserves_21_base_tools() {
+    fn compact_standard_matrix_preserves_22_base_tools() {
         let capabilities = McpCapabilities::standard(CatalogProfile::Compact);
         assert_eq!(capabilities.catalog_profile, "compact");
-        assert_eq!(capabilities.base_tool_count, 21);
+        assert_eq!(capabilities.base_tool_count, 22);
         assert_eq!(
             capabilities.catalog_fingerprint,
             modler_mcp::expected_catalog_fingerprint_for(CatalogProfile::Compact)
         );
-        assert_eq!(capabilities.advertised_tools.len(), 21);
+        assert_eq!(capabilities.advertised_tools.len(), 22);
         assert!(capabilities.advertised_tools.contains(&"review_model".to_owned()));
         assert!(capabilities.specialist_tools.is_empty());
         assert_eq!(capabilities.mode, CAPABILITY_MODE_STANDARD);
@@ -908,7 +901,7 @@ mod tests {
         assert!(capabilities.review_available);
         assert_eq!(capabilities.writer_ownership, WRITER_SINGLE_NATIVE_GRANT);
         assert!(capabilities.single_session_launchable);
-        assert_eq!(capabilities.advertised_tools.len(), 21 + 4);
+        assert_eq!(capabilities.advertised_tools.len(), 22 + 4);
         assert_eq!(capabilities.specialist_tools.len(), 4);
         for name in [
             "specialist_brief",
@@ -948,8 +941,8 @@ mod tests {
             McpCapabilities::role_filtered(CatalogProfile::Full, SpecialistRole::Reviewer);
         assert!(reviewer.read_only);
         assert_eq!(reviewer.writer_ownership, WRITER_NO_AUTHORING_ROLE);
-        assert_eq!(reviewer.base_tool_count, 13);
-        assert_eq!(reviewer.advertised_tools.len(), 13 + 4);
+        assert_eq!(reviewer.base_tool_count, 14);
+        assert_eq!(reviewer.advertised_tools.len(), 14 + 4);
         assert_eq!(reviewer.role.as_deref(), Some("reviewer"));
 
         let camera = McpCapabilities::role_filtered(

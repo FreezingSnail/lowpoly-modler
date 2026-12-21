@@ -7,12 +7,14 @@ A client-side low-poly 3D modeler for the web, with an optional Tauri desktop sh
 
 ## Desktop agent setup
 
-Choose **Compact** to reduce the tool catalog by 83.51% in wire bytes.
-The in-app **Agent session** already uses it. In **Agent access**, select
-**Compact** before copying the OpenCode configuration.
+**Compact is the default** for in-app sessions, external setup and helpers
+launched without a profile. Its tool catalog is 83.51% smaller on the wire.
+In **Agent access**, copy the OpenCode configuration or choose **Full** for
+the expanded schemas.
 
-For Codex, set `args = ["--profile", "compact"]` in the existing
-`[mcp_servers.lowpoly_modler]` entry and reconnect. See the
+For Codex, leave the profile unset for compact. Existing profile flags still
+work. To opt into full, set `args = ["--profile", "full"]` in
+`[mcp_servers.lowpoly_modler]` and reconnect. See the
 [setup guide](docs/desktop-mcp.md#quick-start) for a first installation,
 verification and [conditional reads](docs/desktop-mcp.md#conditional-scene-reads).
 

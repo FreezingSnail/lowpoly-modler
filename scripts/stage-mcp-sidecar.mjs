@@ -120,8 +120,8 @@ function verifyStagedHelper(stagedFile, { profile, target }) {
   buildDiagnose(target, profile)
 
   function verifyCatalog(catalogProfile) {
-    const extra = catalogProfile === 'compact'
-      ? ['--catalog-profile', 'compact', '--helper-arg', '--profile', '--helper-arg', 'compact']
+    const extra = catalogProfile === 'full'
+      ? ['--catalog-profile', 'full', '--helper-arg', '--profile', '--helper-arg', 'full']
       : []
     const result = spawnSync(
       diagnose,

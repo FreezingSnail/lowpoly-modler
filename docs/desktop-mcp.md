@@ -5,7 +5,7 @@ stdio MCP helper.
 
 ## Quick start
 
-**Choose compact for routine modeling.** Its tool definitions take 68,566
+**Compact is the default for modeling sessions.** Its tool definitions take 68,566
 bytes versus 415,691 for full, an 83.51% reduction on the wire. Model token
 cost depends on how the host presents those definitions.
 
@@ -13,23 +13,24 @@ Open a project in Modler and choose **one** connection.
 
 - **In-app agent** — Open **Agent session**, select the local agent, allow
   access to this project and click **Start session**. Compact is automatic.
-- **OpenCode** — In **Agent access**, switch from **Full** to **Compact**
-  before copying the [configuration](#open-a-project-and-copy-the-setup).
+- **OpenCode** — In **Agent access**, copy the
+  [configuration](#open-a-project-and-copy-the-setup) with **Compact** selected.
   Replace an existing entry for the same server.
-- **Codex** — Edit `~/.codex/config.toml`. If the server is already configured,
-  keep its command and update only `args`. For a first installation, use
+- **Codex** — Edit `~/.codex/config.toml`. For a first installation, use
   the absolute path to the helper inside your copy of the app.
 
 ```toml
 [mcp_servers.lowpoly_modler]
 command = "/Applications/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
-args = ["--profile", "compact"]
 ```
 
-To try compact for one Codex session with the server already configured, run
+With no flag or environment override, the helper serves compact. Existing
+`--profile compact` settings still work. To keep the expanded schemas, set
+`args = ["--profile", "full"]` in that section, preserving any other arguments.
+For a single Codex session with an otherwise argument-free configuration, run
 
 ```sh
-codex -c 'mcp_servers.lowpoly_modler.args=["--profile","compact"]'
+codex -c 'mcp_servers.lowpoly_modler.args=["--profile","full"]'
 ```
 
 After updating Modler, save your work and reopen the app with its matching
@@ -56,12 +57,12 @@ From a source checkout, optionally verify the OpenCode configuration with
 directly, substitute its absolute path in this command.
 
 ```sh
-MODLER_MCP_PROFILE=compact npm run mcp:verify -- --helper "/absolute/path/to/modler-mcp" --catalog-profile compact
+npm run mcp:verify -- --helper "/absolute/path/to/modler-mcp"
 ```
 
 ## Tool catalog
 
-The default full profile exposes fourteen scene tools. The opt-in compact
+Full exposes fourteen scene tools. The default compact
 profile adds eight modeling workflow wrappers (22 total; see
 [Catalog profiles](#catalog-profiles-full-and-compact)):
 
@@ -362,7 +363,9 @@ The panel produces this shape:
       "lowpoly_modler": {
         "type": "local",
         "command": [
-          "/Users/you/Applications/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
+          "/Users/you/Applications/Lowpoly Modler.app/Contents/MacOS/modler-mcp",
+          "--profile",
+          "compact"
         ],
         "codemode": false
       }
@@ -371,17 +374,12 @@ The panel produces this shape:
 }
 ```
 
-The `command` value is one argv element. Spaces and JSON escaping stay inside
-that string; do not split it into a shell command. The panel's default
-configuration is the external full example and keeps `args` empty (14 tools).
+Keep the executable path as one array element, including any spaces.
+The **Startup catalog example** selector sets the profile independently
+of any host plugin.
 
-The panel also offers an explicit **Startup catalog example** choice between
-`full` and `compact` independently of any opt-in TOON/host plugin integration:
-
-- **Full (default):** verified helper defaults with empty args (`--profile
-  full` is also accepted by the helper); 14 tools.
-- **Compact:** explicit `--profile compact` argv after the executable; 22
-  tools.
+- **Compact** defaults to 22 tools with concise schemas and passes `--profile compact`.
+- **Full** exposes 14 tools with expanded schemas and passes `--profile full`.
 
 Selecting a profile updates the displayed configuration JSON, manual setup
 fields, clipboard copy and diagnostic identity together so they agree exactly.
@@ -398,7 +396,7 @@ reconnect. Hosts that lazily or defer tool loading may expose a different tool
 subset after connecting; that host behavior is separate from the selected
 catalog, and catalog byte savings are not promised under lazy loading.
 
-The panel also shows the current helper capability summary (full 14-tool
+The panel also shows the current helper capability summary (compact 22-tool
 standard default, no specialist roles or review tools) with the capability
 matrix, absent roles, writer ownership and startup guidance for supported
 guided/role-filtered opt-in configs; configured role information shows the
@@ -415,30 +413,10 @@ The helper selects its advertised catalog explicitly:
 - `--profile full|compact` on the helper argv (also `--profile=compact`), or
 - environment variable `MODLER_MCP_PROFILE=full|compact`.
 
-The CLI flag wins over the environment; the default is `full`, byte-compatible
-with the released full catalog. Invalid values fail closed with exit code 2 and
-an explanation on stderr before any MCP frame is written. Hosts can opt into
-the compact catalog by passing the flag after the helper path in their argv
-array, for example in `opencode.json`:
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "mcp": {
-    "servers": {
-      "lowpoly_modler": {
-        "type": "local",
-        "command": [
-          "/path/to/Lowpoly Modler.app/Contents/MacOS/modler-mcp",
-          "--profile",
-          "compact"
-        ],
-        "codemode": false
-      }
-    }
-  }
-}
-```
+The CLI flag overrides the environment. With neither set, the helper serves
+`compact`. Invalid values exit with code 2 and an explanation on stderr before
+any MCP frame is written. For the full schemas, choose **Full** in Agent
+access or replace `"compact"` with `"full"` in the command array above.
 
 The compact catalog advertises the same fourteen full-profile tool names and
 annotations plus explicit compact-only adapters (22 tools total: `create_part`,
@@ -746,8 +724,7 @@ The compact profile includes eight extra workflow tools while sending an
 
 In-app ACP sessions launch the same bundled helper explicitly with
 `--profile compact` (see [In-app agent sessions](#in-app-agent-sessions-acp));
-the external setup panel defaults to the full configuration and offers the
-explicit compact example above. The server catalog profile selection is
+the external setup panel also defaults to compact. The server catalog profile selection is
 independent of any optional model-context/TOON host plugin.
 
 #### Conditional scene reads
@@ -1155,7 +1132,7 @@ npm run mcp:verify -- --config opencode.json \
 The script reads `mcp.servers.lowpoly_modler.command[0]` and runs
 `modler-mcp-diagnose --expected-schema-dir src-tauri/crates/modler-mcp/schema`
 (override the server key with `--server`, pass `--catalog-profile full|compact`
-explicitly, or let it infer `--profile compact` from the configured argv; pass
+explicitly, or let it infer the profile from the configured argv; pass
 `--diagnose <path>` to use an already built diagnostic binary). Exit code `0`
 means the configured helper matches this checkout; exit code `1` means the
 helper is stale and prints the matching `npm run desktop:build` (bundled app)
@@ -1212,7 +1189,7 @@ result also carries additive build identity metadata under
 advertised tool catalog and changes on any schema change, including
 constraint-only edits; `buildId` combines that fingerprint with the build
 profile and crate version; `catalogProfile` names the selected catalog
-(`full` default or `compact`). None of these fields contains a filesystem path
+(`compact` by default or `full`). None of these fields contains a filesystem path
 or ticket id. Hosts that ignore `_meta` keep working unchanged, and older
 helpers that omit `catalogProfile` are treated as `full` by diagnostics.
 
@@ -1385,8 +1362,8 @@ argv should use:
 | --- | --- |
 | Transport | `stdio` |
 | Command | absolute path to `Lowpoly Modler.app/Contents/MacOS/modler-mcp` |
-| Args | `[]` (full default) or `["--profile", "compact"]` |
-| Env | none required (`MODLER_MCP_PROFILE=compact` is an alternative to the flag) |
+| Args | `[]` (compact default) or `["--profile", "full"]` |
+| Env | none required (`MODLER_MCP_PROFILE=full` is an alternative to the flag) |
 
 Start the host from the project directory only if your host needs a project
 context. The helper itself does not read the current directory.

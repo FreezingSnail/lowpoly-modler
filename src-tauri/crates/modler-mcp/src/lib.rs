@@ -152,9 +152,8 @@ pub const COMPACT_TOOL_NAMES: [&str; 22] = [
     REVIEW_MODEL,
 ];
 
-/// Catalog profile selected for one sidecar process. `full` is the default
-/// and byte-compatible with the released catalog; `compact` serves the
-/// opt-in inline catalog for smaller model contexts.
+/// Catalog profile selected for one sidecar process. `compact` is the default
+/// inline catalog; `full` remains available by explicit selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CatalogProfile {
@@ -194,7 +193,7 @@ impl CatalogProfile {
 }
 
 /// Default catalog profile when neither CLI nor environment selects one.
-pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
+pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Compact;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
@@ -334,12 +333,13 @@ pub struct BuildIdentity {
     /// 16 lowercase hex FNV-1a fingerprint of the canonical catalog JSON.
     pub catalog_fingerprint: String,
     /// Selected catalog profile (`full` or `compact`).
-    #[serde(default = "default_catalog_profile_string")]
+    #[serde(default = "legacy_catalog_profile_string")]
     pub catalog_profile: String,
 }
 
-fn default_catalog_profile_string() -> String {
-    DEFAULT_CATALOG_PROFILE.as_str().to_owned()
+fn legacy_catalog_profile_string() -> String {
+    // Identities predating profile selection always described the full catalog.
+    CatalogProfile::Full.as_str().to_owned()
 }
 
 /// Active build profile for this helper binary.
@@ -13188,7 +13188,7 @@ mod tests {
         }
         assert!(transport.render.lock().unwrap().is_none());
 
-        let full = SceneServer::new(transport.clone());
+        let full = SceneServer::with_profile(transport.clone(), CatalogProfile::Full);
         let error = full
             .dispatch(
                 RENDER_PREVIEW,
@@ -15754,7 +15754,7 @@ mod tests {
 
     #[tokio::test]
     async fn modeling_reference_intent_every_curated_route_is_bounded_and_has_minimal_or_example() {
-        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let server = SceneServer::with_profile(Arc::new(DetachedTransport), CatalogProfile::Full);
         let mut queries: Vec<String> = Vec::new();
         for entry in REFERENCE_INTENTS {
             queries.extend(entry.phrases.iter().map(|phrase| (*phrase).to_owned()));
@@ -15948,7 +15948,7 @@ mod tests {
 
     #[tokio::test]
     async fn modeling_reference_intent_respects_profile_tool_catalog() {
-        let full = SceneServer::new(Arc::new(DetachedTransport));
+        let full = SceneServer::with_profile(Arc::new(DetachedTransport), CatalogProfile::Full);
         let compact =
             SceneServer::with_profile(Arc::new(DetachedTransport), CatalogProfile::Compact);
 
@@ -16135,7 +16135,7 @@ mod tests {
 
     #[tokio::test]
     async fn modeling_reference_wrong_topic_points_to_correct_kind_without_echo() {
-        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let server = SceneServer::with_profile(Arc::new(DetachedTransport), CatalogProfile::Full);
         for (arguments, canonical, topic) in [
             (
                 json!({ "topic": "command", "name": BAKE_SURFACE_NORMALS }),
@@ -16308,7 +16308,7 @@ mod tests {
             "canonical hashing ignores JSON object key order"
         );
 
-        let server = SceneServer::new(Arc::new(DetachedTransport));
+        let server = SceneServer::with_profile(Arc::new(DetachedTransport), CatalogProfile::Full);
         let info = server.get_info();
         let meta = info.meta.expect("initialize carries extension metadata");
         let published: BuildIdentity =
@@ -21148,7 +21148,7 @@ mod tests {
     #[tokio::test]
     async fn full_profile_legacy_workflow_stays_supported_and_hides_compact_tools() {
         let transport = Arc::new(WorkflowTransport::default());
-        let server = SceneServer::new(transport.clone());
+        let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Full);
 
         transport.push_inspect(
             json!({ "kind": "summary" }),

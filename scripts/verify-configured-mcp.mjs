@@ -26,8 +26,8 @@
  *   --config <path>         OpenCode config (default: ./opencode.json)
  *   --helper <path>         Helper executable; skips --config
  *   --server <name>         Server key under mcp.servers (default: lowpoly_modler)
- *   --catalog-profile <p>   Expected sidecar catalog profile (`full` default or
- *                           `compact`); inferred from command args when omitted
+ *   --catalog-profile <p>   Expected sidecar catalog profile (`compact` default or
+ *                           `full`); inferred from command args when omitted
  *   --host-tools <a,b,...>  Tool names the host session currently reports
  *   --diagnose <path>       Use this modler-mcp-diagnose instead of cargo run
  *   --timeout-secs <n>      Diagnostic deadline (default: 20)
@@ -148,8 +148,8 @@ export function extractConfiguredCommand(config, serverName = DEFAULT_SERVER) {
 }
 
 /** Infer the sidecar catalog profile from configured helper argv. */
-export function catalogProfileFromArgs(helperArgs = []) {
-  let profile = 'full'
+export function catalogProfileFromArgs(helperArgs = [], envProfile) {
+  let profile = envProfile === 'full' ? 'full' : 'compact'
   for (let index = 0; index < helperArgs.length; index += 1) {
     const arg = helperArgs[index]
     if (arg === '--profile') {
@@ -179,9 +179,7 @@ export function buildDiagnoseArgv({
     '--expected-schema-dir',
     schemaDir,
   ]
-  if (catalogProfile === 'compact') {
-    args.push('--catalog-profile', 'compact')
-  }
+  args.push('--catalog-profile', catalogProfile)
   if (hostTools.length > 0) args.push('--host-tools', hostTools.join(','))
   args.push('--helper', helper)
   for (const helperArg of helperArgs) args.push('--helper-arg', helperArg)
@@ -232,7 +230,7 @@ export function formatResult({ kind, helper, serverName, report }) {
   const commands = capabilities?.commandCount ?? 0
   const host = report.host
   const hostMissing = host?.missingFromHost ?? []
-  const catalogProfile = report.expectedCatalogProfile ?? 'full'
+  const catalogProfile = report.expectedCatalogProfile ?? 'compact'
 
   if (kind === 'helper-current' || kind === 'cached-host-catalog') {
     lines.push(
@@ -353,7 +351,7 @@ export function runVerification(options, deps = {}) {
     hostTools: options.hostTools ?? [],
     timeoutSecs: options.timeoutSecs ?? 20,
     schemaDir: deps.schemaDir ?? SCHEMA_DIR,
-    catalogProfile: options.catalogProfile ?? catalogProfileFromArgs(helperArgs),
+    catalogProfile: options.catalogProfile ?? catalogProfileFromArgs(helperArgs, env.MODLER_MCP_PROFILE),
   })
   const result = runDiagnose({
     diagnosePath: options.diagnose,

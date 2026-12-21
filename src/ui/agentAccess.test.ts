@@ -90,7 +90,7 @@ function setup(options: {
     if (options.capabilitiesError !== undefined) {
       throw options.capabilitiesError
     }
-    return options.capabilitiesValue ?? standardCapabilities('full')
+    return options.capabilitiesValue ?? standardCapabilities('compact')
   })
   const controller = createAgentAccessController({
     client,
@@ -308,22 +308,22 @@ describe('project access panel state', () => {
 })
 
 describe('helper capabilities and specialist setup guidance', () => {
-  it('shows the full 13-tool standard default and absent specialist roles', async () => {
+  it('shows the compact 22-tool standard default and absent specialist roles', async () => {
     const { controller } = setup()
     await controller.refreshSetup()
     const state = controller.getState()
-    expect(state.capabilities).toEqual(standardCapabilities('full'))
+    expect(state.capabilities).toEqual(standardCapabilities('compact'))
     const markup = view(state)
     expect(markup).toContain('data-agent-access-capabilities')
-    expect(markup).toContain('data-capability-profile="full"')
+    expect(markup).toContain('data-capability-profile="compact"')
     expect(markup).toContain('data-capability-mode="standard"')
     expect(markup).toContain('data-capability-configuration="unconfigured"')
     expect(markup).toContain('data-capability-enforcement="none"')
     expect(markup).toContain('data-capability-review="false"')
     expect(markup).toContain('data-capability-writer="single-native-grant"')
-    expect(markup).toContain('Full (13-tool default catalog)')
+    expect(markup).toContain('Compact (22-tool catalog; in-app ACP selects compact explicitly)')
     expect(markup).toContain('Standard (unconfigured default)')
-    expect(markup).toContain('Advertised tools (13)')
+    expect(markup).toContain('Advertised tools (22)')
     expect(markup).toContain('inspect_scene')
     expect(markup).toContain('absent roles: director, blockout, geometry, surface, animation, cinematographer, reviewer')
     expect(markup).toContain('data-agent-access-guided-startup')
@@ -340,14 +340,14 @@ describe('helper capabilities and specialist setup guidance', () => {
     await controller.refreshSetup()
     const state = controller.getState()
     expect(state.capabilities.catalogProfile).toBe('compact')
-    expect(state.capabilities.baseToolCount).toBe(21)
+    expect(state.capabilities.baseToolCount).toBe(22)
     expect(state.capabilities.reviewAvailable).toBe(true)
     expect(state.capabilities.enforcement).toBe('guidance-only')
     expect(state.capabilities.writerOwnership).toBe('single-native-grant')
-    expect(state.capabilities.advertisedTools).toHaveLength(25)
+    expect(state.capabilities.advertisedTools).toHaveLength(26)
     const markup = view(state)
     expect(markup).toContain('data-capability-profile="compact"')
-    expect(markup).toContain('Compact (21-tool catalog; in-app ACP selects compact explicitly)')
+    expect(markup).toContain('Compact (22-tool catalog; in-app ACP selects compact explicitly)')
     expect(markup).toContain('data-capability-mode="staged-single-context"')
     expect(markup).toContain('data-capability-enforcement="guidance-only"')
     expect(markup).toContain('data-capability-review="true"')
@@ -422,7 +422,7 @@ describe('helper capabilities and specialist setup guidance', () => {
     const standard = setup({ capabilitiesValue: standardCapabilities('full') })
     await standard.controller.refreshSetup()
     expect(standard.controller.getState().capabilities.mode).toBe('standard')
-    expect(standard.controller.getState().capabilities.advertisedTools).toHaveLength(13)
+    expect(standard.controller.getState().capabilities.advertisedTools).toHaveLength(14)
     expect(standard.controller.getState().capabilities.role).toBeUndefined()
   })
 
@@ -500,7 +500,7 @@ describe('external startup catalog full and compact examples', () => {
       setupValue: {
         status: 'ready',
         executable,
-        args: [],
+        args: ['--profile', 'full'],
         development: false,
       },
       capabilitiesValue: standardCapabilities('full'),
@@ -512,9 +512,9 @@ describe('external startup catalog full and compact examples', () => {
     if (initial.setup.status !== 'ready') {
       throw new Error('expected ready setup')
     }
-    expect(initial.setup.command.args).toEqual([])
+    expect(initial.setup.command.args).toEqual(['--profile', 'full'])
     expect(initial.capabilities.catalogProfile).toBe('full')
-    expect(initial.capabilities.baseToolCount).toBe(13)
+    expect(initial.capabilities.baseToolCount).toBe(14)
     expect(initial.capabilities.catalogFingerprint).toBe(
       catalogIdentityFor('full').catalogFingerprint,
     )
@@ -523,11 +523,11 @@ describe('external startup catalog full and compact examples', () => {
     expect(fullMarkup).toContain('data-agent-access-profile-select="compact"')
     expect(fullMarkup).toContain('aria-pressed="true"')
     expect(fullMarkup).toContain('data-startup-profile="full"')
-    expect(fullMarkup).toContain('data-startup-tool-count="13"')
+    expect(fullMarkup).toContain('data-startup-tool-count="14"')
     expect(fullMarkup).toContain(
       `data-startup-catalog-fingerprint="${catalogIdentityFor('full').catalogFingerprint}"`,
     )
-    expect(fullMarkup).toContain('verified helper default')
+    expect(fullMarkup).toContain('explicit --profile full')
     expect(fullMarkup.toLowerCase()).not.toContain('toon')
 
     controller.selectProfile('compact')
@@ -540,8 +540,8 @@ describe('external startup catalog full and compact examples', () => {
     expect(compact.setup.command.executable).toBe(executable)
     expect(compact.setup.command.args).toEqual(['--profile', 'compact'])
     expect(compact.capabilities.catalogProfile).toBe('compact')
-    expect(compact.capabilities.baseToolCount).toBe(21)
-    expect(compact.capabilities.advertisedTools).toHaveLength(21)
+    expect(compact.capabilities.baseToolCount).toBe(22)
+    expect(compact.capabilities.advertisedTools).toHaveLength(22)
     expect(compact.capabilities.catalogFingerprint).toBe(
       catalogIdentityFor('compact').catalogFingerprint,
     )
@@ -570,7 +570,7 @@ describe('external startup catalog full and compact examples', () => {
       fields.find((field) => field.label === 'Diagnostic catalog identity')
         ?.value,
     ).toBe(
-      `catalogProfile=compact, baseTools=21, catalogFingerprint=${catalogIdentityFor('compact').catalogFingerprint}`,
+      `catalogProfile=compact, baseTools=22, catalogFingerprint=${catalogIdentityFor('compact').catalogFingerprint}`,
     )
     expect(
       fields.find((field) => field.label === 'Diagnostic check')?.value,
@@ -578,7 +578,7 @@ describe('external startup catalog full and compact examples', () => {
 
     const compactMarkup = view(compact)
     expect(compactMarkup).toContain('data-startup-profile="compact"')
-    expect(compactMarkup).toContain('data-startup-tool-count="21"')
+    expect(compactMarkup).toContain('data-startup-tool-count="22"')
     expect(compactMarkup).toContain('explicit --profile compact')
     expect(compactMarkup).toContain('data-config-profile="compact"')
     expect(compactMarkup).toContain('data-capability-profile="compact"')
@@ -590,7 +590,7 @@ describe('external startup catalog full and compact examples', () => {
     expect(compactMarkup).toContain('catalog-profile')
     expect(compactMarkup).toContain('loaded lazily')
     expect(compactMarkup).toContain('unconfigured compact catalog example')
-    expect(compactMarkup).not.toContain('unconfigured full default')
+    expect(compactMarkup).not.toContain('unconfigured full catalog example')
     expect(compactMarkup.toLowerCase()).not.toContain('toon')
 
     await controller.copySetup()
@@ -604,9 +604,9 @@ describe('external startup catalog full and compact examples', () => {
     if (backToFull.setup.status !== 'ready') {
       throw new Error('expected ready full setup')
     }
-    expect(backToFull.setup.command.args).toEqual([])
+    expect(backToFull.setup.command.args).toEqual(['--profile', 'full'])
     expect(backToFull.capabilities.catalogProfile).toBe('full')
-    expect(backToFull.capabilities.baseToolCount).toBe(13)
+    expect(backToFull.capabilities.baseToolCount).toBe(14)
     expect(backToFull.copied).toBe(false)
   })
 
@@ -681,7 +681,7 @@ describe('external startup catalog full and compact examples', () => {
     expect(state.selectedProfile).toBe('compact')
     expect(state.setup.status).toBe('unavailable')
     expect(state.capabilities.catalogProfile).toBe('compact')
-    expect(state.capabilities.baseToolCount).toBe(21)
+    expect(state.capabilities.baseToolCount).toBe(22)
     const markup = view(state)
     expect(markup).toContain('data-agent-access-unavailable')
     expect(markup).toContain('development build has no staged MCP helper')
@@ -702,8 +702,8 @@ describe('external startup catalog full and compact examples', () => {
     expect(fullRole.capabilities.enforcement).toBe('role-enforced')
     expect(fullRole.capabilities.writerOwnership).toBe('one-delegated-writer')
     expect(fullRole.capabilities.catalogProfile).toBe('full')
-    expect(fullRole.capabilities.baseToolCount).toBe(13)
-    expect(fullRole.capabilities.advertisedTools).toHaveLength(17)
+    expect(fullRole.capabilities.baseToolCount).toBe(14)
+    expect(fullRole.capabilities.advertisedTools).toHaveLength(18)
     const fullMarkup = view(fullRole)
     expect(fullMarkup).toContain('data-agent-access-role-config')
     expect(fullMarkup).toContain('trusted role animation is configured')
@@ -760,7 +760,7 @@ describe('external startup catalog full and compact examples', () => {
       'preserves the existing specialist configuration flags',
     )
     expect(view(state)).toContain('selected compact catalog example')
-    expect(view(state)).not.toContain('unconfigured full default')
+    expect(view(state)).not.toContain('unconfigured full catalog example')
     await harness.controller.copySetup()
     const copied = JSON.parse(writeText.mock.calls[0][0] as string) as {
       mcp: { servers: Record<string, { command: string[] }> }
@@ -824,8 +824,8 @@ describe('external startup catalog full and compact examples', () => {
   })
 
   it('derives profile args, preserves flags and transforms capability summaries safely', () => {
-    expect(profileFromArgs([])).toBe('full')
-    expect(profileFromArgs(['--specialist-config', '--profile'])).toBe('full')
+    expect(profileFromArgs([])).toBe('compact')
+    expect(profileFromArgs(['--specialist-config', '--profile'])).toBe('compact')
     expect(profileFromArgs(['--profile', 'compact'])).toBe('compact')
     expect(profileFromArgs(['--profile=full'])).toBe('full')
     expect(
@@ -844,6 +844,8 @@ describe('external startup catalog full and compact examples', () => {
       '--specialist-config',
       'path with space/role.json',
       '--flag',
+      '--profile',
+      'full',
     ])
     expect(
       argsForProfile(
@@ -860,8 +862,8 @@ describe('external startup catalog full and compact examples', () => {
     const full = standardCapabilities('full')
     const compact = capabilitiesForProfile(full, 'compact')
     expect(compact.catalogProfile).toBe('compact')
-    expect(compact.baseToolCount).toBe(21)
-    expect(compact.advertisedTools).toHaveLength(21)
+    expect(compact.baseToolCount).toBe(22)
+    expect(compact.advertisedTools).toHaveLength(22)
     expect(compact.catalogFingerprint).toBe(
       catalogIdentityFor('compact').catalogFingerprint,
     )
@@ -873,9 +875,9 @@ describe('external startup catalog full and compact examples', () => {
     )
     expect(guidedFull.mode).toBe('staged-single-context')
     expect(guidedFull.enforcement).toBe('guidance-only')
-    expect(guidedFull.advertisedTools).toHaveLength(13 + 4)
+    expect(guidedFull.advertisedTools).toHaveLength(14 + 4)
     const guidedCompact = capabilitiesForProfile(guidedFull, 'compact')
-    expect(guidedCompact.advertisedTools).toHaveLength(21 + 4)
+    expect(guidedCompact.advertisedTools).toHaveLength(22 + 4)
 
     const isolated = capabilitiesForProfile(
       isolatedCapabilities('compact'),

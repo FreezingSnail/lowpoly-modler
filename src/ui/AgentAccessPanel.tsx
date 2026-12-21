@@ -56,19 +56,19 @@ function profileLabel(snapshot: AgentAccessSnapshot): string {
   const count = snapshot.capabilities.baseToolCount
   return profile === 'compact'
     ? `Compact (${count}-tool catalog; in-app ACP selects compact explicitly)`
-    : `Full (${count}-tool default catalog)`
+    : `Full (${count}-tool catalog)`
 }
 
 function startupProfileLabel(profile: McpCatalogProfile): string {
   return profile === 'compact'
-    ? 'Compact — explicit --profile compact (21-tool catalog)'
-    : 'Full — verified helper default, no --profile flag (13-tool catalog)'
+    ? 'Compact (default) — explicit --profile compact'
+    : 'Full — explicit --profile full'
 }
 
 function startupFlagDescription(profile: McpCatalogProfile): string {
   return profile === 'compact'
     ? 'explicit --profile compact argv'
-    : 'verified helper defaults (empty argv)'
+    : 'explicit --profile full argv'
 }
 
 function modeLabel(snapshot: AgentAccessSnapshot): string {
@@ -160,7 +160,7 @@ function startupGuidanceIntro(
   if (snapshot.selectedProfile === 'compact') {
     return `The copied configuration above is the unconfigured compact catalog example (${startupFlagDescription('compact')}): it advertises no specialist role tools, independent review or delegated writer ownership.`
   }
-  return 'The copied configuration above is the unconfigured full default: it advertises no specialist role tools, independent review or delegated writer ownership.'
+  return 'The copied configuration above is the unconfigured full catalog example: it advertises no specialist role tools, independent review or delegated writer ownership.'
 }
 
 function HelperCapabilities({ snapshot }: { snapshot: AgentAccessSnapshot }) {
@@ -506,12 +506,10 @@ export function AgentAccessPanelView({
             <p className="panel-hint">
               Add this local MCP server in OpenCode v2.3.2. It uses the helper
               installed inside this app. The selected catalog example is{' '}
-              <strong>{snapshot.selectedProfile}</strong>: full keeps the
-              verified empty default argv (13 tools), while compact adds the
-              explicit <code>--profile compact</code> argv (21 tools). Select
-              the catalog independently of any opt-in host plugin; no host
-              configuration file is written silently and existing specialist
-              flags are preserved.
+              <strong>{snapshot.selectedProfile}</strong>. Compact is the default.
+              Both examples include an explicit <code>--profile</code> flag
+              and preserve existing specialist flags. Selecting a profile
+              leaves your host configuration file unchanged.
             </p>
             <details className="agent-access-config-details">
               <summary>Configuration JSON</summary>

@@ -61,6 +61,9 @@ fn fixture(name: &str) -> PathBuf {
 
 fn fast_opts() -> DiagnoseOptions {
     DiagnoseOptions {
+        // Legacy fixtures exercise the full catalog.
+        catalog_profile: modler_mcp::CatalogProfile::Full,
+        helper_args: vec!["--profile".to_owned(), "full".to_owned()],
         timeout: Duration::from_millis(400),
         ..Default::default()
     }
@@ -151,10 +154,8 @@ fn full_real_helper_matches_expected_capabilities() {
 }
 
 #[test]
-fn compact_real_helper_matches_compact_expected_contract() {
-    let mut opts = with_timeout(fast_opts(), Duration::from_secs(10));
-    opts.catalog_profile = modler_mcp::CatalogProfile::Compact;
-    opts.helper_args = vec!["--profile".to_owned(), "compact".to_owned()];
+fn default_real_helper_matches_compact_expected_contract() {
+    let mut opts = with_timeout(DiagnoseOptions::default(), Duration::from_secs(10));
     let report = run_diagnostic(&real_helper(), &opts).expect("compact helper answers");
     assert_eq!(report.expected_catalog_profile, "compact");
     assert_eq!(
@@ -340,6 +341,8 @@ fn full_specialist_role_and_legacy_specialist_diagnostics_keep_base_catalogs() {
     };
     let mut opts = with_timeout(fast_opts(), Duration::from_secs(10));
     opts.helper_args = vec![
+        "--profile".to_owned(),
+        "full".to_owned(),
         "--specialist-config".to_owned(),
         fixture("specialist-config-role-geometry.json")
             .display()
@@ -379,7 +382,7 @@ fn full_specialist_role_and_legacy_specialist_diagnostics_keep_base_catalogs() {
 fn wrong_catalog_profile_is_drift_with_profile_and_fingerprint_mismatches() {
     let mut opts = with_timeout(fast_opts(), Duration::from_secs(10));
     opts.catalog_profile = modler_mcp::CatalogProfile::Compact;
-    // Helper launches with its default full profile.
+    // The fixture options explicitly launch full.
     let report = run_diagnostic(&real_helper(), &opts).expect("full helper answers");
     assert_eq!(report.expected_catalog_profile, "compact");
     let identity = report
@@ -732,7 +735,9 @@ fn cli_binary_exit_codes_and_json_shape() {
 
     // Complete helper + four-name host list: exit 0, host-only missing.
     let out = Command::new(diagnose)
-        .args(["--json", "--timeout-secs", "10", "--expected-schema-dir"])
+        .args(["--json", "--catalog-profile", "full"])
+        .args(["--helper-arg", "--profile", "--helper-arg", "full"])
+        .args(["--timeout-secs", "10", "--expected-schema-dir"])
         .arg(checkout_schema_dir())
         .args([
             "--host-tools",
@@ -835,7 +840,7 @@ fn cli_binary_exit_codes_and_json_shape() {
     // Four-tool fixture helper: drift, exit 1, with precise mismatches and
     // matching restage/restart instructions.
     let out = Command::new(diagnose)
-        .args(["--json"])
+        .args(["--json", "--catalog-profile", "full"])
         .arg(fixture("four-tools.sh"))
         .output()
         .unwrap();

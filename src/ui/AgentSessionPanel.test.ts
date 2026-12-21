@@ -291,8 +291,8 @@ describe('agent session panel view', () => {
     expect(markup).toContain('data-session-capability-enforcement="none"')
     expect(markup).toContain('data-session-capability-review="false"')
     expect(markup).toContain('data-session-capability-writer="single-native-grant"')
-    expect(markup).toContain('In-app compact (21-tool catalog)')
-    expect(markup).toContain('Advertised tools (21)')
+    expect(markup).toContain('In-app compact (22-tool catalog)')
+    expect(markup).toContain('Advertised tools (22)')
     expect(markup).toContain('review_model')
     expect(markup).toContain(
       'absent roles: director, blockout, geometry, surface, animation, cinematographer, reviewer',
@@ -316,7 +316,7 @@ describe('agent session panel view', () => {
     expect(markup).toContain('data-session-capability-enforcement="guidance-only"')
     expect(markup).toContain('data-session-capability-review="true"')
     expect(markup).toContain('data-session-capability-writer="single-native-grant"')
-    expect(markup).toContain('Advertised tools (25)')
+    expect(markup).toContain('Advertised tools (26)')
     expect(markup).toContain('specialist_review')
     expect(markup).toContain('with the trusted guided single-context config')
     expect(markup).toContain('role-filtered contexts are absent')

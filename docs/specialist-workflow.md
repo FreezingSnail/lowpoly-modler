@@ -831,7 +831,7 @@ ticket/grant and reserves a fresh one.
 `lowpoly-modler-4m0.6` surfaces the active helper profile, configured mode,
 enforcement, review availability and writer ownership before a worker edits.
 The read-only `mcp_setup_capabilities` Tauri command (external OpenCode setup,
-full default) and additive `capabilities` field on `AcpProfilesView` (in-app
+compact default) and additive `capabilities` field on `AcpProfilesView` (in-app
 compact ACP) return one bounded static summary derived from the crate
 capability matrix, `CatalogProfile` tool lists and the existing trusted ACP
 config validation. The summary contains `catalogProfile`, `baseToolCount`,
@@ -847,8 +847,8 @@ seven-role capability matrix. It never includes filesystem paths, config
 contents, credentials, tokens, transcripts or caller text; invalid config
 returns a static `invalid_specialist_config` error and fails closed.
 
-Both panels show the current profile (full 13-tool default or compact/21-tool
-in-app profile), configured mode, enforcement, review availability, writer
+Both panels show the current profile (compact 22-tool default or explicit
+14-tool full profile), configured mode, enforcement, review availability, writer
 ownership, advertised tools, absent roles, capability matrix and explicit
 startup guidance. Standard sessions advertise no specialist role tools and
 list all seven roles absent; guided single-context is guidance only with review
@@ -939,8 +939,8 @@ Activate it through the same trusted version 1 specialist configuration with
 an explicit top-level `"role": "cinematographer"` and either
 `--specialist-config <path>` / `MODLER_SPECIALIST_CONFIG=<path>` for a
 standalone helper or the trusted ACP config file / `MODLER_ACP_SPECIALIST_CONFIG`
-for Modler ACP. Add `--profile compact` to narrow advertised discovery; the
-full profile keeps its ordinary 13 base tools plus the four specialist tools
+for Modler ACP. Compact narrows advertised discovery by default. The
+`--profile full` option keeps the ordinary 14 base tools plus the four specialist tools
 while still enforcing the same matrix at dispatch. Assign a camera move by
 supplying an existing clip and saved-camera id (for example
 `clip-escort`/`escort-cam`) through `apply_edits`, preview it with

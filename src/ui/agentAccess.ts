@@ -63,6 +63,7 @@ const FULL_TOOL_NAMES = [
   'insert_component',
   'bake_surface_normals',
   'assign_normal_map',
+  'camera_view',
   'get_modeling_reference',
 ] as const
 
@@ -85,11 +86,11 @@ const SPECIALIST_TOOL_NAMES = [
   'specialist_review',
 ] as const
 
-/** Explicit compact argv accepted by the helper; full keeps verified defaults. */
+/** Explicit argv accepted by the helper for each catalog profile. */
 export const COMPACT_PROFILE_ARGS = ['--profile', 'compact'] as const
-export const FULL_PROFILE_ARGS: readonly string[] = []
-const FULL_CATALOG_FINGERPRINT = '93c83e89d2c22cff'
-const COMPACT_CATALOG_FINGERPRINT = '01c49a8bbb3301d2'
+export const FULL_PROFILE_ARGS = ['--profile', 'full'] as const
+const FULL_CATALOG_FINGERPRINT = '44f19699770a534b'
+const COMPACT_CATALOG_FINGERPRINT = '30761b40cba9da40'
 
 /** Static expected identities mirroring modler-mcp embedded catalog profiles. */
 export function catalogIdentities(): McpCatalogIdentity[] {
@@ -98,7 +99,7 @@ export function catalogIdentities(): McpCatalogIdentity[] {
       catalogProfile: 'full',
       baseToolCount: FULL_TOOL_NAMES.length,
       catalogFingerprint: FULL_CATALOG_FINGERPRINT,
-      profileArgs: [],
+      profileArgs: [...FULL_PROFILE_ARGS],
     },
     {
       catalogProfile: 'compact',
@@ -126,7 +127,7 @@ export function catalogIdentityFor(
 
 /** Infer the catalog profile the way the helper parses argv (last valid wins). */
 export function profileFromArgs(args: readonly string[]): McpCatalogProfile {
-  let profile: McpCatalogProfile = 'full'
+  let profile: McpCatalogProfile = 'compact'
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
     if (arg === '--profile') {
@@ -153,9 +154,7 @@ export function profileFromArgs(args: readonly string[]): McpCatalogProfile {
 
 /**
  * Return argv selecting the named catalog for the external example. Existing
- * specialist flags and their values are preserved verbatim; full uses the
- * verified helper default with no profile flag and compact appends the
- * explicit `--profile compact` pair.
+ * specialist flags and their values are preserved alongside the selected profile.
  */
 export function argsForProfile(
   existing: readonly string[],
@@ -179,6 +178,8 @@ export function argsForProfile(
   }
   if (profile === 'compact') {
     preserved.push(...COMPACT_PROFILE_ARGS)
+  } else {
+    preserved.push(...FULL_PROFILE_ARGS)
   }
   return preserved
 }
@@ -390,7 +391,7 @@ function allRoleNames(): string[] {
 
 /** Standard unconfigured default matching the Rust setup capability summary. */
 export function standardCapabilities(
-  profile: 'full' | 'compact' = 'full',
+  profile: 'full' | 'compact' = 'compact',
 ): McpSetupCapabilities {
   return {
     catalogProfile: profile,
@@ -599,7 +600,7 @@ function normalizeRoleMatrix(value: unknown): McpRoleCapability[] | null {
  */
 export function normalizeCapabilities(
   value: unknown,
-  fallbackProfile: 'full' | 'compact' = 'full',
+  fallbackProfile: 'full' | 'compact' = 'compact',
 ): McpSetupCapabilities {
   const record = asRecord(value)
   const profile =
@@ -677,7 +678,7 @@ export function profileFromSetupCommand(
   command: McpSetupCommand,
 ): McpCatalogProfile {
   if (command.status !== 'ready') {
-    return 'full'
+    return 'compact'
   }
   return profileFromArgs(command.args)
 }
@@ -928,7 +929,7 @@ export function setupFields(
       value:
         profile === 'compact'
           ? 'compact (explicit --profile compact)'
-          : 'full (verified helper default; no --profile flag)',
+          : 'full (explicit --profile full)',
     },
     {
       label: 'Diagnostic catalog identity',
@@ -1014,11 +1015,11 @@ export function createAgentAccessController(
   const listeners = new Set<(state: AgentAccessSnapshot) => void>()
   let disposed = false
   let profileSelectedByUser = false
-  let selectedProfile: McpCatalogProfile = 'full'
+  let selectedProfile: McpCatalogProfile = 'compact'
   let snapshot: AgentAccessSnapshot = {
     scene: client.getState(),
     setup: { status: 'loading' },
-    capabilities: standardCapabilities('full'),
+    capabilities: standardCapabilities('compact'),
     selectedProfile,
     disconnecting: false,
     copied: false,

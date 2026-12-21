@@ -26,11 +26,13 @@ impl McpClient {
         Self::spawn_binary(
             Path::new(env!("CARGO_BIN_EXE_modler-mcp")),
             transport_fixture,
+            &[],
         )
     }
 
-    fn spawn_binary(binary: &Path, transport_fixture: Option<&str>) -> Self {
+    fn spawn_binary(binary: &Path, transport_fixture: Option<&str>, args: &[&str]) -> Self {
         let mut command = Command::new(binary);
+        command.args(args);
         command.env_remove("MODLER_MCP_PROFILE");
         command.env_remove("MODLER_SPECIALIST_CONFIG");
         if let Some(name) = transport_fixture {
@@ -389,7 +391,7 @@ fn initialize_publishes_stable_build_and_catalog_identity() {
     let expected = modler_mcp::embedded_build_identity();
     assert_eq!(expected.profile, modler_mcp::active_profile());
 
-    let mut first = McpClient::spawn(None);
+    let mut first = McpClient::spawn_profile(None, &["--profile", "full"], None);
     let first_init = first.initialize();
     let first_meta = &first_init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
     assert_eq!(first_meta["buildId"], expected.build_id);
@@ -416,7 +418,7 @@ fn initialize_publishes_stable_build_and_catalog_identity() {
     }
     first.finish();
 
-    let mut second = McpClient::spawn(None);
+    let mut second = McpClient::spawn_profile(None, &["--profile", "full"], None);
     let second_init = second.initialize();
     assert_eq!(
         second_init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY],
@@ -430,7 +432,7 @@ fn initialize_publishes_stable_build_and_catalog_identity() {
 
 #[test]
 fn detached_server_initializes_and_lists_tools() {
-    let mut client = McpClient::spawn(None);
+    let mut client = McpClient::spawn_profile(None, &["--profile", "full"], None);
     let initialized = client.initialize();
 
     assert_eq!(
@@ -579,7 +581,11 @@ fn staged_helper_smoke_test_covers_catalog_same_batch_and_unavailable_app() {
 
     // 1. The staged helper advertises the current schema: annular-sector and
     //    the optional partId on every procedural profile command.
-    let mut client = McpClient::spawn_binary(&staged, Some("transport-success.json"));
+    let mut client = McpClient::spawn_binary(
+        &staged,
+        Some("transport-success.json"),
+        &["--profile", "full"],
+    );
     client.initialize();
     let listed = client.request("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
@@ -665,12 +671,12 @@ fn staged_helper_smoke_test_covers_catalog_same_batch_and_unavailable_app() {
 
     // 3. With no desktop app connected, scene calls stay structured
     //    app-unavailable while discovery keeps working.
-    let mut detached = McpClient::spawn_binary(&staged, None);
+    let mut detached = McpClient::spawn_binary(&staged, None, &[]);
     detached.initialize();
     let tools = detached.request("tools/list", json!({}));
     assert_eq!(
         tools["result"]["tools"].as_array().unwrap().len(),
-        14,
+        modler_mcp::COMPACT_TOOL_NAMES.len(),
         "staged sidecar must be restaged when its catalog is stale"
     );
     let inspect = detached.call_tool("inspect_scene", json!({}));
@@ -1139,24 +1145,7 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(
-        names,
-        [
-            "inspect_scene",
-            "apply_edits",
-            "render_scene",
-            "export_scene",
-            "save_project",
-            "snapshot_project",
-            "new_project",
-            "open_project",
-            "import_model",
-            "insert_component",
-            "bake_surface_normals",
-            "assign_normal_map",
-            "get_modeling_reference"
-        ]
-    );
+    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
     let stderr = client.finish();
     assert!(
         !stderr.to_ascii_lowercase().contains("npm"),
@@ -1443,18 +1432,24 @@ fn fixture_transport_forwards_camera_key_binding_and_scoped_inspection_over_stdi
 
 #[test]
 fn startup_selects_catalog_profile_from_flag_or_environment() {
-    // Environment selects compact when no flag is present.
-    let mut env_compact = McpClient::spawn_profile(None, &[], Some("compact"));
-    let init = env_compact.initialize();
-    let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
-    assert_eq!(meta["catalogProfile"], "compact");
-    assert_eq!(
-        meta["buildId"],
-        modler_mcp::embedded_build_identity_for(modler_mcp::CatalogProfile::Compact).build_id
-    );
-    env_compact.finish();
+    // An environment override must be effective even when the flag is absent.
+    for (env, profile) in [
+        (None, modler_mcp::CatalogProfile::Compact),
+        (Some("compact"), modler_mcp::CatalogProfile::Compact),
+        (Some("full"), modler_mcp::CatalogProfile::Full),
+    ] {
+        let mut client = McpClient::spawn_profile(None, &[], env);
+        let init = client.initialize();
+        let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
+        assert_eq!(meta["catalogProfile"], profile.as_str());
+        assert_eq!(
+            meta["buildId"],
+            modler_mcp::embedded_build_identity_for(profile).build_id
+        );
+        client.finish();
+    }
 
-    // Explicit --profile compact selects compact without the environment.
+    // Explicit --profile compact overrides a full environment.
     let mut flag_compact =
         McpClient::spawn_profile(None, &["--profile", "compact"], Some("full"));
     let init = flag_compact.initialize();
@@ -1462,7 +1457,7 @@ fn startup_selects_catalog_profile_from_flag_or_environment() {
     assert_eq!(meta["catalogProfile"], "compact");
     flag_compact.finish();
 
-    // --profile=full overrides a compact environment back to the default.
+    // --profile=full overrides a compact environment.
     let mut flag_full =
         McpClient::spawn_profile(None, &["--profile=full"], Some("compact"));
     let init = flag_full.initialize();
@@ -3124,7 +3119,7 @@ fn compact_named_workflow_runs_end_to_end_over_stdio() {
 
 #[test]
 fn full_profile_keeps_legacy_workflow_and_compact_initialize_guide() {
-    let mut full = McpClient::spawn_profile(None, &[], None);
+    let mut full = McpClient::spawn_profile(None, &["--profile", "full"], None);
     let initialized = full.initialize();
     let instructions = initialized["result"]["instructions"]
         .as_str()
@@ -3188,7 +3183,7 @@ fn compact_profile_serves_render_preview_image_and_metadata() {
     assert!(compact(metadata).len() <= 4096);
     client.finish();
 
-    let mut full = McpClient::spawn_profile(Some("transport-render-preview.json"), &[], None);
+    let mut full = McpClient::spawn_profile(Some("transport-render-preview.json"), &["--profile", "full"], None);
     full.initialize();
     let rejected = full.request(
         "tools/call",
@@ -3369,7 +3364,7 @@ fn compact_and_full_profiles_reject_unsafe_batches_unchanged() {
 
 #[test]
 fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
-    let mut full = McpClient::spawn_profile(None, &[], None);
+    let mut full = McpClient::spawn_profile(None, &["--profile", "full"], None);
     full.initialize();
     let full_listed = full.request("tools/list", json!({}));
     let full_tools = full_listed["result"]["tools"].as_array().unwrap();
@@ -3419,14 +3414,13 @@ fn external_setup_profile_examples_select_named_catalog_and_diagnose_mismatch() 
     use modler_mcp::diagnose::{run_diagnostic, DiagnoseOptions};
     use std::time::Duration;
 
-    // Copyable external examples: full keeps verified defaults (and explicit
-    // --profile full is equivalent), compact uses explicit --profile compact.
+    // Empty argv and explicit compact must serve the same catalog.
     let cases: Vec<(Vec<&str>, modler_mcp::CatalogProfile, Vec<&str>, usize)> = vec![
         (
             vec![],
-            modler_mcp::CatalogProfile::Full,
-            modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
-            modler_mcp::FULL_TOOLS_LIST_WIRE_BYTES,
+            modler_mcp::CatalogProfile::Compact,
+            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+            modler_mcp::COMPACT_TOOLS_LIST_WIRE_BYTES,
         ),
         (
             vec!["--profile", "full"],
@@ -3473,8 +3467,8 @@ fn external_setup_profile_examples_select_named_catalog_and_diagnose_mismatch() 
         );
         client.finish();
     }
-    assert_eq!(fingerprints[0], fingerprints[1]);
-    assert_ne!(fingerprints[0], fingerprints[2]);
+    assert_ne!(fingerprints[0], fingerprints[1]);
+    assert_eq!(fingerprints[0], fingerprints[2]);
 
     // Preserve role configuration alongside the compact profile example.
     let mut role = McpClient::spawn_profile_with_specialist(
@@ -3511,7 +3505,7 @@ fn external_setup_profile_examples_select_named_catalog_and_diagnose_mismatch() 
         timeout: Duration::from_secs(10),
         ..DiagnoseOptions::default()
     };
-    options.catalog_profile = modler_mcp::CatalogProfile::Compact;
+    options.helper_args = vec!["--profile".to_owned(), "full".to_owned()];
     let mismatch = run_diagnostic(helper, &options).expect("full helper answers diagnostic");
     assert_eq!(mismatch.identity_status, "drift");
     let diagnostic = mismatch
@@ -3921,7 +3915,7 @@ fn compact_review_model_optional_preview_matches_same_revision() {
     assert!(preview.get("png").is_none());
     client.finish();
 
-    let mut full = McpClient::spawn_profile(Some("transport-review-model-correct.json"), &[], None);
+    let mut full = McpClient::spawn_profile(Some("transport-review-model-correct.json"), &["--profile", "full"], None);
     full.initialize();
     let rejected = full.request(
         "tools/call",
@@ -4539,7 +4533,7 @@ fn compact_review_model_focus_and_detail_pairs_over_stdio_are_bounded_and_caveat
 fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
     // Unconfigured full and compact catalogs keep their exact tool lists,
     // fingerprints and instructions.
-    let mut full = McpClient::spawn_profile(None, &[], None);
+    let mut full = McpClient::spawn_profile(None, &["--profile", "full"], None);
     let init = full.initialize();
     let meta = &init["result"]["_meta"][modler_mcp::BUILD_IDENTITY_META_KEY];
     assert_eq!(meta["catalogProfile"], "full");
@@ -4580,7 +4574,7 @@ fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
     // Opt-in full: base tools plus the four bounded specialist tools.
     let mut configured = McpClient::spawn_profile_with_specialist(
         None,
-        &[],
+        &["--profile", "full"],
         None,
         "specialist-config.json",
     );
@@ -6138,7 +6132,7 @@ fn invalid_specialist_roles_fail_closed_without_path_or_value_leaks() {
 fn unconfigured_catalogs_and_configured_legacy_instructions_stay_byte_identical() {
     for (args, expected_bytes, expected_tools) in [
         (
-            vec![],
+            vec!["--profile", "full"],
             modler_mcp::FULL_TOOLS_LIST_WIRE_BYTES,
             modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
         ),
@@ -6172,7 +6166,7 @@ fn unconfigured_catalogs_and_configured_legacy_instructions_stay_byte_identical(
     // tools and the exact legacy instructions; it advertises role metadata
     // with roleConfigured/catalogFiltered false.
     for (args, base_tools) in [
-        (vec![], modler_mcp::EXPECTED_TOOL_NAMES.to_vec()),
+        (vec!["--profile", "full"], modler_mcp::EXPECTED_TOOL_NAMES.to_vec()),
         (
             vec!["--profile", "compact"],
             modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
@@ -8271,7 +8265,7 @@ fn review_model_incomplete_checks_and_missing_image_support_no_visual_claim() {
 fn kiosk_loop_profiles_keep_full_and_compact_contracts() {
     for (args, expected_tools, expected_profile) in [
         (
-            vec![],
+            vec!["--profile", "full"],
             modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
             "full",
         ),

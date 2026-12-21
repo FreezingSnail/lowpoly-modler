@@ -86,8 +86,8 @@ pub struct DiagnoseOptions {
     /// `compact-tools.schema.json` plus `apply-edits.generated.json`).
     /// `None` uses the build-time embedded artifacts.
     pub expected_schema_dir: Option<PathBuf>,
-    /// Catalog profile the helper is expected to serve (`full` default or
-    /// `compact`). Set from the helper argv/env by callers such as
+    /// Catalog profile the helper is expected to serve (`compact` default or
+    /// `full`). Set from the helper argv/env by callers such as
     /// `verify-configured-mcp.mjs`.
     pub catalog_profile: CatalogProfile,
 }
@@ -970,7 +970,7 @@ fn observe_build_identity(init: &Value) -> IdentityObservation {
     // Older helpers omit catalogProfile; treat them as full for legacy
     // compatibility, while compact helpers must publish the field.
     let catalog_profile = match object.get("catalogProfile") {
-        None => DEFAULT_CATALOG_PROFILE.as_str().to_owned(),
+        None => crate::legacy_catalog_profile_string(),
         Some(value) => match valid_catalog_profile(value) {
             Some(profile) => profile,
             None => return IdentityObservation::Malformed,
@@ -2311,6 +2311,7 @@ mod tests {
         let IdentityObservation::Present(identity) = observe_build_identity(&valid) else {
             panic!("valid identity must parse");
         };
+        assert_eq!(identity.catalog_profile, "full");
         assert_eq!(identity.build_id, "0123456789abcdef");
         assert_eq!(identity.profile, "debug");
         assert_eq!(identity.catalog_fingerprint, "fedcba9876543210");

@@ -181,6 +181,8 @@ describe('verify-configured-mcp config and argv', () => {
       '7',
       '--expected-schema-dir',
       SCHEMA_DIR,
+      '--catalog-profile',
+      'compact',
       '--host-tools',
       'inspect_scene,apply_edits',
       '--helper',
@@ -192,10 +194,18 @@ describe('verify-configured-mcp config and argv', () => {
   })
 
   it('infers and forwards the compact catalog profile from helper argv', () => {
-    expect(catalogProfileFromArgs([])).toBe('full')
+    expect(catalogProfileFromArgs([])).toBe('compact')
+    expect(catalogProfileFromArgs([], 'full')).toBe('full')
+    expect(catalogProfileFromArgs(['--profile=compact'], 'full')).toBe('compact')
     expect(catalogProfileFromArgs(['--profile', 'compact'])).toBe('compact')
     expect(catalogProfileFromArgs(['--profile=compact'])).toBe('compact')
     expect(catalogProfileFromArgs(['--profile', 'full'])).toBe('full')
+    const full = buildDiagnoseArgv({
+      helper: PACKAGED_HELPER,
+      helperArgs: ['--profile', 'full'],
+      timeoutSecs: 20,
+    })
+    expect(full[full.indexOf('--catalog-profile') + 1]).toBe('full')
 
     const argv = buildDiagnoseArgv({
       helper: PACKAGED_HELPER,
@@ -286,6 +296,8 @@ describe('verify-configured-mcp distinguishes cached host catalog from stale hel
       '20',
       '--expected-schema-dir',
       SCHEMA_DIR,
+      '--catalog-profile',
+      'compact',
       '--helper',
       PACKAGED_HELPER,
     ])

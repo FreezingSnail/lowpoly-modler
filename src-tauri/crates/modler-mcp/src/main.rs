@@ -14,7 +14,7 @@ struct StartupSelection {
 }
 
 /// Resolve the catalog profile from `--profile <full|compact>` (or
-/// `--profile=<...>`), else `MODLER_MCP_PROFILE`, else `full`.
+/// `--profile=<...>`), else `MODLER_MCP_PROFILE`, else `compact`.
 ///
 /// The flag wins over the environment. An optional trusted host configuration
 /// path comes from `--specialist-config <path>` (or `--specialist-config=<...>`),

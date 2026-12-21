@@ -132,8 +132,7 @@ impl AcpConfig {
 ///
 /// The ticket lives only in the child environment. The executable path and
 /// argv come from the verified compact setup command used by in-app ACP
-/// sessions (`--profile compact`); the external setup panel still serves the
-/// full default configuration.
+/// sessions (`--profile compact`). External setup also defaults to compact.
 fn mcp_servers_for(
     setup: McpSetupResult,
     ticket: &str,
