@@ -141,4 +141,20 @@ export interface AnimationClip {
    * documents byte-identical.
    */
   cameraCuts?: CameraCut[]
+  /** Passive, clip-local annotations. Multiple names may share a frame. */
+  markers?: TimelineMarker[]
+  textureKeys?: TextureKey[]
+}
+
+export interface TextureKey {
+  frame: number
+  textureId: string
+  /** Null explicitly returns to the authored base page. */
+  variantId: string | null
+}
+
+export interface TimelineMarker {
+  id: string
+  name: string
+  frame: number
 }

@@ -17,6 +17,7 @@ import type {
   PartRecord,
   ProjectDocument,
   ProjectPresentationPatch,
+  Quaternion,
   Rgba,
   Vec3,
 } from './editor/document'
@@ -64,6 +65,7 @@ import {
 import {
   probeSelectedEdgeLength,
   resizeCapEdit,
+  moveVerticesProportionally,
   translateVerticesEdit,
 } from './editor/editCorners'
 import { runEdgeLengthAction } from './editor/edgeLengthAction'
@@ -171,6 +173,8 @@ import {
   isValidSharedRigName,
   sharedRigBindingNameForLabel,
 } from './editor/sharedRig'
+import { resolvePoseBindings, capturePose, mirrorPose, removeSavedPose, savedPoses } from './editor/poseLibrary'
+import { bakeTargetKeysEdit } from './editor/animationTargetEdits'
 import {
   closeLoopEdit,
   createClipEdit,
@@ -182,6 +186,7 @@ import {
   moveKeyEdit,
   removeCameraCutEdit,
   renameClipEdit,
+  editMarker,
   retimeCameraCutEdit,
   setCameraKeyEdit,
   setClipLengthEdit,
@@ -207,6 +212,8 @@ import {
   type CameraSplineFlythroughRequest,
 } from './editor/cameraFlythroughs'
 import { evaluateLoopClosure } from './editor/animationPose'
+import { sampleMotionReview } from './editor/animationMotionReview'
+import { evaluateTextureKeys } from './editor/textureKeys'
 import { encode as encodePng } from 'fast-png'
 import { cameraPoseKeyFromRecord } from './export/shotResolution'
 import {
@@ -478,6 +485,8 @@ import {
   isProjectGenerationCurrent,
 } from './desktop/projectGeneration'
 import AnimationRigPanel from './ui/AnimationRigPanel'
+import TwoBoneTargetPreview, { type ChainPreview } from './ui/TwoBoneTargetPreview'
+import GeometryReview from './ui/GeometryReview'
 import AnimationTimeline from './ui/AnimationTimeline'
 import SnapSettingsPanel from './ui/SnapSettingsPanel'
 import RadialAssemblyPanel from './ui/RadialAssemblyPanel'
@@ -1238,6 +1247,13 @@ export default function App() {
   /** Named-camera picker selection (R16); recall is transient, capture is persistent. */
   const [selectedNamedCameraId, setSelectedNamedCameraId] =
     useState<string | null>(null)
+  const selectedNamedCameraIdRef = useRef<string | null>(selectedNamedCameraId)
+  selectedNamedCameraIdRef.current = selectedNamedCameraId
+  const recalledPickerStateRef = useRef<{
+    generation: number
+    selectedId: string | null
+    orbitPivotPicked: boolean
+  } | null>(null)
   const [namedCameraName, setNamedCameraName] = useState('')
   const [cameraInspectorDraft, setCameraInspectorDraft] =
     useState<CameraInspectorDraft | null>(null)
@@ -1250,6 +1266,8 @@ export default function App() {
     useState<ShotCameraPose | null>(null)
   const [cameraHelpersMode, setCameraHelpersMode] = useState(false)
   const [orbitPivotPicked, setOrbitPivotPicked] = useState(false)
+  const orbitPivotPickedRef = useRef(false)
+  orbitPivotPickedRef.current = orbitPivotPicked
   /** FL8.13 flythrough path draft (session UI state, not a document field). */
   const [flythroughEditing, setFlythroughEditing] = useState(false)
   const [flythroughPoints, setFlythroughPoints] = useState<Vec3[]>([])
@@ -1275,6 +1293,13 @@ export default function App() {
   const [selectedCornerIds, setSelectedCornerIds] = useState<string[]>([])
   const [shapePointEditing, setShapePointEditing] = useState(false)
   const [edgeLengthDraft, setEdgeLengthDraft] = useState('')
+  const [chainPlan, setChainPlan] = useState<ChainPreview | null>(null)
+  const [motionReviewEnabled, setMotionReviewEnabled] = useState(false)
+  const [motionReviewCount, setMotionReviewCount] = useState(2)
+  const [motionReviewOffset, setMotionReviewOffset] = useState<Vec3>({ x: 0, y: 0, z: 0 })
+  const [proportionalEnabled, setProportionalEnabled] = useState(false)
+  const [proportionalRadius, setProportionalRadius] = useState('0.5')
+  const [proportionalSymmetry, setProportionalSymmetry] = useState(false)
   const [cutFacePreview, setCutFacePreview] = useState<{
     partId: string
     faceId: string
@@ -1772,6 +1797,26 @@ export default function App() {
         // component owns the camera rig behind this ref.
         getCameraState: () => viewportRef.current?.getCameraState() ?? null,
         setCameraState: (state) => viewportRef.current?.setCameraState(state),
+        onCameraView: (cameraId) => {
+          if (cameraId !== null) {
+            if (recalledPickerStateRef.current?.generation !== projectLifecycle.generation) {
+              recalledPickerStateRef.current = {
+                generation: projectLifecycle.generation,
+                selectedId: selectedNamedCameraIdRef.current,
+                orbitPivotPicked: orbitPivotPickedRef.current,
+              }
+            }
+            setSelectedNamedCameraId(cameraId)
+            setOrbitPivotPicked(false)
+          } else {
+            const previous = recalledPickerStateRef.current
+            recalledPickerStateRef.current = null
+            if (previous?.generation === projectLifecycle.generation) {
+              setSelectedNamedCameraId(previous.selectedId)
+              setOrbitPivotPicked(previous.orbitPivotPicked)
+            }
+          }
+        },
         // Live viewport frame receipt for the read-only viewport-stats query;
         // null while the viewport host/runtime is unavailable (headless).
         getViewportStats: () =>
@@ -2466,6 +2511,21 @@ export default function App() {
       ? null
       : document.clips.find((clip) => clip.id === animation.activeClipId) ??
         null
+  const motionReview = useMemo(() => {
+    if (!motionReviewEnabled || editorMode !== 'animate' || activeClip === null || selectedNodeId === null) return null
+    try {
+      return sampleMotionReview(document, activeClip, selectedNodeId, animation.frame,
+        motionReviewOffset, motionReviewCount, motionReviewCount)
+    } catch {
+      return null
+    }
+  }, [motionReviewEnabled, editorMode, activeClip, selectedNodeId, document, animation.frame, motionReviewCount, motionReviewOffset])
+  const renderedDocument = useMemo(
+    () => editorMode === 'animate'
+      ? evaluateTextureKeys(transformPosePreview?.baseline ?? document, activeClip, animation.frame)
+      : (transformPosePreview?.baseline ?? document),
+    [editorMode, transformPosePreview?.baseline, document, activeClip, animation.frame],
+  )
   const selectedAnimationScale =
     editorMode === 'animate' && activeClip !== null && selectedNodeId !== null
       ? (animation.poseOverrides.get(selectedNodeId)?.scale ??
@@ -2473,6 +2533,18 @@ export default function App() {
         null)
       : null
   const animationStaged = animation.stagedNodeIds.length > 0
+  const canSolve = editorMode === 'animate' && !animation.playing && !animationStaged && !session.isEditing
+  const currentPlan = canSolve && chainPlan && chainPlan.clipId === activeClip?.id &&
+    chainPlan.baseRevision === session.revision ? chainPlan : null
+  useEffect(() => { setChainPlan(null) }, [projectLifecycle.generation, activeClip?.id, session.revision, canSolve])
+  const previewOverrides = useMemo(() => {
+    if (!currentPlan) return animation.poseOverrides
+    const poses = new Map(animation.poseOverrides)
+    for (const { nodeId, key } of currentPlan.keys) {
+      if (key.frame === animation.frame) poses.set(nodeId, key)
+    }
+    return poses
+  }, [currentPlan, animation.poseOverrides, animation.frame])
   const vertexSnapActive =
     vertexSnapEnabled && editorMode === 'animate' && activeClip !== null
   const effectiveFaceIds =
@@ -4311,6 +4383,88 @@ export default function App() {
     })
   }
 
+  const handleCaptureReusablePose = (name: string, subset: string): void => {
+    try {
+      const local = new Map<string, { position: Vec3; rotation: Quaternion; scale: Vec3 }>()
+      for (const control of document.sharedRig?.controls ?? []) {
+        const group = document.groups.find((candidate) => candidate.id === control.groupId)
+        if (group === undefined) continue
+        const pose = animation.poseOverrides.get(group.id)
+        local.set(group.id, pose === undefined
+          ? { position: group.position, rotation: group.rotation, scale: group.scale }
+          : { position: pose.position, rotation: pose.rotation, scale: pose.scale ?? group.scale })
+      }
+      const id = `pose-${Date.now().toString(36)}`
+      const bindings = new Set(subset.split(',').map((binding) => binding.trim()).filter(Boolean))
+      for (const binding of bindings) {
+        if (!document.sharedRig?.controls.some((control) => control.bindingName === binding)) {
+          throw new Error(`Unknown rig binding "${binding}"`)
+        }
+      }
+      const changed = session.apply((current) => capturePose(current, name, local, id, bindings.size ? bindings : undefined))
+      setStatus(changed ? `Captured pose "${name.trim() || 'Pose'}"` : 'Pose already captured')
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Could not capture pose')
+    }
+  }
+
+  const resolveReusablePose = (id: string) => savedPoses(document).find((pose) => pose.id === id)
+  const reusablePosePreviewRef = useRef<{ sourceId: string; pose: ReturnType<typeof savedPoses>[number] } | null>(null)
+  useEffect(() => {
+    reusablePosePreviewRef.current = null
+  }, [projectLifecycle.generation, activeClip?.id, session.revision, animation.frame, editorMode])
+  const previewReusablePose = (pose: ReturnType<typeof savedPoses>[number]): void => {
+    if (!activeClip) throw new Error('Select an animation clip before previewing a pose')
+    for (const [groupId, item] of resolvePoseBindings(document, pose)) {
+      animationWorkspace.stagePose(groupId, item)
+    }
+    setStatus(`Previewing pose "${pose.name}" at frame ${animation.frame}`)
+  }
+  const handlePreviewReusablePose = (id: string): void => {
+    const pose = resolveReusablePose(id)
+    if (pose === undefined) return
+    try {
+      reusablePosePreviewRef.current = { sourceId: id, pose }
+      previewReusablePose(pose)
+    } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not preview pose') }
+  }
+  const handleApplyReusablePose = (id: string): void => {
+    const pose = reusablePosePreviewRef.current?.sourceId === id
+      ? reusablePosePreviewRef.current.pose
+      : resolveReusablePose(id)
+    if (pose === undefined) return
+    if (activeClip === null) {
+      setStatus('Select an animation clip before applying a pose at the playhead')
+      return
+    }
+    try {
+      const updates = resolvePoseBindings(document, pose)
+      const changed = session.apply((current) => Array.from(updates).reduce((next, [nodeId, item]) => {
+        return setKeyEdit(activeClip.id, nodeId, { frame: Math.round(animation.frame), position: item.position, rotation: item.rotation, scale: item.scale })(next)
+      }, current))
+      animationWorkspace.clearStaging()
+      reusablePosePreviewRef.current = null
+      setStatus(changed ? `Applied pose "${pose.name}" at frame ${Math.round(animation.frame)} · Cmd/Ctrl+Z to undo` : 'Pose already applied')
+    } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not apply pose') }
+  }
+  const handleMirrorReusablePose = (id: string, mappingText: string): void => {
+    const pose = resolveReusablePose(id)
+    if (pose === undefined) return
+    try {
+      const mapping: Record<string, string> = Object.create(null)
+      for (const pair of mappingText.split(',').map((value) => value.trim()).filter(Boolean)) {
+        const [left, right, ...extra] = pair.split(':').map((value) => value.trim())
+        if (!left || !right || extra.length > 0) throw new Error('Mirror pairs must use binding:left_binding entries.')
+        mapping[left] = right
+        mapping[right] = left
+      }
+      const mirrored = mirrorPose(pose, mapping)
+      if (mirrored.poses.length === 0) throw new Error('Add at least one complete counterpart pair before mirroring.')
+      reusablePosePreviewRef.current = { sourceId: id, pose: mirrored }
+      previewReusablePose(mirrored)
+    } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not mirror pose') }
+  }
+
   const clearAnimateState = (): void => {
     setSetPivotEnabled(false)
     setAttachPending(false)
@@ -4447,9 +4601,17 @@ export default function App() {
     }
 
     try {
-      session.preview(
-        translateVerticesEdit(primaryPartId, effectiveCornerIds, vector),
-      )
+      if (proportionalEnabled && shapePointEditing) {
+        const result = moveVerticesProportionally(
+          session.committedDocument, primaryPartId, effectiveCornerIds, vector,
+          { radius: Number(proportionalRadius), symmetry: proportionalSymmetry },
+        )
+        session.preview(() => result.document)
+        const missing = result.unmatchedSymmetryVertexIds.length
+        setStatus(missing ? `Proportional move · ${missing} unmatched vertices` : 'Proportional move · release to keep')
+      } else {
+        session.preview(translateVerticesEdit(primaryPartId, effectiveCornerIds, vector))
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Corner move failed')
     }
@@ -6111,7 +6273,11 @@ export default function App() {
   const handleRecallNamedCamera = (cameraId: string): void => {
     const record = namedCameras(document).find((c) => c.id === cameraId)
     if (record === undefined) return
-    viewportRef.current?.setCameraState(cameraPoseFromRecord(record))
+    const result = liveApi.cameraView({ baseRevision: session.revision, cameraId })
+    if (result.ok !== true) {
+      setStatus(typeof result.message === 'string' ? result.message : 'Camera recall failed')
+      return
+    }
     setSelectedNamedCameraId(cameraId)
     setOrbitPivotPicked(false)
     setStatus(`Camera ${record.name}`)
@@ -11500,7 +11666,7 @@ export default function App() {
         <section className="viewport" id="workspace-viewport" aria-label="3D viewport">
           <Viewport
             ref={viewportRef}
-            document={transformPosePreview?.baseline ?? document}
+            document={renderedDocument}
             hiddenPartIds={hiddenPartIds}
             lockedPartIds={lockedPartIds}
             selectedPartId={primaryPartId}
@@ -11515,7 +11681,8 @@ export default function App() {
                 ? animateTool
                 : null
             }
-            poseOverrides={animation.poseOverrides}
+            poseOverrides={previewOverrides}
+            motionReview={motionReview}
             transformPosePreview={transformPosePreview}
             snapEnabled={snapEnabled}
             snapSettings={snapSettings}
@@ -11636,7 +11803,7 @@ export default function App() {
             key={projectLifecycle.generation}
             open={outputMonitorOpen}
             onToggle={handleToggleOutputMonitor}
-            document={document}
+            document={renderedDocument}
             activeClip={activeClip}
             hiddenPartIds={hiddenPartIds}
             outputCameraId={selectedOutputCameraId}
@@ -12310,6 +12477,15 @@ export default function App() {
               <div className="shape-dock-status" data-shape-status="">
                 {shapeStatus}
               </div>
+              {shapePointEditing && (
+                <div className="edge-length-control" data-proportional-vertex-control="" role="group" aria-label="Proportional Vertex Move">
+                  <label><input type="checkbox" checked={proportionalEnabled} onChange={(event) => setProportionalEnabled(event.target.checked)} /> Proportional drag</label>
+                  {proportionalEnabled && <>
+                    <label>Falloff radius<input className="transform-input" type="number" min="0.001" step="0.1" value={proportionalRadius} onChange={(event) => setProportionalRadius(event.target.value)} /></label>
+                    <label><input type="checkbox" checked={proportionalSymmetry} onChange={(event) => setProportionalSymmetry(event.target.checked)} /> Local X symmetry</label>
+                  </>}
+                </div>
+              )}
               <div
                 className="shape-dock-actions"
                 role="group"
@@ -12678,6 +12854,13 @@ export default function App() {
 
           {editorMode === 'animate' && (
             <>
+              <section className="panel-section" aria-label="Motion Review" data-motion-review="">
+                <label><input type="checkbox" checked={motionReviewEnabled} onChange={(event) => setMotionReviewEnabled(event.target.checked)} /> Show Motion Trail and Onion Poses</label>
+                <label>Neighbor Frames <input type="number" min="0" max="12" step="1" value={motionReviewCount} onChange={(event) => setMotionReviewCount(Math.max(0, Math.min(12, Number(event.target.value) || 0)))} /></label>
+                <label>Local Offset X <input type="number" step="0.1" value={motionReviewOffset.x} onChange={(event) => setMotionReviewOffset((p) => ({ ...p, x: Number(event.target.value) || 0 }))} /></label>
+                <label>Local Offset Y <input type="number" step="0.1" value={motionReviewOffset.y} onChange={(event) => setMotionReviewOffset((p) => ({ ...p, y: Number(event.target.value) || 0 }))} /></label>
+                <label>Local Offset Z <input type="number" step="0.1" value={motionReviewOffset.z} onChange={(event) => setMotionReviewOffset((p) => ({ ...p, z: Number(event.target.value) || 0 }))} /></label>
+              </section>
               <AnimationRigPanel
                 document={document}
                 selectedNodeId={selectedNodeId}
@@ -12695,6 +12878,30 @@ export default function App() {
                 onCreateSharedRig={handleCreateSharedRig}
                 onReviseSharedRig={handleReviseSharedRig}
                 onClearSharedRig={handleClearSharedRig}
+                reusablePoseNames={savedPoses(document).map(({ id, name }) => ({ id, name }))}
+                onCapturePose={handleCaptureReusablePose}
+                onRemovePose={(id) => applyAction(() => {
+                  session.apply((current) => removeSavedPose(current, id))
+                })}
+                onPreviewPose={handlePreviewReusablePose}
+                onApplyPose={handleApplyReusablePose}
+                onMirrorPose={handleMirrorReusablePose}
+                targetPreview={<TwoBoneTargetPreview
+                  key={JSON.stringify([projectLifecycle.generation, activeClip?.id])}
+                  document={document} clip={activeClip} frame={animation.frame}
+                  selectedNodeId={selectedNodeId} revision={session.revision} disabled={!canSolve}
+                  preview={currentPlan}
+                  onPreview={(plan) => {
+                    setChainPlan(plan)
+                    if (plan) animationWorkspace.setFrame(plan.keys[0].key.frame)
+                  }}
+                  onCommit={(plan) => applyAction(() => {
+                    if (plan !== currentPlan || !canSolve) throw new Error('Preview the range again')
+                    session.apply(bakeTargetKeysEdit(plan, session.revision))
+                    setChainPlan(null)
+                    setStatus(`Committed ${plan.keys.length} pose keys · Cmd/Ctrl+Z to undo`)
+                  })}
+                />}
               />
               <AnimationTimeline
                 document={document}
@@ -12711,6 +12918,28 @@ export default function App() {
                   animationWorkspace.setAutoKey(enabled)
                 }
                 onCreateClip={handleCreateAnimationClip}
+                applyTextureEdit={(edit) => applyAction(() => {
+                  session.apply(edit)
+                  setStatus('Updated texture animation')
+                })}
+                geometryReview={activeClip && <GeometryReview
+                  key={JSON.stringify([projectLifecycle.generation, session.revision, activeClip.id])}
+                  clip={activeClip} parts={document.parts} selected={selectedPartIds}
+                  disabled={animation.playing || animationStaged || session.isEditing}
+                  inspect={(query) => liveApi.inspectDetails(query)}
+                  jump={(ids, frame) => {
+                    animationWorkspace.setFrame(frame)
+                    setSelectedGroupId(null)
+                    setSelectedPartIds([...ids])
+                    setSelectedFaceIds([])
+                    setSelectedCornerIds([])
+                  }}
+                />}
+                onEditMarker={(id, name, frame) => applyAction(() => {
+                  if (!activeClip) return
+                  session.apply(editMarker(activeClip.id, id ?? createNodeId('marker'), name === null ? null : { name, frame }))
+                  setStatus(name === null ? 'Removed marker' : 'Saved marker')
+                })}
                 onRenameClip={handleRenameAnimationClip}
                 onDeleteClip={handleDeleteAnimationClip}
                 onSelectNode={handleSelectAnimationNode}

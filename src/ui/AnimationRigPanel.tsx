@@ -8,6 +8,7 @@
  */
 
 import type { NodeRecord, ProjectDocument } from '../editor/document'
+import { useState, type ReactNode } from 'react'
 import {
   evaluateSharedRigCompatibility,
   sharedRigBindingNameForLabel,
@@ -30,6 +31,13 @@ export interface AnimationRigPanelProps {
   onCreateSharedRig: () => void
   onReviseSharedRig: () => void
   onClearSharedRig: () => void
+  reusablePoseNames?: readonly { id: string; name: string }[]
+  onCapturePose?: (name: string, subset: string) => void
+  onRemovePose?: (id: string) => void
+  onPreviewPose?: (id: string) => void
+  onApplyPose?: (id: string) => void
+  onMirrorPose?: (id: string, mapping: string) => void
+  targetPreview?: ReactNode
 }
 
 function selectedNode(
@@ -67,7 +75,18 @@ export default function AnimationRigPanel({
   onCreateSharedRig,
   onReviseSharedRig,
   onClearSharedRig,
+  targetPreview,
+  reusablePoseNames = [],
+  onCapturePose,
+  onRemovePose,
+  onPreviewPose,
+  onApplyPose,
+  onMirrorPose,
 }: AnimationRigPanelProps) {
+  const [subset, setSubset] = useState('')
+  const [poseName, setPoseName] = useState('')
+  const [poseId, setPoseId] = useState('')
+  const [counterpartMap, setCounterpartMap] = useState('left_arm:right_arm')
   const node = selectedNode(document, selectedNodeId)
   const isPart = node !== null && 'mesh' in node
   const sharedRig = document.sharedRig
@@ -130,6 +149,8 @@ export default function AnimationRigPanel({
             : `${round(node.pivot.x)}, ${round(node.pivot.y)}, ${round(node.pivot.z)}`}
         </code>
       </div>
+
+      {targetPreview}
 
       <div className="rig-actions" role="group" aria-label="Rig actions">
         <button type="button" data-add-pivot="" onClick={onAddPivot}>
@@ -247,6 +268,33 @@ export default function AnimationRigPanel({
             </ul>
           )}
       </div>
+
+      {onCapturePose && onPreviewPose && onApplyPose && onMirrorPose && (
+        <div className="panel-section" aria-label="Reusable poses">
+          <h4>Reusable poses</h4>
+          <label>Name<input aria-label="Reusable pose name" value={poseName} onChange={(event) => setPoseName(event.target.value)} /></label>
+          <label>Bindings (empty for all)<input value={subset} placeholder="left_arm, right_arm" onChange={(event) => setSubset(event.target.value)} /></label>
+          <button type="button" onClick={() => onCapturePose(poseName, subset)} disabled={!sharedRig}>Capture current pose</button>
+          <label>Saved pose
+            <select aria-label="Saved reusable pose" value={poseId} onChange={(event) => setPoseId(event.target.value)}>
+              <option value="">Choose a pose</option>
+              {reusablePoseNames.map((pose) => <option key={pose.id} value={pose.id}>{pose.name}</option>)}
+            </select>
+          </label>
+          <label>Mirror pairs (binding:left_binding, ...)
+            <input aria-label="Pose mirror binding pairs" value={counterpartMap} onChange={(event) => setCounterpartMap(event.target.value)} />
+          </label>
+          <div className="panel-button-row">
+            <button type="button" disabled={!poseId} onClick={() => onPreviewPose(poseId)}>Preview</button>
+            <button type="button" disabled={!poseId} onClick={() => onApplyPose(poseId)}>Apply</button>
+            {onRemovePose && <button type="button" disabled={!poseId} onClick={() => {
+              onRemovePose(poseId)
+              setPoseId('')
+            }}>Remove pose</button>}
+            <button type="button" disabled={!poseId} onClick={() => onMirrorPose(poseId, counterpartMap)}>Mirror preview</button>
+          </div>
+        </div>
+      )}
 
       <p className="rig-hint" data-rig-hint="">
         {hint}

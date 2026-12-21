@@ -17,6 +17,7 @@
 import {
   cameraProjectionFor,
   type AnimationClip,
+  type TimelineMarker,
   type CameraAnimationTrack,
   type CameraCut,
   type CameraPoseKey,
@@ -192,6 +193,12 @@ export function setClipLength(
           `Cannot shorten clip "${clipId}" to frame ${endFrame}: camera "${track.cameraId}" has a key at frame ${last.frame}`,
         )
       }
+    }
+    if (clip.textureKeys?.some((key) => key.frame > endFrame)) {
+      throw new Error('Remove texture keys beyond the new end frame first')
+    }
+    if (clip.markers?.some((marker) => marker.frame > endFrame)) {
+      throw new Error('Move or remove markers beyond the new end frame first')
     }
     for (const cut of clip.cameraCuts ?? []) {
       if (cut.frame > endFrame) {
@@ -1161,4 +1168,23 @@ export function deleteCameraKeyEdit(
 ): DocumentEdit {
   return (document) =>
     deleteCameraKey(document, clipId, cameraId, frame)
+}
+
+/** Edits use clip-local identifiers so renaming and moving preserve identity. */
+export function editMarker(clipId: string, id: string, value: Omit<TimelineMarker, 'id'> | null): DocumentEdit {
+  return (document) => replaceClip(document, clipId, (clip) => {
+    requireNonEmpty(id, 'marker id')
+    const { markers = [], ...rest } = clip
+    const next = markers.filter((m) => m.id !== id)
+    if (value !== null) {
+      requireNonEmpty(value.name, 'marker name')
+      requireFrame(value.frame, 'marker frame')
+      if (value.frame > clip.endFrame) throw new Error('Marker outside clip')
+      next.push({ id, name: value.name.trim(), frame: value.frame })
+      next.sort((a, b) => a.frame - b.frame)
+    } else if (next.length === markers.length) {
+      throw new Error('Unknown marker')
+    }
+    return next.length ? { ...rest, markers: next } : rest
+  })
 }

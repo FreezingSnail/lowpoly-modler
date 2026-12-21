@@ -70,6 +70,7 @@ pub const COMPACT_TOOLS_SCHEMA: &str = include_str!("../schema/compact-tools.sch
 pub const APPLY_EDITS_GENERATED_SCHEMA: &str = include_str!("../schema/apply-edits.generated.json");
 
 /// Stable tool names exposed by this release.
+pub const CAMERA_VIEW: &str = "camera_view";
 pub const INSPECT_SCENE: &str = "inspect_scene";
 pub const APPLY_EDITS: &str = "apply_edits";
 pub const RENDER_SCENE: &str = "render_scene";
@@ -102,7 +103,7 @@ pub const REVIEW_MODEL: &str = "review_model";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
-pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
+pub const EXPECTED_TOOL_NAMES: [&str; 14] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -115,12 +116,13 @@ pub const EXPECTED_TOOL_NAMES: [&str; 13] = [
     INSERT_COMPONENT,
     BAKE_SURFACE_NORMALS,
     ASSIGN_NORMAL_MAP,
+    CAMERA_VIEW,
     GET_MODELING_REFERENCE,
 ];
 
 /// Explicit compact catalog tool registry. Full-catalog tools keep their
 /// released order; compact-only tools are listed explicitly after them.
-pub const COMPACT_TOOL_NAMES: [&str; 21] = [
+pub const COMPACT_TOOL_NAMES: [&str; 22] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -133,6 +135,7 @@ pub const COMPACT_TOOL_NAMES: [&str; 21] = [
     INSERT_COMPONENT,
     BAKE_SURFACE_NORMALS,
     ASSIGN_NORMAL_MAP,
+    CAMERA_VIEW,
     GET_MODELING_REFERENCE,
     CREATE_PART,
     REPEAT,
@@ -191,11 +194,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Full;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 409_977;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 410_849;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 65_799;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 66_409;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -515,6 +518,12 @@ pub trait SceneTransport: Send + Sync + 'static {
         &self,
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    fn camera_view(&self, _query: Map<String, Value>) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(codes::INCOMPATIBLE, "A desktop viewport is required."))
+        })
+    }
+
     /// Normal-bake job action (8ya.2). The default keeps fixture/detached
     /// transports honest without claiming a bake they cannot run.
     fn bake_surface_normals(
@@ -2987,8 +2996,16 @@ const REFERENCE_TOOL_INTENTS: &[ReferenceToolIntent] = &[
             "place saved component",
         ],
         keywords: &["insert", "component", "archive", "assembly", "saved", "fragment"],
-        when: "Insert a user-picked saved static native component archive with remapped ids through the shared picker slot.",
-        arguments: r#"{"baseRevision":7}"#,
+        when: "Insert a user-picked saved native component archive with remapped ids through the shared picker slot; optionally include animated node tracks and compatible nested rig bindings, or attach the wrapper under parentGroupId.",
+        arguments: r#"{"baseRevision":7,"animated":true,"parentGroupId":"mount"}"#,
+    },
+    ReferenceToolIntent {
+        name: CAMERA_VIEW,
+        aliases: &["recall camera", "restore view"],
+        phrases: &["show saved camera in viewport", "restore previous view"],
+        keywords: &["camera", "viewport", "recall", "restore"],
+        when: "Recall a saved camera in the desktop viewport or restore the preceding view with null.",
+        arguments: r#"{"baseRevision":7,"cameraId":"wide"}"#,
     },
     ReferenceToolIntent {
         name: BAKE_SURFACE_NORMALS,
@@ -6478,6 +6495,22 @@ impl SceneServer {
             }
         }
         match name {
+            CAMERA_VIEW => {
+                if arguments.len() != 2
+                    || arguments.get("baseRevision").and_then(Value::as_u64).is_none()
+                    || !matches!(arguments.get("cameraId"), Some(Value::Null))
+                        && !arguments.get("cameraId").and_then(Value::as_str).is_some_and(|id| !id.trim().is_empty())
+                {
+                    return Ok(tool_error("invalid-arguments", "Expected baseRevision and a saved cameraId or null to restore.").into());
+                }
+                Ok(match self.transport.camera_view(arguments).await {
+                    Ok(value) => {
+                        let failed = value.get("ok").and_then(Value::as_bool) != Some(true);
+                        tool_result(value, failed)
+                    }
+                    Err(error) => transport_error_result(error),
+                }.into())
+            }
             INSPECT_SCENE => Ok(self.inspect_value(arguments).await.into()),
             APPLY_EDITS => Ok(self.apply_value(arguments).await.into()),
             RENDER_SCENE => Ok(self.render_value(arguments).await.into()),
@@ -6870,7 +6903,17 @@ impl SceneServer {
     }
 
     async fn insert_value(&self, arguments: JsonObject) -> CallToolResult {
-        if let Err(message) = open_project_request(&arguments, INSERT_COMPONENT) {
+        let mut picker = arguments.clone();
+        if !arguments.contains_key("requestId") {
+            if picker.remove("animated").is_some_and(|value| !value.is_boolean())
+                || picker.remove("parentGroupId").is_some_and(|value| {
+                    !value.as_str().is_some_and(|id| !id.trim().is_empty())
+                })
+            {
+                return tool_error("invalid-arguments", "Expected optional animated boolean and parentGroupId string.");
+            }
+        }
+        if let Err(message) = open_project_request(&picker, INSERT_COMPONENT) {
             return tool_error("invalid-arguments", &message);
         }
         let request = Value::Object(arguments);
@@ -8348,6 +8391,13 @@ mod tests {
     }
 
     impl SceneTransport for RecordingTransport {
+        fn camera_view(&self, query: Map<String, Value>) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+            Box::pin(async move {
+                *self.query.lock().unwrap() = Some(Some(Value::Object(query)));
+                Ok(json!({"ok": true, "revision": 7}))
+            })
+        }
+
         fn inspect(
             &self,
             query: Option<Map<String, Value>>,
@@ -8562,8 +8612,25 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn transient_camera_view_and_animated_component_arguments() {
+        let transport = Arc::new(RecordingTransport::default());
+        let server = SceneServer::new(transport.clone());
+        for id in [json!("wide"), Value::Null] {
+            let input = json!({"baseRevision":7,"cameraId":id});
+            let result = server.dispatch(CAMERA_VIEW, input.as_object().unwrap().clone()).await.unwrap();
+            assert_eq!(complete_result(result).is_error, Some(false));
+            assert_eq!(*transport.query.lock().unwrap(), Some(Some(input)));
+        }
+        let invalid = server.dispatch(CAMERA_VIEW, Map::new()).await.unwrap();
+        assert_eq!(complete_result(invalid).is_error, Some(true));
+        let insert = json!({"baseRevision":7,"animated":true,"parentGroupId":"mount"});
+        assert_eq!(server.insert_value(insert.as_object().unwrap().clone()).await.is_error, Some(false));
+        assert_eq!(*transport.insert_component.lock().unwrap(), Some(insert));
+    }
+
     #[test]
-    fn catalog_exposes_exactly_the_thirteen_scene_tools() {
+    fn catalog_exposes_exactly_the_fourteen_scene_tools() {
         let (server_name, tools) = tool_catalog();
         assert_eq!(server_name, SERVER_NAME);
         let names: Vec<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -8582,6 +8649,7 @@ mod tests {
                 INSERT_COMPONENT,
                 BAKE_SURFACE_NORMALS,
                 ASSIGN_NORMAL_MAP,
+                CAMERA_VIEW,
                 GET_MODELING_REFERENCE
             ]
         );
@@ -8835,7 +8903,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 14);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
@@ -16292,7 +16360,7 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(full_names, EXPECTED_TOOL_NAMES);
-        assert_eq!(full_tools.len(), 13);
+        assert_eq!(full_tools.len(), 14);
         assert_eq!(compact_tools.len(), COMPACT_TOOL_NAMES.len());
         assert_eq!(
             compact_tools.len(),

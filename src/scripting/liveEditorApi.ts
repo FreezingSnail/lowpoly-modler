@@ -262,6 +262,7 @@ import {
   patchProjectPresentation,
   sheetLayoutDigest,
 } from '../editor/document'
+import { cameraPoseFromRecord } from '../ui/namedCameraPicker'
 import {
   buildMeshAdjacency,
   canonicalEdgeVertexIds,
@@ -1200,6 +1201,8 @@ export interface LiveEditorApiOptions {
   getCameraState?: () => ViewportCameraState | null
   /** Host camera apply hook for `frameNodes`/`restoreView` (lens optional, R05). */
   setCameraState?: (state: ViewportCameraPoseInput) => void
+  /** Optional UI-only picker synchronization for transient camera view changes. */
+  onCameraView?: (cameraId: string | null) => void
   /**
    * Host live-viewport observation for `viewport-stats`: last completed
    * frame receipt, renderer availability and WebGL context loss state.
@@ -1395,6 +1398,8 @@ export interface LiveEditorApi {
   frameNodes(value: unknown): FrameNodesResult
   /** Reapply the camera saved by the last successful `frameNodes`. */
   restoreView(): RestoreViewResult
+  /** Recall a named saved camera or restore the previous transient viewport. */
+  cameraView(value: unknown): Record<string, unknown>
   /**
    * Export one GLB of the committed document pinned to `baseRevision`.
    * Omitted mode keeps the legacy bundled model; `model-only` and
@@ -1508,11 +1513,11 @@ export interface LiveEditorApi {
    */
   importModel(value: unknown): Promise<ImportModelResult>
   /**
-   * Insert a saved static native component archive (picked locally)
-   * through the same shared picker slot (kind `component`): decode with
-   * production validation, reject archives carrying clips
-   * (`has-clips`), a Shared Rig (`has-shared-rig`) or locked texture
-   * layouts (`locked-layout`), remap every group/part/vertex/face/
+   * Insert a local native archive through the shared component picker.
+   * Static mode rejects clips and Shared Rigs. With `animated: true`,
+   * remap compatible rig bindings and clips under a fresh wrapper,
+   * optionally within `parentGroupId`. Camera tracks and cuts are unsupported.
+   * Both modes reject locked texture layouts and remap every group/part/vertex/face/
    * texture/material id behind one fresh prefix (pixels cloned,
    * intra-component sharing preserved, assetProfiles on fragment roots
    * stripped under the fresh wrapper with warnings), and append as
@@ -2402,6 +2407,7 @@ function inspectClips(
   const items: SceneInspectionClip[] = page.map((clip) => {
     const closure = clip.loop ? evaluateLoopClosure(document, clip) : null
     const row: SceneInspectionClip = {
+      ...(clip.markers?.length ? { markers: clip.markers.map((m) => ({ ...m })) } : {}),
       clipId: clip.id,
       name: clip.name,
       endFrame: clip.endFrame,
@@ -31602,6 +31608,8 @@ export function createLiveEditorApi(
 
   // Camera saved by frameNodes for restoreView (desktop-local view action).
   let savedCameraState: ViewportCameraState | null = null
+  let recalledCameraState: ViewportCameraState | null = null
+  let recalledCameraGeneration: string | number | null = null
 
   // One MCP save in flight per API instance. A concurrent saveProject
   // reports `busy` immediately instead of queueing behind the write.
@@ -33246,6 +33254,57 @@ export function createLiveEditorApi(
       return { ok: true, cameraState }
     },
 
+    cameraView(value: unknown): Record<string, unknown> {
+      const fail = (code: string, message: string) => ({ ok: false, code, message })
+      if (
+        value === null || typeof value !== 'object' || Array.isArray(value)
+        || Object.keys(value).some((key) => key !== 'baseRevision' && key !== 'cameraId')
+      ) return fail('invalid-arguments', 'camera-view requires baseRevision and cameraId (or null to restore).')
+      const request = value as { baseRevision?: unknown; cameraId?: unknown }
+      if (!Number.isInteger(request.baseRevision) || typeof request.cameraId !== 'string' && request.cameraId !== null) {
+        return fail('invalid-arguments', 'camera-view requires an integer baseRevision and a cameraId string or null.')
+      }
+      if (request.baseRevision !== session.revision) {
+        return fail('stale-revision', 'The project changed since the camera-view request was prepared.')
+      }
+      if (session.isEditing) return fail('busy', 'Finish the current edit before changing the viewport camera.')
+      const generation = options.getProjectGeneration?.() ?? null
+      if (request.cameraId === null) {
+        if (recalledCameraState === null || generation !== recalledCameraGeneration) {
+          recalledCameraState = null
+          recalledCameraGeneration = null
+          return fail('no-saved-view', 'No saved viewport is available to restore in this project.')
+        }
+        if (options.setCameraState === undefined) return fail('unsupported-host', 'This editor host does not expose a camera setter.')
+        try {
+          options.setCameraState({ ...recalledCameraState, position: { ...recalledCameraState.position }, target: { ...recalledCameraState.target } })
+          options.onCameraView?.(null)
+          recalledCameraState = null
+          recalledCameraGeneration = null
+          return { ok: true, revision: session.revision }
+        } catch {
+          return fail('host-failed', 'The editor host camera could not be updated.')
+        }
+      }
+      const record = namedCameras(session.committedDocument).find((camera) => camera.id === request.cameraId)
+      if (record === undefined) return fail('unknown-camera', `Unknown saved camera "${request.cameraId}".`)
+      if (options.setCameraState === undefined) return fail('unsupported-host', 'This editor host does not expose a camera setter.')
+      let current: ViewportCameraState | null = null
+      try { current = options.getCameraState?.() ?? null } catch { current = null }
+      if (current === null) return fail('unsupported-host', 'This editor host does not expose the current viewport camera.')
+      try {
+        options.setCameraState(cameraPoseFromRecord(record))
+        options.onCameraView?.(record.id)
+        if (recalledCameraState === null || recalledCameraGeneration !== generation) {
+          recalledCameraState = { ...current, position: { ...current.position }, target: { ...current.target } }
+          recalledCameraGeneration = generation
+        }
+        return { ok: true, revision: session.revision }
+      } catch {
+        return fail('host-failed', 'The editor host camera could not be updated.')
+      }
+    },
+
     async exportScene(value: unknown): Promise<SceneExportResult> {
       const invalidArguments = (): SceneExportResult => ({
         ok: false,
@@ -34284,19 +34343,18 @@ export function createLiveEditorApi(
       const parsed = ((): {
         baseRevision: number
         requestId?: string
+        animated?: boolean
+        parentGroupId?: string
       } | null => {
         if (typeof value !== 'object' || value === null || Array.isArray(value)) {
           return null
         }
         const keys = Object.keys(value).sort()
-        const shapeOk =
-          (keys.length === 1 && keys[0] === 'baseRevision') ||
-          (keys.length === 2 &&
-            keys[0] === 'baseRevision' &&
-            keys[1] === 'requestId')
-        if (!shapeOk) {
-          return null
-        }
+        const { animated, parentGroupId } = value as Record<string, unknown>
+        if (keys.some((key) => !['baseRevision', 'requestId', 'animated', 'parentGroupId'].includes(key)) ||
+          (animated !== undefined && typeof animated !== 'boolean') ||
+          (parentGroupId !== undefined && (typeof parentGroupId !== 'string' || !parentGroupId.trim())) ||
+          (keys.includes('requestId') && keys.length !== 2)) return null
         const { baseRevision, requestId } = value as {
           baseRevision: unknown
           requestId?: unknown
@@ -34319,6 +34377,8 @@ export function createLiveEditorApi(
         return {
           baseRevision,
           ...(requestId !== undefined ? { requestId } : {}),
+          ...(animated === true ? { animated } : {}),
+          ...(typeof parentGroupId === 'string' ? { parentGroupId } : {}),
         }
       })()
       if (parsed === null) {
@@ -34468,11 +34528,11 @@ export function createLiveEditorApi(
           finish('failed')
           return
         }
-        if (source.clips.length > 0) {
+        if (!parsed.animated && source.clips.length > 0) {
           finish('failed', { reason: 'has-clips' })
           return
         }
-        if (source.sharedRig !== undefined) {
+        if (!parsed.animated && source.sharedRig !== undefined) {
           finish('failed', { reason: 'has-shared-rig' })
           return
         }
@@ -34491,11 +34551,15 @@ export function createLiveEditorApi(
           return
         }
         insertCounter += 1
-        const remapped = remapComponentDocument(
-          session.committedDocument,
-          source,
-          `component-${insertCounter}`,
-        )
+        let remapped: ReturnType<typeof remapComponentDocument>
+        try {
+          remapped = remapComponentDocument(
+            session.committedDocument, source, `component-${insertCounter}`, parsed.parentGroupId,
+          )
+        } catch {
+          finish('failed')
+          return
+        }
         const next = appendImportedModel(session.committedDocument, {
           rootGroupId: remapped.rootId,
           groups: remapped.groups,
@@ -34507,7 +34571,8 @@ export function createLiveEditorApi(
             : { assetExtras: remapped.assetExtras }),
           warnings: [],
         } as unknown as Parameters<typeof appendImportedModel>[1])
-        if (validateProjectDocument(next).length > 0) { 
+        if (remapped.clips.length) next.clips = [...next.clips, ...remapped.clips]
+        if (validateProjectDocument(next).length > 0) {
           finish('failed')
           return
         }

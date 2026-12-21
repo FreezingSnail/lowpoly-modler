@@ -91,6 +91,7 @@ import {
   type TransformPosePreview,
 } from './partTransform'
 import type { NodeLocalTransform } from '../scene/sceneMath'
+import type { MotionReviewSample } from '../editor/animationMotionReview'
 import { DocumentScene } from './sceneObjects'
 import { resolveLightingRig } from './ditheredLighting'
 import {
@@ -314,6 +315,8 @@ export interface ViewportProps {
   animateTool?: AnimateTool | null
   /** Sampled clip poses merged with staging; never written to the document. */
   poseOverrides?: PoseOverrideMap
+  /** Session-only trail and onion wireframes; never enter DocumentScene/picking. */
+  motionReview?: { trail: readonly Vec3[]; previous: readonly MotionReviewSample[]; next: readonly MotionReviewSample[] } | null
   /**
    * Baseline-relative modeling transform preview (A7): absolute local
    * transforms from the gesture baseline + explicit node ids. While its
@@ -590,6 +593,7 @@ interface ViewportRuntime {
   stopFlyMotion: () => void
   isCameraInteractionActive: () => boolean
   syncCameraHelpers: () => void
+  setMotionReview: (review: ViewportProps['motionReview']) => void
 }
 
 function applyClearColor(
@@ -818,6 +822,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     poseOverridesRef.current = effectivePoseOverrides
   }, [effectivePoseOverrides])
+
+  useEffect(() => {
+    runtimeRef.current?.setMotionReview(props.motionReview ?? null)
+  }, [props.motionReview, antialiasKey])
 
   useEffect(() => {
     snapEnabledRef.current = props.snapEnabled
@@ -1161,6 +1169,37 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const shapeGroup = new THREE.Group()
     shapeGroup.name = 'ShapeOverlay'
     scene.add(shapeGroup)
+    const motionReviewGroup = new THREE.Group()
+    motionReviewGroup.name = 'MotionReviewOverlay'
+    motionReviewGroup.userData.nonPickable = true
+    scene.add(motionReviewGroup)
+    const clearMotionReview = (): void => {
+      for (const child of [...motionReviewGroup.children]) {
+        motionReviewGroup.remove(child)
+        const object = child as THREE.LineSegments | THREE.Line
+        object.geometry.dispose()
+        const materials = Array.isArray(object.material) ? object.material : [object.material]
+        materials.forEach((material) => material.dispose())
+      }
+    }
+    const setMotionReview = (review: ViewportProps['motionReview']): void => {
+      clearMotionReview()
+      if (!review) {
+        requestRender()
+        return
+      }
+      const line = (points: readonly Vec3[], color: number, opacity: number, mode: 'pairs' | 'strip'): void => {
+        if (points.length < 2) return
+        const geometry = new THREE.BufferGeometry()
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(points.flatMap((p) => [p.x, p.y, p.z]), 3))
+        const material = new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity, depthTest: true, depthWrite: false })
+        motionReviewGroup.add(mode === 'pairs' ? new THREE.LineSegments(geometry, material) : new THREE.Line(geometry, material))
+      }
+      line(review.trail, 0x52d4ff, 0.95, 'strip')
+      for (const pose of review.previous) line(pose.wireSegments, 0x63a5ff, 0.24, 'pairs')
+      for (const pose of review.next) line(pose.wireSegments, 0xffa85b, 0.24, 'pairs')
+      requestRender()
+    }
 
     const shapeOverlay = document.createElement('div')
     shapeOverlay.className = 'shape-overlay'
@@ -4986,6 +5025,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       syncPointLightPreview,
       syncShapeScene,
       syncShapeOverlay,
+      setMotionReview,
       clearShapeHover,
       setDitheredLighting(enabled: boolean): void {
         documentScene.setDitheredLightingEnabled(enabled)
@@ -5023,6 +5063,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       isCameraInteractionActive,
       syncCameraHelpers,
     }
+    setMotionReview(props.motionReview ?? null)
 
     // Initial frame is intentionally lazy too: mount effects mark the exact
     // slices they need, and any invalidation raised from here coalesces into
@@ -5113,6 +5154,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       clearSelection()
       clearShapeScene()
+      clearMotionReview()
+      scene.remove(motionReviewGroup)
       disposeCameraHelpers()
       scene.remove(shapeGroup)
       if (shapeOverlay.parentNode === host) {

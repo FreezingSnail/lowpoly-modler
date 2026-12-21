@@ -36,7 +36,7 @@
   },
   "profiles": {
     "full": {
-      "toolCount": 13,
+      "toolCount": 14,
       "tools": [
         "inspect_scene",
         "apply_edits",
@@ -50,11 +50,12 @@
         "insert_component",
         "bake_surface_normals",
         "assign_normal_map",
+        "camera_view",
         "get_modeling_reference"
       ]
     },
     "compact": {
-      "toolCount": 21,
+      "toolCount": 22,
       "tools": [
         "inspect_scene",
         "apply_edits",
@@ -68,6 +69,7 @@
         "insert_component",
         "bake_surface_normals",
         "assign_normal_map",
+        "camera_view",
         "get_modeling_reference",
         "create_part",
         "repeat",

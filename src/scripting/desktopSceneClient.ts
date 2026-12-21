@@ -67,6 +67,7 @@ export interface SceneRequestEvent {
     | 'insertComponent'
     | 'assignNormalMap'
     | 'bakeNormals'
+    | 'camera-view'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
@@ -771,6 +772,19 @@ export function createDesktopSceneClient(
         result = {
           kind: 'result',
           data: asRecord(baked),
+        }
+      } else if (request.action === 'camera-view') {
+        if (request.query === undefined) {
+          replyAttention(request, 'The camera view request has no arguments.')
+          return
+        }
+        const viewed = api.cameraView(request.query)
+        if (disposed || !isAuthorized(request)) {
+          return
+        }
+        result = {
+          kind: 'result',
+          data: asRecord(viewed),
         }
       } else {
         if (request.batch === undefined) {

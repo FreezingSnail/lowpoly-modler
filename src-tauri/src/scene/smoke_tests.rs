@@ -144,6 +144,7 @@ fn spawn_renderer(
                 | RequestAction::ImportModel
                 | RequestAction::BakeNormals
                 | RequestAction::InsertComponent
+                | RequestAction::CameraView
                 | RequestAction::AssignNormalMap => continue,
             };
             let _ = manager.reply(

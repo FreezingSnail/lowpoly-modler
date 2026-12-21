@@ -163,6 +163,7 @@ function setup(
     dirty: false,
     requestId: 'normal-map-1',
   }))
+  const cameraView = vi.fn(() => ({ ok: true, revision: 7 }))
   const bakeSurfaceNormals = vi.fn((_value: unknown): Record<string, unknown> => ({
     ok: true,
     action: 'start',
@@ -186,6 +187,7 @@ function setup(
     insertComponent,
     assignNormalMap,
     bakeSurfaceNormals,
+    cameraView,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
@@ -200,7 +202,7 @@ function setup(
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, inspectDetailsAsync, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, assignNormalMap, bakeSurfaceNormals, emit, calls }
+  return { client, invoke, inspect, inspectDetails, inspectDetailsAsync, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, assignNormalMap, bakeSurfaceNormals, cameraView, emit, calls }
 }
 
 function requestEvent(
@@ -1317,6 +1319,19 @@ describe('desktop scene client', () => {
       message: 'The renderer could not assign the normal map.',
     })
     expect(JSON.stringify(reply?.args.result)).not.toContain('/secret/path')
+  })
+
+  it.each(['shot-a', null])('passes transient camera_view requests to the editor (%s)', async (cameraId) => {
+    const { client, cameraView, emit, calls, execute, inspectDetails } = setup()
+    await client.subscribeScene('Project')
+    const query = { baseRevision: 7, cameraId }
+    emit(requestEvent({ action: 'camera-view', query }))
+    await flush()
+    expect(cameraView).toHaveBeenCalledWith(query)
+    expect(execute).not.toHaveBeenCalled()
+    expect(inspectDetails).not.toHaveBeenCalled()
+    expect(calls.find((call) => call.command === 'scene_reply')?.args.result)
+      .toEqual({ kind: 'result', data: { ok: true, revision: 7 } })
   })
 
   it('routes a bake-surface-normals action unchanged (8ya.2)', async () => {

@@ -130,14 +130,15 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * FL8.11); older versions omit and reject that field explicitly. Version 30
  * adds optional hard camera cuts (`cameraCuts` inside animation clips, FL8.19);
  * older versions omit and reject that field explicitly, so projects without
- * cuts stay byte-identical below it.
+ * cuts stay byte-identical below it. Version 31 adds optional timeline markers.
+ * Version 32 adds stepped texture keys.
  */
-export const PROJECT_FORMAT_VERSION = 30
+export const PROJECT_FORMAT_VERSION = 32
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32
 
 /** Manifest surface layer; source bytes live in the surfaces/ payload. */
 export interface ManifestNormalMapRecord {
@@ -1033,6 +1034,8 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 27 ||
     formatVersion === 28 ||
     formatVersion === 29 ||
+    formatVersion === 30 ||
+    formatVersion === 31 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1195,6 +1198,8 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 27 ||
     formatVersion === 28 ||
     formatVersion === 29 ||
+    formatVersion === 30 ||
+    formatVersion === 31 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1210,6 +1215,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           nodeIds,
           'clips',
           Array.isArray(value.cameras) ? value.cameras : [],
+          Array.isArray(value.textures) ? value.textures : [],
         ),
       )
       if (knownFormatVersion && formatVersion < 28) {
@@ -1223,6 +1229,20 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
               `clips[${clipIndex}].cameraTracks`,
               `camera animation tracks require formatVersion 28, received ${formatVersion}`,
             )
+          }
+        })
+      }
+      if (knownFormatVersion && formatVersion < 32) {
+        value.clips.forEach((clip, index) => {
+          if (isRecord(clip) && clip.textureKeys !== undefined) {
+            pushIssue(issues, `clips[${index}].textureKeys`, 'texture keys require formatVersion 32')
+          }
+        })
+      }
+      if (knownFormatVersion && formatVersion < 31) {
+        value.clips.forEach((clip, index) => {
+          if (isRecord(clip) && clip.markers !== undefined) {
+            pushIssue(issues, `clips[${index}].markers`, 'markers require formatVersion 31')
           }
         })
       }
@@ -2304,7 +2324,11 @@ export function serializeProjectManifest(
     (clip) => (clip.cameraCuts?.length ?? 0) > 0,
   )
 
-  const formatVersion: ProjectFormatVersion = hasCameraCuts
+  const formatVersion: ProjectFormatVersion = document.clips.some((clip) => clip.textureKeys?.length)
+    ? 32
+    : document.clips.some((clip) => clip.markers?.length)
+    ? 31
+    : hasCameraCuts
     ? 30
     : hasCameraBindings
     ? 29

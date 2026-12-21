@@ -350,6 +350,7 @@ describe('bridge request handling', () => {
       assignNormalMap: async () => {
         throw new Error('not used')
       },
+      cameraView: () => { throw new Error('not used') },
       createCheckpoint: () => {
         throw new Error('not used')
       },
@@ -430,6 +431,7 @@ describe('bridge request handling', () => {
       assignNormalMap: async () => {
         throw new Error('not used')
       },
+      cameraView: () => { throw new Error('not used') },
       createCheckpoint: () => {
         throw new Error('not used')
       },

@@ -2493,6 +2493,7 @@
   flex: 0 0 auto;
   flex-direction: column;
   min-width: 0;
+  container-type: inline-size;
 }
 
 /* Author CSS must not defeat the hidden attribute that removes a body from
@@ -3213,6 +3214,14 @@
   text-transform: none;
 }
 
+.rig-target-preview { display: grid; gap: 5px; padding: 6px; border: 1px solid var(--putty-3); background: var(--putty-0); }
+.rig-target-preview h4, .rig-target-preview p { margin: 0; }
+.rig-target-preview p, .rig-target-preview output { font-size: 10px; }
+.rig-target-vector { display: flex; gap: 5px; margin: 0; padding: 3px; border: 1px solid var(--putty-2); }
+.rig-target-vector legend { font-size: 9px; }
+.rig-target-vector label { display: grid; grid-template-columns: 10px 1fr; align-items: center; gap: 2px; font-size: 9px; }
+.rig-target-vector input { min-width: 0; width: 100%; }
+
 .rig-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3692,6 +3701,174 @@
   font-family: 'Lucida Console', 'Courier New', monospace;
   font-size: 9px;
   line-height: 1.4;
+}
+
+/* Animation details share a narrow right sidebar with the viewport. Keep
+   editor forms flexible so long IDs and labels wrap inside the panel. */
+.timeline-camera-cuts {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 5px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+}
+
+.timeline-camera-cuts > summary {
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.timeline-camera-cuts > p,
+.timeline-camera-cuts [role='status'] p {
+  min-width: 0;
+  margin: 2px 0;
+  color: var(--putty-dark);
+  font-size: 10px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.timeline-cut-track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 5px;
+  border: 1px solid var(--putty-2);
+}
+
+.timeline-cut-track > label {
+  display: grid;
+  flex: 1 1 72px;
+  gap: 2px;
+  min-width: 0;
+  color: var(--putty-dark);
+  font: 9px 'Lucida Console', 'Courier New', monospace;
+}
+
+.timeline-cut-track input,
+.timeline-cut-track select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.timeline-cut-track > input {
+  flex: 1 1 90px;
+}
+
+.timeline-cut-track > span {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-width: 0;
+}
+
+.timeline-cut-track button,
+.timeline-camera-cuts [role='status'] button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.rig-target-vector {
+  flex-wrap: wrap;
+}
+
+.rig-panel .panel-section[aria-label='Reusable poses'] {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.rig-panel .panel-section[aria-label='Reusable poses'] h4 {
+  margin: 0;
+}
+
+.rig-panel .panel-section[aria-label='Reusable poses'] label {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.rig-panel .panel-section[aria-label='Reusable poses'] input,
+.rig-panel .panel-section[aria-label='Reusable poses'] select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.rig-panel .panel-section[aria-label='Reusable poses'] .panel-button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rig-panel .panel-section[aria-label='Reusable poses'] button {
+  min-width: 0;
+  flex: 1 1 82px;
+  white-space: normal;
+}
+
+@container (max-width: 360px) {
+  .timeline-panel,
+  .rig-panel {
+    gap: 5px;
+    padding-inline: 5px;
+  }
+
+  .timeline-clip-row,
+  .timeline-transport,
+  .timeline-key-actions {
+    align-items: stretch;
+  }
+
+  .timeline-clip-row .timeline-field {
+    flex: 1 1 100%;
+  }
+
+  .timeline-field select {
+    max-width: none;
+  }
+
+  .timeline-grid {
+    --timeline-label-width: 64px;
+  }
+
+  .timeline-row-label {
+    font-size: 9px;
+  }
+
+  .timeline-scale-row {
+    flex-wrap: wrap;
+  }
+
+  .timeline-scale-state {
+    flex-basis: 100%;
+    margin-left: 0;
+  }
+
+  .rig-target-vector label {
+    flex: 1 1 70px;
+  }
+
+  .rig-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .timeline-move-field {

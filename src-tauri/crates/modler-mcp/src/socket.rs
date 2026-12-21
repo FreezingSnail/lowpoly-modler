@@ -601,6 +601,14 @@ impl SocketTransport {
 }
 
 impl SceneTransport for SocketTransport {
+    fn camera_view(&self, query: Map<String, Value>) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            let mut state = self.state.lock().await;
+            self.call(&mut state, RequestAction::CameraView, None, Some(query),
+                None, None, None, None, None, None, None, None, None)
+        })
+    }
+
     fn inspect(
         &self,
         query: Option<Map<String, Value>>,
@@ -1541,6 +1549,7 @@ mod tests {
             RequestAction::ImportModel => panic!("unexpected import model request"),
             RequestAction::InsertComponent => panic!("unexpected insert component request"),
             RequestAction::AssignNormalMap => panic!("unexpected assign normal map request"),
+            RequestAction::CameraView => panic!("unexpected camera view request"),
             RequestAction::BakeNormals => panic!("unexpected bake request"),
         });
 
@@ -1614,6 +1623,7 @@ mod tests {
             RequestAction::ImportModel => panic!("unexpected import model request"),
             RequestAction::InsertComponent => panic!("unexpected insert component request"),
             RequestAction::AssignNormalMap => panic!("unexpected assign normal map request"),
+            RequestAction::CameraView => panic!("unexpected camera view request"),
             RequestAction::BakeNormals => panic!("unexpected bake request"),
         });
 
@@ -1711,6 +1721,7 @@ mod tests {
             RequestAction::ImportModel => panic!("unexpected import model request"),
             RequestAction::InsertComponent => panic!("unexpected insert component request"),
             RequestAction::AssignNormalMap => panic!("unexpected assign normal map request"),
+            RequestAction::CameraView => panic!("unexpected camera view request"),
             RequestAction::BakeNormals => panic!("unexpected bake request"),
         });
 

@@ -314,7 +314,7 @@ fn initialize_publishes_stable_build_and_catalog_identity() {
         "repeated helper starts publish identical identity"
     );
     let listed = second.request("tools/list", json!({}));
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 14);
     second.finish();
 }
 
@@ -354,6 +354,7 @@ fn detached_server_initializes_and_lists_tools() {
             "insert_component",
             "bake_surface_normals",
             "assign_normal_map",
+            "camera_view",
             "get_modeling_reference"
         ]
     );
@@ -374,8 +375,18 @@ fn detached_server_initializes_and_lists_tools() {
     assert_eq!(tools[10]["annotations"]["destructiveHint"], false);
     assert_eq!(tools[11]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[11]["annotations"]["destructiveHint"], false);
-    assert_eq!(tools[12]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[12]["annotations"]["readOnlyHint"], false);
     assert_eq!(tools[12]["annotations"]["destructiveHint"], false);
+    assert_eq!(tools[13]["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools[13]["annotations"]["destructiveHint"], false);
+    let component_schema = &tools[9]["inputSchema"];
+    assert_eq!(component_schema["required"], json!(["baseRevision"]));
+    assert_eq!(component_schema["properties"]["animated"]["type"], "boolean");
+    assert_eq!(component_schema["properties"]["parentGroupId"]["type"], "string");
+    assert_eq!(component_schema["properties"]["requestId"]["type"], "string");
+    let camera_schema = &tools[12]["inputSchema"];
+    assert_eq!(camera_schema["required"], json!(["baseRevision", "cameraId"]));
+    assert_eq!(camera_schema["properties"]["cameraId"]["type"], json!(["string", "null"]));
     assert!(tools[1]["description"]
         .as_str()
         .unwrap()
@@ -547,7 +558,11 @@ fn staged_helper_smoke_test_covers_catalog_same_batch_and_unavailable_app() {
     let mut detached = McpClient::spawn_binary(&staged, None);
     detached.initialize();
     let tools = detached.request("tools/list", json!({}));
-    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(
+        tools["result"]["tools"].as_array().unwrap().len(),
+        14,
+        "staged sidecar must be restaged when its catalog is stale"
+    );
     let inspect = detached.call_tool("inspect_scene", json!({}));
     assert_eq!(inspect["isError"], true);
     assert_eq!(inspect["structuredContent"]["code"], "app-unavailable");
@@ -666,7 +681,10 @@ fn fixture_transport_forwards_insert_component_over_stdio() {
     let mut client = McpClient::spawn(Some("transport-insert-component.json"));
     client.initialize();
 
-    let pending = client.call_tool("insert_component", json!({ "baseRevision": 7 }));
+    let pending = client.call_tool(
+        "insert_component",
+        json!({ "baseRevision": 7, "animated": true, "parentGroupId": "mount" }),
+    );
     assert_eq!(pending["isError"], false);
     assert_eq!(pending["structuredContent"]["outcome"], "pending");
     assert_eq!(pending["structuredContent"]["kind"], "component");
@@ -678,6 +696,9 @@ fn fixture_transport_forwards_insert_component_over_stdio() {
     for arguments in [
         json!({ "baseRevision": 7, "requestId": 42 }),
         json!({ "baseRevision": 7, "path": "/tmp/wheel.lowpoly" }),
+        json!({ "baseRevision": 7, "animated": "yes" }),
+        json!({ "baseRevision": 7, "parentGroupId": " " }),
+        json!({ "baseRevision": 7, "unknown": true }),
         json!({ "requestId": "component-1" }),
     ] {
         let rejected = client.call_tool("insert_component", arguments);
@@ -3225,7 +3246,7 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
     full.initialize();
     let full_listed = full.request("tools/list", json!({}));
     let full_tools = full_listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(full_tools.len(), 13);
+    assert_eq!(full_tools.len(), 14);
     let full_names: Vec<_> = full_tools
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
@@ -3244,7 +3265,7 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
         compact_listed["result"]["tools"].as_array().unwrap().len(),
         modler_mcp::COMPACT_TOOL_NAMES.len()
     );
-    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 21);
+    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 22);
     let compact_bytes = compact.lines.last().expect("compact tools/list line").len();
     compact.finish();
 
@@ -7598,7 +7619,7 @@ fn kiosk_review_correction_loop_runs_over_compact_stdio() {
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 22);
 
     // 1. Summary first at revision 0.
     let summary = client.call_tool(
@@ -8167,7 +8188,7 @@ fn kiosk_loop_profiles_keep_full_and_compact_contracts() {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(names, expected_tools);
-        assert_eq!(names.len(), if expected_profile == "compact" { 21 } else { 13 });
+        assert_eq!(names.len(), if expected_profile == "compact" { 22 } else { 14 });
         client.finish();
     }
 }
@@ -8318,7 +8339,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 75_129);
+    assert_eq!(initial_list_bytes, 75_739);
     assert_eq!(initial_brief_line_bytes, 25_300);
     assert_eq!(initial_prompt_text_bytes, 2_630);
     assert_eq!(initial_prompt_json_bytes, 11_208);

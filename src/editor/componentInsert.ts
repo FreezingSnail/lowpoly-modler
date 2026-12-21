@@ -18,6 +18,8 @@
  * `assetExtras` rides along under its later-wins per-key merge.
  */
 
+import { cloneAnimationClips } from './animationClipValidation'
+import { evaluateSharedRigCompatibility } from './sharedRig'
 import {
   cloneJsonRecord,
   createGroup,
@@ -37,6 +39,7 @@ export interface ComponentInsertWarning {
 export interface RemappedComponent {
   /** Wrapper group id (the fragment root to report/select). */
   rootId: string
+  clips: ProjectDocument['clips']
   groups: GroupRecord[]
   parts: PartRecord[]
   textures: TextureRecord[]
@@ -70,6 +73,7 @@ export function remapComponentDocument(
   target: ProjectDocument,
   source: ProjectDocument,
   prefix: string,
+  parentGroupId: string | null = null,
 ): RemappedComponent {
   const nodeIds = new Set<string>([
     ...target.groups.map((g) => g.id),
@@ -107,6 +111,27 @@ export function remapComponentDocument(
     )
   }
 
+  if (parentGroupId !== null && !target.groups.some((g) => g.id === parentGroupId)) {
+    throw new Error('Missing destination pivot')
+  }
+  const remapNode = (id: string) => {
+    const mapped = groupIdBySource.get(id) ?? partIdBySource.get(id)
+    if (!mapped) throw new Error('External component reference')
+    return mapped
+  }
+  const clipIds = new Set(target.clips.map((clip) => clip.id))
+  const clips = cloneAnimationClips(source.clips).map((clip) => {
+    if (clip.cameraTracks?.length || clip.cameraCuts?.length) throw new Error('Component cameras are unsupported')
+    return {
+      ...clip,
+      id: claimId(`${prefix}-${clip.id}`, clipIds),
+      ...(clip.textureKeys && { textureKeys: clip.textureKeys.map((key) => ({
+        ...key, textureId: textureIdBySource.get(key.textureId)!,
+        variantId: key.variantId === null ? null : textureIdBySource.get(key.variantId)!,
+      })) }),
+      tracks: clip.tracks.map((track) => ({ ...track, nodeId: remapNode(track.nodeId) })),
+    }
+  })
   const rootId = claimId(`${prefix}-root`, nodeIds)
   const wrapper = createGroup({
     id: rootId,
@@ -114,9 +139,32 @@ export function remapComponentDocument(
       typeof source.name === 'string' && source.name.trim().length > 0
         ? source.name
         : 'Component',
-    parentGroupId: null,
+    parentGroupId,
   })
+  // A project has one top-level Shared Rig. Keep each nested assembly's
+  // binding table local to its wrapper so multiple copies remain independent.
+  if (source.sharedRig) {
+    if (evaluateSharedRigCompatibility(source)?.status !== 'compatible') {
+      throw new Error('Stale component rig')
+    }
+    wrapper.extras = {
+      componentRig: {
+        namespace: `${rootId}-${source.sharedRig.exportNamespace}`,
+        rootGroupId: remapNode(source.sharedRig.rootGroupId),
+        bindings: source.sharedRig.controls.map((control) => ({
+          name: control.bindingName, groupId: remapNode(control.groupId),
+        })),
+      },
+    }
+  }
 
+  const assetExtras = source.assetExtras && cloneJsonRecord(source.assetExtras)
+  // Global library metadata belongs to the source project. Scope it to
+  // the wrapper instead of overwriting the destination's saved poses.
+  if (assetExtras?.modlerPoseLibrary !== undefined) {
+    wrapper.extras = { ...wrapper.extras, modlerPoseLibrary: assetExtras.modlerPoseLibrary }
+    delete assetExtras.modlerPoseLibrary
+  }
   const warnings: ComponentInsertWarning[] = []
   const groups: GroupRecord[] = source.groups.map((group) => {
     let extras = group.extras === undefined ? undefined : cloneJsonRecord(group.extras)
@@ -212,13 +260,12 @@ export function remapComponentDocument(
 
   return {
     rootId,
+    clips,
     groups: [wrapper, ...groups],
     parts,
     textures,
     materials,
-    ...(source.assetExtras === undefined
-      ? {}
-      : { assetExtras: cloneJsonRecord(source.assetExtras) }),
+    ...(assetExtras && Object.keys(assetExtras).length ? { assetExtras } : {}),
     warnings,
     counts: {
       groups: groups.length + 1,

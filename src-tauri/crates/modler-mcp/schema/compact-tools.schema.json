@@ -949,8 +949,8 @@
     },
     {
       "name": "insert_component",
-      "title": "Insert a saved static component",
-      "description": "Insert a saved static native component archive on the shared picker slot with remapped ids, as a pending/poll request; never accepts a path.",
+      "title": "Insert a saved component",
+      "description": "Insert a picked native component. Optional animated:true includes node clips and nested rig bindings. parentGroupId attaches at a pivot. Poll with requestId.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -975,6 +975,13 @@
             "minLength": 1,
             "maxLength": 128,
             "description": "Opaque poll token from the pending start result."
+          },
+          "animated": {
+            "type": "boolean"
+          },
+          "parentGroupId": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "examples": [
@@ -1143,6 +1150,44 @@
           {
             "baseRevision": 7,
             "textureId": "texture-1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "camera_view",
+      "title": "Recall or restore editor camera",
+      "description": "Show saved cameraId in desktop viewport, or null to restore. Transient.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "baseRevision",
+          "cameraId"
+        ],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cameraId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          }
+        },
+        "examples": [
+          {
+            "baseRevision": 7,
+            "cameraId": "wide"
           }
         ]
       }

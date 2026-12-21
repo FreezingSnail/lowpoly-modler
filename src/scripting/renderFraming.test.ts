@@ -384,6 +384,19 @@ describe('frameNodes / restoreView (fake host)', () => {
     }
   })
 
+  it('cameraView rejects stale, unknown, busy and unsupported requests without changing the camera', () => {
+    const { session, api, getState } = setup()
+    const before = getState()
+    expect(api.cameraView({ baseRevision: 1, cameraId: 'missing' })).toMatchObject({ ok: false, code: 'stale-revision' })
+    expect(api.cameraView({ baseRevision: 0, cameraId: 'missing' })).toMatchObject({ ok: false, code: 'unknown-camera' })
+    expect(getState()).toEqual(before)
+    const bare = setup(false).api
+    expect(bare.cameraView({ baseRevision: 0, cameraId: 'missing' })).toMatchObject({ ok: false, code: 'unknown-camera' })
+    session.begin()
+    expect(api.cameraView({ baseRevision: 0, cameraId: null })).toMatchObject({ ok: false, code: 'busy' })
+    expect(getState()).toEqual(before)
+  })
+
   it('restoreView round-trips orthographic lens fields (R05)', () => {
     const session = new EditorSession(twoPartDocument())
     const selection: LiveEditorSelection = { partIds: ['part-near'], groupIds: [], faceIds: [] }
@@ -728,4 +741,35 @@ describe('startup camera (R08)', () => {
     expect(session.document.presentation?.defaultCameraId).toBeUndefined()
     expect(startupCameraPose(session.document)).toBeNull()
   })
+})
+
+it('recalls both saved projections and restores a generation-scoped view without editing', () => {
+  const doc = twoPartDocument()
+  doc.cameras = [
+    { id: 'front', name: 'Front', position: { x: 0, y: 0, z: 5 }, target: { x: 0, y: 0, z: 0 }, fovDegrees: 43 },
+    { id: 'side', name: 'Side', position: { x: 5, y: 0, z: 0 }, target: { x: 0, y: 0, z: 0 }, projection: 'orthographic', orthoHeight: 3 },
+  ]
+  const session = new EditorSession(doc)
+  let generation = 1
+  const initial = { position: { x: 5, y: 2, z: 8 }, target: { x: 0, y: 1, z: 0 }, aspect: 1 }
+  let view: ViewportCameraState = initial
+  const picker: Array<string | null> = []
+  const api = createLiveEditorApi({
+    session, getProjectGeneration: () => generation, getCameraState: () => view,
+    setCameraState: (pose) => { view = { ...pose, aspect: 1 } },
+    onCameraView: (id) => picker.push(id),
+  })
+  const recall = (cameraId: string | null) => api.cameraView({ baseRevision: 0, cameraId })
+  expect(recall('front').ok).toBe(true)
+  expect(view.fovDegrees).toBe(43)
+  expect(recall('side').ok).toBe(true)
+  expect(view.orthoHeight).toBe(3)
+  expect(recall(null).ok).toBe(true)
+  expect(view).toEqual(initial)
+  expect(picker).toEqual(['front', 'side', null])
+  expect(session.revision).toBe(0)
+  expect(recall('front').ok).toBe(true)
+  generation = 2
+  expect(recall(null).code).toBe('no-saved-view')
+  expect(createLiveEditorApi({ session }).cameraView({ baseRevision: 0, cameraId: 'front' }).code).toBe('unsupported-host')
 })

@@ -378,6 +378,23 @@ describe('renderScenePng', () => {
     expect(after.png).not.toEqual(before.png)
   })
 
+  it('renders the keyed texture variant at the requested clip frame', async () => {
+    stubCanvas()
+    const base = mappedDocument(12)
+    const variant = { ...base.textures[0], id: 'texture-variant', pixels: new Uint8Array([
+      220, 210, 20, 255, 30, 40, 50, 255, 60, 70, 80, 255, 90, 100, 110, 255,
+    ]) }
+    const clip = { id: 'clip-keyed', name: 'Keyed', endFrame: 2, loop: false, tracks: [], textureKeys: [
+      { textureId: 'texture-paint', variantId: 'texture-variant', frame: 1 },
+    ] }
+    const document = { ...base, textures: [...base.textures, variant], clips: [clip] }
+    const request = { baseRevision: 1, width: 16, height: 16, yawDegrees: 0, tiltDegrees: -20, clipId: clip.id }
+    const before = await renderScenePng(document, 1, { ...request, frame: 0 }, options)
+    const keyed = await renderScenePng(document, 1, { ...request, frame: 1 }, options)
+    expect(keyed.png).not.toEqual(before.png)
+    expect(document.textures[0].pixels[0]).toBe(12)
+  })
+
   it('keeps the rest pose when clipId and frame are omitted', async () => {
     stubCanvas()
     const renderer = new FrameRenderer()

@@ -128,6 +128,110 @@ export function translateVertices(
   return replacePart(document, part, vertices)
 }
 
+export type ProportionalVertexOptions = {
+  /** Part-local influence radius. */
+  radius: number
+  /** Reflect displacement and influence across the part-local X=0 plane. */
+  symmetry?: boolean
+}
+
+export type ProportionalVertexResult = {
+  document: ProjectDocument
+  unmatchedSymmetryVertexIds: readonly string[]
+}
+
+/**
+ * Move selected vertices and their connected neighborhood with smooth radial
+ * falloff. Distances are measured over mesh edges, so disconnected islands
+ * never enter the edit. Optional local X symmetry mirrors each influence and
+ * displacement; unmatched reflected vertices are returned for preview UI.
+ */
+export function moveVerticesProportionally(
+  document: ProjectDocument,
+  partId: string,
+  vertexIds: readonly string[],
+  delta: Vec3,
+  options: ProportionalVertexOptions,
+): ProportionalVertexResult {
+  const part = requirePart(document, partId)
+  if (vertexIds.length === 0) throw new Error('Cannot move an empty vertex selection')
+  const selected = new Set(vertexIds)
+  if (selected.size !== vertexIds.length) throw new Error('Cannot move duplicate vertex ids')
+  requireFiniteVec3(delta, 'vertex delta')
+  requireFiniteNumber(options.radius, 'falloff radius')
+  if (options.radius <= 0) throw new Error('falloff radius must be greater than zero')
+  const byId = vertexIndex(part)
+  for (const id of selected) if (!byId.has(id)) throw new Error(`Cannot move unknown vertex "${id}" in part "${partId}"`)
+
+  const neighbors = new Map<string, Set<string>>()
+  for (const face of part.mesh.faces) for (let i = 0; i < face.vertexIds.length; i += 1) {
+    const a = face.vertexIds[i], b = face.vertexIds[(i + 1) % face.vertexIds.length]
+    if (!byId.has(a) || !byId.has(b)) continue
+    neighbors.set(a, (neighbors.get(a) ?? new Set()).add(b))
+    neighbors.set(b, (neighbors.get(b) ?? new Set()).add(a))
+  }
+  const distances = new Map<string, number>()
+  const pending: Array<[string, number]> = [...selected].map((id) => [id, 0])
+  while (pending.length) {
+    const [id, distance] = pending.shift()!
+    if ((distances.get(id) ?? Infinity) <= distance) continue
+    distances.set(id, distance)
+    for (const next of neighbors.get(id) ?? []) {
+      const a = byId.get(id)!.position, b = byId.get(next)!.position
+      const nextDistance = distance + Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+      if (nextDistance <= options.radius && nextDistance < (distances.get(next) ?? Infinity)) pending.push([next, nextDistance])
+    }
+  }
+  const falloff = (distance: number): number => {
+    const t = Math.max(0, Math.min(1, 1 - distance / options.radius))
+    return t * t * (3 - 2 * t)
+  }
+  const weights = new Map([...distances].map(([id, d]) => [id, falloff(d)]))
+  const unmatched: string[] = []
+  const xDirection = new Map<string, number>()
+  if (options.symmetry) {
+    const tolerance = Math.min(1e-5, Math.max(options.radius * 1e-6, 1e-9))
+    for (const [id, weight] of [...weights]) {
+      if (weight <= 0) continue
+      const p = byId.get(id)!.position
+      if (Math.abs(p.x) <= tolerance) {
+        xDirection.set(id, 0)
+        continue
+      }
+      const match = part.mesh.vertices.find((v) => Math.abs(v.position.x + p.x) <= tolerance && Math.abs(v.position.y - p.y) <= tolerance && Math.abs(v.position.z - p.z) <= tolerance)
+      if (match === undefined) unmatched.push(id)
+      else if (!xDirection.has(id)) {
+        // When the falloff crosses the midline, the nearer seed drives
+        // both sides. Ties use selection order, including a two-sided pick.
+        const opposite = weights.get(match.id) ?? 0
+        const sign = opposite > weight ? -1 : 1
+        xDirection.set(id, sign)
+        xDirection.set(match.id, -sign)
+        weights.set(id, Math.max(weight, opposite))
+        weights.set(match.id, Math.max(weight, opposite))
+      }
+    }
+  }
+  const vertices = part.mesh.vertices.map((vertex) => {
+    const weight = weights.get(vertex.id) ?? 0
+    if (weight === 0) return vertex
+    const position: Vec3 = {
+      x: vertex.position.x + delta.x * weight * (xDirection.get(vertex.id) ?? 1),
+      y: vertex.position.y + delta.y * weight,
+      z: vertex.position.z + delta.z * weight,
+    }
+    requireFiniteVec3(position, `proportionally moved vertex "${vertex.id}"`)
+    return { ...vertex, position }
+  })
+  return { document: replacePart(document, part, vertices), unmatchedSymmetryVertexIds: unmatched }
+}
+
+export function moveVerticesProportionallyEdit(
+  partId: string, vertexIds: readonly string[], delta: Vec3, options: ProportionalVertexOptions,
+): DocumentEdit {
+  return (document) => moveVerticesProportionally(document, partId, vertexIds, delta, options).document
+}
+
 /**
  * Scale the corners of one selected cap around the cap's centroid.
  *

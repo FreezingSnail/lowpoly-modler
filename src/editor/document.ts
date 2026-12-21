@@ -5516,6 +5516,7 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       nodeIds,
       'clips',
       Array.isArray(value.cameras) ? value.cameras : [],
+      Array.isArray(value.textures) ? value.textures : [],
     ),
   )
 

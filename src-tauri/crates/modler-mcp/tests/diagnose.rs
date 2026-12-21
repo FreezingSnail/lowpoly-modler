@@ -347,8 +347,8 @@ fn full_specialist_role_and_legacy_specialist_diagnostics_keep_base_catalogs() {
     ];
     let role_full = run_diagnostic(&real_helper(), &opts).expect("full role helper answers");
     assert!(role_full.matches_expected(), "{role_full:#?}");
-    assert_eq!(role_full.expected_tools.len(), 13);
-    assert_eq!(role_full.advertised_tools.len(), 17);
+    assert_eq!(role_full.expected_tools.len(), 14);
+    assert_eq!(role_full.advertised_tools.len(), 18);
     assert_eq!(role_full.extra_tools.len(), 4);
     assert_eq!(role_full.schema_status, "match");
     assert_eq!(role_full.expected_capabilities.command_count, 129);
@@ -366,8 +366,8 @@ fn full_specialist_role_and_legacy_specialist_diagnostics_keep_base_catalogs() {
     ];
     let legacy = run_diagnostic(&real_helper(), &compact).expect("legacy helper answers");
     assert!(legacy.matches_expected(), "{legacy:#?}");
-    assert_eq!(legacy.expected_tools.len(), 21);
-    assert_eq!(legacy.advertised_tools.len(), 25);
+    assert_eq!(legacy.expected_tools.len(), 22);
+    assert_eq!(legacy.advertised_tools.len(), 26);
     assert_eq!(legacy.extra_tools.len(), 4);
     let specialist = legacy.specialist.as_ref().unwrap();
     assert_eq!(specialist.role, "blockout");
@@ -509,6 +509,7 @@ fn four_tool_fixture_reports_missing_save_snapshot_and_new() {
         [
             "assign_normal_map",
             "bake_surface_normals",
+            "camera_view",
             "get_modeling_reference",
             "import_model",
             "insert_component",
@@ -551,7 +552,7 @@ fn stale_schema_fixture_is_drift_without_missing_tools() {
     let report = run_diagnostic(&fixture("stale-schema.sh"), &fast_opts()).unwrap();
     assert!(
         report.missing_tools.is_empty(),
-        "all thirteen tools advertised: {:#?}",
+        "all fourteen tools advertised: {:#?}",
         report.missing_tools
     );
     assert_eq!(report.schema_status, "drift");
@@ -712,6 +713,7 @@ fn host_list_missing_tools_are_reported_separately_from_helper() {
         [
             "assign_normal_map",
             "bake_surface_normals",
+            "camera_view",
             "get_modeling_reference",
             "import_model",
             "insert_component",
@@ -778,6 +780,7 @@ fn cli_binary_exit_codes_and_json_shape() {
         serde_json::json!([
             "assign_normal_map",
             "bake_surface_normals",
+            "camera_view",
             "get_modeling_reference",
             "import_model",
             "insert_component",
@@ -848,6 +851,7 @@ fn cli_binary_exit_codes_and_json_shape() {
         serde_json::json!([
             "assign_normal_map",
             "bake_surface_normals",
+            "camera_view",
             "get_modeling_reference",
             "import_model",
             "insert_component",

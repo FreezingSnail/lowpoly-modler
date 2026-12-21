@@ -558,6 +558,18 @@ function validateClip(
     })
   }
 
+  if (value.markers !== undefined) {
+    const ids = new Set<string>()
+    readArray(value.markers, `${path}.markers`, issues).forEach((m, i) => {
+      if (!isRecord(m) || !isNonEmptyString(m.id) || ids.has(m.id) ||
+          !isNonEmptyString(m.name) || !isNonNegativeInteger(m.frame) ||
+          endFrame === null || m.frame > endFrame) {
+        pushIssue(issues, `${path}.markers[${i}]`, 'expected a unique marker id, name and frame within clip')
+        return
+      }
+      ids.add(m.id)
+    })
+  }
   if (value.cameraCuts !== undefined) {
     validateCameraCuts(
       value.cameraCuts,
@@ -595,13 +607,38 @@ export function validateAnimationClips(
   nodeIds: ReadonlySet<string>,
   path = 'clips',
   cameras: readonly unknown[] = [],
+  textures: readonly unknown[] = [],
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   const clips = readArray(value, path, issues)
   const clipIds = new Set<string>()
   const cameraById = cameraProjectionMap(cameras)
+  const pages = new Map<string, unknown>()
+  for (const page of textures) {
+    if (isRecord(page) && isNonEmptyString(page.id)) pages.set(page.id, page)
+  }
 
   clips.forEach((clip, index) => {
+    if (isRecord(clip) && clip.textureKeys !== undefined) {
+      const lane = `${path}[${index}].textureKeys`
+      const seen = new Set<string>()
+      readArray(clip.textureKeys, lane, issues).forEach((key, i) => {
+        if (!isRecord(key) || !isNonEmptyString(key.textureId) || !isNonNegativeInteger(key.frame) ||
+          !isPositiveInteger(clip.endFrame) || key.frame > clip.endFrame ||
+          (key.variantId !== null && !isNonEmptyString(key.variantId))) {
+          pushIssue(issues, `${lane}[${i}]`, 'invalid texture key')
+          return
+        }
+        const id = JSON.stringify([key.textureId, key.frame])
+        const page = pages.get(key.textureId)
+        const source = key.variantId === null ? page : pages.get(key.variantId)
+        if (seen.has(id) || !isRecord(page) || !isRecord(source) ||
+          page.width !== source.width || page.height !== source.height) {
+          pushIssue(issues, `${lane}[${i}]`, 'expected unique frame and matching texture pages')
+        }
+        seen.add(id)
+      })
+    }
     validateClip(
       clip,
       `${path}[${index}]`,
@@ -633,6 +670,12 @@ export function cloneAnimationClips(
         ...(key.scale === undefined ? {} : { scale: { ...key.scale } }),
       })),
     })),
+    ...(clip.textureKeys?.length ? {
+      textureKeys: clip.textureKeys.map(({ textureId, frame, variantId }) => ({ textureId, frame, variantId })),
+    } : {}),
+    ...(clip.markers?.length ? {
+      markers: clip.markers.map(({ id, name, frame }) => ({ id, name, frame })),
+    } : {}),
     ...(clip.cameraTracks === undefined
       ? {}
       : {

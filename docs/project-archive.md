@@ -27,7 +27,7 @@ textures/<texture-id>.png
 ```
 
 - `format` is always `"lowpoly-project"`.
-- `formatVersion` is `1`, `2`, `3`, `4`, or `5`.
+- `formatVersion` is an integer from 1 through 32.
   - Version 1 is the original slot-texture archive. It has no clip list;
     readers open it with `clips: []`.
   - Version 2 adds explicit imported-texture records and animation clips.
@@ -88,6 +88,8 @@ textures/<texture-id>.png
     stays omitted and keeps the older applicable version/byte-identical
     output; older readers reject any `cameraCuts` field explicitly at the clip
     path.
+  - Version 31 supports passive named timeline markers.
+  - Version 32 supports stepped texture keys.
   - A still-only project with no imported texture metadata is written as
     version 1, so older fixtures stay byte-compatible.
   - Readers must reject other versions. New fields stay additive within the
@@ -326,6 +328,19 @@ Versions 2 and later store committed animation clips in the manifest:
   bump (still version 29). Generated keys deep-clone, validate and round-trip
   through save/load like any authored camera key, and the source model tracks,
   geometry, textures and original archive remain unchanged.
+
+## Timeline annotations and animated paint
+
+Clip `markers` contain `{id, name, frame}`. IDs are unique within a clip.
+Markers can share a frame and do not trigger playback actions. Clip
+`textureKeys` contain `{textureId, variantId, frame}`, with at most one key
+per base texture and frame. Frame numbers are integers from zero through
+the clip end. Both fields are optional. Empty lanes are omitted on save.
+
+The most recent key at or before the sample frame selects a same-sized
+paint page. A null variant or no preceding key selects base paint.
+All lookups use the original pixels so simultaneous swaps cannot cascade.
+UVs and geometry stay fixed. GLB keeps the base paint.
 
 ## Clip camera cuts
 

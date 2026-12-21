@@ -6,6 +6,7 @@ import {
   createPart,
   createProject,
   type ProjectDocument,
+  type TextureRecord,
   type Transform,
 } from '../editor/document'
 import type { AnimationClip } from '../editor/animationTypes'
@@ -150,6 +151,7 @@ class FakeRenderer {
     directionSpaceCamera: number
     grainProfileActive: number
   } | null> = []
+  readonly keyedPaintBytesByFrame: Array<number | null> = []
   readonly names = new Set<string>()
   disposed = false
   disposeCalls = 0
@@ -168,16 +170,28 @@ class FakeRenderer {
     camera.updateMatrixWorld(true)
     const partIds: string[] = []
     const matrices = new Map<string, number[]>()
+    let keyedPaintByte: number | null = null
     scene.traverse((object) => {
       this.names.add(object.name)
       const partId = object.userData.partId
       if (typeof partId === 'string' && object instanceof THREE.Mesh) {
         partIds.push(partId)
         matrices.set(partId, [...object.matrix.elements])
+        if (partId === 'part-door') {
+          const materials = Array.isArray(object.material) ? object.material : [object.material]
+          for (const material of materials) {
+            const texture = (material as THREE.ShaderMaterial).uniforms?.uMap?.value
+            if (texture instanceof THREE.Texture) {
+              const pixels = (texture.image as { data?: Uint8Array }).data
+              if (pixels !== undefined) keyedPaintByte = pixels[0]
+            }
+          }
+        }
       }
     })
     this.partIdsByFrame.push(partIds.sort())
     this.localMatricesByFrame.push(matrices)
+    this.keyedPaintBytesByFrame.push(keyedPaintByte)
     // D04: record the shared grain-frame uniforms live at render time.
     let grainFrame: (typeof this.grainFrames)[number] = null
     scene.traverse((object) => {
@@ -270,6 +284,43 @@ afterEach(() => {
 })
 
 describe('captureAnimationGifFrames', () => {
+  it('updates keyed texture pixels for each sampled source frame', async () => {
+    stubCanvas()
+    const { document: base, clip: sourceClip } = animatedFixture()
+    const paint: TextureRecord = {
+      id: 'paint', ownerPartId: 'part-door', width: 2, height: 2,
+      pixels: new Uint8Array([12, 1, 2, 255, 12, 1, 2, 255, 12, 1, 2, 255, 12, 1, 2, 255]),
+    }
+    const variant: TextureRecord = {
+      ...paint, id: 'paint-variant',
+      pixels: new Uint8Array([220, 1, 2, 255, 220, 1, 2, 255, 220, 1, 2, 255, 220, 1, 2, 255]),
+    }
+    const door = base.parts.find((part) => part.id === 'part-door')!
+    const firstFace = door.mesh.faces[0]
+    const mappedDoor = {
+      ...door,
+      mesh: { ...door.mesh, faces: door.mesh.faces.map((face) => face.id === firstFace.id
+        ? { ...face, textureId: paint.id, slot: 0, uvs: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 1, v: 1 }, { u: 0, v: 1 }] }
+        : face) },
+    }
+    const clip: AnimationClip = { ...sourceClip, textureKeys: [
+      { textureId: paint.id, variantId: variant.id, frame: 2 },
+      { textureId: paint.id, variantId: null, frame: 5 },
+    ] }
+    const document: ProjectDocument = {
+      ...base,
+      parts: base.parts.map((part) => part.id === door.id ? mappedDoor : part),
+      textures: [paint, variant],
+      clips: [clip],
+    }
+    const fake = new FakeRenderer()
+    await captureAnimationGifFrames(snapshotFor(document, clip), {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    expect(fake.keyedPaintBytesByFrame).toEqual([12, 12, 220, 220, 220, 12, 12, 12])
+    expect(document.textures[0].pixels[0]).toBe(12)
+  })
+
   it('samples committed poses per frame with one fixed framing from the union of bounds', async () => {
     stubCanvas()
     const { document, clip } = animatedFixture()

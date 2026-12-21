@@ -5241,6 +5241,7 @@ export type SceneInspectionLibraryEligibility =
 
 /** One clip row returned by a clips inspection query. */
 export interface SceneInspectionClip {
+  markers?: import('../editor/animationTypes').TimelineMarker[]
   clipId: string
   name: string
   endFrame: number

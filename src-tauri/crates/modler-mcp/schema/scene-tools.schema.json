@@ -11325,8 +11325,8 @@
     },
     {
       "name": "insert_component",
-      "title": "Insert a saved static component",
-      "description": "Insert a saved static native component archive (chosen by the user in Modler's file picker) into the project currently open in Modler, through the same shared picker slot and pending/poll protocol as open_project and import_model (kind 'component'; a poll by requestId via any tool delivers the slot's outcome). Never accepts a caller-supplied path. The archive is decoded with production validation, then statically rejected with a reason field when it carries clips (has-clips), declares a Shared Rig (has-shared-rig), or contains a locked texture layout (locked-layout); corrupt archives fail with a fixed path-free message. Every group, part, vertex, face, texture and material id is remapped behind one fresh prefix (pixels cloned into independent records, intra-component sharing preserved, unlocked layouts carried), the fragment is appended under a fresh wrapper group as exactly one revision on the latest document, and any assetProfile on fragment roots is stripped with a warning (they would become non-top-level under the wrapper). The save destination and saved baseline are never touched. Successful inserts return {outcome:'inserted', rootId, counts:{groups,parts,faces,textures,materials}, warnings (bounded, sanitized), totalWarnings} with the new revision and generation. Invalid arguments return invalid-arguments as a tool error; no path or filename is ever returned.",
+      "title": "Insert a saved component",
+      "description": "Insert a saved native component archive (chosen by the user in Modler's file picker) into the project currently open in Modler, through the same shared picker slot and pending/poll protocol as open_project and import_model (kind 'component'; a poll by requestId via any tool delivers the slot's outcome). Never accepts a caller-supplied path. The archive is decoded with production validation, then by default rejected with a reason field when it carries clips (has-clips), declares a Shared Rig (has-shared-rig), or contains a locked texture layout (locked-layout); corrupt archives fail with a fixed path-free message. Every group, part, vertex, face, texture and material id is remapped behind one fresh prefix (pixels cloned into independent records, intra-component sharing preserved, unlocked layouts carried), the fragment is appended under a fresh wrapper group as exactly one revision on the latest document, and any assetProfile on fragment roots is stripped with a warning (they would become non-top-level under the wrapper). The save destination and saved baseline are never touched. Successful inserts return {outcome:'inserted', rootId, counts:{groups,parts,faces,textures,materials}, warnings (bounded, sanitized), totalWarnings} with the new revision and generation. Invalid arguments return invalid-arguments as a tool error; no path or filename is ever returned. Set animated true to import node tracks and compatible nested rig bindings. Camera tracks, cuts and locked layouts are unsupported. Optionally attach to a parentGroupId.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -11337,10 +11337,12 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/insert-component.json",
         "title": "InsertComponentInput",
-        "description": "insert_component accepts exactly {baseRevision} to start, or {baseRevision, requestId} to poll a minted request id on the shared picker slot. It accepts no filename, path, destination or force flag.",
+        "description": "Start with baseRevision and optional animated and parentGroupId. Poll using only baseRevision and requestId.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["baseRevision"],
+        "required": [
+          "baseRevision"
+        ],
         "properties": {
           "baseRevision": {
             "type": "integer",
@@ -11351,6 +11353,13 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "animated": {
+            "type": "boolean"
+          },
+          "parentGroupId": {
+            "type": "string",
+            "minLength": 1
           }
         }
       }
@@ -11513,6 +11522,45 @@
             "description": "Whether the assigned layer starts enabled (default true, the Paint assignment default)."
           }
         }
+      }
+    },
+    {
+      "name": "camera_view",
+      "title": "Recall or restore editor camera",
+      "description": "Temporarily show a saved camera in the desktop viewport. Pass cameraId null to restore the previous view. Does not modify the project.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "baseRevision",
+          "cameraId"
+        ],
+        "properties": {
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cameraId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1
+          }
+        },
+        "description": "Use the latest inspected revision. A saved camera ID recalls its lens and framing. Null restores the view saved before recall.",
+        "examples": [
+          {
+            "baseRevision": 7,
+            "cameraId": "wide"
+          }
+        ]
       }
     },
     {

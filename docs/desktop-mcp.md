@@ -1,8 +1,8 @@
 # Desktop MCP workflow
 
 This is the user-facing workflow for the packaged Modler app and its bundled
-stdio MCP helper. The default full profile exposes thirteen scene tools; the
-opt-in compact profile adds eight modeling workflow wrappers (21 total, see
+stdio MCP helper. The default full profile exposes fourteen scene tools; the
+opt-in compact profile adds eight modeling workflow wrappers (22 total, see
 [Catalog profiles](#catalog-profiles-full-and-compact)):
 
 - `inspect_scene` — read-only full scene inspection, or one detail query.
@@ -27,9 +27,11 @@ opt-in compact profile adds eight modeling workflow wrappers (21 total, see
 - `import_model` — append a locally chosen glTF/GLB model (plus
   companions) as one undoable edit, on the same shared picker slot
   (never a caller-supplied path).
-- `insert_component` — insert a saved static native component archive
-  with every identity remapped, under a fresh wrapper group, on the
-  same shared picker slot (never a caller-supplied path).
+- `insert_component` — insert a saved native component archive with every
+  identity remapped, under a fresh wrapper group or existing parent group;
+  animation can be included explicitly (never a caller-supplied path).
+- `camera_view` — transiently recall a saved camera in the desktop viewport,
+  then restore the view saved before recall; it never edits the project.
 - `bake_surface_normals` — preview and commit geometry-to-normal bakes
   through one cancellable job path shared with the desktop Bake panel
   (`start`/`status`/`cancel`/`commit`); comparison renders ride
@@ -39,7 +41,7 @@ opt-in compact profile adds eight modeling workflow wrappers (21 total, see
   revision/generation pinning, exact page-dimension and 8-bit
   RGB/RGBA validation, and one undo step; optional companion to
   geometry baking (never a caller-supplied path or image bytes).
-- Compact profile additions (21 tools total): `create_part`, `repeat`,
+- Compact profile additions (22 tools total): `create_part`, `repeat`,
   `assemble`, `style_parts`, `build_assembly`, `render_preview`,
   `inspect_object` and `review_model`; see
   [Catalog profiles](#catalog-profiles-full-and-compact)
@@ -187,14 +189,14 @@ The panel produces this shape:
 
 The `command` value is one argv element. Spaces and JSON escaping stay inside
 that string; do not split it into a shell command. The panel's default
-configuration is the external full example and keeps `args` empty (13 tools).
+configuration is the external full example and keeps `args` empty (14 tools).
 
 The panel also offers an explicit **Startup catalog example** choice between
 `full` and `compact` independently of any opt-in TOON/host plugin integration:
 
 - **Full (default):** verified helper defaults with empty args (`--profile
-  full` is also accepted by the helper); 13 tools.
-- **Compact:** explicit `--profile compact` argv after the executable; 21
+  full` is also accepted by the helper); 14 tools.
+- **Compact:** explicit `--profile compact` argv after the executable; 22
   tools.
 
 Selecting a profile updates the displayed configuration JSON, manual setup
@@ -212,7 +214,7 @@ reconnect. Hosts that lazily or defer tool loading may expose a different tool
 subset after connecting; that host behavior is separate from the selected
 catalog, and catalog byte savings are not promised under lazy loading.
 
-The panel also shows the current helper capability summary (full 13-tool
+The panel also shows the current helper capability summary (full 14-tool
 standard default, no specialist roles or review tools) with the capability
 matrix, absent roles, writer ownership and startup guidance for supported
 guided/role-filtered opt-in configs; configured role information shows the
@@ -254,8 +256,8 @@ array, for example in `opencode.json`:
 }
 ```
 
-The compact catalog advertises the same thirteen full-profile tool names and
-annotations plus explicit compact-only adapters (21 tools total: `create_part`,
+The compact catalog advertises the same fourteen full-profile tool names and
+annotations plus explicit compact-only adapters (22 tools total: `create_part`,
 `repeat`, `assemble`, `style_parts`, `build_assembly`, `render_preview`,
 `inspect_object` and `review_model`)
 with concise inline `inputSchema` objects and one minimal request in each
@@ -541,7 +543,7 @@ Pass `includePreview:true` (and optional `views`) to add one same-revision
 `render_preview` contact sheet after the text block. `apply_edits` remains the advanced fallback
 for every canonical command or finer control the wrappers do not cover.
 The full profile stays at
-thirteen tools. The compact schemas are host hints only: the sidecar forwards
+fourteen tools. The compact schemas are host hints only: the sidecar forwards
 batches unchanged and native editor validation remains authoritative, so
 unknown fields, unsafe batches, duplicate ids and stale revisions are rejected
 exactly as in the full profile.
@@ -927,7 +929,7 @@ actually launches before starting a session:
 npm run mcp:verify -- --config opencode.json
 npm run mcp:verify -- --helper "/path/to/Lowpoly Modler.app/Contents/MacOS/modler-mcp"
 npm run mcp:verify -- --config opencode.json \
-  --host-tools inspect_scene,apply_edits,render_scene,export_scene,save_project,snapshot_project,new_project,open_project,import_model,insert_component,bake_surface_normals,assign_normal_map,get_modeling_reference
+  --host-tools inspect_scene,apply_edits,render_scene,export_scene,save_project,snapshot_project,new_project,open_project,import_model,insert_component,bake_surface_normals,assign_normal_map,camera_view,get_modeling_reference
 # Compact configs additionally report the eight compact-only tools:
 # create_part,repeat,assemble,style_parts,build_assembly,render_preview,inspect_object,review_model
 ```
@@ -971,7 +973,7 @@ Use these checks in order to separate the four boundaries. The commands assume
 | --- | --- | --- |
 | `opencode debug config` does not list your `opencode.json` | config discovery | Run from the project directory. OpenCode also merges configs from ancestor directories, so an inherited `opencode.json` can add extra servers. |
 | Config lists the entry but `opencode mcp list` says `failed: ... NotFound: ChildProcess.spawn` | stale helper path | `test -x "<command[0]>"`. Moving the app changes the path; paste the new panel configuration. |
-| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with thirteen tool names without an app project. |
+| Entry is `failed` with a startup or transport error | helper startup | Run the helper directly (see below). It must answer `initialize` and `tools/list` with fourteen tool names without an app project. |
 | Entry is `connected` but the session has no scene tools | session catalog | Confirm the session was created after the server reached `connected`. A session created while the server was `failed` has no catalog; reload, wait for `connected`, then start a new session. |
 
 Direct helper probe (no app socket required):
@@ -996,24 +998,26 @@ profile and crate version; `catalogProfile` names the selected catalog
 or ticket id. Hosts that ignore `_meta` keep working unchanged, and older
 helpers that omit `catalogProfile` are treated as `full` by diagnostics.
 
-The response names all thirteen tools: `inspect_scene`, `apply_edits`,
+The response names all fourteen tools: `inspect_scene`, `apply_edits`,
 `render_scene`, `export_scene`, `save_project`, `snapshot_project`,
 `new_project`, `open_project`, `import_model`, `insert_component`,
-`bake_surface_normals`, `assign_normal_map` and `get_modeling_reference`;
+`bake_surface_normals`, `assign_normal_map`, `camera_view` and
+`get_modeling_reference`;
 diagnostics go to stderr. With `codemode: false` the session exposes them as
 `lowpoly_modler_inspect_scene`, `lowpoly_modler_apply_edits`,
 `lowpoly_modler_render_scene`, `lowpoly_modler_export_scene`,
 `lowpoly_modler_save_project`, `lowpoly_modler_snapshot_project`,
 `lowpoly_modler_new_project`, `lowpoly_modler_open_project`,
 `lowpoly_modler_import_model`, `lowpoly_modler_insert_component`,
-`lowpoly_modler_bake_surface_normals`, `lowpoly_modler_assign_normal_map` and
+`lowpoly_modler_bake_surface_normals`, `lowpoly_modler_assign_normal_map`,
+`lowpoly_modler_camera_view` and
 `lowpoly_modler_get_modeling_reference`. With no app
 project, a scene call returns the structured `app-unavailable` error; that is a
 transport result, not a missing tool.
 
 #### Diagnose helper/host capability drift
 
-If the session shows fewer tools than the thirteen names above, do not assume a
+If the session shows fewer tools than the fourteen names above, do not assume a
 helper defect: the host's own catalog can lag a rebuilt helper until it
 reconnects. The local `modler-mcp-diagnose` binary (not an MCP tool; it adds
 no `tools/list` entry and never reads or modifies host configuration) checks
@@ -1022,7 +1026,7 @@ one helper directly over stdio:
 ```sh
 modler-mcp-diagnose --helper "<command[0]>" \
   --expected-schema-dir src-tauri/crates/modler-mcp/schema \
-  --host-tools inspect_scene,apply_edits,render_scene,export_scene,save_project,snapshot_project,new_project,open_project,import_model,insert_component,bake_surface_normals,assign_normal_map,get_modeling_reference
+  --host-tools inspect_scene,apply_edits,render_scene,export_scene,save_project,snapshot_project,new_project,open_project,import_model,insert_component,bake_surface_normals,assign_normal_map,camera_view,get_modeling_reference
 ```
 
 `npm run mcp:verify -- --config opencode.json` wraps this check for the
@@ -1118,7 +1122,7 @@ at `~/.local/share/opencode/log/opencode.log` shows `mcp connected`,
 `mcp connect failed` and `mcp transport error` lines for the same boundary.
 
 Confirmed recovery: a killed helper child reports `failed` until `opencode
-reload`, then reconnects with all thirteen tools. An absent helper path stays
+reload`, then reconnects with all fourteen tools. An absent helper path stays
 `failed` until the file exists and a reload runs.
 
 ### Recover after a project replacement
@@ -1174,14 +1178,14 @@ context. The helper itself does not read the current directory.
 The **Agent session** panel can host a local ACP harness (OpenCode) inside the
 app. It passes the same bundled `modler-mcp` executable to the harness through
 the standard ACP `session/new` `mcpServers` field with `--profile compact`, so
-the embedded session exposes the compact 21-tool catalog (`inspect_scene`,
+the embedded session exposes the compact 22-tool catalog (`inspect_scene`,
 `apply_edits`, `render_scene`, `export_scene`, `save_project`,
 `snapshot_project`, `new_project`, `open_project`, `import_model`,
-`insert_component`, `bake_surface_normals`, `assign_normal_map`,
+`insert_component`, `bake_surface_normals`, `assign_normal_map`, `camera_view`,
 `get_modeling_reference`, `create_part`, `repeat`, `assemble`, `style_parts`,
 `build_assembly`, `render_preview`, `inspect_object` and `review_model`) with the compact scene
 prompt and the same canonical editor validation. The standalone full-profile
-setup above retains the thirteen released tools.
+setup above retains the fourteen released tools.
 
 1. Open or create a project. The panel shows the selected harness executable.
 2. Tick **Allow OpenCode to inspect and edit <project>** for the exact open
@@ -2658,6 +2662,9 @@ A clips page returns:
       "name": "ArmWave",
       "endFrame": 24,
       "loop": true,
+      "markers": [
+        { "id": "marker-contact", "name": "Contact", "frame": 12 }
+      ],
       "trackCount": 1,
       "loopClosed": false,
       "loopMismatches": [
@@ -2682,7 +2689,10 @@ to a clips query to carry a per-clip `libraryEligibility` field
 `empty-clip`, `shared-rig-required`, `shared-rig-changed` and
 `unregistered-target` in that precedence) computed with the same checks as
 animation-library export; omit it (or set it `false`) to keep the legacy clip
-row shape. A shared-rig page returns `{ kind, revision, rig, items,
+row shape. `markers` is present only when nonempty; each marker has an exact
+`id`, `name` and integer `frame`. Markers are annotations only: playback,
+rendering and exports do not trigger actions from them. A shared-rig page
+returns `{ kind, revision, rig, items,
 nextCursor }`: `rig` is `null` with no items when the project declares no
 Shared Rig, otherwise `{ rootGroupId, exportNamespace, controlCount, status }`
 with `status` `compatible` or `changed`, and each item carries the stored
@@ -3515,31 +3525,38 @@ a root group, four axle-named parts and a named material — `inspect_scene`
 shows the axle parts and the appended material beside the accessory, and
 one Undo removes only the vehicle.
 
-### Insert a saved static component
+### Insert a saved component
 
-`insert_component` inserts a saved native `.lowpoly` component archive
-(chosen in Modler's project picker — raw bytes only cross the hook, never
-a path) through the same shared picker slot (`kind: 'component'`). The
-archive is decoded with production validation, then statically
-rejected with a `reason` when it cannot be remapped faithfully:
-`has-clips` (any animation clips), `has-shared-rig` (a declared Shared
-Rig), or `locked-layout` (any texture with a locked paint layout).
-Corrupt archives fail with a fixed path-free message. On success every
-group, part, vertex, face, texture and material id is remapped behind
-one fresh prefix (claim-checked against the open document), texture
-pixels are cloned into independent records (all fragment textures and
-materials are copied, preserving intra-component sharing; unlocked
-layouts carry over), and the fragment lands under a fresh wrapper
-group (named after the source project) as exactly one revision —
-one Undo removes the whole insert. Because the wrapper makes fragment
-roots non-top-level, any `assetProfile` on them is stripped with an
-`asset-profile-stripped` warning (the target document's own profiles
-are untouched); the source `assetExtras` merge later-wins per key like
-an import. The save destination and saved baseline never change.
-Demo: insert the same painted wheel archive twice into a camper —
-both instances are fully independent (ids, textures, materials), so
-painting one instance's texels never touches the other, including
-after save/reopen.
+`insert_component` starts with `{baseRevision, animated?, parentGroupId?}`
+and then polls with only `{baseRevision, requestId}`. It opens Modler's native
+project picker; raw bytes cross the hook, never a caller-supplied path. By
+default the archive is static: clips and a declared Shared Rig are rejected
+with `has-clips` and `has-shared-rig`. Set `animated: true` to include node
+tracks, stepped texture variant keys, clip markers and remapped nested rig
+bindings. Clips with camera tracks or camera cuts are unsupported. Texture
+layouts locked for editing are unsupported in either mode (`locked-layout`).
+
+Optional `parentGroupId` places the inserted wrapper under that exact existing
+group id; omit it to insert at the project root. Successful insertion remaps
+all group, part, vertex, face, texture, material and included clip ids, clones
+pixel buffers while preserving sharing inside the component, and appends the
+wrapper as one revision and one Undo step. Nested rig bindings are namespaced
+per inserted component. Asset profiles on fragment roots are stripped under
+the wrapper with bounded `asset-profile-stripped` warnings. The save
+destination and saved baseline never change. Repeated inserts have independent
+ids, textures and materials, including after save/reopen.
+
+### Recall a saved viewport camera
+
+`camera_view` accepts `{baseRevision, cameraId}`. Use the current revision and
+an exact saved camera id from a cameras inspection page to recall its framing
+and lens in the desktop viewport. The first successful recall saves the
+previous viewport view. Send `{baseRevision, cameraId: null}` to restore it;
+the restore slot is cleared after success. This action does not modify the
+project, revision, selection, playhead or Undo history. Stale revisions,
+unknown camera ids, an active edit, missing restore state and unsupported host
+camera hooks return typed errors. A new project generation clears the saved
+restore state.
 
 ### Bake surface normals
 

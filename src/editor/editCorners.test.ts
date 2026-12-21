@@ -20,6 +20,7 @@ import {
   selectedEdgeLength,
   translateVertices,
   translateVerticesEdit,
+  moveVerticesProportionally,
 } from './editCorners'
 import { createBoxMesh, createCylinderMesh } from './primitives'
 import { EditorSession } from './session'
@@ -124,6 +125,36 @@ function findPart(document: ProjectDocument, partId: string): PartRecord {
   }
   return part
 }
+
+describe('moveVerticesProportionally', () => {
+  it('uses connected distance falloff, mirrors local X displacement, and preserves mesh and paint', () => {
+    const start = createMappedDocument()
+    const part = findPart(start, 'box')
+    const seed = part.mesh.vertices.find((vertex) => vertex.position.x > 0 && vertex.position.y > 0 && vertex.position.z > 0)!
+    const result = moveVerticesProportionally(start, 'box', [seed.id], { x: 0.1, y: -0.2, z: 0 }, { radius: 2, symmetry: true })
+    const movedPart = findPart(result.document, 'box')
+    const movedSeed = movedPart.mesh.vertices.find((vertex) => vertex.id === seed.id)!
+    const mirrorId = part.mesh.vertices.find((vertex) => Math.abs(vertex.position.x + seed.position.x) < 1e-9 && vertex.position.y === seed.position.y && vertex.position.z === seed.position.z)!.id
+    const mirrored = movedPart.mesh.vertices.find((vertex) => vertex.id === mirrorId)!
+    expect(movedSeed.position.x).toBeGreaterThan(seed.position.x)
+    expect(mirrored.position.x).toBeCloseTo(-movedSeed.position.x)
+    expect(movedSeed.position.y).toBeLessThan(seed.position.y)
+    expect(movedPart.mesh.faces).toBe(part.mesh.faces)
+    expect(result.document.textures).toBe(start.textures)
+    expect(result.unmatchedSymmetryVertexIds).toEqual([])
+  })
+
+  it('reports unmatched reflected vertices and rejects invalid radius', () => {
+    const start = createMappedDocument()
+    const part = findPart(start, 'box')
+    const seed = part.mesh.vertices.find((vertex) => vertex.position.x > 0)!
+    const mirrorId = part.mesh.vertices.find((vertex) => Math.abs(vertex.position.x + seed.position.x) < 1e-9 && vertex.position.y === seed.position.y && vertex.position.z === seed.position.z)!.id
+    const modified = { ...start, parts: start.parts.map((candidate) => candidate.id === 'box' ? { ...candidate, mesh: { ...candidate.mesh, vertices: candidate.mesh.vertices.filter((vertex) => vertex.id !== mirrorId) } } : candidate) }
+    const result = moveVerticesProportionally(modified, 'box', [seed.id], { x: 0, y: 0.1, z: 0 }, { radius: 1, symmetry: true })
+    expect(result.unmatchedSymmetryVertexIds).toContain(seed.id)
+    expect(() => moveVerticesProportionally(start, 'box', [seed.id], { x: 0, y: 1, z: 0 }, { radius: 0, symmetry: false })).toThrow(/radius/)
+  })
+})
 
 describe('translateVertices', () => {
   it('lowers both front top box corners in one edit and keeps identity intact', () => {

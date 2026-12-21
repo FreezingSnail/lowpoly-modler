@@ -85,6 +85,11 @@ objects are:
 `clipId`, `faceId`, `partId` and each `nodeIds` entry are exact nonblank
 stored ids. They are not trimmed.
 
+The `clips` inspection rows include `markers` when a clip has markers. Each
+marker is `{ id, name, frame }`, with an integer frame in the clip range.
+Markers are informational timeline metadata; playback and rendering ignore
+them. Empty marker lists are omitted for compatibility.
+
 ### summary
 
 Prefer this query first to connect and plan work without loading face
@@ -1595,6 +1600,13 @@ editing the model:
 - `restoreView()` reapplies the camera saved by the last successful
   `frameNodes` (the slot is kept, so restoring twice is idempotent), or fails
   with `no-saved-view` when nothing was saved.
+- `cameraView({baseRevision, cameraId})` recalls a saved camera in the desktop
+  viewport without editing the project. `baseRevision` must equal the current
+  revision; `cameraId` is an exact saved camera id. The first successful
+  recall saves the current viewport state for one-level restore. Pass
+  `cameraId: null` to restore it; a successful restore clears that saved view.
+  A stale project generation, missing saved view, unknown camera, active edit,
+  or host without camera get/set hooks returns a typed failure.
 
 Hosts inject the camera through the same optional-hook precedent as
 `getSelection`/`getPartViewState`: `getCameraState()` (position, target and
@@ -1602,10 +1614,10 @@ aspect) and `setCameraState({position, target})` in `LiveEditorApiOptions`.
 The desktop `App` wires both to the viewport rig (`ViewportCamera` in
 `src/viewport/cameraControls.ts`, exposed through `ViewportHandle`).
 `frameNodes` angles are editor-camera yaw (unlike the render heading), and
-bounds are rest-pose only. Neither method touches the document, revision,
-Undo history, selection or playhead. Scope note: these view
-actions are **not** exposed over the socket or as MCP tools; they are local
-to hosts that install the live editor API with camera hooks.
+bounds are rest-pose only. These view actions do not touch the document,
+revision, Undo history, selection or playhead. `cameraView` is also exposed as
+the desktop MCP `camera_view` tool; `frameNodes` and `restoreView` remain local
+host methods.
 
 ## Example: rotating isolated module through a saved camera
 
@@ -1875,19 +1887,24 @@ filesystem path:
   materials, named glTF materials included as records). The destination
   and saved baseline are never touched.
 
-- `insertComponent({baseRevision, requestId?})` shares the same picker
-  slot (kind `component`). The hook `insertComponentFile(requestId)`
-  returns the picked archive's raw bytes (desktop: the native project
-  dialog invoke). Settle decodes with production validation, rejects
-  fragments with clips (`has-clips`), a declared Shared Rig
-  (`has-shared-rig`) or locked texture layouts (`locked-layout`), then
-  remaps every id behind one fresh prefix via
-  `remapComponentDocument` (pixels cloned, all textures/materials
-  copied, intra-component sharing preserved), strips fragment-root
-  assetProfiles under the fresh wrapper (bounded
-  `asset-profile-stripped` warnings), and appends through
-  `appendImportedModel` + one `session.apply` onto the latest document.
-  The destination and saved baseline never change.
+- `insertComponent({baseRevision, requestId?, animated?, parentGroupId?})`
+  shares the same picker slot (kind `component`). The hook
+  `insertComponentFile(requestId)` returns the picked archive's raw bytes
+  (desktop: the native project dialog invoke). Poll using only
+  `{baseRevision, requestId}`. By default, clips and a declared Shared Rig
+  are rejected (`has-clips`, `has-shared-rig`). Set `animated: true` to copy
+  node animation tracks, texture variant keys, clip markers, and compatible
+  nested rig bindings with remapped ids. Camera tracks and camera cuts remain
+  unsupported, as do locked texture layouts (`locked-layout`). Optional
+  `parentGroupId` attaches the fresh wrapper group under an existing target
+  group; it must be an exact stored id. The archive is decoded with
+  production validation, then every group, part, vertex, face, texture,
+  material and clip id is remapped behind a fresh prefix (pixels cloned, all
+  textures/materials copied, intra-component sharing preserved). Fragment-root
+  assetProfiles are stripped under the wrapper (bounded
+  `asset-profile-stripped` warnings), and the insert appends through
+  `appendImportedModel` + one `session.apply` onto the latest document. The
+  destination and saved baseline never change.
 
 All six are exposed over the scene socket/MCP transport as the
 `saveProject`, `snapshotProject`, `newProject`, `openProject`,

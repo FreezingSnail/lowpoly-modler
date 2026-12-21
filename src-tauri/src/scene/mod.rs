@@ -639,7 +639,8 @@ fn action_requires_write_ownership(
             .and_then(|payload| payload.get("action"))
             .and_then(Value::as_str)
             == Some("commit"),
-        RequestAction::Inspect
+        RequestAction::CameraView
+        | RequestAction::Inspect
         | RequestAction::Render
         | RequestAction::Export
         | RequestAction::SaveProject
@@ -1710,13 +1711,13 @@ impl SceneManager {
                     "assign_normal_map does not accept a batch, inspection query, render, export, save, snapshot, new project, open project, import model or insert component request.",
                 ))
             }
-            RequestAction::BakeNormals if query.is_none() => {
+            RequestAction::CameraView | RequestAction::BakeNormals if query.is_none() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "bake_surface_normals requires a bake request.",
+                    "This action requires a query object.",
                 ))
             }
-            RequestAction::BakeNormals
+            RequestAction::CameraView | RequestAction::BakeNormals
                 if batch.is_some()
                     || render.is_some()
                     || export.is_some()
@@ -1729,7 +1730,7 @@ impl SceneManager {
             {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
-                    "bake_surface_normals does not accept a batch, render, export, save, snapshot, new project, open project, import model or insert component request.",
+                    "This action does not accept a batch, render, export, save, snapshot, new project, open project, import model or insert component request.",
                 ))
             }
             _ => {}

@@ -227,6 +227,9 @@ export default function GlbExportDialog({
         <header className="glb-export-dialog-header">
           <div>
             <h2 id="glb-export-dialog-title">Export GLB</h2>
+            {snapshot.document.clips.some((clip) => clip.textureKeys?.length) && (
+              <p role="note">GLB uses base paint. Animated texture changes stay in the native project.</p>
+            )}
             <p className="glb-export-dialog-subtitle">
               {snapshot.document.name} · committed snapshot — a staged
               viewport pose is not included

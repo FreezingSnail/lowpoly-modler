@@ -27,6 +27,7 @@ import {
   sampleClipPose,
 } from '../editor/animationPose'
 import type { ProjectDocument } from '../editor/document'
+import { evaluateTextureKeys } from '../editor/textureKeys'
 import { DocumentScene } from '../viewport/sceneObjects'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
 import {
@@ -760,10 +761,12 @@ export async function openGifCaptureSession(
       instanceBatching: false,
     })
     documentScene.setHiddenPartIds(hiddenPartIds)
-    documentScene.sync(
+    let activeRenderDocument = evaluateTextureKeys(
       snapshot.document,
-      sampleClipPose(tracks, plan.schedule.samples[0].sourceFrame),
+      snapshot.clip,
+      plan.schedule.samples[0].sourceFrame,
     )
+    documentScene.sync(activeRenderDocument, sampleClipPose(tracks, plan.schedule.samples[0].sourceFrame))
 
     let pivotGroup: THREE.Group | null = null
     let camera: THREE.OrthographicCamera | THREE.PerspectiveCamera
@@ -842,10 +845,14 @@ export async function openGifCaptureSession(
       throwIfAborted(options.signal)
       const captureStarted = nowMs()
       const frameCamera = resolveFrameCamera(frame)
-      activeDocumentScene.applyPose(
-        snapshot.document,
-        sampleClipPose(tracks, frame),
-      )
+      const keyedDocument = evaluateTextureKeys(snapshot.document, snapshot.clip, frame)
+      const framePose = sampleClipPose(tracks, frame)
+      if (keyedDocument !== activeRenderDocument) {
+        activeRenderDocument = keyedDocument
+        activeDocumentScene.sync(keyedDocument, framePose)
+      } else {
+        activeDocumentScene.applyPose(snapshot.document, framePose)
+      }
       if (activePivotGroup !== null) {
         activePivotGroup.updateMatrixWorld(true)
       } else {

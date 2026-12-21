@@ -163,6 +163,7 @@ describe('MCP scene tool schema', () => {
       'insert_component',
       'bake_surface_normals',
       'assign_normal_map',
+      'camera_view',
       'get_modeling_reference',
     ])
   })

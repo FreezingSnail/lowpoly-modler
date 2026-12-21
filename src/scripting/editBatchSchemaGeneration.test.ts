@@ -274,7 +274,7 @@ describe('generated MCP apply_edits schema', () => {
       }>
     }
     expect(compact.serverName).toBe(full.serverName)
-    expect(full.tools).toHaveLength(13)
+    expect(full.tools).toHaveLength(14)
     expect(compact.tools.map((tool) => tool.name)).toEqual([
       ...full.tools.map((tool) => tool.name),
       'create_part',

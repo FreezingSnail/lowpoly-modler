@@ -11,6 +11,7 @@
  * finished move, delete, rename, create or clip delete is one session edit.
  */
 
+import TextureKeyLane from './TextureKeyLane'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AnimationClip,
@@ -64,6 +65,9 @@ export interface AnimationTimelineProps {
   autoKey: boolean
   onToggleAutoKey: (enabled: boolean) => void
   onCreateClip: (name: string) => void
+  applyTextureEdit?: (edit: import('../editor/session').DocumentEdit) => void
+  geometryReview?: React.ReactNode
+  onEditMarker?: (id: string | null, name: string | null, frame: number) => void
   onRenameClip: (name: string) => void
   onDeleteClip: () => void
   onSelectClip: (clipId: string) => void
@@ -425,6 +429,9 @@ export default function AnimationTimeline({
   autoKey,
   onToggleAutoKey,
   onCreateClip,
+  applyTextureEdit,
+  geometryReview,
+  onEditMarker,
   onRenameClip,
   onDeleteClip,
   onSelectClip,
@@ -1716,6 +1723,42 @@ export default function AnimationTimeline({
           Move Key
         </button>
       </div>
+      {applyTextureEdit && activeClip && (
+        <TextureKeyLane pages={document.textures} clip={activeClip} frame={frame}
+          disabled={playing || staged} apply={applyTextureEdit} scrub={onScrub} />
+      )}
+      {geometryReview}
+      {activeClip && onEditMarker && (
+        <details className="timeline-camera-cuts">
+          <summary>Markers ({activeClip.markers?.length ?? 0})</summary>
+          <form className="timeline-cut-track" onSubmit={(event) => {
+            event.preventDefault()
+            const name = String(new FormData(event.currentTarget).get('name') ?? '').trim()
+            if (name) {
+              onEditMarker(null, name, frame)
+              event.currentTarget.reset()
+            }
+          }}>
+            <input name="name" aria-label="New marker name" placeholder="Marker name" required disabled={playing} />
+            <button disabled={playing}>Add at {frame}</button>
+          </form>
+          {activeClip.markers?.map((marker) => (
+            <form key={JSON.stringify([activeClip.id, marker])} className="timeline-cut-track"
+              onSubmit={(event) => {
+                event.preventDefault()
+                const fields = new FormData(event.currentTarget)
+                onEditMarker(marker.id, String(fields.get('name')), Number(fields.get('frame')))
+              }}>
+              <button type="button" disabled={playing} onClick={() => onScrub(marker.frame)}>Go to {marker.frame}</button>
+              <input aria-label="Marker name" name="name" defaultValue={marker.name} required disabled={playing} />
+              <input aria-label="Marker frame" type="number" name="frame" defaultValue={marker.frame}
+                min={0} max={activeClip.endFrame} required disabled={playing} />
+              <button disabled={playing}>Update</button>
+              <button type="button" disabled={playing} onClick={() => onEditMarker(marker.id, null, marker.frame)}>Remove</button>
+            </form>
+          ))}
+        </details>
+      )}
       {activeClip !== null && (
         <section
           className="timeline-camera-cuts"

@@ -13,6 +13,7 @@
 
 import { decode as decodePng, encode as encodePng } from 'fast-png'
 import { namedCameras } from '../editor/document'
+import { evaluateTextureKeys } from '../editor/textureKeys'
 import type {
   CameraFramingShift,
   ProjectDocument,
@@ -4274,6 +4275,10 @@ export async function renderScenePng(
       // matching both a part and a group fail with their stable codes.
       resolveVisiblePixelTargets(document, effectiveVisiblePixelTargets)
     }
+  }
+  if (request.clipId !== undefined && request.frame !== undefined) {
+    const clip = document.clips.find((candidate) => candidate.id === request.clipId)
+    if (clip !== undefined) document = evaluateTextureKeys(document, clip, request.frame)
   }
   const poseOverrides = clipPoseOverrides(document, request)
   const singleGifPlan = request.clipId !== undefined && options.omitShotPlan !== true

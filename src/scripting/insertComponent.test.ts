@@ -283,8 +283,8 @@ const batch = (baseRevision: number, commands: unknown[]) => ({
   commands,
 })
 
-async function insertWheel(h: Harness, opts: Parameters<typeof wheelDocument>[0] = {}) {
-  const started = await h.api.insertComponent({ baseRevision: h.session.revision })
+async function insertWheel(h: Harness, opts: Parameters<typeof wheelDocument>[0] = {}, placement: Record<string, unknown> = {}) {
+  const started = await h.api.insertComponent({ baseRevision: h.session.revision, ...placement })
   expect(started).toMatchObject({ ok: true, outcome: 'pending', kind: 'component' })
   const requestId = (started as { requestId: string }).requestId
   h.host.picker.resolve(encodeProjectArchive(wheelDocument(opts)))
@@ -523,4 +523,26 @@ describe('insert_component rejections and collisions', () => {
       ok: true, outcome: 'unsupported-host', kind: 'component',
     })
   })
+})
+
+it('inserts independent animated assemblies at a named pivot and rejects missing pivots atomically', async () => {
+  const h = setup()
+  const options = { withClips: true, withRig: true }
+  const place = { animated: true, parentGroupId: 'g-camper' }
+  await insertWheel(h, options, place)
+  await insertWheel(h, options, place)
+  const project = decodeProjectArchive(encodeProjectArchive(h.session.document))
+  expect(project.clips).toHaveLength(2)
+  const [a, b] = project.clips
+  expect(a.id).not.toBe(b.id)
+  expect(a.tracks[0].nodeId).not.toBe(b.tracks[0].nodeId)
+  const wrappers = project.groups.filter((group) => group.extras?.componentRig)
+  expect(wrappers).toHaveLength(2)
+  expect(wrappers.every((group) => group.parentGroupId === 'g-camper')).toBe(true)
+  expect(wrappers[0].extras?.componentRig).not.toEqual(wrappers[1].extras?.componentRig)
+  const revision = h.session.revision
+  expect(await insertWheel(h, options, { ...place, parentGroupId: 'missing' })).toMatchObject({ outcome: 'failed' })
+  expect(h.session.revision).toBe(revision)
+  h.session.undo()
+  expect(h.session.document.clips).toHaveLength(1)
 })

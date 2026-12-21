@@ -925,7 +925,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                 false,
                             )
                         }
-                        RequestAction::BakeNormals => {
+                        RequestAction::CameraView | RequestAction::BakeNormals => {
                             if batch.is_some()
                                 || render.is_some()
                                 || export.is_some()
@@ -941,7 +941,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "bake_surface_normals does not accept a batch, render, export, save, snapshot, new project, open project, import model or insert component request.",
+                                        "This action does not accept a batch, render, export, save, snapshot, new project, open project, import model or insert component request.",
                                     );
                                 continue;
                             }
@@ -952,7 +952,7 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                         &writer,
                                         Some(id),
                                         modler_scene_ipc::codes::INCOMPATIBLE,
-                                        "bake_surface_normals requires a bake job request object.",
+                                        "This action requires a query object.",
                                     );
                                     continue;
                                 }

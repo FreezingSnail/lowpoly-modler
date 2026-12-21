@@ -1677,8 +1677,28 @@ function compactToolSchemas(commandTypes) {
     },
     insert_component: {
       description:
-        'Insert a saved static native component archive on the shared picker slot with remapped ids, as a pending/poll request; never accepts a path.',
-      inputSchema: pendingPollSchema(),
+        'Insert a picked native component. Optional animated:true includes node clips and nested rig bindings. parentGroupId attaches at a pivot. Poll with requestId.',
+      inputSchema: {
+        ...pendingPollSchema(),
+        properties: {
+          ...pendingPollSchema().properties,
+          animated: { type: 'boolean' },
+          parentGroupId: { type: 'string', minLength: 1 },
+        },
+      },
+    },
+    camera_view: {
+      description: 'Show saved cameraId in desktop viewport, or null to restore. Transient.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['baseRevision', 'cameraId'],
+        properties: {
+          baseRevision: { type: 'integer', minimum: 0 },
+          cameraId: { type: ['string', 'null'], minLength: 1 },
+        },
+        examples: [{ baseRevision: 7, cameraId: 'wide' }],
+      },
     },
     bake_surface_normals: {
       description:

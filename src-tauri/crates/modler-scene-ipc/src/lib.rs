@@ -202,6 +202,8 @@ pub struct AttachmentFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RequestAction {
+    #[serde(rename = "camera-view")]
+    CameraView,
     Inspect,
     Apply,
     Render,
