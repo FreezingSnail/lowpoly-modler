@@ -470,7 +470,7 @@ pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// canonical `EditBatchResult` object. `render` receives the unmodified
 /// `render_scene` arguments and returns one canonical render result carrying
 /// base64 PNG data. `export` receives the unmodified `export_scene` arguments
-/// and returns one canonical export result carrying base64 GLB data.
+/// and returns GLB data, GIF job metadata or a GIF artifact chunk.
 /// `save_project` receives the unmodified `save_project` arguments and returns
 /// its structured outcome verbatim; `snapshot_project` receives the unmodified
 /// `snapshot_project` arguments and returns one canonical snapshot result
@@ -2931,10 +2931,10 @@ const REFERENCE_TOOL_INTENTS: &[ReferenceToolIntent] = &[
     },
     ReferenceToolIntent {
         name: EXPORT_SCENE,
-        aliases: &["export", "export glb", "gltf export", "export model"],
+        aliases: &["export", "export gif", "export glb", "gltf export", "export model"],
         phrases: &["export a glb", "export the model", "export gltf", "export model file"],
-        keywords: &["export", "glb", "gltf", "model", "file", "animation"],
-        when: "Read-only revision-pinned GLB export (bundled, model-only or animation-library) delivered as a bounded blob resource with no caller path.",
+        keywords: &["export", "gif", "glb", "gltf", "model", "file", "animation"],
+        when: "Read-only revision-pinned animated GIF (camera batches and grids) or GLB export (bundled, model-only or animation-library) delivered as a bounded blob resource with no caller path.",
         arguments: r#"{"baseRevision":7}"#,
     },
     ReferenceToolIntent {
@@ -7886,12 +7886,82 @@ fn snapshot_resource_uri(filename: &str) -> String {
     }
 }
 
+/// GIF jobs return progress and artifact metadata separately from the bytes.
+/// Only a complete artifact is a displayable GIF. Chunks are opaque bytes.
+fn gif_export_result(mut value: Value) -> CallToolResult {
+    let invalid = || tool_error(codes::INCOMPATIBLE, "Unexpected GIF export response.");
+    if !matches!(value["outcome"].as_str(), Some("pending" | "ready" | "busy" | "canceled"))
+        || !value["revision"].is_u64()
+        || !value["requestId"].is_string()
+        || !value["completed"].is_u64()
+        || !value["total"].is_u64()
+    {
+        return invalid();
+    }
+    if let Some(artifacts) = value.get("artifacts") {
+        if !artifacts.as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                item["filename"].as_str().is_some_and(is_display_filename)
+                    && item["byteLength"].is_u64()
+            })
+        }) {
+            return invalid();
+        }
+    }
+    let Some(blob) = value.as_object_mut().and_then(|obj| obj.remove("gif")) else {
+        return if value.get("artifactIndex").is_some() {
+            invalid()
+        } else {
+            tool_result(value, false)
+        };
+    };
+    let (Value::String(blob), Some(filename), Some(offset), Some(length)) = (
+        blob,
+        value["filename"].as_str(),
+        value["offset"].as_u64(),
+        value["byteLength"].as_u64(),
+    ) else {
+        return invalid();
+    };
+    if !is_display_filename(filename)
+        || value["outcome"] != "ready"
+        || value["mediaType"] != "image/gif"
+        || !value["artifactIndex"].is_u64()
+        || offset >= length
+        || blob.is_empty()
+    {
+        return invalid();
+    }
+    let (uri, mime) = match value.get("nextOffset") {
+        Some(Value::Null) if offset == 0 => (export_resource_uri(filename), "image/gif"),
+        Some(next) if next.is_null() || next.as_u64().is_some_and(|n| offset < n && n < length) => (
+            format!("{}?offset={offset}", export_resource_uri(filename)),
+            "application/octet-stream",
+        ),
+        _ => return invalid(),
+    };
+    let mut result = CallToolResult::structured(value);
+    result.content = vec![ContentBlock::resource(
+        ResourceContents::BlobResourceContents {
+            uri,
+            mime_type: Some(mime.to_owned()),
+            blob,
+            meta: None,
+        },
+    )];
+    result.is_error = Some(false);
+    result
+}
+
 /// Shape one exported GLB as an MCP embedded blob resource plus structured
 /// metadata. The base64 payload stays out of structuredContent so hosts receive
 /// it exactly once.
 fn export_result(value: Value) -> CallToolResult {
     if value.get("ok").and_then(Value::as_bool) == Some(false) {
         return tool_result(value, true);
+    }
+    if value["format"] == "gif" {
+        return gif_export_result(value);
     }
     // An oversized desktop export is delivered through the editor-owned
     // native save picker as a bounded pending/poll outcome. The bytes stay
@@ -12576,6 +12646,32 @@ mod tests {
     }
 
     #[test]
+    fn gif_job_polls_emit_metadata_and_only_one_copy_of_each_blob() {
+        let status = json!({
+            "ok": true, "revision": 4, "requestId": "gif-demo", "format": "gif",
+            "outcome": "pending", "completed": 0, "total": 24
+        });
+        assert_eq!(structured(&export_result(status.clone())), &status);
+        for (offset, next, mime) in [
+            (0, Value::Null, "image/gif"),
+            (0, json!(3), "application/octet-stream"),
+            (3, Value::Null, "application/octet-stream"),
+        ] {
+            let mut ready = status.clone();
+            ready.as_object_mut().unwrap().extend(json!({
+                "outcome": "ready", "completed": 24, "artifactIndex": 0,
+                "offset": offset, "nextOffset": next, "filename": "sheet.gif",
+                "mediaType": "image/gif", "byteLength": 6, "gif": "R0lG"
+            }).as_object().unwrap().clone());
+            let result = export_result(ready);
+            assert!(structured(&result).get("gif").is_none());
+            let content = serde_json::to_value(&result.content).unwrap();
+            assert_eq!(content[0]["resource"]["mimeType"], mime);
+            assert_eq!(content[0]["resource"]["blob"], "R0lG");
+        }
+    }
+
+    #[test]
     fn embedded_schema_advertises_export_modes_and_library_clip_selection() {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         let exported = value["tools"]
@@ -12598,11 +12694,22 @@ mod tests {
         assert_eq!(
             keys,
             vec![
+                "artifactIndex",
+                "background",
                 "baseRevision",
+                "cameraIds",
+                "cancel",
                 "clipIds",
+                "format",
+                "frameStep",
+                "height",
                 "mode",
+                "offset",
+                "output",
+                "repeat",
                 "requestId",
-                "rootGroupId"
+                "rootGroupId",
+                "width",
             ]
         );
         assert_eq!(

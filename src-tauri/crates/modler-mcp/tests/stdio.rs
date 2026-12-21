@@ -808,6 +808,23 @@ fn fixture_transport_returns_a_parseable_glb_resource_over_stdio() {
 }
 
 #[test]
+fn fixture_transport_returns_a_gif_artifact_over_stdio() {
+    let mut client = McpClient::spawn(Some("transport-gif.json"));
+    client.initialize();
+    let exported = client.call_tool(
+        "export_scene",
+        json!({"format":"gif", "baseRevision":7, "requestId":"gif-test", "artifactIndex":0}),
+    );
+    assert_eq!(exported["isError"], false);
+    assert_eq!(exported["structuredContent"]["outcome"], "ready");
+    assert!(exported["structuredContent"].get("gif").is_none());
+    let resource = &exported["content"][0]["resource"];
+    assert_eq!(resource["mimeType"], "image/gif");
+    assert_eq!(resource["blob"], fixture("gif-result.json")["gif"]);
+    client.finish();
+}
+
+#[test]
 fn fixture_transport_forwards_export_modes_over_stdio() {
     let mut client = McpClient::spawn(Some("transport-export.json"));
     client.initialize();

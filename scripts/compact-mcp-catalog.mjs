@@ -1255,19 +1255,20 @@ function compactOnlyTools() {
   ]
 }
 
-function exportSceneSchema() {
+function exportSceneSchema(full) {
   return {
     type: 'object',
     additionalProperties: false,
     required: ['baseRevision'],
     properties: {
       baseRevision: int({ description: 'Revision pin from inspect_scene.' }),
+      ...full?.properties,
       mode: {
         type: 'string',
         enum: ['model-with-animations', 'model-only', 'animation-library'],
       },
       clipIds: stringList({
-        description: 'Distinct stored clip ids for animation-library mode only.',
+        description: 'Distinct clip ids for GIF or animation-library mode.',
       }),
       rootGroupId: string({
         description: 'Scoped model-only root group id.',
@@ -1619,7 +1620,7 @@ function reviewModelToolSchema() {
   }
 }
 
-function compactToolSchemas(commandTypes) {
+function compactToolSchemas(commandTypes, exportSchema) {
   return {
     inspect_scene: {
       description:
@@ -1638,8 +1639,8 @@ function compactToolSchemas(commandTypes) {
     },
     export_scene: {
       description:
-        'Read-only export of the committed project at a pinned baseRevision: bundled, model-only or animation-library GLB as an embedded blob resource with structured {ok,revision,filename,mediaType,byteLength}. Oversized deliveries poll by requestId.',
-      inputSchema: exportSceneSchema(),
+        'GIF: format gif, clipIds × cameraIds (up to 16 pairs), output individual/grid/both. Poll format gif + requestId, cancel or fetch artifactIndex and offset until nextOffset null. Default: bundled, model-only or animation-library GLB as an embedded blob resource with structured {ok,revision,filename,mediaType,byteLength}. Oversized deliveries poll by requestId.',
+      inputSchema: exportSceneSchema(exportSchema),
     },
     save_project: {
       description:
@@ -1727,7 +1728,7 @@ export function buildCompactCatalog(fullCatalog) {
   }
   const commandTypes = commandTypesFromCatalog(fullCatalog)
   const primitiveKinds = primitiveKindsFromCatalog(fullCatalog)
-  const schemas = compactToolSchemas(commandTypes)
+  const schemas = compactToolSchemas(commandTypes, fullCatalog.tools.find(tool => tool.name === 'export_scene')?.inputSchema)
   const compactOnly = compactOnlyToolSchemas(primitiveKinds)
   const inspectOnly = inspectObjectToolSchema()
   const reviewOnly = reviewModelToolSchema()

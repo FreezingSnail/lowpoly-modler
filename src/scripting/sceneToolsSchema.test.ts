@@ -425,6 +425,17 @@ describe('MCP scene tool schema', () => {
       'clipIds',
       'rootGroupId',
       'requestId',
+      'format',
+      'cameraIds',
+      'output',
+      'width',
+      'height',
+      'frameStep',
+      'repeat',
+      'background',
+      'cancel',
+      'artifactIndex',
+      'offset',
     ])
     expect(object(properties.baseRevision)).toMatchObject({
       type: 'integer',

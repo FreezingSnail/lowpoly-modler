@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "revision": 7,
+  "format": "gif",
+  "outcome": "ready",
+  "requestId": "gif-test",
+  "completed": 1,
+  "total": 1,
+  "artifactIndex": 0,
+  "offset": 0,
+  "nextOffset": null,
+  "filename": "sheet.gif",
+  "mediaType": "image/gif",
+  "byteLength": 34,
+  "gif": "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+}

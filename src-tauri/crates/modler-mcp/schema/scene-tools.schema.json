@@ -11286,8 +11286,8 @@
     },
     {
       "name": "export_scene",
-      "title": "Export a revision-pinned GLB",
-      "description": "Read-only export of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one self-contained binary glTF (.glb) asset as an MCP embedded blob resource with media type model/gltf-binary, plus structuredContent {ok:true,revision,filename,mediaType,byteLength}. The suggested filename comes from the committed project name and no filesystem destination is accepted. Static projects export their authored hierarchy, geometry, base colours and atlas textures; projects with committed nonempty clips also embed rigid animation clips. The optional mode is model-with-animations (the default legacy bundled model), model-only (rest model with shared binding paths when declared), or animation-library (the declared Shared Rig pivot hierarchy plus the requested clips, with no meshes or images and no visible geometry required). clipIds is accepted only in animation-library mode and must be a nonempty array of distinct exact stored clip ids. Optionally, rootGroupId scopes a model-only export (explicit mode 'model-only' required; omitted mode is the legacy bundled export and incompatible) to one group's descendant meshes with transform-only ancestors, used materials/textures, and preserved extras, rejecting unknown groups, part ids, empty scopes and Shared Rig intersections. Export does not change the revision, selection, viewport, Undo history, active project save destination or dirty baseline. Small payloads up to 8,388,608 bytes return the legacy inline blob resource. A larger payload on the desktop uses the editor-owned native save picker and is delivered locally without crossing the protocol: the start returns {ok:true,outcome:'pending',revision,generation,filename,mediaType,byteLength,requestId}, and polling export_scene with {baseRevision,requestId} (any baseRevision) delivers exactly once an outcome of delivered, canceled, failed, stale or busy; busy also names the blocking picker kind and its requestId. The saved or suggested display name, media type and exact byte count are reported and no caller path is accepted or returned; a failed or canceled native write leaves no partial destination. Without a desktop host an oversized GLB keeps the legacy scene-too-large error. A stale baseRevision, empty scene, exporter failure or a requestId poll with no matching pending delivery returns a stable structured error; an encoded response above the scene IPC limit returns scene-too-large. An invalid library selection returns invalid-arguments for malformed or duplicate selections, unknown-clip for an unstored id, incompatible-clip for an empty or partly unregistered clip, and shared-rig-required or shared-rig-changed for layout failures.",
+      "title": "Export a revision-pinned GLB or animated GIF",
+      "description": "GIF: start with {baseRevision,format:\"gif\",clipIds,cameraIds,output:\"individual\"|\"grid\"|\"both\"} (up to 16 pairs). Poll with {baseRevision,format:\"gif\",requestId}, optionally cancel:true. When ready fetch artifactIndex starting at 0, following nextOffset via offset until null. GLB (default): Read-only export of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one self-contained binary glTF (.glb) asset as an MCP embedded blob resource with media type model/gltf-binary, plus structuredContent {ok:true,revision,filename,mediaType,byteLength}. The suggested filename comes from the committed project name and no filesystem destination is accepted. Static projects export their authored hierarchy, geometry, base colours and atlas textures; projects with committed nonempty clips also embed rigid animation clips. The optional mode is model-with-animations (the default legacy bundled model), model-only (rest model with shared binding paths when declared), or animation-library (the declared Shared Rig pivot hierarchy plus the requested clips, with no meshes or images and no visible geometry required). clipIds is accepted only in animation-library mode and must be a nonempty array of distinct exact stored clip ids. Optionally, rootGroupId scopes a model-only export (explicit mode 'model-only' required; omitted mode is the legacy bundled export and incompatible) to one group's descendant meshes with transform-only ancestors, used materials/textures, and preserved extras, rejecting unknown groups, part ids, empty scopes and Shared Rig intersections. Export does not change the revision, selection, viewport, Undo history, active project save destination or dirty baseline. Small payloads up to 8,388,608 bytes return the legacy inline blob resource. A larger payload on the desktop uses the editor-owned native save picker and is delivered locally without crossing the protocol: the start returns {ok:true,outcome:'pending',revision,generation,filename,mediaType,byteLength,requestId}, and polling export_scene with {baseRevision,requestId} (any baseRevision) delivers exactly once an outcome of delivered, canceled, failed, stale or busy; busy also names the blocking picker kind and its requestId. The saved or suggested display name, media type and exact byte count are reported and no caller path is accepted or returned; a failed or canceled native write leaves no partial destination. Without a desktop host an oversized GLB keeps the legacy scene-too-large error. A stale baseRevision, empty scene, exporter failure or a requestId poll with no matching pending delivery returns a stable structured error; an encoded response above the scene IPC limit returns scene-too-large. An invalid library selection returns invalid-arguments for malformed or duplicate selections, unknown-clip for an unstored id, incompatible-clip for an empty or partly unregistered clip, and shared-rig-required or shared-rig-changed for layout failures.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -11298,10 +11298,12 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://lowpoly-modler.local/schema/export-scene.json",
         "title": "ExportSceneInput",
-        "description": "export_scene pins baseRevision and optionally selects mode (model-with-animations, model-only or animation-library) plus, for animation-library only, clipIds: a nonempty array of distinct stored clip ids. To poll an oversized desktop delivery, send exactly {baseRevision, requestId} instead of any start fields. It accepts no filename or filesystem destination. The suggested .glb name is derived from the committed project name for the selected mode.",
+        "description": "GIF requires clipIds and cameraIds at start. GLB export pins baseRevision and optionally selects mode (model-with-animations, model-only or animation-library) plus, for animation-library only, clipIds: a nonempty array of distinct stored clip ids. To poll an oversized desktop delivery, send exactly {baseRevision, requestId} instead of any start fields. It accepts no filename or filesystem destination. The suggested .glb name is derived from the committed project name for the selected mode.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["baseRevision"],
+        "required": [
+          "baseRevision"
+        ],
         "properties": {
           "baseRevision": {
             "type": "integer",
@@ -11325,7 +11327,7 @@
               "minLength": 1,
               "pattern": "\\S"
             },
-            "description": "Stored clip ids for an animation-library export. Required and nonempty in that mode, distinct exact ids, and accepted in no other mode. Unknown, empty or partly unregistered clips are rejected instead of being omitted."
+            "description": "Distinct stored clip IDs for GIF or GLB animation-library mode."
           },
           "rootGroupId": {
             "type": "string",
@@ -11337,7 +11339,83 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "description": "Opaque poll token for an oversized desktop delivery, supplied as exactly {baseRevision, requestId} with no mode, clipIds or rootGroupId. The start result mints export-<n>; a poll delivers the terminal outcome once and a duplicate or unknown token returns invalid-arguments."
+            "description": "Poll token from a GIF job or oversized GLB export. Keep format for GIF polls."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "gif"
+            ]
+          },
+          "cameraIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "uniqueItems": true,
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "output": {
+            "type": "string",
+            "enum": [
+              "individual",
+              "grid",
+              "both"
+            ]
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "frameStep": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3,
+              4,
+              6,
+              8,
+              12,
+              24
+            ]
+          },
+          "repeat": {
+            "type": "boolean"
+          },
+          "background": {
+            "type": [
+              "string",
+              "array"
+            ],
+            "pattern": "^transparent$",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "cancel": {
+            "type": "boolean"
+          },
+          "artifactIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }

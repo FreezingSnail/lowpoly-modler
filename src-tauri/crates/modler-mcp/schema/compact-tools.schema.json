@@ -715,8 +715,8 @@
     },
     {
       "name": "export_scene",
-      "title": "Export a revision-pinned GLB",
-      "description": "Read-only export of the committed project at a pinned baseRevision: bundled, model-only or animation-library GLB as an embedded blob resource with structured {ok,revision,filename,mediaType,byteLength}. Oversized deliveries poll by requestId.",
+      "title": "Export a revision-pinned GLB or animated GIF",
+      "description": "GIF: format gif, clipIds × cameraIds (up to 16 pairs), output individual/grid/both. Poll format gif + requestId, cancel or fetch artifactIndex and offset until nextOffset null. Default: bundled, model-only or animation-library GLB as an embedded blob resource with structured {ok,revision,filename,mediaType,byteLength}. Oversized deliveries poll by requestId.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -733,8 +733,7 @@
           "baseRevision": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 9007199254740991,
-            "description": "Revision pin from inspect_scene."
+            "maximum": 9007199254740991
           },
           "mode": {
             "type": "string",
@@ -750,7 +749,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Distinct stored clip ids for animation-library mode only."
+            "description": "Distinct clip ids for GIF or animation-library mode."
           },
           "rootGroupId": {
             "type": "string",
@@ -762,6 +761,82 @@
             "minLength": 1,
             "maxLength": 128,
             "description": "Opaque poll token from the pending start result."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "gif"
+            ]
+          },
+          "cameraIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "uniqueItems": true,
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "output": {
+            "type": "string",
+            "enum": [
+              "individual",
+              "grid",
+              "both"
+            ]
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "frameStep": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3,
+              4,
+              6,
+              8,
+              12,
+              24
+            ]
+          },
+          "repeat": {
+            "type": "boolean"
+          },
+          "background": {
+            "type": [
+              "string",
+              "array"
+            ],
+            "pattern": "^transparent$",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "cancel": {
+            "type": "boolean"
+          },
+          "artifactIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
           }
         },
         "examples": [

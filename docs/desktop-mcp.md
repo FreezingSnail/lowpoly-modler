@@ -10,7 +10,7 @@ opt-in compact profile adds eight modeling workflow wrappers (22 total, see
   including animation and paint commands.
 - `render_scene` — one read-only PNG of the committed rest pose or a sampled
   clip frame, pinned to an inspected revision.
-- `export_scene` — one read-only GLB of the committed model, pinned to an
+- `export_scene` — [animated GIFs and comparison grids](#export-animated-gifs) or one read-only GLB of the committed model, pinned to an
   inspected revision, in bundled, model-only or animation-library mode; assets
   above the inline cap are delivered locally through the native save picker.
 - `save_project` — write the pinned committed document to the active
@@ -3215,6 +3215,54 @@ exactly like the perspective fit (padding inflates the fitted extents,
 zoom scales `pixelsPerUnit` by `zoom`), and matched views of the same
 target share the same `framing.center`. Reopening the same project
 reproduces framing (and, for the same renderer, PNG bytes) exactly.
+
+### Export animated GIFs
+
+Call `inspect_scene` for the current revision, clips and saved cameras. Pass
+their exact IDs to `export_scene` in the desired row and column order. For a
+single view, use one ID per list. This example requests eight GIFs and one
+labeled grid from the same captures.
+
+```json
+{
+  "baseRevision": 92,
+  "format": "gif",
+  "clipIds": ["manta-fire", "manta-reload", "manta-inspect", "manta-jam"],
+  "cameraIds": ["fps", "side"],
+  "output": "both",
+  "width": 512,
+  "height": 288,
+  "repeat": true,
+  "frameStep": 1,
+  "background": [239, 243, 243]
+}
+```
+
+Output defaults to `individual`. Choose `grid` for just the combined GIF.
+Each grid row adds a 24-pixel label band. All clips start together and
+shorter clips hold their last sample until the longest ends. The native
+GIF planner samples at 24 fps with step 1 by default. Steps 2, 3, 4, 6, 8,
+12 and 24 preserve duration. Default cells are 512 × 288, repeating, with
+`"transparent"` background. RGB bytes select an opaque background. Capture
+uses the committed scene and saved camera tracks independently of the viewport.
+
+Keep the starting revision for all calls. Poll `export_scene` with
+`{"format":"gif","baseRevision":92,"requestId":"<returned id>"}`.
+A pending job reports `completed` and `total` frame counts. When ready,
+`artifacts` lists filenames and byte counts in clip-major order, grid last.
+Add `"artifactIndex":0` to fetch the first artifact. A whole GIF arrives
+as an embedded image/gif resource. For larger results concatenate the
+decoded 4 MiB chunks in order, setting `offset` to each returned
+`nextOffset` until null. Add `"cancel":true` to a plain poll to stop
+or release the job. One job runs at a time. Another start returns `busy`
+while running and replaces completed results. A changed revision invalidates
+the job. Inspect again before starting a new one.
+
+Select up to 16 pairs with distinct IDs per list. Cell dimensions are
+1–1024 pixels, with a minimum grid cell width of 96. Limits include
+4096 frame intervals per clip after sampling, 8192 source samples,
+100 million source pixels across all samples, 4,194,304 pixels per grid
+frame, 200 million grid pixels over time and 128 MiB of encoded artifacts.
 
 ### Export a GLB
 

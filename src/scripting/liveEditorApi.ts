@@ -14,6 +14,7 @@
  * reused by accident.
  */
 
+import { createGifExporter } from './sceneGifExport'
 import { inspectAnimationPreview } from './animationPreview'
 import type {
   ChangesInspectionQuery,
@@ -1415,6 +1416,9 @@ export interface LiveEditorApi {
    * dialog. No caller path is accepted or returned, and the active project
    * save destination is never changed. Read-only: never changes revision,
    * selection, viewport, Undo history or dirty baseline.
+   *
+   * With format 'gif', start a pinned clip × camera job or poll/cancel
+   * one by requestId. Read each ready artifact by index and byte offset.
    */
   exportScene(value: unknown): Promise<SceneExportResult>
   /**
@@ -31676,6 +31680,7 @@ export function createLiveEditorApi(
   }
   let exportDeliveryState: ExportDeliveryState | null = null
   let exportDeliveryCounter = 0
+  const exportGif = createGifExporter()
 
   /** Active native picker owner across the shared file-open slot and export. */
   const activePickerOwner = ():
@@ -33312,6 +33317,21 @@ export function createLiveEditorApi(
     },
 
     async exportScene(value: unknown): Promise<SceneExportResult> {
+      if (
+        typeof value === 'object' &&
+        value !== null &&
+        'format' in value &&
+        value.format === 'gif'
+      ) {
+        const pin = session.revision
+        const committed = session.committedDocument
+        return exportGif(
+          value as Record<string, unknown>,
+          pin,
+          committed,
+          () => session.revision === pin && session.committedDocument === committed,
+        )
+      }
       const invalidArguments = (): SceneExportResult => ({
         ok: false,
         code: 'invalid-arguments',

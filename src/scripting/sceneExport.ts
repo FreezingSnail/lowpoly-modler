@@ -49,6 +49,7 @@ export type SceneExportFailureCode =
   | 'stale-revision'
   | 'empty-scene'
   | 'unknown-clip'
+  | 'unknown-camera'
   | 'incompatible-clip'
   | 'shared-rig-required'
   | 'shared-rig-changed'
@@ -149,6 +150,7 @@ export interface SceneExportDeliveryResult {
 }
 
 export type SceneExportResult =
+  | import('./sceneGifExport').GifStatus
   | SceneExportSuccess
   | SceneExportFailure
   | SceneExportDeliveryResult
