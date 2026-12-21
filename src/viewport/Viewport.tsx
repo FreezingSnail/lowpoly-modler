@@ -23,6 +23,7 @@ import {
   type ReactNode,
 } from 'react'
 import * as THREE from 'three'
+import { ReferenceLayer, type ReferenceHandle } from '../ui/ReferenceLayer'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type {
   NamedCameraRecord,
@@ -716,6 +717,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const continuousLightingRef = useRef(props.continuousLighting ?? false)
   // Retained across antialias renderer recreations so the user's camera
   // (including orthographic named-view state) survives a fresh GL context.
+  const referenceRef = useRef<ReferenceHandle>(null)
   const cameraRigRef = useRef<ViewportCamera | null>(null)
   // Resolved creation attribute; the mount effect below is keyed on this.
   const antialiasKey = resolveEditorAntialias(props.antialias)
@@ -4918,6 +4920,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         if (!isWebglContextLost()) {
           renderer.info.reset()
           renderer.render(scene, cameraRig.camera)
+          referenceRef.current?.sync(cameraRig.camera, host.clientWidth, host.clientHeight)
           const renderedPasses = 1
           completedFrameCount += 1
           try {
@@ -5656,6 +5659,26 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-selected-point-light-id={props.selectedPointLightId ?? ''}
       data-point-light-gizmo="false"
     >
+      <ReferenceLayer ref={referenceRef} key={props.projectGeneration}
+        helpersVisible={props.helpersVisible ?? true}
+        controlsVisible={props.mode !== 'paint' && (props.cameraNavigationEnabled ?? true)}
+        changeView={view => {
+          const runtime = runtimeRef.current
+          if (!runtime) return
+          runtime.stopFlyMotion()
+          const rig = runtime.cameraRig
+          rig.setNamedView(view === 'rear' ? 'front' : view)
+          if (view === 'rear') {
+            const state = rig.getCameraState()
+            rig.setCameraState({ ...state, position: {
+              ...state.target, z: 2 * state.target.z - state.position.z,
+            } })
+          }
+          onCameraViewChangeRef.current?.(rig.view)
+          onCameraChangeRef.current?.()
+          runtime.invalidateCamera()
+        }}
+      />
       {props.lightingPreviewActive ? (
         <div
           className="viewport-lighting-preview-banner"
