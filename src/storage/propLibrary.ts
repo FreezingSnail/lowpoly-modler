@@ -154,9 +154,18 @@ export async function purgeProp(id: string, expectedRevision: number, options: P
   const db = await database(options); try { await new Promise<void>((resolve, reject) => { const tx = db.transaction([META, PAYLOAD], 'readwrite'); tx.objectStore(META).delete(id); tx.objectStore(PAYLOAD).delete(id); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error) }) } finally { db.close() }
 }
 export async function exportPropBackup(id: string, options: PropLibraryOptions = {}): Promise<Uint8Array> { const row = await getProp(id, options); if (!row) throw new PropLibraryError('Prop not found.', 'not-found'); const data = new TextEncoder().encode(JSON.stringify({ format: 'lowpoly-prop-backup', version: 1, metadata: row, bytes: Array.from(row.bytes) })); return data }
+/** Native archive backup for direct `.lowpoly` download. */
+export async function exportNativeProp(id: string, options: PropLibraryOptions = {}): Promise<Uint8Array> { const row = await getProp(id, options); if (!row) throw new PropLibraryError('Prop not found.', 'not-found'); return new Uint8Array(row.bytes) }
+export function captureNativeProp(bytes: Uint8Array, name: string, tags: readonly string[] = [], now = Date.now()): CapturedPropFragment {
+  if (bytes.byteLength > 128_000_000) throw new PropLibraryError('Native prop archives are limited to 128 MB.', 'oversized')
+  let document: ProjectDocument
+  try { document = decodeProjectArchive(new Uint8Array(bytes)) } catch (error) { throw new PropLibraryError('The selected native prop archive is invalid.', 'invalid-backup', { cause: error }) }
+  const id = globalThis.crypto?.randomUUID?.() ?? `prop-${now}-${Math.random().toString(36).slice(2)}`
+  return { metadata: { id, name: name.trim() || 'Imported Prop', tags: [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))], partCount: document.parts.length, groupCount: document.groups.length, createdAt: now, revision: 1 }, document, bytes: new Uint8Array(bytes), warnings: [] }
+}
 export async function importPropBackup(bytes: Uint8Array, options: PropLibraryOptions = {}): Promise<StoredPropMetadata> {
   let value: any; try { value = JSON.parse(new TextDecoder().decode(bytes)) } catch { throw new PropLibraryError('This backup is not valid JSON.', 'invalid-backup') }
-  if (value?.format !== 'lowpoly-prop-backup' || value.version !== 1 || !value.metadata?.id || !Array.isArray(value.bytes) || value.bytes.length > 128_000_000) throw new PropLibraryError('This backup uses an unsupported or invalid format.', 'invalid-backup')
+  if (value?.format !== 'lowpoly-prop-backup' || value.version !== 1 || !value.metadata?.id || typeof value.metadata.name !== 'string' || !Array.isArray(value.bytes) || value.bytes.length > 128_000_000 || value.bytes.some((byte: unknown) => !Number.isInteger(byte) || Number(byte) < 0 || Number(byte) > 255)) throw new PropLibraryError('This backup uses an unsupported or invalid format.', 'invalid-backup')
   let document: ProjectDocument; try { document = decodeProjectArchive(Uint8Array.from(value.bytes)) } catch (error) { throw new PropLibraryError('The backup payload is invalid.', 'invalid-backup', { cause: error }) }
   const metadata = value.metadata as StoredPropMetadata
   const capture: CapturedPropFragment = { metadata: { ...metadata, partCount: document.parts.length, groupCount: document.groups.length }, document, bytes: Uint8Array.from(value.bytes), warnings: [] }
@@ -165,6 +174,15 @@ export async function importPropBackup(bytes: Uint8Array, options: PropLibraryOp
 
 /** Cheap capability probe used to label device-local storage before a save. */
 export async function checkPropLibrary(options: PropLibraryOptions = {}): Promise<{ available: boolean; message: string }> {
-  try { const db = await database(options); db.close(); return { available: true, message: 'Saved on this device and browser profile.' } }
+  try {
+    const db = await database(options)
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([META], 'readwrite'); const store = tx.objectStore(META)
+      const id = `__health__${globalThis.crypto?.randomUUID?.() ?? Date.now()}`
+      store.put({ id, _healthProbe: true }); store.delete(id)
+      tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error)
+    })
+    db.close(); return { available: true, message: 'Saved on this device and browser profile.' }
+  }
   catch (error) { return { available: false, message: error instanceof Error ? error.message : 'Personal storage is unavailable.' } }
 }

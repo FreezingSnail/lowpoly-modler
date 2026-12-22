@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { checkPropLibrary, createPropThumbnail, getProp, listSessionProps, saveSessionProp, updateSessionProp } from './propLibrary'
+import { captureNativeProp, checkPropLibrary, createPropThumbnail, getProp, importPropBackup, listSessionProps, saveSessionProp, updateSessionProp } from './propLibrary'
 import { createPart, createProject } from '../editor/document'
 import { capturePropFragment } from '../editor/propFragment'
 
@@ -34,5 +34,16 @@ describe('propLibrary', () => {
     expect(thumbnail).toContain('<svg')
     expect(thumbnail).toContain('<polygon')
     expect(thumbnail).not.toContain('script')
+  })
+
+  it('decodes native prop archives and rejects malformed backup metadata before storage access', () => {
+    const source = createProject({ parts: [createPart({ id: 'part', name: 'Part' })] })
+    const captured = capturePropFragment(source, ['part'], { id: 'native-source', name: 'Native source' })
+    const imported = captureNativeProp(captured.bytes, 'Imported wheel', ['wheel'])
+    expect(imported.metadata.name).toBe('Imported wheel')
+    expect(imported.metadata.tags).toEqual(['wheel'])
+    expect(imported.document.parts).toHaveLength(1)
+    const bytes = new TextEncoder().encode(JSON.stringify({ format: 'lowpoly-prop-backup', version: 1, metadata: { id: 'bad', name: 'Bad' }, bytes: [256] }))
+    return expect(importPropBackup(bytes, { indexedDB: { open: () => { throw new Error('must reject before opening') } } as unknown as IDBFactory })).rejects.toMatchObject({ code: 'invalid-backup' })
   })
 })
