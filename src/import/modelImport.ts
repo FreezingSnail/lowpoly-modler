@@ -220,7 +220,7 @@ export async function importModelFiles(
  */
 export function appendImportedModel(
   document: ProjectDocument,
-  model: ImportedModel,
+  model: Pick<ImportedModel, 'parts' | 'groups' | 'textures' | 'materials' | 'assetExtras'>,
 ): ProjectDocument {
   const mergedAssetExtras =
     document.assetExtras === undefined && model.assetExtras === undefined

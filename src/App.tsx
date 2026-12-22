@@ -446,6 +446,8 @@ import WorkspaceBar, {
   renderReturnDestinationLabel,
   workspaceDestinationLabel,
 } from './ui/WorkspaceBar'
+import { builtInProps, buildProp } from './editor/propCatalog'
+import { commitPropInsert, planPropInsert, propRootFor } from './editor/propInsert'
 import PropBrowser from './ui/PropBrowser'
 import WorkspaceToolRail from './ui/WorkspaceToolRail'
 import WorkspaceRenderBar from './ui/WorkspaceRenderBar'
@@ -3388,6 +3390,8 @@ export default function App() {
           projectLifecycle.generation,
         )
   const selectedNodeId = selectedGroupId ?? primaryPartId
+  const activeProp = useMemo(() => selectedNodeId && editorMode === 'object'
+    ? propRootFor(document, selectedNodeId) : null, [document, selectedNodeId, editorMode])
   const selectedNode =
     selectedNodeId === null
       ? null
@@ -11352,6 +11356,20 @@ export default function App() {
    * active sidebar tab. The explicit Reveal control still handles selections
    * that were made elsewhere (outline, agent, keyboard).
    */
+  const insertProp = (source: ProjectDocument) => applyAction(() => {
+    if (workspaceStateRef.current.workspace !== 'model' || editorMode !== 'object') {
+      throw new Error('Choose Build to insert a prop.')
+    }
+    const plan = planPropInsert(session.committedDocument, source, createNodeId('prop'),
+      viewportRef.current?.getCameraState()?.target)
+    commitPropInsert(session, plan)
+    selectGroupOnly(plan.rootId)
+    setCollapsedGroupIds(current => new Set([...current, plan.rootId]))
+    revealNodeInPartsTree('group', plan.rootId)
+    setAddOpen(false)
+    setStatus('Added ' + source.name + ' · Edit parts to customize')
+  })
+
   const handleViewportSelectPart = (
     partId: string | null,
     additive = false,
@@ -11363,6 +11381,14 @@ export default function App() {
         selectOnly(null)
       }
       return
+    }
+    if (!additive && editorMode === 'object') {
+      const root = propRootFor(document, partId)
+      if (root && (root !== activeProp || selectedGroupId === root)) {
+        selectGroupOnly(root)
+        revealNodeInPartsTree('group', root)
+        return
+      }
     }
     if (additive) {
       toggleSelected(partId)
@@ -12266,6 +12292,8 @@ export default function App() {
         {addOpen && (
           <div ref={addMenuRef} className="add-drawer">
             <PropBrowser
+              entries={builtInProps}
+              onInsert={id => insertProp(buildProp(id))}
               primitiveOptions={primitiveOptions}
               addSegments={addSegments}
               addSmoothShading={addSmoothShading}
@@ -13398,6 +13426,22 @@ export default function App() {
 
           <section className="inspector-properties-pane" data-inspector-pane="properties" aria-label="Properties">
           <h2 className="inspector-pane-heading">Properties</h2>
+          {activeProp && (
+            <button type="button" className="prop-edit-parts" onClick={() => {
+              if (selectedGroupId === activeProp) {
+                const first = document.parts.find(part => propRootFor(document, part.id) === activeProp)
+                if (first) {
+                  selectOnly(first.id)
+                  revealNodeInPartsTree('part', first.id)
+                }
+              } else {
+                selectGroupOnly(activeProp)
+                revealNodeInPartsTree('group', activeProp)
+              }
+            }}>
+              {selectedGroupId === activeProp ? 'Edit parts' : 'Back to whole prop'}
+            </button>
+          )}
 
           {selectedPartIds.length >= 2 && (
             <div
