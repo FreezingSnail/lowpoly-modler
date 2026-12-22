@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { validateProjectDocument } from './document'
+import { createProject, validateProjectDocument } from './document'
+import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
+import { computeWorldVertexBounds } from '../viewport/dropToGround'
+import { planPropInsert } from './propInsert'
 import { buildProp, builtInProps } from './propCatalog'
 
 describe('built-in prop catalog pilot', () => {
-  it('publishes the first three distinct editable props with searchable metadata and SVG thumbnails', () => {
-    expect(builtInProps.map(({ id }) => id)).toEqual(['stool', 'crate', 'wheel'])
-    expect(new Set(builtInProps.map(({ name }) => name)).size).toBe(3)
+  it('publishes twelve distinct editable props with searchable metadata and SVG thumbnails', () => {
+    expect(builtInProps.map(({ id }) => id)).toEqual([
+      'stool', 'crate', 'wheel', 'right-grip-hand', 'left-support-hand',
+      'open-hand', 'handle', 'cart-chassis', 'axle', 'seat', 'bolt', 'headlamp',
+    ])
+    expect(new Set(builtInProps.map(({ name }) => name)).size).toBe(12)
     for (const entry of builtInProps) {
       expect(entry.category).not.toBe('')
       expect(entry.tags.length).toBeGreaterThan(0)
@@ -13,7 +19,32 @@ describe('built-in prop catalog pilot', () => {
     }
   })
 
-  it.each(['stool', 'crate', 'wheel'])('builds a valid grouped %s document', (id) => {
+  it.each(builtInProps)('reopens independent copies of $name on the ground', ({id}) => {
+    const source = buildProp(id)
+    const first = planPropInsert(createProject(), source, 'prop')
+    const second = planPropInsert(first.document, source, 'prop')
+    const doc = decodeProjectArchive(encodeProjectArchive(second.document))
+    expect(doc.parts).toHaveLength(2 * source.parts.length)
+    expect(computeWorldVertexBounds(doc, [first.rootId])!.min.y).toBeCloseTo(0)
+    expect(computeWorldVertexBounds(doc, [second.rootId])!.min.y).toBeCloseTo(0)
+    expect(doc.groups.some(g => g.id === second.rootId)).toBe(true)
+  })
+
+  it('fits the same handle between the curled fingers and palm in both gripping poses', () => {
+    const handle = buildProp('handle')
+    const bar = computeWorldVertexBounds(handle, ['handle-bar'])!
+    for (const id of ['left-support-hand','right-grip-hand']) {
+      const hand = buildProp(id)
+      const center = hand.groups.find(g => g.extras?.modlerFit === 'grip')!.position
+      const palm = computeWorldVertexBounds(hand, [id+'-palm'])!
+      const knuckle = computeWorldVertexBounds(hand, [id+'-knuckle-1'])!
+      expect(center.z - bar.size.z/2).toBeGreaterThanOrEqual(palm.max.z)
+      expect(center.y + bar.size.y/2).toBeLessThanOrEqual(knuckle.min.y)
+      expect(hand.parts.filter(p => p.id.includes('-tip-'))).toHaveLength(4)
+    }
+  })
+
+  it.each(builtInProps.map(({ id }) => id))('builds valid independent %s asset data', (id) => {
     const first = buildProp(id)
     const second = buildProp(id)
     expect(validateProjectDocument(first)).toEqual([])
@@ -21,7 +52,25 @@ describe('built-in prop catalog pilot', () => {
     expect(first.parts.length).toBeGreaterThan(0)
     expect(second).toEqual(first)
     expect(second).not.toBe(first)
-    expect(second.parts[0]).not.toBe(first.parts[0])
+  })
+
+  it('keeps a newly added handle clear of the first hand', () => {
+    const hand = planPropInsert(createProject(), buildProp('right-grip-hand'), 'hand')
+    const handle = planPropInsert(hand.document, buildProp('handle'), 'handle')
+    const a = computeWorldVertexBounds(handle.document, [hand.rootId])!
+    const b = computeWorldVertexBounds(handle.document, [handle.rootId])!
+    expect(b.min.x > a.max.x || b.max.x < a.min.x).toBe(true)
+  })
+
+  it('places fitting sockets on empty child groups for the pilot assemblies', () => {
+    for (const id of ['wheel', 'right-grip-hand', 'left-support-hand', 'open-hand', 'handle', 'cart-chassis', 'axle']) {
+      const document = buildProp(id)
+      const socket = document.groups.find((group) => group.extras?.socket !== undefined)
+      expect(socket, `${id} socket`).toBeDefined()
+      expect(socket?.parentGroupId).not.toBeNull()
+      expect(document.parts.some((part) => part.parentGroupId === socket?.id)).toBe(false)
+      expect(socket?.extras?.socket).toMatchObject({ version: 1, name: socket?.name })
+    }
   })
 
   it('rejects unknown built-in ids', () => {

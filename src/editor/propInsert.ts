@@ -46,10 +46,18 @@ export function planPropInsert(
   const document = appendImportedModel(base, copy)
   const bounds = computeWorldVertexBounds(document, [root.id])
   if (!bounds) throw new Error('The selected prop has no geometry.')
-  const stride = bounds.size.x + 0.1
-  const copies = base.groups.filter(g => g.extras?.modlerProp === 1 && g.name === root.name).length
+  // Keep differently sized props visible too, e.g. a hand followed by a handle.
+  const existing = base.groups.filter(g => g.extras?.modlerProp === 1 && g.parentGroupId === null)
+  const occupied = existing.length ? computeWorldVertexBounds(base, existing.map(g => g.id)) : null
+  let x = target.x
+  if (occupied &&
+      target.z + bounds.size.z / 2 > occupied.min.z && target.z - bounds.size.z / 2 < occupied.max.z &&
+      target.x + bounds.size.x / 2 > occupied.min.x && target.x - bounds.size.x / 2 < occupied.max.x) {
+    const margin = bounds.size.x / 2 + 0.1
+    x = target.x >= occupied.center.x ? occupied.max.x + margin : occupied.min.x - margin
+  }
   root.position = {
-    x: root.position.x + target.x + stride * copies - bounds.center.x,
+    x: root.position.x + x - bounds.center.x,
     y: root.position.y - bounds.min.y,
     z: root.position.z + target.z - bounds.center.z,
   }
