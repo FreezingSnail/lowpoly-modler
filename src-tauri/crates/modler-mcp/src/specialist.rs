@@ -34,9 +34,7 @@ use serde_json::{json, Map, Value};
 
 use modler_scene_ipc::codes;
 
-use crate::{
-    tool_error, tool_result, transport_error_result, CatalogProfile, SceneTransport,
-};
+use crate::{tool_error, tool_result, transport_error_result, CatalogProfile, SceneTransport};
 
 /// Name of the opt-in brief tool; never part of the default catalogs.
 pub const SPECIALIST_BRIEF_TOOL: &str = "specialist_brief";
@@ -68,8 +66,7 @@ pub const SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT: &str = "staged-single-conte
 /// Largest role prompt text in UTF-8 bytes; longer briefs truncate explicitly.
 pub const MAX_SPECIALIST_PROMPT_BYTES: usize = 4096;
 /// Required blockout silhouette-review finding codes recorded in the handoff.
-pub const SPECIALIST_PROMPT_FINDING_CODES: [&str; 3] =
-    ["scale", "silhouette", "negative-space"];
+pub const SPECIALIST_PROMPT_FINDING_CODES: [&str; 3] = ["scale", "silhouette", "negative-space"];
 /// Executable form-development recipes the geometry prompt points at.
 pub const SPECIALIST_GEOMETRY_RECIPES: [&str; 5] = [
     "tapered-enclosure",
@@ -431,6 +428,7 @@ const ROLE_DIRECTOR_TOOLS: &[&str] = &[
 const ROLE_BLOCKOUT_TOOLS: &[&str] = &[
     crate::INSPECT_SCENE,
     crate::APPLY_EDITS,
+    crate::APPLY_GENERATED_COMPONENT,
     crate::RENDER_SCENE,
     crate::SNAPSHOT_PROJECT,
     crate::GET_MODELING_REFERENCE,
@@ -445,6 +443,7 @@ const ROLE_BLOCKOUT_TOOLS: &[&str] = &[
 const ROLE_GEOMETRY_TOOLS: &[&str] = &[
     crate::INSPECT_SCENE,
     crate::APPLY_EDITS,
+    crate::APPLY_GENERATED_COMPONENT,
     crate::RENDER_SCENE,
     crate::SNAPSHOT_PROJECT,
     crate::GET_MODELING_REFERENCE,
@@ -672,19 +671,45 @@ const ROLE_CINEMATOGRAPHER_COMMANDS: &[&str] = &[
 ];
 
 const ROLE_DIRECTOR_PATHS: &[&str] = &[
-    "inspect", "render", "review", "export-authorized", "save", "snapshot",
+    "inspect",
+    "render",
+    "review",
+    "export-authorized",
+    "save",
+    "snapshot",
 ];
 const ROLE_BLOCKOUT_PATHS: &[&str] = &[
-    "primitives", "groups", "placement", "repeats", "inspect", "render",
+    "primitives",
+    "groups",
+    "placement",
+    "repeats",
+    "inspect",
+    "render",
 ];
 const ROLE_GEOMETRY_PATHS: &[&str] = &[
-    "forms", "groups", "creation-profiles", "geometry-edit", "inspect", "render",
+    "forms",
+    "groups",
+    "creation-profiles",
+    "geometry-edit",
+    "inspect",
+    "render",
 ];
 const ROLE_SURFACE_PATHS: &[&str] = &[
-    "paint", "materials", "uv", "normal-bake", "relief", "inspect", "render",
+    "paint",
+    "materials",
+    "uv",
+    "normal-bake",
+    "relief",
+    "inspect",
+    "render",
 ];
 const ROLE_ANIMATION_PATHS: &[&str] = &[
-    "clips", "keys", "motion-bakes", "shared-rigs", "inspect", "render",
+    "clips",
+    "keys",
+    "motion-bakes",
+    "shared-rigs",
+    "inspect",
+    "render",
 ];
 const ROLE_CINEMATOGRAPHER_PATHS: &[&str] = &[
     "cameras",
@@ -833,12 +858,7 @@ fn role_capability_json(capability: &RoleCapability) -> Value {
 /// Full bounded capability matrix JSON shared by initialize metadata and
 /// diagnostics.
 pub fn capability_matrix_json() -> Value {
-    Value::Array(
-        ROLE_CAPABILITIES
-            .iter()
-            .map(role_capability_json)
-            .collect(),
-    )
+    Value::Array(ROLE_CAPABILITIES.iter().map(role_capability_json).collect())
 }
 
 /// Base catalog tool names advertised for one role in one catalog profile,
@@ -865,16 +885,12 @@ pub fn apply_role_to_compact_schema(
 ) -> Option<String> {
     if tool_name == crate::APPLY_EDITS {
         let capability = role_capability(role);
-        if let Some(enum_values) = schema.pointer_mut(
-            "/properties/commands/items/properties/type/enum",
-        ) {
+        if let Some(enum_values) =
+            schema.pointer_mut("/properties/commands/items/properties/type/enum")
+        {
             if let Some(values) = enum_values.as_array_mut() {
                 let allowed = capability.commands;
-                values.retain(|value| {
-                    value
-                        .as_str()
-                        .is_some_and(|name| allowed.contains(&name))
-                });
+                values.retain(|value| value.as_str().is_some_and(|name| allowed.contains(&name)));
             }
         }
         if let Some(examples) = schema.get_mut("examples").and_then(Value::as_array_mut) {
@@ -907,17 +923,12 @@ pub fn apply_role_to_compact_schema(
 /// and description guidance.
 pub fn apply_role_to_tool(tool: &mut Tool, role: SpecialistRole) {
     let mut schema = Value::Object((*tool.input_schema).clone());
-    let description_suffix =
-        apply_role_to_compact_schema(tool.name.as_ref(), &mut schema, role);
+    let description_suffix = apply_role_to_compact_schema(tool.name.as_ref(), &mut schema, role);
     if let Value::Object(map) = schema {
         tool.input_schema = Arc::new(map);
     }
     if let Some(suffix) = description_suffix {
-        let base = tool
-            .description
-            .as_deref()
-            .unwrap_or("")
-            .to_owned();
+        let base = tool.description.as_deref().unwrap_or("").to_owned();
         tool.description = Some(std::borrow::Cow::Owned(format!("{base}{suffix}")));
     }
 }
@@ -1250,12 +1261,7 @@ pub(crate) fn validate_role_apply_batch(
         return Err(RoleDenial::command_at(join_path(prefix, "commands")));
     }
     if let Some(commands) = object.get("commands") {
-        validate_role_command_list(
-            role,
-            commands,
-            &join_path(prefix, "commands"),
-            None,
-        )?;
+        validate_role_command_list(role, commands, &join_path(prefix, "commands"), None)?;
     }
     if let Some(chunks) = object.get("chunks") {
         validate_role_chunks(role, chunks, &join_path(prefix, "chunks"))?;
@@ -1357,11 +1363,7 @@ pub(crate) fn validate_role_render_arguments(
                         continue;
                     };
                     if let Some(batch) = object.get("previewBatch") {
-                        validate_role_apply_batch(
-                            role,
-                            batch,
-                            &format!("{prefix}.previewBatch"),
-                        )?;
+                        validate_role_apply_batch(role, batch, &format!("{prefix}.previewBatch"))?;
                     }
                     for (nested_key, value) in object {
                         if nested_key == "previewBatch" {
@@ -1795,9 +1797,7 @@ impl SpecialistHandoff {
         }
         self.baseline.validate()?;
         for change in &self.changes {
-            if !is_safe_id(&change.target_id)
-                || !is_bounded_text(&change.summary, MAX_TEXT_BYTES)
-            {
+            if !is_safe_id(&change.target_id) || !is_bounded_text(&change.summary, MAX_TEXT_BYTES) {
                 return Err(invalid_handoff());
             }
         }
@@ -1907,10 +1907,7 @@ impl SpecialistHost {
     pub fn delegation_identity(&self) -> Option<modler_scene_ipc::DelegationFrame> {
         let role = self.configured_role()?;
         let (run_id, specialist_id) = match &self.config.delegation {
-            Some(delegation) => (
-                delegation.run_id.clone(),
-                delegation.specialist_id.clone(),
-            ),
+            Some(delegation) => (delegation.run_id.clone(), delegation.specialist_id.clone()),
             None => {
                 let hash = stable_delegation_hash(&[
                     &self.config.brief.baseline.project_name,
@@ -1942,7 +1939,6 @@ impl SpecialistHost {
             .expect("specialist state lock must not be poisoned")
             .active_role
     }
-
 }
 
 /// Brief-data-only server note appended only when a specialist host is active.
@@ -2235,9 +2231,8 @@ fn prompt_role_goal(role: SpecialistRole) -> &'static str {
 /// stage or ordinary motion wording in the host intent/objective does.
 fn text_requests_motion(text: &str) -> bool {
     const STEMS: [&str; 16] = [
-        "animat", "motion", "mov", "loop", "spin", "swing", "sway", "rotat",
-        "oscillat", "orbit", "pulse", "sweep", "blink", "keyframe", "clip",
-        "turn",
+        "animat", "motion", "mov", "loop", "spin", "swing", "sway", "rotat", "oscillat", "orbit",
+        "pulse", "sweep", "blink", "keyframe", "clip", "turn",
     ];
     text.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|token| !token.is_empty())
@@ -2272,10 +2267,9 @@ fn implied_stages(brief: &ModelingBrief) -> Vec<SpecialistRole> {
         SpecialistRole::Animation => {
             vec![SpecialistRole::Animation, SpecialistRole::Reviewer]
         }
-        SpecialistRole::Cinematographer => vec![
-            SpecialistRole::Cinematographer,
-            SpecialistRole::Reviewer,
-        ],
+        SpecialistRole::Cinematographer => {
+            vec![SpecialistRole::Cinematographer, SpecialistRole::Reviewer]
+        }
         SpecialistRole::Reviewer => vec![SpecialistRole::Reviewer],
     };
     if matches!(
@@ -2287,7 +2281,10 @@ fn implied_stages(brief: &ModelingBrief) -> Vec<SpecialistRole> {
     ) && brief_requests_motion(brief)
         && !stages.contains(&SpecialistRole::Animation)
     {
-        match stages.iter().position(|stage| *stage == SpecialistRole::Reviewer) {
+        match stages
+            .iter()
+            .position(|stage| *stage == SpecialistRole::Reviewer)
+        {
             Some(index) => stages.insert(index, SpecialistRole::Animation),
             None => stages.push(SpecialistRole::Animation),
         }
@@ -2711,10 +2708,7 @@ fn surface_palette_materials(brief: &ModelingBrief) -> Value {
     });
     if brief.has_palette_bindings() {
         if let Some(map) = value.as_object_mut() {
-            map.insert(
-                "bindings".to_owned(),
-                json!(prompt_palette_bindings(brief)),
-            );
+            map.insert("bindings".to_owned(), json!(prompt_palette_bindings(brief)));
             map.insert(
                 "bindingOwnerRole".to_owned(),
                 json!(SpecialistRole::Surface.as_str()),
@@ -3171,7 +3165,10 @@ fn prompt_text(role: SpecialistRole, brief: &ModelingBrief, guided: bool) -> Str
                     entry.id,
                     entry.color,
                     entry.material_id.as_deref().unwrap_or(""),
-                    entry.finish_role.unwrap_or(PaletteFinishRole::Opaque).as_str()
+                    entry
+                        .finish_role
+                        .unwrap_or(PaletteFinishRole::Opaque)
+                        .as_str()
                 )
             })
             .collect::<Vec<_>>()
@@ -3194,7 +3191,10 @@ fn prompt_text(role: SpecialistRole, brief: &ModelingBrief, guided: bool) -> Str
             ));
         }
     } else {
-        text.push_str(&format!("Allowed tools: {}.\n", capability.tools.join(", ")));
+        text.push_str(&format!(
+            "Allowed tools: {}.\n",
+            capability.tools.join(", ")
+        ));
         if capability.commands.is_empty() {
             text.push_str("Allowed commands: none.\n");
         } else {
@@ -3282,28 +3282,19 @@ fn prompt_payload(host: &SpecialistHost) -> Result<Value, SpecialistError> {
                 "appearanceChecks".to_owned(),
                 surface_appearance_checks(brief),
             );
-            map.insert(
-                "geometryHandoff".to_owned(),
-                surface_geometry_handoff(),
-            );
+            map.insert("geometryHandoff".to_owned(), surface_geometry_handoff());
         }
     }
     if role == SpecialistRole::Animation {
         if let Some(map) = sections.as_object_mut() {
-            map.insert(
-                "pivotInspection".to_owned(),
-                animation_pivot_inspection(),
-            );
+            map.insert("pivotInspection".to_owned(), animation_pivot_inspection());
             map.insert("animationRecipes".to_owned(), animation_recipes());
             map.insert("loopClosure".to_owned(), animation_loop_closure());
             map.insert(
                 "sampledPoseReview".to_owned(),
                 animation_sampled_pose_review(brief),
             );
-            map.insert(
-                "geometryHandoff".to_owned(),
-                animation_geometry_handoff(),
-            );
+            map.insert("geometryHandoff".to_owned(), animation_geometry_handoff());
         }
     }
     if guided {
@@ -3349,10 +3340,7 @@ fn prompt_payload(host: &SpecialistHost) -> Result<Value, SpecialistError> {
             "note": DATA_POLICY_NOTE,
         });
         if let Some(map) = payload.as_object_mut() {
-            map.insert(
-                "stageGuidance".to_owned(),
-                guided_stage_guidance(host),
-            );
+            map.insert("stageGuidance".to_owned(), guided_stage_guidance(host));
         }
         return Ok(payload);
     }
@@ -3382,10 +3370,7 @@ fn prompt_payload(host: &SpecialistHost) -> Result<Value, SpecialistError> {
 }
 
 /// Dispatch `specialist_brief` (offline, host-owned state only).
-pub(crate) fn brief_value(
-    host: &SpecialistHost,
-    arguments: &JsonObject,
-) -> crate::CallToolResult {
+pub(crate) fn brief_value(host: &SpecialistHost, arguments: &JsonObject) -> crate::CallToolResult {
     if !arguments.is_empty() {
         return error_result(invalid_brief());
     }
@@ -3437,7 +3422,11 @@ pub(crate) async fn handoff_tool_value(
     };
 
     // Cheap pre-checks before touching the scene.
-    if !host.brief().baseline.identity_matches_baseline(&handoff.baseline) {
+    if !host
+        .brief()
+        .baseline
+        .identity_matches_baseline(&handoff.baseline)
+    {
         return error_result(project_replaced());
     }
     if host.active_role() != handoff.from_role {
@@ -3472,9 +3461,7 @@ pub(crate) async fn handoff_tool_value(
                 pages,
                 truncated,
             )),
-            Err(PaletteReadFailure::Transport(error)) => {
-                return transport_error_result(error)
-            }
+            Err(PaletteReadFailure::Transport(error)) => return transport_error_result(error),
             Err(PaletteReadFailure::Specialist(error)) => return error_result(error),
         }
     } else {
@@ -3534,7 +3521,10 @@ pub(crate) async fn handoff_tool_value(
             map.insert("toolAccessUnchanged".to_owned(), json!(true));
             map.insert("stageSequence".to_owned(), json!(sequence));
             map.insert("stageIndex".to_owned(), json!(index));
-            map.insert("nextStage".to_owned(), json!(next.map(|stage| stage.as_str())));
+            map.insert(
+                "nextStage".to_owned(),
+                json!(next.map(|stage| stage.as_str())),
+            );
             map.insert("stagePromptTool".to_owned(), json!(SPECIALIST_BRIEF_TOOL));
             map.insert("stageGuidance".to_owned(), guided_stage_guidance(host));
         }
@@ -3549,8 +3539,7 @@ fn parse_resume(arguments: &JsonObject) -> Result<Vec<String>, SpecialistError> 
     if bytes.len() > MAX_SPECIALIST_INPUT_BYTES {
         return Err(input_too_large());
     }
-    let request: ResumeRequest =
-        serde_json::from_value(value).map_err(|_| invalid_resume())?;
+    let request: ResumeRequest = serde_json::from_value(value).map_err(|_| invalid_resume())?;
     let Some(ids) = request.cached_ids else {
         return Ok(Vec::new());
     };
@@ -3580,11 +3569,12 @@ pub(crate) async fn resume_value(
     let ids = if explicit_ids.is_empty() {
         let brief = host.brief();
         let mut ids = Vec::new();
-        for id in brief
-            .stable_ids
-            .iter()
-            .chain(brief.protected_landmarks.iter().map(|landmark| &landmark.id))
-        {
+        for id in brief.stable_ids.iter().chain(
+            brief
+                .protected_landmarks
+                .iter()
+                .map(|landmark| &landmark.id),
+        ) {
             if !ids.contains(id) {
                 ids.push(id.clone());
             }
@@ -3614,9 +3604,7 @@ pub(crate) async fn resume_value(
         };
         let response = match transport.inspect(Some(query)).await {
             Ok(response) => response,
-            Err(error) if is_unknown_node_code(&error.code) => {
-                return error_result(stale_id())
-            }
+            Err(error) if is_unknown_node_code(&error.code) => return error_result(stale_id()),
             Err(error) => return transport_error_result(error),
         };
         let node_kind = match parse_scoped_read(&response, id, observed.revision) {
@@ -4016,11 +4004,7 @@ fn validate_review_evidence(evidence: &ReviewEvidence) -> Result<(), SpecialistE
         {
             return Err(invalid_review());
         }
-        validate_review_id_list(
-            &observation.affected_ids,
-            1,
-            MAX_REVIEW_AFFECTED_IDS,
-        )?;
+        validate_review_id_list(&observation.affected_ids, 1, MAX_REVIEW_AFFECTED_IDS)?;
         validate_review_camera(&observation.camera)?;
     }
     Ok(())
@@ -4050,12 +4034,7 @@ fn validate_review_verdict_shape(verdict: &ReviewVerdict) -> Result<(), Speciali
     Ok(())
 }
 
-fn push_review_reason(
-    reasons: &mut Vec<String>,
-    truncated: &mut bool,
-    reason: String,
-    cap: usize,
-) {
+fn push_review_reason(reasons: &mut Vec<String>, truncated: &mut bool, reason: String, cap: usize) {
     if reasons.len() >= cap {
         *truncated = true;
         return;
@@ -4071,8 +4050,8 @@ fn matching_evidence_view<'a>(
     reference: &ViewReference,
 ) -> Option<&'a EvidenceView> {
     let matches = |view: &EvidenceView| {
-        let identity_match = view.id == reference.id
-            || view.camera.view.as_deref() == Some(reference.view.as_str());
+        let identity_match =
+            view.id == reference.id || view.camera.view.as_deref() == Some(reference.view.as_str());
         if !identity_match {
             return false;
         }
@@ -4127,7 +4106,12 @@ fn evaluate_review_evidence(
         );
     }
     for reason in &evidence.coverage.reasons {
-        push_review_reason(&mut reasons, &mut truncated, reason.clone(), MAX_REVIEW_REASONS);
+        push_review_reason(
+            &mut reasons,
+            &mut truncated,
+            reason.clone(),
+            MAX_REVIEW_REASONS,
+        );
     }
     for view in &evidence.views {
         if view.coverage != CoverageStatus::Complete {
@@ -4139,7 +4123,12 @@ fn evaluate_review_evidence(
             );
         }
         for reason in &view.reasons {
-            push_review_reason(&mut reasons, &mut truncated, reason.clone(), MAX_REVIEW_REASONS);
+            push_review_reason(
+                &mut reasons,
+                &mut truncated,
+                reason.clone(),
+                MAX_REVIEW_REASONS,
+            );
         }
         if view.image == Some(ReviewImageState::Missing) {
             if !missing_images.contains(&view.id) {
@@ -4214,10 +4203,7 @@ fn evaluate_review_evidence(
     (status, recheck_views)
 }
 
-fn review_evidence_status_json(
-    status: &ReviewEvidenceStatus,
-    reviewer_incomplete: bool,
-) -> Value {
+fn review_evidence_status_json(status: &ReviewEvidenceStatus, reviewer_incomplete: bool) -> Value {
     let mut reasons = status.reasons.clone();
     let mut truncated = status.reasons_truncated;
     if reviewer_incomplete && reasons.is_empty() {
@@ -4254,11 +4240,7 @@ fn review_recheck_views_json(views: &[ReviewViewSpec]) -> Vec<Value> {
         .collect()
 }
 
-fn review_recheck_json(
-    views: &[ReviewViewSpec],
-    observed_revision: u64,
-    required: bool,
-) -> Value {
+fn review_recheck_json(views: &[ReviewViewSpec], observed_revision: u64, required: bool) -> Value {
     json!({
         "sameViews": true,
         "required": required,
@@ -4272,14 +4254,12 @@ fn review_recheck_json(
     })
 }
 
-fn evidence_covers_required_views(
-    evidence: &ReviewEvidence,
-    required: &[ReviewViewSpec],
-) -> bool {
+fn evidence_covers_required_views(evidence: &ReviewEvidence, required: &[ReviewViewSpec]) -> bool {
     required.iter().all(|spec| {
-        evidence.views.iter().any(|view| {
-            view.id == spec.id && review_cameras_equivalent(&view.camera, &spec.camera)
-        })
+        evidence
+            .views
+            .iter()
+            .any(|view| view.id == spec.id && review_cameras_equivalent(&view.camera, &spec.camera))
     })
 }
 
@@ -4297,8 +4277,14 @@ fn review_permissions_json(host: &SpecialistHost) -> Map<String, Value> {
     map.insert("exportAuthorized".to_owned(), json!(false));
     map.insert("allowedTools".to_owned(), json!(capability.tools));
     map.insert("allowedCommands".to_owned(), json!(capability.commands));
-    map.insert("permissionSource".to_owned(), json!(SPECIALIST_PERMISSION_SOURCE));
-    map.insert("approvalSource".to_owned(), json!(SPECIALIST_PERMISSION_SOURCE));
+    map.insert(
+        "permissionSource".to_owned(),
+        json!(SPECIALIST_PERMISSION_SOURCE),
+    );
+    map.insert(
+        "approvalSource".to_owned(),
+        json!(SPECIALIST_PERMISSION_SOURCE),
+    );
     map.insert("approvalChanged".to_owned(), json!(false));
     map
 }
@@ -4404,7 +4390,10 @@ async fn review_start_value(
     let (Some(baseline), Some(evidence)) = (envelope.baseline, envelope.evidence) else {
         return error_result(invalid_review());
     };
-    if let Err(error) = baseline.validate().and_then(|_| validate_review_evidence(&evidence)) {
+    if let Err(error) = baseline
+        .validate()
+        .and_then(|_| validate_review_evidence(&evidence))
+    {
         return error_result(error);
     }
     if !host.brief().baseline.identity_matches_baseline(&baseline) {
@@ -4432,9 +4421,7 @@ async fn review_start_value(
         Ok(observed) => observed,
         Err(error) => return error_result(error),
     };
-    if !host.brief().baseline.identity_matches(&observed)
-        || !baseline.identity_matches(&observed)
-    {
+    if !host.brief().baseline.identity_matches(&observed) || !baseline.identity_matches(&observed) {
         return error_result(project_replaced());
     }
     if baseline.revision != observed.revision || evidence.revision != observed.revision {
@@ -4540,10 +4527,7 @@ async fn review_start_value(
     tool_result(Value::Object(value), false)
 }
 
-fn review_measured_basis_supported(
-    evidence: &ReviewEvidence,
-    finding: &ReviewFinding,
-) -> bool {
+fn review_measured_basis_supported(evidence: &ReviewEvidence, finding: &ReviewFinding) -> bool {
     evidence.observations.iter().any(|observation| {
         observation.evidence == ReviewBasis::Measured
             && review_cameras_equivalent(&observation.camera, &finding.camera)
@@ -4689,9 +4673,7 @@ async fn review_verdict_value(
         ReviewOutcome::RevisionRequired => verdict
             .findings
             .iter()
-            .map(|finding| {
-                review_routing_json(finding, &context.recheck_views, observed.revision)
-            })
+            .map(|finding| review_routing_json(finding, &context.recheck_views, observed.revision))
             .collect(),
     };
 
@@ -4701,9 +4683,7 @@ async fn review_verdict_value(
             .lock()
             .expect("specialist state lock must not be poisoned");
         match &mut state.review {
-            Some(current)
-                if current.id == context.id && !current.submitted =>
-            {
+            Some(current) if current.id == context.id && !current.submitted => {
                 current.submitted = true;
                 state.review_recheck = if requires_recheck {
                     Some(context.recheck_views.clone())
@@ -4719,11 +4699,7 @@ async fn review_verdict_value(
         return error_result(review_context_invalid());
     }
 
-    let findings: Vec<Value> = verdict
-        .findings
-        .iter()
-        .map(review_finding_json)
-        .collect();
+    let findings: Vec<Value> = verdict.findings.iter().map(review_finding_json).collect();
     let mut value = Map::new();
     value.insert("kind".to_owned(), json!("specialist_review_verdict"));
     value.insert("version".to_owned(), json!(SPECIALIST_CONTRACT_VERSION));
@@ -4874,8 +4850,7 @@ fn parse_materials_page(
             Some(Value::String(mode)) if is_bounded_text(mode, 32) => Some(mode.as_str()),
             Some(_) => return Err(materials_invalid()),
         };
-        let glass = color[3] < 255
-            || matches!(alpha_mode, Some("BLEND") | Some("MASK"));
+        let glass = color[3] < 255 || matches!(alpha_mode, Some("BLEND") | Some("MASK"));
         rows.push(ObservedMaterial {
             id: id.to_owned(),
             color,
@@ -4937,9 +4912,10 @@ async fn load_observed_materials(
         let resolved_ids = materials
             .iter()
             .filter(|row| {
-                brief.bound_palette_entries().iter().any(|entry| {
-                    entry.material_id.as_deref() == Some(row.id.as_str())
-                })
+                brief
+                    .bound_palette_entries()
+                    .iter()
+                    .any(|entry| entry.material_id.as_deref() == Some(row.id.as_str()))
             })
             .count();
         if next_cursor.is_none() || resolved_ids >= target_count {
@@ -4950,7 +4926,10 @@ async fn load_observed_materials(
     Ok((materials, pages, truncated))
 }
 
-fn palette_role_compatible(role: PaletteFinishRole, material: &ObservedMaterial) -> Result<(), &'static str> {
+fn palette_role_compatible(
+    role: PaletteFinishRole,
+    material: &ObservedMaterial,
+) -> Result<(), &'static str> {
     let emission_ok = match role {
         PaletteFinishRole::Emissive => material.emissive,
         PaletteFinishRole::Opaque | PaletteFinishRole::Metal | PaletteFinishRole::Glass => {
@@ -5275,17 +5254,15 @@ fn is_identifier(value: &str) -> bool {
 
 /// Bounded stored material id accepted in read-only palette resolution rows.
 fn is_bounded_material_id(value: &str) -> bool {
-    !value.trim().is_empty()
-        && value.len() <= 512
-        && value.chars().all(|ch| !ch.is_control())
+    !value.trim().is_empty() && value.len() <= 512 && value.chars().all(|ch| !ch.is_control())
 }
 
 fn is_bounded_text(value: &str, max_bytes: usize) -> bool {
     !value.is_empty()
         && value.len() <= max_bytes
-        && value.chars().all(|ch| {
-            ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control()
-        })
+        && value
+            .chars()
+            .all(|ch| ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control())
 }
 
 fn is_hex_color(value: &str) -> bool {
@@ -5666,10 +5643,7 @@ mod tests {
         name: &str,
         arguments: Value,
     ) -> crate::CallToolResult {
-        let object = arguments
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+        let object = arguments.as_object().cloned().unwrap_or_default();
         match name {
             SPECIALIST_BRIEF_TOOL => brief_value(host, &object),
             SPECIALIST_HANDOFF_TOOL => handoff_tool_value(host, transport, object).await,
@@ -5758,10 +5732,7 @@ mod tests {
             structured(&brief)["brief"]["approvedCheckpoints"][0]["id"],
             "brief-approved"
         );
-        assert_eq!(
-            structured(&brief)["approvalSource"],
-            "trusted-host-config"
-        );
+        assert_eq!(structured(&brief)["approvalSource"], "trusted-host-config");
 
         let mut first = handoff_value("blockout", "geometry", 7);
         first["changes"][0]["summary"] =
@@ -5824,7 +5795,11 @@ mod tests {
         ] {
             let result = call(&host, &transport, SPECIALIST_HANDOFF_TOOL, value).await;
             assert_eq!(result.is_error, Some(true), "{label}");
-            assert_eq!(structured(&result)["code"], ERR_INVALID_ARGUMENTS, "{label}");
+            assert_eq!(
+                structured(&result)["code"],
+                ERR_INVALID_ARGUMENTS,
+                "{label}"
+            );
             let response_text = text(&result);
             for marker in [
                 "secret-transcript-value",
@@ -5844,9 +5819,13 @@ mod tests {
 
     #[test]
     fn palette_binding_config_is_strict_bounded_and_backward_compatible() {
-        let legacy = palette_config_json(None, "blockout", json!([
-            { "id": "case", "color": "#556070" }
-        ]));
+        let legacy = palette_config_json(
+            None,
+            "blockout",
+            json!([
+                { "id": "case", "color": "#556070" }
+            ]),
+        );
         let host = SpecialistHost::from_json_str(&legacy).expect("legacy palette valid");
         assert!(!host.brief().has_palette_bindings());
         let serialized = serde_json::to_value(&host.brief().palette).unwrap();
@@ -5969,14 +5948,8 @@ mod tests {
         // Legacy unbound palette alias is not part of binding resolution.
         assert!(entries.iter().all(|entry| entry["id"] != "accent"));
         assert_eq!(transport.queries().len(), 2);
-        assert_eq!(
-            transport.queries()[0],
-            Some(json!({ "kind": "summary" }))
-        );
-        assert_eq!(
-            transport.queries()[1],
-            Some(json!({ "kind": "materials" }))
-        );
+        assert_eq!(transport.queries()[0], Some(json!({ "kind": "summary" })));
+        assert_eq!(transport.queries()[1], Some(json!({ "kind": "materials" })));
         assert_eq!(host.brief(), &brief_before);
         assert_eq!(host.active_role(), SpecialistRole::Surface);
 
@@ -6039,7 +6012,8 @@ mod tests {
                 }
             ]),
         );
-        let host = Arc::new(SpecialistHost::from_json_str(&raw).expect("incompatible fixture config"));
+        let host =
+            Arc::new(SpecialistHost::from_json_str(&raw).expect("incompatible fixture config"));
         let transport = ScriptTransport::default();
         transport.push(Ok(summary(7, "Kiosk", "project#1.1.session.0")));
         transport.push(Ok(materials_page(
@@ -6112,9 +6086,8 @@ mod tests {
                 }
             ]),
         );
-        let renamed_host = Arc::new(
-            SpecialistHost::from_json_str(&renamed_raw).expect("renamed fixture config"),
-        );
+        let renamed_host =
+            Arc::new(SpecialistHost::from_json_str(&renamed_raw).expect("renamed fixture config"));
         let renamed_transport = ScriptTransport::default();
         renamed_transport.push(Ok(summary(8, "Kiosk", "project#1.1.session.0")));
         renamed_transport.push(Ok(materials_page(
@@ -6196,7 +6169,12 @@ mod tests {
         stale_transport.push(Ok(summary(8, "Kiosk", "project#1.1.session.0")));
         stale_transport.push(Ok(materials_page(
             7,
-            vec![material_row("finish-titanium", [184, 196, 206, 255], None, None)],
+            vec![material_row(
+                "finish-titanium",
+                [184, 196, 206, 255],
+                None,
+                None,
+            )],
             Value::Null,
         )));
         let stale_host = Arc::new(SpecialistHost::from_json_str(&renamed_raw).unwrap());
@@ -6213,8 +6191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn palette_bindings_stay_stable_across_separate_handoffs_and_reviewer_stays_read_only()
-    {
+    async fn palette_bindings_stay_stable_across_separate_handoffs_and_reviewer_stays_read_only() {
         let raw = palette_config_json(Some("surface"), "surface", bound_palette_json());
         let materials = vec![
             material_row("finish-titanium", [184, 196, 206, 255], None, None),
@@ -6232,11 +6209,7 @@ mod tests {
             let host = Arc::new(SpecialistHost::from_json_str(&raw).unwrap());
             let transport = ScriptTransport::default();
             transport.push(Ok(summary(revision, "Kiosk", "project#1.1.session.0")));
-            transport.push(Ok(materials_page(
-                revision,
-                materials.clone(),
-                Value::Null,
-            )));
+            transport.push(Ok(materials_page(revision, materials.clone(), Value::Null)));
             let result = call(
                 &host,
                 &transport,
@@ -6261,7 +6234,12 @@ mod tests {
         assert_eq!(stable_ids[0], stable_ids[1]);
         assert_eq!(
             stable_ids[0],
-            vec!["finish-titanium", "finish-graphite", "bridge-light-0", "outlet-glass"]
+            vec![
+                "finish-titanium",
+                "finish-graphite",
+                "bridge-light-0",
+                "outlet-glass"
+            ]
         );
 
         // Reviewer remains read-only: resolution itself writes nothing and
@@ -6303,10 +6281,9 @@ mod tests {
     #[tokio::test]
     async fn palette_fixture_handoffs_route_missing_additions_then_resolve_stable_ids() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-        let config = std::fs::read_to_string(
-            dir.join("specialist-config-role-geometry-palette.json"),
-        )
-        .expect("palette config fixture");
+        let config =
+            std::fs::read_to_string(dir.join("specialist-config-role-geometry-palette.json"))
+                .expect("palette config fixture");
         let read_handoff = |name: &str| -> JsonObject {
             let text = std::fs::read_to_string(dir.join(name)).expect("handoff fixture");
             serde_json::from_str::<Value>(&text)
@@ -6372,7 +6349,12 @@ mod tests {
         assert_eq!(ids_a, ids_b);
         assert_eq!(
             ids_b,
-            vec!["finish-titanium", "finish-graphite", "bridge-light-0", "glass-pane"]
+            vec![
+                "finish-titanium",
+                "finish-graphite",
+                "bridge-light-0",
+                "glass-pane"
+            ]
         );
         assert_eq!(host_b.active_role(), SpecialistRole::Surface);
     }
@@ -6417,11 +6399,14 @@ mod tests {
         assert!(!text(&result).contains("nextRole"));
 
         for (label, candidate) in [
-            ("wrong version", json!({
-                "version": 2, "fromRole": "blockout", "nextRole": "geometry",
-                "baseline": { "projectName": "Kiosk", "generation": "project#1.1.session.0", "revision": 7 },
-                "changes": [], "outstandingFindings": []
-            })),
+            (
+                "wrong version",
+                json!({
+                    "version": 2, "fromRole": "blockout", "nextRole": "geometry",
+                    "baseline": { "projectName": "Kiosk", "generation": "project#1.1.session.0", "revision": 7 },
+                    "changes": [], "outstandingFindings": []
+                }),
+            ),
             ("malformed baseline revision", {
                 let mut value = handoff_value("blockout", "geometry", 7);
                 value["baseline"]["revision"] = json!("7");
@@ -6463,7 +6448,11 @@ mod tests {
         ] {
             let result = call(&host, &transport, SPECIALIST_HANDOFF_TOOL, candidate).await;
             assert_eq!(result.is_error, Some(true), "{label}");
-            assert_eq!(structured(&result)["code"], ERR_INVALID_ARGUMENTS, "{label}");
+            assert_eq!(
+                structured(&result)["code"],
+                ERR_INVALID_ARGUMENTS,
+                "{label}"
+            );
             let response = text(&result);
             assert!(response.len() < 1024, "{label}: bounded error");
             for marker in ["secret-kind-value", "secret id with spaces", "Secret Code"] {
@@ -6491,7 +6480,10 @@ mod tests {
         assert_eq!(structured(&brief)["code"], ERR_INVALID_ARGUMENTS);
         assert!(!text(&brief).contains("secret-brief-value"));
 
-        assert!(transport.queries().is_empty(), "invalid input never probes the scene");
+        assert!(
+            transport.queries().is_empty(),
+            "invalid input never probes the scene"
+        );
         assert_eq!(host.active_role(), SpecialistRole::Blockout);
     }
 
@@ -6589,11 +6581,7 @@ mod tests {
     async fn project_replacement_rejects_handoff_and_resume_without_scoped_reads() {
         let host = host();
         let transport = ScriptTransport::default();
-        transport.push(Ok(summary(
-            7,
-            "Kiosk",
-            "project#1.2.session.1",
-        )));
+        transport.push(Ok(summary(7, "Kiosk", "project#1.2.session.1")));
         let handoff = call(
             &host,
             &transport,
@@ -6605,11 +6593,7 @@ mod tests {
         assert_eq!(structured(&handoff)["code"], ERR_PROJECT_REPLACED);
         assert_eq!(host.active_role(), SpecialistRole::Blockout);
 
-        transport.push(Ok(summary(
-            7,
-            "Replacement",
-            "project#1.1.session.0",
-        )));
+        transport.push(Ok(summary(7, "Replacement", "project#1.1.session.0")));
         let resume = call(
             &host,
             &transport,
@@ -6637,7 +6621,11 @@ mod tests {
         for (label, field, value) in [
             ("approval", "approval", json!(true)),
             ("approved", "approved", json!(true)),
-            ("approvedCheckpoints", "approvedCheckpoints", json!([{ "id": "self-granted", "label": "forged" }])),
+            (
+                "approvedCheckpoints",
+                "approvedCheckpoints",
+                json!([{ "id": "self-granted", "label": "forged" }]),
+            ),
             ("checkpoint", "checkpointId", json!("self-granted")),
             ("userApproval", "userApproval", json!({ "by": "user" })),
         ] {
@@ -6645,7 +6633,11 @@ mod tests {
             forged[field] = value;
             let result = call(&host, &transport, SPECIALIST_HANDOFF_TOOL, forged).await;
             assert_eq!(result.is_error, Some(true), "{label}");
-            assert_eq!(structured(&result)["code"], ERR_INVALID_ARGUMENTS, "{label}");
+            assert_eq!(
+                structured(&result)["code"],
+                ERR_INVALID_ARGUMENTS,
+                "{label}"
+            );
             assert!(!text(&result).contains("self-granted"), "{label}");
         }
 
@@ -6675,20 +6667,18 @@ mod tests {
             .iter()
             .map(|tool| tool.name.as_ref())
             .collect();
-        let mut expected = crate::EXPECTED_TOOL_NAMES.to_vec();
+        let mut expected = crate::CatalogProfile::Full.tool_names().to_vec();
         expected.extend(SPECIALIST_TOOL_NAMES);
         assert_eq!(names, expected);
         assert_eq!(
-            crate::tool_catalog_for(crate::CatalogProfile::Full)
-                .1
-                .len(),
-            crate::EXPECTED_TOOL_NAMES.len()
+            crate::tool_catalog_for(crate::CatalogProfile::Full).1.len(),
+            crate::CatalogProfile::Full.tool_names().len()
         );
         assert_eq!(
             crate::tool_catalog_for(crate::CatalogProfile::Compact)
                 .1
                 .len(),
-            crate::COMPACT_TOOL_NAMES.len()
+            crate::CatalogProfile::Compact.tool_names().len()
         );
         assert_eq!(
             crate::expected_catalog_fingerprint_for(crate::CatalogProfile::Full),
@@ -6702,10 +6692,7 @@ mod tests {
     fn unconfigured_instructions_stay_exact_and_legacy_config_keeps_legacy_suffix() {
         use rmcp::handler::server::ServerHandler as _;
         for (profile, base) in [
-            (
-                crate::CatalogProfile::Full,
-                crate::SERVER_INSTRUCTIONS,
-            ),
+            (crate::CatalogProfile::Full, crate::SERVER_INSTRUCTIONS),
             (
                 crate::CatalogProfile::Compact,
                 crate::COMPACT_SERVER_INSTRUCTIONS,
@@ -6718,11 +6705,9 @@ mod tests {
             let meta = info.meta.expect("metadata");
             assert!(!meta.contains_key(SPECIALIST_META_KEY));
 
-            let legacy = crate::SceneServer::with_profile(
-                Arc::new(crate::DetachedTransport),
-                profile,
-            )
-            .with_specialist(host());
+            let legacy =
+                crate::SceneServer::with_profile(Arc::new(crate::DetachedTransport), profile)
+                    .with_specialist(host());
             let legacy_info = legacy.get_info();
             assert_eq!(
                 legacy_info.instructions.as_deref(),
@@ -6732,11 +6717,9 @@ mod tests {
             assert_eq!(meta[SPECIALIST_META_KEY]["roleConfigured"], false);
             assert_eq!(meta[SPECIALIST_META_KEY]["catalogFiltered"], false);
 
-            let role_server = crate::SceneServer::with_profile(
-                Arc::new(crate::DetachedTransport),
-                profile,
-            )
-            .with_specialist(role_host(SpecialistRole::Surface));
+            let role_server =
+                crate::SceneServer::with_profile(Arc::new(crate::DetachedTransport), profile)
+                    .with_specialist(role_host(SpecialistRole::Surface));
             let role_info = role_server.get_info();
             let expected = format!(
                 "{base}{SERVER_INSTRUCTIONS_SUFFIX}{}",
@@ -6761,10 +6744,7 @@ mod tests {
     }
 
     fn role_host(role: SpecialistRole) -> Arc<SpecialistHost> {
-        Arc::new(
-            SpecialistHost::from_json_str(&role_config(role))
-                .expect("role config valid"),
-        )
+        Arc::new(SpecialistHost::from_json_str(&role_config(role)).expect("role config valid"))
     }
 
     #[tokio::test]
@@ -6837,8 +6817,7 @@ mod tests {
             ),
             (
                 "unknown role secret",
-                role_config(SpecialistRole::Reviewer)
-                    .replace("reviewer", "secret-role-value"),
+                role_config(SpecialistRole::Reviewer).replace("reviewer", "secret-role-value"),
             ),
         ] {
             let error = SpecialistHost::from_json_str(&candidate)
@@ -6873,7 +6852,10 @@ mod tests {
             }
             let mut commands = std::collections::BTreeSet::new();
             for command in capability.commands {
-                assert!(canonical.contains(*command), "{label}: unknown command {command}");
+                assert!(
+                    canonical.contains(*command),
+                    "{label}: unknown command {command}"
+                );
                 assert!(
                     commands.insert(*command),
                     "{label}: duplicate command {command}"
@@ -6929,28 +6911,79 @@ mod tests {
                 "{label}: authoring commands match artist roles"
             );
         }
-        assert!(role_allows_tool(SpecialistRole::Blockout, crate::CREATE_PART));
-        assert!(role_allows_tool(SpecialistRole::Geometry, crate::CREATE_PART));
-        assert!(role_allows_tool(SpecialistRole::Geometry, crate::BUILD_ASSEMBLY));
-        assert!(!role_allows_tool(SpecialistRole::Blockout, crate::STYLE_PARTS));
-        assert!(role_allows_tool(SpecialistRole::Surface, crate::STYLE_PARTS));
-        assert!(role_allows_tool(SpecialistRole::Surface, crate::ASSIGN_NORMAL_MAP));
-        assert!(role_allows_tool(SpecialistRole::Surface, crate::BAKE_SURFACE_NORMALS));
-        assert!(!role_allows_tool(SpecialistRole::Reviewer, crate::APPLY_EDITS));
-        assert!(!role_allows_tool(SpecialistRole::Reviewer, crate::EXPORT_SCENE));
-        assert!(!role_allows_tool(SpecialistRole::Director, crate::CREATE_PART));
+        assert!(role_allows_tool(
+            SpecialistRole::Blockout,
+            crate::CREATE_PART
+        ));
+        assert!(role_allows_tool(
+            SpecialistRole::Geometry,
+            crate::CREATE_PART
+        ));
+        assert!(role_allows_tool(
+            SpecialistRole::Geometry,
+            crate::BUILD_ASSEMBLY
+        ));
+        assert!(!role_allows_tool(
+            SpecialistRole::Blockout,
+            crate::STYLE_PARTS
+        ));
+        assert!(role_allows_tool(
+            SpecialistRole::Surface,
+            crate::STYLE_PARTS
+        ));
+        assert!(role_allows_tool(
+            SpecialistRole::Surface,
+            crate::ASSIGN_NORMAL_MAP
+        ));
+        assert!(role_allows_tool(
+            SpecialistRole::Surface,
+            crate::BAKE_SURFACE_NORMALS
+        ));
+        assert!(!role_allows_tool(
+            SpecialistRole::Reviewer,
+            crate::APPLY_EDITS
+        ));
+        assert!(!role_allows_tool(
+            SpecialistRole::Reviewer,
+            crate::EXPORT_SCENE
+        ));
+        assert!(!role_allows_tool(
+            SpecialistRole::Director,
+            crate::CREATE_PART
+        ));
         assert!(role_allows_command(SpecialistRole::Surface, "fill-face"));
         assert!(!role_allows_command(SpecialistRole::Blockout, "fill-face"));
-        assert!(role_allows_command(SpecialistRole::Animation, "animate-rotation"));
-        assert!(!role_allows_command(SpecialistRole::Geometry, "animate-rotation"));
+        assert!(role_allows_command(
+            SpecialistRole::Animation,
+            "animate-rotation"
+        ));
+        assert!(!role_allows_command(
+            SpecialistRole::Geometry,
+            "animate-rotation"
+        ));
         assert!(!role_allows_command(SpecialistRole::Reviewer, "add-part"));
         assert!(!role_allows_command(SpecialistRole::Director, "add-part"));
         assert!(!role_allows_command(SpecialistRole::Surface, "delete-part"));
-        assert!(role_allows_tool(SpecialistRole::Cinematographer, crate::APPLY_EDITS));
-        assert!(!role_allows_tool(SpecialistRole::Cinematographer, crate::EXPORT_SCENE));
-        assert!(!role_allows_tool(SpecialistRole::Cinematographer, crate::SAVE_PROJECT));
-        assert!(!role_allows_tool(SpecialistRole::Cinematographer, crate::STYLE_PARTS));
-        assert!(!role_allows_tool(SpecialistRole::Cinematographer, crate::CREATE_PART));
+        assert!(role_allows_tool(
+            SpecialistRole::Cinematographer,
+            crate::APPLY_EDITS
+        ));
+        assert!(!role_allows_tool(
+            SpecialistRole::Cinematographer,
+            crate::EXPORT_SCENE
+        ));
+        assert!(!role_allows_tool(
+            SpecialistRole::Cinematographer,
+            crate::SAVE_PROJECT
+        ));
+        assert!(!role_allows_tool(
+            SpecialistRole::Cinematographer,
+            crate::STYLE_PARTS
+        ));
+        assert!(!role_allows_tool(
+            SpecialistRole::Cinematographer,
+            crate::CREATE_PART
+        ));
         assert_eq!(
             role_capability(SpecialistRole::Cinematographer).commands,
             &[
@@ -6996,10 +7029,22 @@ mod tests {
                 "cinematographer must deny {denied}"
             );
         }
-        assert!(!role_allows_tool(SpecialistRole::Cinematographer, crate::BAKE_SURFACE_NORMALS));
-        assert!(!role_allows_tool(SpecialistRole::Cinematographer, crate::ASSIGN_NORMAL_MAP));
-        assert!(role_allows_tool(SpecialistRole::Cinematographer, crate::RENDER_PREVIEW));
-        assert!(role_allows_tool(SpecialistRole::Cinematographer, crate::REVIEW_MODEL));
+        assert!(!role_allows_tool(
+            SpecialistRole::Cinematographer,
+            crate::BAKE_SURFACE_NORMALS
+        ));
+        assert!(!role_allows_tool(
+            SpecialistRole::Cinematographer,
+            crate::ASSIGN_NORMAL_MAP
+        ));
+        assert!(role_allows_tool(
+            SpecialistRole::Cinematographer,
+            crate::RENDER_PREVIEW
+        ));
+        assert!(role_allows_tool(
+            SpecialistRole::Cinematographer,
+            crate::REVIEW_MODEL
+        ));
     }
 
     #[test]
@@ -7137,11 +7182,7 @@ mod tests {
         ];
         for (role, names) in expected {
             let server = compact_role_server(role);
-            let actual: Vec<&str> = server
-                .tools
-                .iter()
-                .map(|tool| tool.name.as_ref())
-                .collect();
+            let actual: Vec<&str> = server.tools.iter().map(|tool| tool.name.as_ref()).collect();
             assert_eq!(actual, names, "{} catalog snapshot", role.as_str());
             assert_eq!(
                 advertised_tools_for_role(role, crate::CatalogProfile::Compact),
@@ -7162,8 +7203,8 @@ mod tests {
                 }
                 if tool.name.as_ref() == crate::APPLY_EDITS {
                     let schema = Value::Object((*tool.input_schema).clone());
-                    let enum_values: Vec<String> = schema
-                        ["properties"]["commands"]["items"]["properties"]["type"]["enum"]
+                    let enum_values: Vec<String> = schema["properties"]["commands"]["items"]
+                        ["properties"]["type"]["enum"]
                         .as_array()
                         .expect("apply_edits command enum")
                         .iter()
@@ -7179,7 +7220,8 @@ mod tests {
                     expected_commands.sort();
                     enum_sorted.sort();
                     assert_eq!(
-                        enum_sorted, expected_commands,
+                        enum_sorted,
+                        expected_commands,
                         "{} apply_edits enum",
                         role.as_str()
                     );
@@ -7195,7 +7237,10 @@ mod tests {
             assert_eq!(meta["readOnly"], role == SpecialistRole::Reviewer);
             assert_eq!(meta["exportAuthorized"], role == SpecialistRole::Director);
             assert_eq!(meta["allowedTools"], json!(role_capability(role).tools));
-            assert_eq!(meta["allowedCommands"], json!(role_capability(role).commands));
+            assert_eq!(
+                meta["allowedCommands"],
+                json!(role_capability(role).commands)
+            );
             assert!(serde_json::to_string(&meta).unwrap().len() <= 16 * 1024);
         }
     }
@@ -7212,10 +7257,13 @@ mod tests {
             .iter()
             .map(|tool| tool.name.as_ref())
             .collect();
-        let mut expected = crate::EXPECTED_TOOL_NAMES.to_vec();
+        let mut expected = crate::CatalogProfile::Full.tool_names().to_vec();
         expected.extend(SPECIALIST_TOOL_NAMES);
         assert_eq!(names, expected);
-        let meta = metadata_json(&role_host(SpecialistRole::Geometry), crate::CatalogProfile::Full);
+        let meta = metadata_json(
+            &role_host(SpecialistRole::Geometry),
+            crate::CatalogProfile::Full,
+        );
         assert_eq!(meta["catalogFiltered"], false);
         assert_eq!(meta["role"], "geometry");
 
@@ -7224,12 +7272,8 @@ mod tests {
             crate::CatalogProfile::Compact,
         )
         .with_specialist(host());
-        let names: Vec<&str> = legacy
-            .tools
-            .iter()
-            .map(|tool| tool.name.as_ref())
-            .collect();
-        let mut expected = crate::COMPACT_TOOL_NAMES.to_vec();
+        let names: Vec<&str> = legacy.tools.iter().map(|tool| tool.name.as_ref()).collect();
+        let mut expected = crate::CatalogProfile::Compact.tool_names().to_vec();
         expected.extend(SPECIALIST_TOOL_NAMES);
         assert_eq!(names, expected);
         let meta = metadata_json(&host(), crate::CatalogProfile::Compact);
@@ -7311,11 +7355,8 @@ mod tests {
             assert_eq!(indexed, expected_commands, "{} index", role.as_str());
 
             // Query recipes remain available with role guidance.
-            let query = reference_call(
-                &server,
-                json!({ "topic": "query", "kind": "summary" }),
-            )
-            .await;
+            let query =
+                reference_call(&server, json!({ "topic": "query", "kind": "summary" })).await;
             assert_eq!(query.is_error, Some(false));
             let query_value = query.structured_content.clone().unwrap();
             assert_eq!(query_value["role"], role.as_str());
@@ -7341,7 +7382,11 @@ mod tests {
                 }));
             }
             if !capability.authoring {
-                assert!(entries.is_empty(), "{} has no example authoring", role.as_str());
+                assert!(
+                    entries.is_empty(),
+                    "{} has no example authoring",
+                    role.as_str()
+                );
             }
 
             // Intent search only returns role-allowed tools/commands/recipes.
@@ -7356,7 +7401,11 @@ mod tests {
             for row in intent_value["matches"].as_array().unwrap() {
                 if row["kind"] == "tool" {
                     let tool = row["tool"].as_str().unwrap();
-                    assert!(role_allows_tool(role, tool), "{} leaked tool {tool}", role.as_str());
+                    assert!(
+                        role_allows_tool(role, tool),
+                        "{} leaked tool {tool}",
+                        role.as_str()
+                    );
                 } else if row["kind"] == "command" {
                     let command = row["command"].as_str().unwrap();
                     assert!(
@@ -7376,8 +7425,7 @@ mod tests {
             }
 
             // Primitives guidance filters compact wrappers.
-            let primitives =
-                reference_call(&server, json!({ "topic": "primitives" })).await;
+            let primitives = reference_call(&server, json!({ "topic": "primitives" })).await;
             assert_eq!(primitives.is_error, Some(false));
             let primitives_value = primitives.structured_content.clone().unwrap();
             assert_eq!(primitives_value["role"], role.as_str());
@@ -7394,11 +7442,8 @@ mod tests {
 
         for (role, command) in disallowed {
             let server = compact_role_server(role);
-            let denied = reference_call(
-                &server,
-                json!({ "topic": "command", "name": command }),
-            )
-            .await;
+            let denied =
+                reference_call(&server, json!({ "topic": "command", "name": command })).await;
             assert_eq!(denied.is_error, Some(true), "{} {command}", role.as_str());
             let value = denied.structured_content.clone().unwrap();
             assert_eq!(value["code"], "role-not-allowed");
@@ -7408,8 +7453,7 @@ mod tests {
 
         // Surface examples include paint; animation excludes them.
         let surface = compact_role_server(SpecialistRole::Surface);
-        let surface_examples =
-            reference_call(&surface, json!({ "topic": "examples" })).await;
+        let surface_examples = reference_call(&surface, json!({ "topic": "examples" })).await;
         let surface_value = surface_examples.structured_content.unwrap();
         let names: Vec<&str> = surface_value["examples"]
             .as_array()
@@ -7419,11 +7463,8 @@ mod tests {
             .collect();
         assert!(names.contains(&"painted-face"));
         assert!(!names.contains(&"rotate-child-group"));
-        let paint = reference_call(
-            &surface,
-            json!({ "topic": "command", "name": "fill-face" }),
-        )
-        .await;
+        let paint =
+            reference_call(&surface, json!({ "topic": "command", "name": "fill-face" })).await;
         assert_eq!(paint.is_error, Some(false));
         assert_eq!(paint.structured_content.unwrap()["role"], "surface");
     }
@@ -7467,8 +7508,13 @@ mod tests {
             prompt["sections"]["landmarks"][0]["description"],
             "Front window opening"
         );
-        assert_eq!(prompt["sections"]["stableIds"], json!(["part-window", "group-kiosk"]));
-        let targets = prompt["sections"]["proportionalTargets"].as_array().unwrap();
+        assert_eq!(
+            prompt["sections"]["stableIds"],
+            json!(["part-window", "group-kiosk"])
+        );
+        let targets = prompt["sections"]["proportionalTargets"]
+            .as_array()
+            .unwrap();
         assert!(targets.iter().any(|target| target["id"] == "part-window"));
         assert!(targets.iter().any(|target| target["id"] == "group-kiosk"));
         assert!(targets
@@ -7477,7 +7523,10 @@ mod tests {
         assert_eq!(prompt["sections"]["approvedViewCount"], 2);
         assert_eq!(prompt["sections"]["minimumViews"], 2);
         assert_eq!(prompt["sections"]["approvedViews"][0]["id"], "front");
-        assert_eq!(prompt["sections"]["approvedViews"][1]["view"], "three-quarter");
+        assert_eq!(
+            prompt["sections"]["approvedViews"][1]["view"],
+            "three-quarter"
+        );
         assert!(prompt["sections"]["revisionRouting"]["staleRevision"]
             .as_str()
             .unwrap()
@@ -7562,10 +7611,7 @@ mod tests {
             prompt["allowedTools"],
             json!(role_capability(SpecialistRole::Blockout).tools)
         );
-        assert_eq!(
-            prompt["allowedCommands"],
-            json!(ROLE_BLOCKOUT_COMMANDS)
-        );
+        assert_eq!(prompt["allowedCommands"], json!(ROLE_BLOCKOUT_COMMANDS));
         for forbidden in [
             "fill-face",
             "style-parts",
@@ -7607,12 +7653,18 @@ mod tests {
             .filter_map(|entry| entry["role"].as_str())
             .collect();
         assert_eq!(plan_roles, ["blockout"]);
-        assert_eq!(prompt["sections"]["stableIds"], json!(["part-window", "group-kiosk"]));
+        assert_eq!(
+            prompt["sections"]["stableIds"],
+            json!(["part-window", "group-kiosk"])
+        );
         assert_eq!(prompt["sections"]["landmarks"][0]["id"], "part-window");
         assert_eq!(prompt["sections"]["approvedViewCount"], 2);
         assert_eq!(prompt["sections"]["minimumViews"], 2);
         assert_eq!(prompt["sections"]["approvedViews"][0]["view"], "front");
-        assert_eq!(prompt["sections"]["approvedViews"][1]["view"], "three-quarter");
+        assert_eq!(
+            prompt["sections"]["approvedViews"][1]["view"],
+            "three-quarter"
+        );
         assert_eq!(
             prompt["sections"]["requiredFindingCodes"],
             json!(SPECIALIST_PROMPT_FINDING_CODES)
@@ -7622,7 +7674,10 @@ mod tests {
             "brief-approved"
         );
         assert!(prompt["sections"]["briefData"].get("palette").is_none());
-        assert_eq!(prompt["sections"]["briefData"]["paletteReservedForSurface"], true);
+        assert_eq!(
+            prompt["sections"]["briefData"]["paletteReservedForSurface"],
+            true
+        );
         assert_eq!(
             prompt["sections"]["briefData"]["userIntent"],
             json!(before.user_intent)
@@ -7669,7 +7724,10 @@ mod tests {
             "no export, save or unsolicited delivery",
             "scale, silhouette and negative-space",
         ] {
-            assert!(constraints.contains(marker), "blockout constraints missing {marker}");
+            assert!(
+                constraints.contains(marker),
+                "blockout constraints missing {marker}"
+            );
         }
         assert_eq!(
             value["brief"],
@@ -7695,10 +7753,7 @@ mod tests {
             prompt["allowedTools"],
             json!(role_capability(SpecialistRole::Geometry).tools)
         );
-        assert_eq!(
-            prompt["allowedCommands"],
-            json!(ROLE_GEOMETRY_COMMANDS)
-        );
+        assert_eq!(prompt["allowedCommands"], json!(ROLE_GEOMETRY_COMMANDS));
         for forbidden in [
             "fill-face",
             "create-material",
@@ -7831,11 +7886,9 @@ mod tests {
         );
         assert_eq!(preservation["approvedViews"][0]["view"], "front");
         assert_eq!(preservation["approvedViews"][1]["view"], "three-quarter");
-        assert!(
-            preservation["attachmentConstraints"]
-                .to_string()
-                .contains("attachment")
-        );
+        assert!(preservation["attachmentConstraints"]
+            .to_string()
+            .contains("attachment"));
 
         let topology = &prompt["sections"]["topologyImpact"];
         assert_eq!(topology["checkFirst"], true);
@@ -7851,7 +7904,10 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Never silently strip relief"));
-        assert!(topology["apply"].as_str().unwrap().contains("preview grants no authority"));
+        assert!(topology["apply"]
+            .as_str()
+            .unwrap()
+            .contains("preview grants no authority"));
 
         let surface = &prompt["sections"]["surfaceHandoff"];
         assert_eq!(surface["ownerRole"], "surface");
@@ -7873,7 +7929,10 @@ mod tests {
 
         let text = prompt["text"].as_str().unwrap();
         assert!(text.len() <= MAX_SPECIALIST_PROMPT_BYTES);
-        assert_eq!(prompt["truncated"], false, "geometry prompt must stay complete");
+        assert_eq!(
+            prompt["truncated"], false,
+            "geometry prompt must stay complete"
+        );
         assert_eq!(prompt["textBytes"], text.len());
         for marker in [
             "Geometry",
@@ -8017,7 +8076,10 @@ mod tests {
         let prompt_after = &structured(&after)["prompt"];
         assert_eq!(prompt_after["role"], "geometry");
         assert_eq!(prompt_after["activeRole"], "surface");
-        assert_eq!(prompt_after["allowedCommands"], json!(ROLE_GEOMETRY_COMMANDS));
+        assert_eq!(
+            prompt_after["allowedCommands"],
+            json!(ROLE_GEOMETRY_COMMANDS)
+        );
         assert_eq!(prompt_after["exportAuthorized"], false);
         assert_eq!(prompt_after["approvalChanged"], false);
         assert_eq!(
@@ -8206,14 +8268,15 @@ mod tests {
 
         let handoff = &prompt["sections"]["geometryHandoff"];
         assert_eq!(handoff["ownerRole"], "geometry");
-        assert_eq!(handoff["findingCodes"], json!(SPECIALIST_SURFACE_FINDING_CODES));
+        assert_eq!(
+            handoff["findingCodes"],
+            json!(SPECIALIST_SURFACE_FINDING_CODES)
+        );
         assert!(handoff["explicitHandoff"]
             .as_str()
             .unwrap()
             .contains("Delegate geometric detail and topology changes"));
-        assert!(handoff["delegates"]
-            .to_string()
-            .contains("part deletion"));
+        assert!(handoff["delegates"].to_string().contains("part deletion"));
 
         assert!(prompt["sections"].get("formDevelopment").is_none());
         assert!(prompt["sections"].get("topologyImpact").is_none());
@@ -8224,7 +8287,10 @@ mod tests {
         );
         let text = prompt["text"].as_str().unwrap();
         assert!(text.len() <= MAX_SPECIALIST_PROMPT_BYTES);
-        assert_eq!(prompt["truncated"], false, "surface prompt must stay complete");
+        assert_eq!(
+            prompt["truncated"], false,
+            "surface prompt must stay complete"
+        );
         assert_eq!(prompt["textBytes"], text.len());
         for marker in [
             "Surface",
@@ -8381,7 +8447,10 @@ mod tests {
         let prompt_after = &structured(&after)["prompt"];
         assert_eq!(prompt_after["role"], "surface");
         assert_eq!(prompt_after["activeRole"], "geometry");
-        assert_eq!(prompt_after["allowedCommands"], json!(ROLE_SURFACE_COMMANDS));
+        assert_eq!(
+            prompt_after["allowedCommands"],
+            json!(ROLE_SURFACE_COMMANDS)
+        );
         assert_eq!(prompt_after["exportAuthorized"], false);
         assert_eq!(prompt_after["approvalChanged"], false);
         assert!(prompt_after["sections"].get("geometryHandoff").is_some());
@@ -8434,11 +8503,13 @@ mod tests {
         assert_eq!(prompt["textBytes"], text.len());
         assert_eq!(prompt["maxTextBytes"], MAX_SPECIALIST_PROMPT_BYTES);
         assert_eq!(prompt["truncated"], true);
-        assert!(prompt["sections"]["proportionalTargets"]
-            .as_array()
-            .unwrap()
-            .len()
-            >= MAX_PROTECTED_LANDMARKS);
+        assert!(
+            prompt["sections"]["proportionalTargets"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= MAX_PROTECTED_LANDMARKS
+        );
         assert!(
             serde_json::to_string(prompt).unwrap().len() <= 64 * 1024,
             "prompt payload stays bounded by the trusted host config ceiling"
@@ -8452,7 +8523,10 @@ mod tests {
         assert!(guided_text.len() <= MAX_SPECIALIST_PROMPT_BYTES);
         assert_eq!(guided_prompt["textBytes"], guided_text.len());
         assert_eq!(guided_prompt["truncated"], true);
-        assert_eq!(guided_prompt["workflow"], SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT);
+        assert_eq!(
+            guided_prompt["workflow"],
+            SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT
+        );
         assert_eq!(guided_prompt["guidanceOnly"], true);
         assert!(
             serde_json::to_string(guided_prompt).unwrap().len() <= 64 * 1024,
@@ -8530,7 +8604,10 @@ mod tests {
         let prompt_after = &structured(&after)["prompt"];
         assert_eq!(prompt_after["role"], "blockout");
         assert_eq!(prompt_after["activeRole"], "director");
-        assert_eq!(prompt_after["allowedCommands"], json!(ROLE_BLOCKOUT_COMMANDS));
+        assert_eq!(
+            prompt_after["allowedCommands"],
+            json!(ROLE_BLOCKOUT_COMMANDS)
+        );
         assert_eq!(prompt_after["exportAuthorized"], false);
         assert_eq!(prompt_after["approvalChanged"], false);
         assert_eq!(
@@ -8792,7 +8869,11 @@ mod tests {
         assert_eq!(context["recheckViews"][0]["camera"]["clipId"], "idle");
         assert_eq!(context["recheckViews"][0]["camera"]["frame"], 0);
         assert!(context["text"].as_str().unwrap().len() <= MAX_SPECIALIST_PROMPT_BYTES);
-        assert_eq!(started.content.len(), 1, "text-only context has no image block");
+        assert_eq!(
+            started.content.len(),
+            1,
+            "text-only context has no image block"
+        );
         assert!(matches!(
             &started.content[0],
             rmcp::model::ContentBlock::Text(_)
@@ -8839,7 +8920,11 @@ mod tests {
         assert_eq!(value["recheck"]["sameViews"], true);
         assert_eq!(value["recheck"]["required"], true);
         assert_eq!(value["recheck"]["views"], first_recheck);
-        assert_eq!(verdict.content.len(), 1, "text-only verdict has no image block");
+        assert_eq!(
+            verdict.content.len(),
+            1,
+            "text-only verdict has no image block"
+        );
         // A second verdict for the same context is rejected; a fresh context is required.
         let reused = call(
             &host,
@@ -8875,7 +8960,12 @@ mod tests {
             kiosk_review_start(&restored, 8),
         )
         .await;
-        assert_eq!(started_after.is_error, Some(false), "{}", text(&started_after));
+        assert_eq!(
+            started_after.is_error,
+            Some(false),
+            "{}",
+            text(&started_after)
+        );
         let context_after = structured(&started_after);
         assert_eq!(context_after["revision"], 8);
         assert_ne!(context_after["contextId"], context["contextId"]);
@@ -8952,7 +9042,10 @@ mod tests {
         assert_eq!(value["routing"][0]["action"], "revise");
         assert_eq!(value["routing"][0]["ownerRole"], "surface");
         assert_eq!(value["routing"][0]["findingCode"], "paint-mismatch");
-        assert_eq!(value["routing"][0]["recheckViews"], value["recheck"]["views"]);
+        assert_eq!(
+            value["routing"][0]["recheckViews"],
+            value["recheck"]["views"]
+        );
         assert!(value["routing"][0]["ownerRole"] != "geometry");
         assert_eq!(value["role"], "reviewer");
         assert_eq!(value["readOnly"], true);
@@ -8992,13 +9085,15 @@ mod tests {
             let context = structured(&started);
             assert_eq!(context["evidenceStatus"]["status"], "incomplete", "{label}");
             assert_eq!(context["evidenceStatus"]["complete"], false, "{label}");
-            assert!(!context["evidenceStatus"]["reasons"]
-                .as_array()
-                .unwrap()
-                .is_empty(), "{label}");
+            assert!(
+                !context["evidenceStatus"]["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty(),
+                "{label}"
+            );
             assert_eq!(
-                context["evidenceStatus"]["missingImages"],
-                expected_missing,
+                context["evidenceStatus"]["missingImages"], expected_missing,
                 "{label}"
             );
             let context_id = context["contextId"].as_str().unwrap().to_owned();
@@ -9018,13 +9113,19 @@ mod tests {
             assert_eq!(value["complete"], false, "{label}");
             assert_eq!(value["evidenceStatus"]["status"], "incomplete", "{label}");
             assert_eq!(value["routing"][0]["action"], "request-evidence", "{label}");
-            assert_eq!(value["routing"][0]["recheckViews"], value["recheck"]["views"], "{label}");
+            assert_eq!(
+                value["routing"][0]["recheckViews"], value["recheck"]["views"],
+                "{label}"
+            );
             assert_eq!(value["recheck"]["sameViews"], true, "{label}");
             assert_eq!(value["recheck"]["required"], true, "{label}");
             if expected_missing.as_array().unwrap().len() > 0 {
-                assert!(value["evidenceStatus"]["reasons"]
-                    .to_string()
-                    .contains("missing image: three-quarter"), "{label}");
+                assert!(
+                    value["evidenceStatus"]["reasons"]
+                        .to_string()
+                        .contains("missing image: three-quarter"),
+                    "{label}"
+                );
             }
             assert!(!value.to_string().contains("\"passed\":true"), "{label}");
         }
@@ -9044,7 +9145,12 @@ mod tests {
         handoff["changes"][0]["summary"] = json!("secret-author-self-assessment");
         handoff["outstandingFindings"][0]["summary"] = json!("secret-handoff-note");
         let handoff_result = call(&host, &transport, SPECIALIST_HANDOFF_TOOL, handoff).await;
-        assert_eq!(handoff_result.is_error, Some(false), "{}", text(&handoff_result));
+        assert_eq!(
+            handoff_result.is_error,
+            Some(false),
+            "{}",
+            text(&handoff_result)
+        );
         assert_eq!(host.active_role(), SpecialistRole::Geometry);
 
         let evidence = fixture_json(include_str!(
@@ -9063,8 +9169,18 @@ mod tests {
         assert!(!serialized.contains("secret-author-self-assessment"));
         assert!(!serialized.contains("secret-handoff-note"));
         assert!(!serialized.contains("outstandingFindings"));
-        assert!(started.structured_content.as_ref().unwrap().get("transcript").is_none());
-        assert!(started.structured_content.as_ref().unwrap().get("handoff").is_none());
+        assert!(started
+            .structured_content
+            .as_ref()
+            .unwrap()
+            .get("transcript")
+            .is_none());
+        assert!(started
+            .structured_content
+            .as_ref()
+            .unwrap()
+            .get("handoff")
+            .is_none());
         let context = structured(&started);
         assert_eq!(context["role"], "reviewer");
         assert_eq!(context["readOnly"], true);
@@ -9110,7 +9226,11 @@ mod tests {
             candidate[field] = json!(marker);
             let rejected = call(&host, &transport, SPECIALIST_REVIEW_TOOL, candidate).await;
             assert_eq!(rejected.is_error, Some(true), "{label}");
-            assert_eq!(structured(&rejected)["code"], ERR_INVALID_ARGUMENTS, "{label}");
+            assert_eq!(
+                structured(&rejected)["code"],
+                ERR_INVALID_ARGUMENTS,
+                "{label}"
+            );
             assert!(text(&rejected).len() < 1024, "{label}");
             assert!(!text(&rejected).contains(marker), "{label}: leaked marker");
         }
@@ -9410,10 +9530,7 @@ mod tests {
         }
         let pivot = &prompt["sections"]["pivotInspection"];
         assert_eq!(pivot["inspectFirst"], true);
-        assert!(pivot["setPivot"]
-            .as_str()
-            .unwrap()
-            .contains("set-pivot"));
+        assert!(pivot["setPivot"].as_str().unwrap().contains("set-pivot"));
         assert!(pivot["setPivot"]
             .as_str()
             .unwrap()
@@ -9480,7 +9597,10 @@ mod tests {
         assert_eq!(sampled["approvalChanged"], false);
         let handoff = &prompt["sections"]["geometryHandoff"];
         assert_eq!(handoff["ownerRole"], "geometry");
-        assert_eq!(handoff["findingCodes"], json!(SPECIALIST_ANIMATION_FINDING_CODES));
+        assert_eq!(
+            handoff["findingCodes"],
+            json!(SPECIALIST_ANIMATION_FINDING_CODES)
+        );
         assert!(handoff["explicitHandoff"]
             .as_str()
             .unwrap()
@@ -9495,7 +9615,10 @@ mod tests {
         );
         let text = prompt["text"].as_str().unwrap();
         assert!(text.len() <= MAX_SPECIALIST_PROMPT_BYTES);
-        assert_eq!(prompt["truncated"], false, "animation prompt must stay complete");
+        assert_eq!(
+            prompt["truncated"], false,
+            "animation prompt must stay complete"
+        );
         assert_eq!(prompt["textBytes"], text.len());
         for marker in [
             "Animation",
@@ -9542,7 +9665,7 @@ mod tests {
             "compare start and end poses",
             "flag any obstruction",
             "Request structural edits",
-                "approvals",
+            "approvals",
         ] {
             assert!(
                 constraints.contains(marker),
@@ -9648,7 +9771,10 @@ mod tests {
         let prompt_after = &structured(&after)["prompt"];
         assert_eq!(prompt_after["role"], "animation");
         assert_eq!(prompt_after["activeRole"], "geometry");
-        assert_eq!(prompt_after["allowedCommands"], json!(ROLE_ANIMATION_COMMANDS));
+        assert_eq!(
+            prompt_after["allowedCommands"],
+            json!(ROLE_ANIMATION_COMMANDS)
+        );
         assert_eq!(prompt_after["exportAuthorized"], false);
         assert_eq!(prompt_after["approvalChanged"], false);
         assert_eq!(
@@ -9669,13 +9795,17 @@ mod tests {
         motion.brief.objective =
             "Keep the kiosk geometry and paint while animating a looping indicator.".to_owned();
         assert!(brief_requests_motion(&motion.brief));
-        let host = Arc::new(SpecialistHost::from_config(motion).expect("guided motion config valid"));
+        let host =
+            Arc::new(SpecialistHost::from_config(motion).expect("guided motion config valid"));
         assert_eq!(host.configured_role(), None);
         let before = host.brief().clone();
         let brief = brief_value(&host, &Map::new());
         assert_eq!(brief.is_error, Some(false));
         let prompt = &structured(&brief)["prompt"];
-        assert_eq!(prompt["workflow"], SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT);
+        assert_eq!(
+            prompt["workflow"],
+            SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT
+        );
         assert_eq!(prompt["role"], "blockout");
         assert_eq!(prompt["roleConfigured"], false);
         assert_eq!(prompt["guidanceOnly"], true);
@@ -9728,13 +9858,20 @@ mod tests {
         assert_eq!(animation_prompt["role"], "animation");
         assert_eq!(animation_prompt["activeRole"], "animation");
         assert_eq!(animation_prompt["roleConfigured"], false);
-        assert_eq!(animation_prompt["workflow"], SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT);
+        assert_eq!(
+            animation_prompt["workflow"],
+            SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT
+        );
         assert_eq!(animation_prompt["guidanceOnly"], true);
         assert_eq!(animation_prompt["stageIndex"], 3);
         assert_eq!(animation_prompt["nextStage"], "reviewer");
-        assert!(animation_prompt["sections"].get("pivotInspection").is_some());
+        assert!(animation_prompt["sections"]
+            .get("pivotInspection")
+            .is_some());
         assert!(animation_prompt["sections"].get("loopClosure").is_some());
-        assert!(animation_prompt["sections"].get("sampledPoseReview").is_some());
+        assert!(animation_prompt["sections"]
+            .get("sampledPoseReview")
+            .is_some());
         assert_eq!(
             animation_prompt["allowedTools"],
             json!(role_capability(SpecialistRole::Animation).tools)
@@ -9821,10 +9958,7 @@ mod tests {
             prompt["sections"]["stageGuidance"]["permissionsRestricted"],
             false
         );
-        assert_eq!(
-            prompt["sections"]["stageGuidance"]["sameToolAccess"],
-            true
-        );
+        assert_eq!(prompt["sections"]["stageGuidance"]["sameToolAccess"], true);
         assert_eq!(prompt["sections"]["stageGuidance"]["nextStage"], "geometry");
         assert!(prompt["sections"]["stageGuidance"]["transitionRule"]
             .as_str()
@@ -9854,7 +9988,10 @@ mod tests {
             "tool access stays unchanged",
             "not a permission filter",
         ] {
-            assert!(text_value.contains(marker), "guided prompt missing {marker}");
+            assert!(
+                text_value.contains(marker),
+                "guided prompt missing {marker}"
+            );
         }
         assert!(!text_value.contains("ROLE blockout"));
         assert!(!text_value.contains("Allowed tools:"));
@@ -9888,10 +10025,7 @@ mod tests {
         assert_eq!(handoff["stageIndex"], 1);
         assert_eq!(handoff["nextStage"], "surface");
         assert_eq!(handoff["stagePromptTool"], SPECIALIST_BRIEF_TOOL);
-        assert_eq!(
-            handoff["stageGuidance"]["activeStage"],
-            "geometry"
-        );
+        assert_eq!(handoff["stageGuidance"]["activeStage"], "geometry");
         assert_eq!(handoff["approvalChanged"], false);
         assert_eq!(host.configured_role(), None);
 
@@ -9900,7 +10034,10 @@ mod tests {
         assert_eq!(geometry["role"], "geometry");
         assert_eq!(geometry["activeRole"], "geometry");
         assert_eq!(geometry["roleConfigured"], false);
-        assert_eq!(geometry["workflow"], SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT);
+        assert_eq!(
+            geometry["workflow"],
+            SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT
+        );
         assert_eq!(geometry["stageIndex"], 1);
         assert_eq!(geometry["nextStage"], "surface");
         assert!(geometry["sections"].get("formDevelopment").is_some());
@@ -9930,12 +10067,11 @@ mod tests {
         let surface_value = &structured(&surface_prompt)["prompt"];
         assert_eq!(surface_value["role"], "surface");
         assert!(surface_value["sections"].get("paintingRecipes").is_some());
-        assert!(surface_value["text"]
-            .as_str()
-            .unwrap()
-            .len()
-            <= MAX_SPECIALIST_PROMPT_BYTES);
-        assert_eq!(surface_value["truncated"], false, "guided surface prompt complete");
+        assert!(surface_value["text"].as_str().unwrap().len() <= MAX_SPECIALIST_PROMPT_BYTES);
+        assert_eq!(
+            surface_value["truncated"], false,
+            "guided surface prompt complete"
+        );
 
         transport.push(Ok(summary(7, "Kiosk", "project#1.1.session.0")));
         let reviewer = call(
@@ -9979,10 +10115,17 @@ mod tests {
         );
         assert_eq!(host.brief(), &before);
         assert_eq!(host.configured_role(), None);
-        for role in [SpecialistRole::Blockout, SpecialistRole::Geometry, SpecialistRole::Surface] {
+        for role in [
+            SpecialistRole::Blockout,
+            SpecialistRole::Geometry,
+            SpecialistRole::Surface,
+        ] {
             assert!(role_allows_tool(role, crate::APPLY_EDITS));
         }
-        assert!(!role_allows_tool(SpecialistRole::Reviewer, crate::APPLY_EDITS));
+        assert!(!role_allows_tool(
+            SpecialistRole::Reviewer,
+            crate::APPLY_EDITS
+        ));
 
         // Explicit trusted role stays separate: role-filtered prompt behavior
         // and dispatch restrictions are unchanged.
@@ -9997,7 +10140,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cinematographer_role_prompt_enforces_camera_only_grants_and_fixed_role_across_handoffs() {
+    async fn cinematographer_role_prompt_enforces_camera_only_grants_and_fixed_role_across_handoffs(
+    ) {
         let host = role_host(SpecialistRole::Cinematographer);
         let before = host.brief().clone();
         let brief = brief_value(&host, &Map::new());
@@ -10081,12 +10225,9 @@ mod tests {
                 }
             ]
         });
-        assert!(validate_role_apply_batch(
-            SpecialistRole::Cinematographer,
-            &camera_batch,
-            ""
-        )
-        .is_ok());
+        assert!(
+            validate_role_apply_batch(SpecialistRole::Cinematographer, &camera_batch, "").is_ok()
+        );
         let mixed_model_key = json!({
             "dslVersion": 1,
             "baseRevision": 7,
@@ -10095,12 +10236,9 @@ mod tests {
                 { "type": "set-key", "clipId": "clip-escort", "nodeId": "part-indicator", "frame": 0 }
             ]
         });
-        let denied = validate_role_apply_batch(
-            SpecialistRole::Cinematographer,
-            &mixed_model_key,
-            "",
-        )
-        .unwrap_err();
+        let denied =
+            validate_role_apply_batch(SpecialistRole::Cinematographer, &mixed_model_key, "")
+                .unwrap_err();
         assert_eq!(denied.path.as_deref(), Some("commands[1].type"));
         let nested = json!({
             "dslVersion": 1,
@@ -10141,13 +10279,7 @@ mod tests {
         transport.push(Ok(summary(7, "Kiosk", "project#1.1.session.0")));
         let mut escalated = handoff_value("cinematographer", "director", 7);
         escalated["approvedCheckpoints"] = json!(["forged"]);
-        let rejected = call(
-            &host,
-            &transport,
-            SPECIALIST_HANDOFF_TOOL,
-            escalated,
-        )
-        .await;
+        let rejected = call(&host, &transport, SPECIALIST_HANDOFF_TOOL, escalated).await;
         assert_eq!(rejected.is_error, Some(true));
         assert_eq!(structured(&rejected)["code"], ERR_INVALID_ARGUMENTS);
         assert_eq!(host.active_role(), SpecialistRole::Cinematographer);
@@ -10195,7 +10327,8 @@ mod tests {
             },
             summary: "The moving camera crops the protected window at frame 12.".to_owned(),
             suggested_owner_role: SpecialistRole::Cinematographer,
-            verification_criterion: "Recheck the same escort-cam views after adjusting camera keys.".to_owned(),
+            verification_criterion:
+                "Recheck the same escort-cam views after adjusting camera keys.".to_owned(),
         };
         assert!(validate_review_verdict_shape(&ReviewVerdict {
             outcome: ReviewOutcome::RevisionRequired,
@@ -10234,7 +10367,10 @@ mod tests {
         let brief = brief_value(&host, &Map::new());
         assert_eq!(brief.is_error, Some(false));
         let prompt = &structured(&brief)["prompt"];
-        assert_eq!(prompt["workflow"], SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT);
+        assert_eq!(
+            prompt["workflow"],
+            SPECIALIST_WORKFLOW_STAGED_SINGLE_CONTEXT
+        );
         assert_eq!(prompt["roleConfigured"], false);
         assert_eq!(prompt["permissionsRestricted"], false);
         assert_eq!(prompt["toolAccessUnchanged"], true);

@@ -142,6 +142,57 @@ fn valid_assign_normal_map_payload(payload: &serde_json::Map<String, serde_json:
     keys_ok && texture_ok && flags_ok && strength_ok
 }
 
+fn valid_generated_component_payload(payload: &serde_json::Map<String, serde_json::Value>) -> bool {
+    use serde_json::Value;
+    let allowed = [
+        "mode",
+        "operation",
+        "generation",
+        "baseRevision",
+        "artifactId",
+        "digest",
+        "compressedBytes",
+        "parentGroupId",
+        "translation",
+        "targetRootId",
+    ];
+    (7..=10).contains(&payload.len())
+        && payload.keys().all(|key| allowed.contains(&key.as_str()))
+        && matches!(payload.get("mode"), Some(Value::String(mode)) if mode == "preflight" || mode == "apply")
+        && matches!(payload.get("operation"), Some(Value::String(operation)) if operation == "create" || operation == "regenerate")
+        && matches!(payload.get("generation"), Some(Value::String(generation)) if !generation.is_empty() && generation.len() <= 128)
+        && matches!(payload.get("baseRevision"), Some(Value::Number(number)) if number.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991))
+        && matches!(payload.get("artifactId"), Some(Value::String(id)) if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        && matches!(payload.get("digest"), Some(Value::String(digest)) if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        && matches!(payload.get("compressedBytes"), Some(Value::String(bytes)) if !bytes.is_empty() && bytes.len() <= 440_000 && bytes.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='))
+        && (payload.get("parentGroupId").is_none()
+            || matches!(payload.get("parentGroupId"), Some(Value::String(parent)) if !parent.trim().is_empty() && parent.len() <= 128))
+        && matches!(payload.get("translation"), None | Some(Value::Object(_)))
+        && payload
+            .get("translation")
+            .and_then(serde_json::Value::as_object)
+            .is_none_or(|translation| {
+                translation.len() == 3
+                    && ["x", "y", "z"].iter().all(|key| {
+                        translation
+                            .get(*key)
+                            .and_then(serde_json::Value::as_f64)
+                            .is_some_and(f64::is_finite)
+                    })
+            })
+        && (payload.get("operation").and_then(Value::as_str) != Some("regenerate")
+            || matches!(payload.get("targetRootId"), Some(Value::String(target)) if !target.trim().is_empty() && target.len() <= 128))
+        && (payload.get("operation").and_then(Value::as_str) != Some("regenerate")
+            || (!payload.contains_key("parentGroupId") && !payload.contains_key("translation")))
+        && (payload.get("operation").and_then(Value::as_str) != Some("create")
+            || payload.get("targetRootId").is_none())
+        && payload.get("targetRootId").is_none_or(|target| {
+            target
+                .as_str()
+                .is_some_and(|value| !value.trim().is_empty() && value.len() <= 128)
+        })
+}
+
 fn write_frame(writer: &Arc<Mutex<UnixStream>>, frame: &[u8]) -> io::Result<()> {
     let mut writer = writer
         .lock()
@@ -348,15 +399,10 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
         writer: writer.clone(),
     });
     let attachment = match (hello.attach_ticket, hello.delegation) {
-        (Some(ticket), Some(delegation)) => manager.attach_with_ticket_delegated(
-            hello.client_name,
-            control,
-            &ticket,
-            delegation,
-        ),
-        (Some(ticket), None) => {
-            manager.attach_with_ticket(hello.client_name, control, &ticket)
+        (Some(ticket), Some(delegation)) => {
+            manager.attach_with_ticket_delegated(hello.client_name, control, &ticket, delegation)
         }
+        (Some(ticket), None) => manager.attach_with_ticket(hello.client_name, control, &ticket),
         (None, Some(delegation)) => {
             manager.attach_delegated(hello.client_name, control, delegation)
         }
@@ -925,6 +971,53 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                                 false,
                             )
                         }
+                        RequestAction::GeneratedComponent => {
+                            if batch.is_some()
+                                || render.is_some()
+                                || export.is_some()
+                                || save.is_some()
+                                || snapshot.is_some()
+                                || new_project.is_some()
+                                || open_project.is_some()
+                                || import_model.is_some()
+                                || insert_component.is_some()
+                                || assign_normal_map.is_some()
+                            {
+                                send_error(
+                                    &writer,
+                                    Some(id),
+                                    modler_scene_ipc::codes::INCOMPATIBLE,
+                                    "generatedComponent accepts only its query payload.",
+                                );
+                                continue;
+                            }
+                            let generated = match query {
+                                Some(RequestPayload::Object(generated))
+                                    if valid_generated_component_payload(&generated) =>
+                                {
+                                    generated
+                                }
+                                _ => {
+                                    send_error(&writer, Some(id), modler_scene_ipc::codes::INCOMPATIBLE,
+                                        "generatedComponent requires bounded mode, operation, generation, baseRevision and verified artifact fields.");
+                                    continue;
+                                }
+                            };
+                            (
+                                None,
+                                Some(generated),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                                false,
+                            )
+                        }
                         RequestAction::CameraView | RequestAction::BakeNormals => {
                             if batch.is_some()
                                 || render.is_some()
@@ -1137,6 +1230,12 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                     .and_then(|payload| payload.get("action"))
                     .and_then(serde_json::Value::as_str)
                     == Some("commit");
+            let generated_apply = action == RequestAction::GeneratedComponent
+                && query
+                    .as_ref()
+                    .and_then(|payload| payload.get("mode"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("apply");
             let receiver = match manager.dispatch_render(
                 &attachment_id,
                 &request_id,
@@ -1207,7 +1306,8 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     manager.dispatch_timed_out(&attachment_id, &request_id);
-                    let may_commit = action == RequestAction::Apply || bake_commit;
+                    let may_commit =
+                        action == RequestAction::Apply || bake_commit || generated_apply;
                     let code = if may_commit {
                         modler_scene_ipc::codes::EDIT_OUTCOME_UNKNOWN
                     } else {
@@ -1244,6 +1344,28 @@ fn handle_connection(mut stream: UnixStream, manager: SceneManager) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_component_router_payload_is_exact_and_bounded() {
+        let valid = serde_json::from_value::<serde_json::Map<String, serde_json::Value>>(
+            serde_json::json!({
+                "mode":"preflight", "operation":"create", "generation":"project#1.0.session.0", "baseRevision":12,
+                "artifactId":"0123456789abcdef0123456789abcdef", "digest":"a".repeat(64),
+                "compressedBytes":"eA=="
+            }),
+        )
+        .unwrap();
+        assert!(valid_generated_component_payload(&valid));
+        let mut extra = valid.clone();
+        extra.insert("path".into(), serde_json::json!("/tmp/model"));
+        assert!(!valid_generated_component_payload(&extra));
+        let mut oversized = valid;
+        oversized.insert(
+            "compressedBytes".into(),
+            serde_json::json!("A".repeat(440_001)),
+        );
+        assert!(!valid_generated_component_payload(&oversized));
+    }
     use modler_scene_ipc::endpoint::effective_uid;
     use modler_scene_ipc::{
         read_envelope, write_envelope, AttachmentFrame, HelloFrame, RequestFrame,
@@ -2588,7 +2710,10 @@ mod tests {
         let Envelope::Error(error) = receive(&mut loser) else {
             panic!("expected ownership conflict");
         };
-        assert_eq!(error.code, modler_scene_ipc::codes::WRITE_OWNERSHIP_CONFLICT);
+        assert_eq!(
+            error.code,
+            modler_scene_ipc::codes::WRITE_OWNERSHIP_CONFLICT
+        );
 
         manager
             .reply(

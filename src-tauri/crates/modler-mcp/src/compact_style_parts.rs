@@ -19,13 +19,7 @@ const MAX_GENERATED_COMMANDS: usize = 64;
 const MAX_SCATTER_SEED: u64 = 4_294_967_295;
 
 const STYLE_KINDS: [&str; 7] = [
-    "color",
-    "material",
-    "gradient",
-    "stripes",
-    "pattern",
-    "panels",
-    "detail",
+    "color", "material", "gradient", "stripes", "pattern", "panels", "detail",
 ];
 const MATERIAL_ACTIONS: [&str; 3] = ["reuse", "create", "update"];
 const PATTERN_KINDS: [&str; 5] = [
@@ -75,26 +69,31 @@ const ALLOWED_FIELDS: [&str; 31] = [
 const FIELDS_GUIDANCE: &str = "Allowed fields: baseRevision, style, partIds, groupId, includeDescendants, faceIds, faceRefs, color, palette, direction, period, phase, pattern, materialId, materialName, materialAction, preset, outputGroupId, idPrefix, seed, density, pitch, maxCount, scale, clearance, columns, rows, axis, border, cross, width. Fetch get_modeling_reference for native command details.";
 const REVISION_GUIDANCE: &str =
     "Use the nonnegative integer revision from inspect_scene; stale revisions reject unchanged. Example: {\"baseRevision\":0}.";
-const STYLE_GUIDANCE: &str = "style must be one of color, material, gradient, stripes, pattern, panels, detail.";
+const STYLE_GUIDANCE: &str =
+    "style must be one of color, material, gradient, stripes, pattern, panels, detail.";
 const TARGET_GUIDANCE: &str = "Supply exactly one target selector: partIds (1-32 stored part ids), groupId (+ optional includeDescendants boolean), faceIds (1-32 stored face ids) or faceRefs (1-32 {partId,name} named primitive faces). Do not combine selectors.";
 const COLOR_GUIDANCE: &str =
     "Use a hex string like \"#c8963c\" or four integer RGBA channels 0-255 like [200,150,60,255].";
 const PALETTE_GUIDANCE: &str = "palette is an array of 2-32 colours; each is a hex string (#rgb/#rgba/#rrggbb/#rrggbbaa) or four integer RGBA channels 0-255.";
-const DIRECTION_GUIDANCE: &str = "direction is a finite non-zero {x,y,z} vector; it is normalized by the native paint commands.";
+const DIRECTION_GUIDANCE: &str =
+    "direction is a finite non-zero {x,y,z} vector; it is normalized by the native paint commands.";
 const MATERIAL_ID_GUIDANCE: &str = "materialId is a stable id of 1-128 characters (letter/digit followed by letters, digits, dot, underscore or hyphen) when creating, or a nonblank stored id for reuse/update.";
 const MATERIAL_NAME_GUIDANCE: &str = "materialName must be nonblank and at most 120 code points; required when materialAction is create.";
 const MATERIAL_ACTION_GUIDANCE: &str = "materialAction is one of reuse (default), create or update. create requires materialName and color; update requires materialName and/or color.";
-const FACE_MATERIAL_GUIDANCE: &str = "Named face targets have no native material selector; use partIds, groupId or faceIds.";
+const FACE_MATERIAL_GUIDANCE: &str =
+    "Named face targets have no native material selector; use partIds, groupId or faceIds.";
 const FACE_PAINT_GUIDANCE: &str = "Mapped paint styles require explicit faceIds or faceRefs so any make-face-paintable commands can be planned atomically in the same batch; use color or material for part and group scopes.";
 const DETAIL_TARGET_GUIDANCE: &str = "detail style supports faceIds, groupId or a single partId; named faceRefs and multiple partIds have no single native detail-preset target.";
 const PERIOD_GUIDANCE: &str = "period must be a finite number greater than 0 and at most 1.";
 const PHASE_GUIDANCE: &str = "phase must be a finite number at least 0 and less than 1.";
-const DENSITY_GUIDANCE: &str = "density must be finite: panels use 0..1; detail presets use greater than 0 up to 4096.";
+const DENSITY_GUIDANCE: &str =
+    "density must be finite: panels use 0..1; detail presets use greater than 0 up to 4096.";
 const SEED_GUIDANCE: &str = "seed must be an integer from 0 through 4294967295.";
 const PATTERN_GUIDANCE: &str =
     "pattern must be one of window-grid, vent, grille, hazard-bands, dotted-lights.";
 const PRESET_GUIDANCE: &str = "preset must be one of vent, access-cover, machinery, conduit.";
-const DETAIL_FIELDS_GUIDANCE: &str = "detail style requires outputGroupId and idPrefix stable ids plus seed and density.";
+const DETAIL_FIELDS_GUIDANCE: &str =
+    "detail style requires outputGroupId and idPrefix stable ids plus seed and density.";
 
 pub(crate) struct StylePlan {
     pub kind: &'static str,
@@ -125,9 +124,7 @@ fn present(arguments: &Map<String, Value>, key: &str) -> bool {
     matches!(arguments.get(key), Some(value) if !value.is_null())
 }
 
-fn parse_targets(
-    arguments: &Map<String, Value>,
-) -> Result<Targets, CompactArgumentError> {
+fn parse_targets(arguments: &Map<String, Value>) -> Result<Targets, CompactArgumentError> {
     let mut modes = Vec::new();
     for key in ["partIds", "groupId", "faceIds", "faceRefs"] {
         if present(arguments, key) {
@@ -230,11 +227,8 @@ fn parse_targets(
                         TARGET_GUIDANCE,
                     ));
                 }
-                let part_id = parse_reference_id(
-                    object.get("partId").unwrap(),
-                    "faceRefs",
-                    TARGET_GUIDANCE,
-                )?;
+                let part_id =
+                    parse_reference_id(object.get("partId").unwrap(), "faceRefs", TARGET_GUIDANCE)?;
                 let name = parse_face_name(object.get("name").unwrap())?;
                 refs.push(FaceRef { part_id, name });
             }
@@ -400,10 +394,9 @@ fn parse_direction(arguments: &Map<String, Value>) -> Result<[f64; 3], CompactAr
         None | Some(Value::Null) => [1.0, 0.0, 0.0],
         Some(value) => parse_vec3(value, "direction", "direction", DIRECTION_GUIDANCE)?,
     };
-    let norm = (direction[0] * direction[0]
-        + direction[1] * direction[1]
-        + direction[2] * direction[2])
-        .sqrt();
+    let norm =
+        (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2])
+            .sqrt();
     if !norm.is_finite() || norm <= 0.0 {
         return Err(CompactArgumentError::new(
             "direction",
@@ -414,7 +407,9 @@ fn parse_direction(arguments: &Map<String, Value>) -> Result<[f64; 3], CompactAr
     Ok(direction)
 }
 
-fn parse_pattern_kind(arguments: &Map<String, Value>) -> Result<&'static str, CompactArgumentError> {
+fn parse_pattern_kind(
+    arguments: &Map<String, Value>,
+) -> Result<&'static str, CompactArgumentError> {
     let Some(value) = arguments.get("pattern") else {
         return Err(missing("pattern", PATTERN_GUIDANCE));
     };
@@ -798,18 +793,16 @@ fn compile_pattern(
     )?;
     let axis = match arguments.get("axis") {
         None | Some(Value::Null) => None,
-        Some(Value::String(text)) => {
-            match SLAT_AXES.iter().copied().find(|axis| *axis == text) {
-                Some(axis) => Some(axis),
-                None => {
-                    return Err(CompactArgumentError::new(
-                        "axis",
-                        "axis must be horizontal or vertical",
-                        "axis must be horizontal or vertical.",
-                    ));
-                }
+        Some(Value::String(text)) => match SLAT_AXES.iter().copied().find(|axis| *axis == text) {
+            Some(axis) => Some(axis),
+            None => {
+                return Err(CompactArgumentError::new(
+                    "axis",
+                    "axis must be horizontal or vertical",
+                    "axis must be horizontal or vertical.",
+                ));
             }
-        }
+        },
         Some(_) => {
             return Err(CompactArgumentError::new(
                 "axis",
@@ -894,8 +887,7 @@ fn compile_panels(
     let Some(density_value) = arguments.get("density") else {
         return Err(missing("density", DENSITY_GUIDANCE));
     };
-    let density =
-        parse_finite_number(density_value, "density", "density", DENSITY_GUIDANCE)?;
+    let density = parse_finite_number(density_value, "density", "density", DENSITY_GUIDANCE)?;
     if !(0.0..=1.0).contains(&density) {
         return Err(CompactArgumentError::new(
             "density",
@@ -961,7 +953,11 @@ fn compile_detail(
             PRESET_GUIDANCE,
         ));
     };
-    let Some(preset) = DETAIL_PRESETS.iter().copied().find(|item| *item == preset_text) else {
+    let Some(preset) = DETAIL_PRESETS
+        .iter()
+        .copied()
+        .find(|item| *item == preset_text)
+    else {
         return Err(CompactArgumentError::new(
             "preset",
             "preset must be one of the native detail presets",
@@ -986,8 +982,7 @@ fn compile_detail(
     let Some(density_value) = arguments.get("density") else {
         return Err(missing("density", DENSITY_GUIDANCE));
     };
-    let density =
-        parse_finite_number(density_value, "density", "density", DENSITY_GUIDANCE)?;
+    let density = parse_finite_number(density_value, "density", "density", DENSITY_GUIDANCE)?;
     if density <= 0.0 || density > 4096.0 {
         return Err(CompactArgumentError::new(
             "density",

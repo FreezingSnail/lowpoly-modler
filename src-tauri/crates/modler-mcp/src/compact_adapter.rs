@@ -87,10 +87,14 @@ pub(crate) fn parse_stable_id(
     };
     let valid = !text.is_empty()
         && text.len() <= MAX_STABLE_ID_LEN
-        && text.as_bytes().first().is_some_and(|byte| byte.is_ascii_alphanumeric())
-        && text.as_bytes().iter().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-        });
+        && text
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && text
+            .as_bytes()
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
     if !valid {
         return Err(CompactArgumentError::new(
             path,
@@ -408,9 +412,7 @@ fn parse_hex_color(text: &str) -> Option<[u8; 4]> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     };
-    let pair = |high: u8, low: u8| -> Option<u8> {
-        Some(nibble(high)? * 16 + nibble(low)?)
-    };
+    let pair = |high: u8, low: u8| -> Option<u8> { Some(nibble(high)? * 16 + nibble(low)?) };
     match bytes.len() {
         3 => {
             let r = nibble(bytes[0])?;

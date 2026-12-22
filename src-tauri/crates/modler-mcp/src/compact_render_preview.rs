@@ -12,7 +12,8 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    codes, compact_json, specialist::{role_allows_command, role_capability, SpecialistRole},
+    codes, compact_json,
+    specialist::{role_allows_command, role_capability, SpecialistRole},
     tool_argument_error, tool_error, tool_result, transport_error_result, SceneTransport,
     ToolArgumentError,
 };
@@ -124,10 +125,7 @@ pub(crate) struct CandidateComparison {
     pub(crate) images: Vec<(String, String)>,
 }
 
-fn candidate_error(
-    path: &'static str,
-    message: impl Into<String>,
-) -> ToolArgumentError {
+fn candidate_error(path: &'static str, message: impl Into<String>) -> ToolArgumentError {
     ToolArgumentError {
         path,
         message: message.into(),
@@ -140,9 +138,9 @@ fn safe_candidate_id(value: &str) -> bool {
     !bytes.is_empty()
         && bytes.len() <= MAX_CANDIDATE_ID_BYTES
         && bytes[0].is_ascii_alphanumeric()
-        && bytes.iter().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(*byte, b'.' | b'_' | b'-')
-        })
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'.' | b'_' | b'-'))
 }
 
 /// Candidate command scope: additive neutral geometry for unconfigured calls,
@@ -178,10 +176,12 @@ fn validate_candidate_batch(
             ),
         ));
     };
-    if let Some(key) = object
-        .keys()
-        .find(|key| !matches!(key.as_str(), "dslVersion" | "baseRevision" | "label" | "commands"))
-    {
+    if let Some(key) = object.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "dslVersion" | "baseRevision" | "label" | "commands"
+        )
+    }) {
         return Err(candidate_error(
             "candidates",
             format!(
@@ -389,9 +389,7 @@ pub(crate) fn render_heading_for_label(label: &str) -> Option<i64> {
 
 fn safe_revision(value: Option<&Value>) -> Option<u64> {
     match value {
-        Some(Value::Number(number)) => number
-            .as_u64()
-            .filter(|revision| *revision <= SAFE_MAX),
+        Some(Value::Number(number)) => number.as_u64().filter(|revision| *revision <= SAFE_MAX),
         _ => None,
     }
 }
@@ -664,10 +662,7 @@ fn parse_cell_entries(
             native_cell.insert("clipId".to_owned(), json!(clip_id));
         }
         if let Some(frame) = object.get("frame") {
-            let Some(frame) = frame
-                .as_u64()
-                .filter(|frame| *frame <= SAFE_MAX)
-            else {
+            let Some(frame) = frame.as_u64().filter(|frame| *frame <= SAFE_MAX) else {
                 return Err(argument_error(
                     "cells",
                     format!(
@@ -736,28 +731,23 @@ fn plan_field(
         "frameStep" => value
             .as_u64()
             .is_some_and(|step| (1..=SAFE_MAX).contains(&step)),
-        "startFrame" => value
-            .as_u64()
-            .is_some_and(|frame| frame <= SAFE_MAX),
+        "startFrame" => value.as_u64().is_some_and(|frame| frame <= SAFE_MAX),
         "endFrame" => value
             .as_u64()
             .is_some_and(|frame| frame >= 1 && frame <= SAFE_MAX),
         "fps" | "speed" => value
             .as_f64()
             .is_some_and(|number| number.is_finite() && number > 0.0),
-        "direction" => matches!(
-            value.as_str(),
-            Some("forward" | "reverse" | "bounce")
-        ),
+        "direction" => matches!(value.as_str(), Some("forward" | "reverse" | "bounce")),
         "paletteBudget" => matches!(value.as_str(), Some("low" | "high")),
         "alphaPolicy" => matches!(value.as_str(), Some("binary" | "composite")),
         "background" => {
             value.as_str() == Some("transparent")
                 || value.as_array().is_some_and(|channels| {
                     channels.len() == 3
-                        && channels.iter().all(|channel| {
-                            channel.as_u64().is_some_and(|value| value <= 255)
-                        })
+                        && channels
+                            .iter()
+                            .all(|channel| channel.as_u64().is_some_and(|value| value <= 255))
                 })
         }
         _ => false,
@@ -774,7 +764,10 @@ fn plan_field(
 pub(crate) fn translate_request(
     arguments: &Map<String, Value>,
 ) -> Result<(Value, PreviewPlan), ToolArgumentError> {
-    if let Some(key) = arguments.keys().find(|key| !ALLOWED_FIELDS.contains(&key.as_str())) {
+    if let Some(key) = arguments
+        .keys()
+        .find(|key| !ALLOWED_FIELDS.contains(&key.as_str()))
+    {
         let _ = key;
         return Err(argument_error(
             "arguments",
@@ -853,8 +846,7 @@ pub(crate) fn translate_request(
                     .to_owned()
             })
             .collect();
-        let cell_views: Vec<Option<String>> =
-            native_views.iter().cloned().map(Some).collect();
+        let cell_views: Vec<Option<String>> = native_views.iter().cloned().map(Some).collect();
         let views: Vec<Value> = native_views
             .iter()
             .map(|view| json!({ "view": view }))
@@ -1028,9 +1020,9 @@ fn matrix_of(value: &Value) -> Option<Vec<Value>> {
     if entries.len() != 16 {
         return None;
     }
-    let all_finite = entries.iter().all(|entry| {
-        entry.as_f64().is_some_and(f64::is_finite)
-    });
+    let all_finite = entries
+        .iter()
+        .all(|entry| entry.as_f64().is_some_and(f64::is_finite));
     if all_finite {
         Some(entries.clone())
     } else {
@@ -1038,11 +1030,7 @@ fn matrix_of(value: &Value) -> Option<Vec<Value>> {
     }
 }
 
-fn compact_cell(
-    cell: &Map<String, Value>,
-    index: usize,
-    plan: &PreviewPlan,
-) -> Result<Value, ()> {
+fn compact_cell(cell: &Map<String, Value>, index: usize, plan: &PreviewPlan) -> Result<Value, ()> {
     let label = plan
         .labels
         .get(index)
@@ -1072,15 +1060,12 @@ fn compact_cell(
                 .or_else(|| plan.native_views.get(index).map(|view| json!(view))),
         }
     };
-    let heading = cell
-        .get("renderHeadingDegrees")
-        .cloned()
-        .or_else(|| {
-            plan.labels
-                .get(index)
-                .and_then(|label| render_heading_for_label(label))
-                .map(|heading| json!(heading))
-        });
+    let heading = cell.get("renderHeadingDegrees").cloned().or_else(|| {
+        plan.labels
+            .get(index)
+            .and_then(|label| render_heading_for_label(label))
+            .map(|heading| json!(heading))
+    });
 
     let mut compact = Map::new();
     compact.insert(
@@ -1291,10 +1276,7 @@ pub(crate) fn preview_result(value: Value, plan: &PreviewPlan) -> CallToolResult
     if let Some(entry) = value.get("sourceFrames") {
         let valid = entry.as_array().is_some_and(|frames| {
             frames.iter().all(|frame| {
-                frame.is_null()
-                    || frame
-                        .as_u64()
-                        .is_some_and(|value| value <= SAFE_MAX)
+                frame.is_null() || frame.as_u64().is_some_and(|value| value <= SAFE_MAX)
             })
         });
         if !valid {
@@ -1404,10 +1386,7 @@ pub(crate) async fn compare_candidates(
             // previewBatch with visiblePixelMasks enabled. If the probe is
             // unavailable or omits lighting, keep the row honest and unmeasured.
             let mut probe_request = base_object.clone();
-            probe_request.insert(
-                "previewBatch".to_owned(),
-                candidate.preview_batch.clone(),
-            );
+            probe_request.insert("previewBatch".to_owned(), candidate.preview_batch.clone());
             probe_request.remove("views");
             probe_request.remove("columns");
             if let Some(first_view) = plan.native_views.first() {
@@ -1417,9 +1396,7 @@ pub(crate) async fn compare_candidates(
             match transport.render(Value::Object(probe_request)).await {
                 Ok(probe_response) => match probe_response.get("ok").and_then(Value::as_bool) {
                     Some(true) => {
-                        if probe_response.get("revision").and_then(Value::as_u64)
-                            != Some(pinned)
-                        {
+                        if probe_response.get("revision").and_then(Value::as_u64) != Some(pinned) {
                             return Err(tool_error(
                                 "stale-revision",
                                 &format!(
@@ -1457,8 +1434,7 @@ pub(crate) async fn compare_candidates(
                         lighting_unmeasured_reason = Some(code.to_owned());
                     }
                     None => {
-                        lighting_unmeasured_reason =
-                            Some("incompatible-lighting-probe".to_owned());
+                        lighting_unmeasured_reason = Some("incompatible-lighting-probe".to_owned());
                     }
                 },
                 Err(error) => {
@@ -1470,20 +1446,32 @@ pub(crate) async fn compare_candidates(
         row.insert("id".to_owned(), json!(candidate.id));
         row.insert("previewDigest".to_owned(), json!(preview_digest));
         row.insert("revision".to_owned(), json!(pinned));
-        row.insert("width".to_owned(), metadata.get("width").cloned().unwrap_or(Value::Null));
-        row.insert("height".to_owned(), metadata.get("height").cloned().unwrap_or(Value::Null));
-        row.insert("columns".to_owned(), metadata.get("columns").cloned().unwrap_or(Value::Null));
-        row.insert("views".to_owned(), metadata.get("views").cloned().unwrap_or(Value::Null));
-        row.insert("framing".to_owned(), framing);
         row.insert(
-            "lighting".to_owned(),
-            lighting.unwrap_or(Value::Null),
+            "width".to_owned(),
+            metadata.get("width").cloned().unwrap_or(Value::Null),
         );
+        row.insert(
+            "height".to_owned(),
+            metadata.get("height").cloned().unwrap_or(Value::Null),
+        );
+        row.insert(
+            "columns".to_owned(),
+            metadata.get("columns").cloned().unwrap_or(Value::Null),
+        );
+        row.insert(
+            "views".to_owned(),
+            metadata.get("views").cloned().unwrap_or(Value::Null),
+        );
+        row.insert("framing".to_owned(), framing);
+        row.insert("lighting".to_owned(), lighting.unwrap_or(Value::Null));
         row.insert("lightingSource".to_owned(), json!(lighting_source));
         if let Some(reason) = &lighting_unmeasured_reason {
             row.insert("lightingUnmeasuredReason".to_owned(), json!(reason));
         }
-        row.insert("cells".to_owned(), metadata.get("cells").cloned().unwrap_or(Value::Null));
+        row.insert(
+            "cells".to_owned(),
+            metadata.get("cells").cloned().unwrap_or(Value::Null),
+        );
         rows.push(Value::Object(row));
         images.push((candidate.id.clone(), png));
     }
@@ -1499,7 +1487,9 @@ pub(crate) async fn compare_candidates(
         .cloned()
         .unwrap_or(Value::Null);
     let cell_framing_matched = !first_cells.is_null()
-        && rows.iter().all(|row| row.get("cells") == Some(&first_cells));
+        && rows
+            .iter()
+            .all(|row| row.get("cells") == Some(&first_cells));
     let framing_matched = framing_present
         && rows
             .iter()
@@ -1588,9 +1578,7 @@ fn candidate_result(comparison: CandidateComparison) -> CallToolResult {
 
 fn pinned_base_revision(arguments: &Map<String, Value>) -> Option<u64> {
     match arguments.get("baseRevision") {
-        Some(Value::Number(number)) => number
-            .as_u64()
-            .filter(|revision| *revision <= SAFE_MAX),
+        Some(Value::Number(number)) => number.as_u64().filter(|revision| *revision <= SAFE_MAX),
         _ => None,
     }
 }
@@ -1656,7 +1644,8 @@ mod tests {
     }
 
     struct CandidateTransport {
-        replies: std::sync::Mutex<std::collections::VecDeque<Result<Value, crate::SceneTransportError>>>,
+        replies:
+            std::sync::Mutex<std::collections::VecDeque<Result<Value, crate::SceneTransportError>>>,
         requests: std::sync::Mutex<Vec<Value>>,
     }
 
@@ -1697,17 +1686,12 @@ mod tests {
             request: Value,
         ) -> crate::TransportFuture<'_, Result<Value, crate::SceneTransportError>> {
             self.requests.lock().unwrap().push(request);
-            let reply = self
-                .replies
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| {
-                    Err(crate::SceneTransportError::new(
-                        codes::INCOMPATIBLE,
-                        "candidate test transport has no render reply",
-                    ))
-                });
+            let reply = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| {
+                Err(crate::SceneTransportError::new(
+                    codes::INCOMPATIBLE,
+                    "candidate test transport has no render reply",
+                ))
+            });
             Box::pin(async move { reply })
         }
         fn export(
@@ -1901,10 +1885,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(parsed.len(), 2);
-        let geometry_candidates = json!([
-            candidate_batch("bow-a"),
-            candidate_batch("bow-b")
-        ]);
+        let geometry_candidates = json!([candidate_batch("bow-a"), candidate_batch("bow-b")]);
         assert!(
             parse_candidate_batches(
                 Some(&geometry_candidates),
@@ -1927,11 +1908,10 @@ mod tests {
 
     #[test]
     fn candidate_batches_validate_additive_neutral_scope_and_revision() {
-        let valid = json!([
-            candidate_batch("bow-a"),
-            candidate_batch("bow-b")
-        ]);
-        let parsed = parse_candidate_batches(Some(&valid), 7, None).unwrap().unwrap();
+        let valid = json!([candidate_batch("bow-a"), candidate_batch("bow-b")]);
+        let parsed = parse_candidate_batches(Some(&valid), 7, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].id, "bow-a");
         assert_eq!(parsed[1].id, "bow-b");
@@ -2017,7 +1997,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn candidate_comparison_probes_visible_pixel_masks_for_shared_lighting_without_preference() {
+    async fn candidate_comparison_probes_visible_pixel_masks_for_shared_lighting_without_preference(
+    ) {
         let (request, plan) = translate_request(&args(json!({
             "baseRevision": 7,
             "views": ["front", "side"],
@@ -2051,7 +2032,10 @@ mod tests {
         assert_eq!(comparison.metadata["lightingConsistent"], true);
         assert_eq!(comparison.metadata["lightingMeasured"], true);
         assert_eq!(comparison.metadata["lightingStatus"], "matched");
-        assert_eq!(comparison.metadata["selection"]["chosenCandidateId"], Value::Null);
+        assert_eq!(
+            comparison.metadata["selection"]["chosenCandidateId"],
+            Value::Null
+        );
         assert_eq!(comparison.metadata["candidates"][0]["id"], "bow-a");
         assert_eq!(
             comparison.metadata["candidates"][0]["lightingSource"],
@@ -2077,16 +2061,28 @@ mod tests {
         let requests = transport.requests.lock().unwrap();
         assert_eq!(requests.len(), 4);
         // Sheet render then single-view visiblePixelMasks probe per candidate.
-        assert_eq!(requests[0]["previewBatch"]["commands"][0]["partId"], "bow-a");
+        assert_eq!(
+            requests[0]["previewBatch"]["commands"][0]["partId"],
+            "bow-a"
+        );
         assert_eq!(requests[0]["views"], requests[2]["views"]);
         assert!(requests[0].get("visiblePixelMasks").is_none());
-        assert_eq!(requests[1]["previewBatch"]["commands"][0]["partId"], "bow-a");
+        assert_eq!(
+            requests[1]["previewBatch"]["commands"][0]["partId"],
+            "bow-a"
+        );
         assert_eq!(requests[1]["visiblePixelMasks"], true);
         assert_eq!(requests[1]["view"], "front");
         assert!(requests[1].get("views").is_none());
         assert!(requests[1].get("columns").is_none());
-        assert_eq!(requests[2]["previewBatch"]["commands"][0]["partId"], "bow-b");
-        assert_eq!(requests[3]["previewBatch"]["commands"][0]["partId"], "bow-b");
+        assert_eq!(
+            requests[2]["previewBatch"]["commands"][0]["partId"],
+            "bow-b"
+        );
+        assert_eq!(
+            requests[3]["previewBatch"]["commands"][0]["partId"],
+            "bow-b"
+        );
         assert_eq!(requests[3]["visiblePixelMasks"], true);
         assert_eq!(requests[1]["targetPartIds"], json!(["hull"]));
         for request in requests.iter() {
@@ -2095,9 +2091,8 @@ mod tests {
         drop(requests);
 
         // Framing change: auto-fit drift is flagged, never assumed matched.
-        let mut mismatched = candidate_reply(
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        );
+        let mut mismatched =
+            candidate_reply("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         mismatched["framing"]["center"] = json!([9.0, 9.0, 9.0]);
         let transport = CandidateTransport::new(vec![
             Ok(candidate_reply(
@@ -2116,7 +2111,10 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|caveat| caveat.as_str().unwrap().contains("not identical fixed framing")));
+            .any(|caveat| caveat
+                .as_str()
+                .unwrap()
+                .contains("not identical fixed framing")));
 
         // Probe-detected lighting change: confounded, never claimed matched.
         let mut lit = real_lighting();
@@ -2177,7 +2175,10 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|caveat| caveat.as_str().unwrap().contains("Lighting inputs were unavailable")));
+            .any(|caveat| caveat
+                .as_str()
+                .unwrap()
+                .contains("Lighting inputs were unavailable")));
 
         // Candidate failure carries its id and stays an error.
         let transport = CandidateTransport::new(vec![
@@ -2193,7 +2194,9 @@ mod tests {
         ]);
         let failed = compare_candidates(
             &transport,
-            translate_request(&args(json!({ "baseRevision": 7 }))).unwrap().0,
+            translate_request(&args(json!({ "baseRevision": 7 })))
+                .unwrap()
+                .0,
             &plan,
             &candidates,
         )
@@ -2209,9 +2212,8 @@ mod tests {
     fn preview_result_passes_through_preview_digest_when_present() {
         let (_, plan) = translate_request(&args(json!({ "baseRevision": 7 }))).unwrap();
         let mut value = fixture();
-        value["previewDigest"] = json!(
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        );
+        value["previewDigest"] =
+            json!("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
         let result = preview_result(value, &plan);
         let metadata = result.structured_content.unwrap();
         assert_eq!(
@@ -2262,22 +2264,30 @@ mod tests {
             "columns": 3
         })))
         .unwrap();
-        assert_eq!(request["views"], json!([
-            { "view": "front" },
-            { "view": "left" },
-            { "view": "right" },
-            { "view": "three-quarter" },
-            { "view": "back" },
-            { "view": "top" }
-        ]));
-        assert_eq!(plan.labels, ["front", "side", "right", "three-quarter", "back", "top"]);
-        assert_eq!(plan.native_views, ["front", "left", "right", "three-quarter", "back", "top"]);
+        assert_eq!(
+            request["views"],
+            json!([
+                { "view": "front" },
+                { "view": "left" },
+                { "view": "right" },
+                { "view": "three-quarter" },
+                { "view": "back" },
+                { "view": "top" }
+            ])
+        );
+        assert_eq!(
+            plan.labels,
+            ["front", "side", "right", "three-quarter", "back", "top"]
+        );
+        assert_eq!(
+            plan.native_views,
+            ["front", "left", "right", "three-quarter", "back", "top"]
+        );
         assert_eq!(plan.rows, 2);
 
         // The checked-in fixture carries asymmetric bounds/center and per-cell
         // headings; preview metadata preserves the orientation mapping.
-        let (_, default_plan) =
-            translate_request(&args(json!({ "baseRevision": 7 }))).unwrap();
+        let (_, default_plan) = translate_request(&args(json!({ "baseRevision": 7 }))).unwrap();
         let result = preview_result(fixture(), &default_plan);
         assert_eq!(result.is_error, Some(false));
         let metadata = result.structured_content.as_ref().unwrap();
@@ -2509,7 +2519,7 @@ mod tests {
             json!({ "baseRevision": 7, "targetGroupIds": "g" }),
             json!({ "baseRevision": 7, "isolateNodeIds": [] }),
             json!({ "baseRevision": 7, "isolateNodeIds": [" "] }),
-            json!({ "baseRevision": 7, "views": ["front", "left", "right", "back", "top", "front", "left", "right", "back", "top"] })
+            json!({ "baseRevision": 7, "views": ["front", "left", "right", "back", "top", "front", "left", "right", "back", "top"] }),
         ];
         for case in cases {
             let error = translate_request(&args(case.clone()))

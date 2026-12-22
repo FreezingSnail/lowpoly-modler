@@ -259,11 +259,13 @@ impl SocketTransport {
                 state.recovery = Some(SceneChange::SceneReset);
                 Ok(())
             }
-            Err(error) if error.code == codes::SCENE_RESET => {
-                Err(self.terminal(state, SceneTransportError::new(
-                    codes::SESSION_ENDED, "The pending attachment was closed.",
-                )))
-            }
+            Err(error) if error.code == codes::SCENE_RESET => Err(self.terminal(
+                state,
+                SceneTransportError::new(
+                    codes::SESSION_ENDED,
+                    "The pending attachment was closed.",
+                ),
+            )),
             Err(error) => Err(self.terminal(state, error)),
         }
     }
@@ -423,11 +425,29 @@ impl SocketTransport {
                 .and_then(|payload| payload.get("action"))
                 .and_then(Value::as_str)
                 == Some("commit");
-        let mutation = bake_commit || matches!(action,
-            RequestAction::Apply | RequestAction::SaveProject | RequestAction::NewProject |
-            RequestAction::OpenProject | RequestAction::ImportModel | RequestAction::InsertComponent |
-            RequestAction::AssignNormalMap);
-        let outcome_action = if mutation { RequestAction::Apply } else { action };
+        let generated_apply = action == RequestAction::GeneratedComponent
+            && query
+                .as_ref()
+                .and_then(|payload| payload.get("mode"))
+                .and_then(Value::as_str)
+                == Some("apply");
+        let mutation = bake_commit
+            || generated_apply
+            || matches!(
+                action,
+                RequestAction::Apply
+                    | RequestAction::SaveProject
+                    | RequestAction::NewProject
+                    | RequestAction::OpenProject
+                    | RequestAction::ImportModel
+                    | RequestAction::InsertComponent
+                    | RequestAction::AssignNormalMap
+            );
+        let outcome_action = if mutation {
+            RequestAction::Apply
+        } else {
+            action
+        };
         if mutation && state.unknown_outcome {
             return Err(SceneTransportError::new(
                 codes::EDIT_OUTCOME_UNKNOWN,
@@ -503,9 +523,10 @@ impl SocketTransport {
             let envelope = match read_envelope(&mut &connection.stream, MAX_RESPONSE_BYTES) {
                 Ok(envelope) => envelope,
                 Err(modler_scene_ipc::FrameError::Io(error)) if is_timeout(&error) => {
-                    // Never reuse a timed-out inspection stream. A partial
-                    // frame or a late result cannot be parsed as a new reply.
-                    if !connection.pending && (action == RequestAction::Inspect || mutation) {
+                    // Any action can leave a partial frame or a late app timeout.
+                    // The idle probe would treat that error as terminal for the
+                    // entire helper. Retire the stream and require a fresh read.
+                    if !connection.pending {
                         state.recovery = Some(SceneChange::SceneReset);
                     } else {
                         state.connection = Some(connection);
@@ -524,7 +545,11 @@ impl SocketTransport {
                 }
                 Err(modler_scene_ipc::FrameError::Io(error)) if is_eof(&error) => {
                     if !connection.pending {
-                        return Err(self.handle_change(state, outcome_action, SceneChange::SceneReset));
+                        return Err(self.handle_change(
+                            state,
+                            outcome_action,
+                            SceneChange::SceneReset,
+                        ));
                     }
                     let error = self.terminal(
                         state,
@@ -574,9 +599,7 @@ impl SocketTransport {
                     if let Some(change) = SceneChange::from_code(&converted.code) {
                         return Err(self.handle_change(state, outcome_action, change));
                     }
-                    if mutation
-                        && converted.code == codes::EDIT_OUTCOME_UNKNOWN
-                    {
+                    if mutation && converted.code == codes::EDIT_OUTCOME_UNKNOWN {
                         state.unknown_outcome = true;
                     }
                     match converted.code.as_str() {
@@ -629,11 +652,27 @@ impl SocketTransport {
 }
 
 impl SceneTransport for SocketTransport {
-    fn camera_view(&self, query: Map<String, Value>) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+    fn camera_view(
+        &self,
+        query: Map<String, Value>,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move {
             let mut state = self.state.lock().await;
-            self.call(&mut state, RequestAction::CameraView, None, Some(query),
-                None, None, None, None, None, None, None, None, None)
+            self.call(
+                &mut state,
+                RequestAction::CameraView,
+                None,
+                Some(query),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         })
     }
 
@@ -971,6 +1010,38 @@ impl SceneTransport for SocketTransport {
                 None,
                 None,
                 Some(insert_component),
+                None,
+            )
+        })
+    }
+
+    fn generated_component(
+        &self,
+        request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async move {
+            let Value::Object(payload) = request else {
+                return Err(SceneTransportError::new(
+                    codes::INCOMPATIBLE,
+                    "The generated component request must be an object.",
+                ));
+            };
+            let payload = crate::generated_artifact::resolve(payload)
+                .map_err(|message| SceneTransportError::new(codes::INCOMPATIBLE, message))?;
+            let mut state = self.state.lock().await;
+            self.call(
+                &mut state,
+                RequestAction::GeneratedComponent,
+                None,
+                Some(payload),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
                 None,
             )
         })
@@ -1573,6 +1644,7 @@ mod tests {
             RequestAction::OpenProject => panic!("unexpected open project request"),
             RequestAction::ImportModel => panic!("unexpected import model request"),
             RequestAction::InsertComponent => panic!("unexpected insert component request"),
+            RequestAction::GeneratedComponent => panic!("unexpected generated component request"),
             RequestAction::AssignNormalMap => panic!("unexpected assign normal map request"),
             RequestAction::CameraView => panic!("unexpected camera view request"),
             RequestAction::BakeNormals => panic!("unexpected bake request"),
@@ -1647,6 +1719,7 @@ mod tests {
             RequestAction::OpenProject => panic!("unexpected open project request"),
             RequestAction::ImportModel => panic!("unexpected import model request"),
             RequestAction::InsertComponent => panic!("unexpected insert component request"),
+            RequestAction::GeneratedComponent => panic!("unexpected generated component request"),
             RequestAction::AssignNormalMap => panic!("unexpected assign normal map request"),
             RequestAction::CameraView => panic!("unexpected camera view request"),
             RequestAction::BakeNormals => panic!("unexpected bake request"),
@@ -1745,6 +1818,7 @@ mod tests {
             RequestAction::OpenProject => panic!("unexpected open project request"),
             RequestAction::ImportModel => panic!("unexpected import model request"),
             RequestAction::InsertComponent => panic!("unexpected insert component request"),
+            RequestAction::GeneratedComponent => panic!("unexpected generated component request"),
             RequestAction::AssignNormalMap => panic!("unexpected assign normal map request"),
             RequestAction::CameraView => panic!("unexpected camera view request"),
             RequestAction::BakeNormals => panic!("unexpected bake request"),
@@ -1796,13 +1870,25 @@ mod tests {
     async fn recovery_pair_disconnect_stays_terminal() {
         let transport = transport(Path::new("/unused"));
         let (stream, mut peer) = UnixStream::pair().unwrap();
-        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
-        write_envelope(&mut peer, &Envelope::Attachment(AttachmentFrame {
-            state: AttachmentState::Ended, attachment_id: "previous".to_owned(),
-            code: Some(codes::ACCESS_DENIED.to_owned()), message: None,
-        })).unwrap();
+        transport.state.lock().await.connection = Some(Connection {
+            stream,
+            pending: false,
+        });
+        write_envelope(
+            &mut peer,
+            &Envelope::Attachment(AttachmentFrame {
+                state: AttachmentState::Ended,
+                attachment_id: "previous".to_owned(),
+                code: Some(codes::ACCESS_DENIED.to_owned()),
+                message: None,
+            }),
+        )
+        .unwrap();
         for _ in 0..2 {
-            assert_eq!(transport.inspect(None).await.unwrap_err().code, codes::ACCESS_DENIED);
+            assert_eq!(
+                transport.inspect(None).await.unwrap_err().code,
+                codes::ACCESS_DENIED
+            );
         }
     }
 
@@ -1810,9 +1896,15 @@ mod tests {
     async fn recovery_pair_idle_eof_blocks_writes_until_fresh_inspection() {
         let transport = transport(Path::new("/unused"));
         let (stream, peer) = UnixStream::pair().unwrap();
-        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
+        transport.state.lock().await.connection = Some(Connection {
+            stream,
+            pending: false,
+        });
         drop(peer);
-        let failure = transport.apply(Value::Object(Map::new())).await.unwrap_err();
+        let failure = transport
+            .apply(Value::Object(Map::new()))
+            .await
+            .unwrap_err();
         assert_eq!(failure.code, codes::SCENE_RESET);
         assert!(transport.state.lock().await.terminal.is_none());
         assert!(transport.state.lock().await.connection.is_none());
@@ -1821,44 +1913,220 @@ mod tests {
     #[tokio::test]
     async fn recovery_pair_timeout_drops_late_reply_and_requires_summary() {
         let transport = SocketTransport::with_timeouts(
-            "/unused", Duration::from_millis(100), Duration::from_millis(20),
+            "/unused",
+            Duration::from_millis(100),
+            Duration::from_millis(20),
         );
         let (stream, mut peer) = UnixStream::pair().unwrap();
-        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
-        assert_eq!(transport.inspect(None).await.unwrap_err().code, codes::TIMEOUT);
-        let Envelope::Request(request) = read_envelope(&mut peer, MAX_REQUEST_BYTES).unwrap() else { panic!() };
-        assert!(write_envelope(&mut peer, &Envelope::Result(ResultFrame {
-            id: request.id, data: Map::new(),
-        })).is_err());
+        transport.state.lock().await.connection = Some(Connection {
+            stream,
+            pending: false,
+        });
+        assert_eq!(
+            transport.inspect(None).await.unwrap_err().code,
+            codes::TIMEOUT
+        );
+        let Envelope::Request(request) = read_envelope(&mut peer, MAX_REQUEST_BYTES).unwrap()
+        else {
+            panic!()
+        };
+        assert!(write_envelope(
+            &mut peer,
+            &Envelope::Result(ResultFrame {
+                id: request.id,
+                data: Map::new(),
+            })
+        )
+        .is_err());
         let details = Map::from_iter([("kind".to_owned(), Value::from("parts"))]);
-        assert_eq!(transport.inspect(Some(details)).await.unwrap_err().code, codes::SCENE_RESET);
+        assert_eq!(
+            transport.inspect(Some(details)).await.unwrap_err().code,
+            codes::SCENE_RESET
+        );
 
+        assert_summary_recovers(&transport).await;
+    }
+
+    async fn assert_summary_recovers(transport: &SocketTransport) {
         // Simulate the new, approved attachment without binding a filesystem socket.
         let (stream, mut peer) = UnixStream::pair().unwrap();
-        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
+        transport.state.lock().await.connection = Some(Connection {
+            stream,
+            pending: false,
+        });
         let server = std::thread::spawn(move || {
-            let Envelope::Request(request) = read_envelope(&mut peer, MAX_REQUEST_BYTES).unwrap() else { panic!() };
+            let Envelope::Request(request) = read_envelope(&mut peer, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!()
+            };
             assert_eq!(request.action, RequestAction::Inspect);
             let data = Map::from_iter([("revision".to_owned(), Value::from(42))]);
-            write_envelope(&mut peer, &Envelope::Result(ResultFrame { id: request.id, data })).unwrap();
+            write_envelope(
+                &mut peer,
+                &Envelope::Result(ResultFrame {
+                    id: request.id,
+                    data,
+                }),
+            )
+            .unwrap();
         });
         let summary = Map::from_iter([("kind".to_owned(), Value::from("summary"))]);
-        assert_eq!(transport.inspect(Some(summary)).await.unwrap()["revision"], 42);
+        assert_eq!(
+            transport.inspect(Some(summary)).await.unwrap()["revision"],
+            42
+        );
         assert!(transport.state.lock().await.recovery.is_none());
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovery_pair_late_render_timeout_cannot_poison_subsequent_inspections() {
+        let transport = SocketTransport::with_timeouts(
+            "/unused",
+            Duration::from_millis(100),
+            Duration::from_millis(20),
+        );
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        transport.state.lock().await.connection = Some(Connection {
+            stream,
+            pending: false,
+        });
+        let error = transport
+            .render(Value::Object(Map::new()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, codes::TIMEOUT);
+        let Envelope::Request(request) = read_envelope(&mut peer, MAX_REQUEST_BYTES).unwrap()
+        else {
+            panic!("expected render request");
+        };
+        assert_eq!(request.action, RequestAction::Render);
+        // The app and helper both have ten-second deadlines. Simulate the app
+        // sending its timeout just after the helper stopped waiting.
+        let late = write_envelope(
+            &peer,
+            &Envelope::Error(ErrorFrame {
+                id: Some(request.id),
+                code: codes::TIMEOUT.to_owned(),
+                message: "The app did not return a scene result before the deadline.".to_owned(),
+                details: None,
+            }),
+        );
+        drop(peer);
+        let blocked = transport
+            .apply(Value::Object(Map::new()))
+            .await
+            .unwrap_err();
+        assert_eq!(blocked.code, codes::SCENE_RESET);
+        assert!(late.is_err());
+        assert!(transport.state.lock().await.terminal.is_none());
+
+        assert_summary_recovers(&transport).await;
     }
 
     #[tokio::test]
     async fn recovery_pair_lost_write_never_replays() {
         let transport = transport(Path::new("/unused"));
         let (stream, mut peer) = UnixStream::pair().unwrap();
-        transport.state.lock().await.connection = Some(Connection { stream, pending: false });
+        transport.state.lock().await.connection = Some(Connection {
+            stream,
+            pending: false,
+        });
         let server = std::thread::spawn(move || {
-            assert!(matches!(read_envelope(&mut peer, MAX_REQUEST_BYTES), Ok(Envelope::Request(_))));
+            assert!(matches!(
+                read_envelope(&mut peer, MAX_REQUEST_BYTES),
+                Ok(Envelope::Request(_))
+            ));
         });
         for _ in 0..2 {
-            assert_eq!(transport.apply(Value::Object(Map::new())).await.unwrap_err().code, codes::EDIT_OUTCOME_UNKNOWN);
+            assert_eq!(
+                transport
+                    .apply(Value::Object(Map::new()))
+                    .await
+                    .unwrap_err()
+                    .code,
+                codes::EDIT_OUTCOME_UNKNOWN
+            );
         }
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn generated_preflight_is_read_only_and_lost_apply_is_never_replayed() {
+        let transport = transport(Path::new("/unused"));
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        transport.state.lock().await.connection = Some(Connection {
+            stream,
+            pending: false,
+        });
+        let server = std::thread::spawn(move || {
+            let Envelope::Request(preflight) = read_envelope(&mut peer, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("preflight frame")
+            };
+            assert_eq!(preflight.action, RequestAction::GeneratedComponent);
+            assert_eq!(
+                preflight
+                    .query
+                    .as_ref()
+                    .and_then(RequestPayload::as_object)
+                    .unwrap()
+                    .get("mode")
+                    .and_then(Value::as_str),
+                Some("preflight")
+            );
+            write_envelope(
+                &mut peer,
+                &Envelope::Result(ResultFrame {
+                    id: preflight.id,
+                    data: Map::from_iter([("ok".into(), Value::Bool(true))]),
+                }),
+            )
+            .unwrap();
+            let Envelope::Request(apply) = read_envelope(&mut peer, MAX_REQUEST_BYTES).unwrap()
+            else {
+                panic!("apply frame")
+            };
+            assert_eq!(apply.action, RequestAction::GeneratedComponent);
+            assert_eq!(
+                apply
+                    .query
+                    .as_ref()
+                    .and_then(RequestPayload::as_object)
+                    .unwrap()
+                    .get("mode")
+                    .and_then(Value::as_str),
+                Some("apply")
+            );
+            // Drop the acknowledgement after the editor may have committed.
+        });
+        let call = |mode: &'static str| {
+            let transport = &transport;
+            async move {
+                let query = Map::from_iter([("mode".into(), Value::String(mode.into()))]);
+                let mut state = transport.state.lock().await;
+                transport.call(
+                    &mut state,
+                    RequestAction::GeneratedComponent,
+                    None,
+                    Some(query),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+        };
+        assert_eq!(call("preflight").await.unwrap()["ok"], true);
+        let lost = call("apply").await.unwrap_err();
+        assert_eq!(lost.code, codes::EDIT_OUTCOME_UNKNOWN);
+        let blocked = call("apply").await.unwrap_err();
+        assert_eq!(blocked.code, codes::EDIT_OUTCOME_UNKNOWN);
         server.join().unwrap();
     }
 

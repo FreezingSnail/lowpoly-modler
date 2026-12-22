@@ -4760,6 +4760,86 @@ bytes report the actual size before any save. Review the preview before saving.
 
 ### Local archive tools
 
+### Local procedural component handoff
+
+The opt-in `apply_generated_component` tool accepts a short receipt. The model
+does not send mesh data or generator source through MCP. Run the TypeScript
+authoring script in your workspace with Node and `tsx`; for example:
+
+```sh
+mkdir -m 700 /private/tmp/modler-generated
+MODLER_GENERATED_ARTIFACT_DIR=/private/tmp/modler-generated node --import tsx scripts/headless/validate-procedural.ts --publish
+MODLER_GENERATED_ARTIFACT_DIR=/private/tmp/modler-generated node --import tsx scripts/headless/validate-procedural.ts --input model.json --publish
+```
+
+Configure the MCP helper and authoring process with the same
+`MODLER_GENERATED_ARTIFACT_DIR` value. Use a directory owned by the current
+user with owner-only permissions (`0700`). Keep it local to the machine; do not
+put it in a project, shared folder or source control. The helper advertises the
+tool only when staging is configured. Receipts expire after 30
+minutes. Receipt reads reject expired files by both receipt expiry and verified
+file modification time; the publisher cleanup routine removes only expired,
+owner-owned files when the local workflow invokes it.
+
+Use this setup in Codex or OpenCode by adding the environment variable to the
+Lowpoly Modler MCP server entry and exporting it in the shell that runs the
+authoring script. The desktop helper must run as the same user. The example
+prints only its receipt and bounded counts, never artifact bytes or local paths.
+
+Start with a fresh `inspect_scene` summary, then compile and publish the package.
+Use the summary's opaque generation string and revision, and copy four fields
+from the publisher's nested `receipt`. This example assembles the tool arguments
+from the two results in JavaScript.
+
+```js
+const { artifactId, digest, compressedBytes, expiresAt } = publication.receipt
+const request = {
+  mode: "preflight", operation: "create",
+  generation: summary.generation, baseRevision: summary.revision,
+  artifactId, digest, compressedBytes, expiresAt
+}
+```
+
+Here `compressedBytes` is the integer size. The helper reads the data locally.
+Pass `request` to `apply_generated_component`. Review the bounded diagnostics. Submit one explicit
+`mode: "apply"` request at the same generation and revision, then inspect the
+new root and its descendants with scoped `inspect_scene` queries. Use a
+distinct instance key for another copy. Regeneration requires the explicit
+managed root id and remains subject to the desktop regeneration capability.
+
+To revise a managed instance, compile again with the same model and instance
+keys. Call `apply_generated_component` once with `mode: "preflight"`,
+`operation: "regenerate"` and the inspected `targetRootId`; review any field
+conflicts, then send one explicit apply with the same pins. Unchanged fields
+can retain manual edits. A field changed differently by both the artist and
+the generator blocks the full update; resolve it with an ordinary edit, inspect
+again and preview a fresh revision.
+
+Rollback is one normal editor Undo after a successful apply; the generated
+marker and geometry return together. Redo reapplies the same history entry. If
+the apply acknowledgement is lost, treat it as unknown: refresh the summary
+and inspect the stable root id and fingerprint before choosing an action. Do
+not replay an old receipt or stale revision. If a generated component should
+become ordinary geometry, use the editor's regular duplicate/edit workflow;
+importing or duplicating the managed hierarchy clears its ownership identity.
+
+The offline comparison commands are:
+
+```sh
+node scripts/benchmark/procedural-offline.mjs /tmp/modler-procedural-payloads
+node --import tsx scripts/benchmark/procedural-editor-iterations.mjs /tmp/modler-procedural-editor.json
+```
+
+The second command runs local `EditorSession` transactions, not Codex/OpenCode
+desktop hosts. Provider tokens, matched rendered previews, UI stalls, memory,
+and helper identities remain unavailable until captured from configured hosts.
+
+If an apply reply is lost, treat the result as unknown. Refresh the summary,
+inspect the stable root id and fingerprint, and decide manually whether a new
+action is needed. Never resend the old receipt. An expired or stale receipt
+requires recompilation with fresh pins. Ordinary MCP tools and the manual
+component picker remain available when local staging is not configured.
+
 Run from the repository root with Node and the installed project dependencies.
 
 ```sh

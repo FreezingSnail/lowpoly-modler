@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use modler_scene_ipc::endpoint::resolve_socket_path;
-use modler_scene_ipc::{codes, is_recovery_inspection, DelegationFrame, DelegationRole, RequestAction};
+use modler_scene_ipc::{
+    codes, is_recovery_inspection, DelegationFrame, DelegationRole, RequestAction,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauri::ipc::Channel;
@@ -387,10 +389,7 @@ impl Router {
         attachment_id
     }
 
-    fn active_grant_for_registration(
-        &self,
-        registration: &Registration,
-    ) -> Option<&GrantRecord> {
+    fn active_grant_for_registration(&self, registration: &Registration) -> Option<&GrantRecord> {
         let lease = self
             .write_leases
             .get(&registration.id)
@@ -413,10 +412,7 @@ impl Router {
             .min_by_key(|grant| grant.order)
     }
 
-    fn active_grants_for_registration(
-        &self,
-        registration: &Registration,
-    ) -> Vec<SceneActiveGrant> {
+    fn active_grants_for_registration(&self, registration: &Registration) -> Vec<SceneActiveGrant> {
         let mut grants: Vec<&GrantRecord> = self
             .grants
             .values()
@@ -635,10 +631,18 @@ fn action_requires_write_ownership(
         | RequestAction::ImportModel
         | RequestAction::InsertComponent
         | RequestAction::AssignNormalMap => true,
-        RequestAction::BakeNormals => query
-            .and_then(|payload| payload.get("action"))
-            .and_then(Value::as_str)
-            == Some("commit"),
+        RequestAction::GeneratedComponent => {
+            query
+                .and_then(|payload| payload.get("mode"))
+                .and_then(Value::as_str)
+                == Some("apply")
+        }
+        RequestAction::BakeNormals => {
+            query
+                .and_then(|payload| payload.get("action"))
+                .and_then(Value::as_str)
+                == Some("commit")
+        }
         RequestAction::CameraView
         | RequestAction::Inspect
         | RequestAction::Render
@@ -661,6 +665,7 @@ fn payload_base_revision(
     let payload = match action {
         RequestAction::Apply => batch,
         RequestAction::BakeNormals => query,
+        RequestAction::GeneratedComponent => query,
         RequestAction::NewProject => new_project,
         RequestAction::OpenProject => open_project,
         RequestAction::ImportModel => import_model,
@@ -965,10 +970,7 @@ impl SceneManager {
             SceneReplyPayload::Error { .. } => None,
         };
         let mut ownership_changed = false;
-        let previous_revision = router
-            .observed_revisions
-            .get(registration_id)
-            .copied();
+        let previous_revision = router.observed_revisions.get(registration_id).copied();
         if let Some(lease) = router.write_leases.get_mut(registration_id) {
             if lease.generation == generation {
                 if dispatch.write_action {
@@ -987,9 +989,7 @@ impl SceneManager {
                         }
                     }
                 } else if let Some(revision) = result_revision {
-                    if lease.attachment_id == dispatch.attachment_id
-                        && dispatch.recovery_inspect
-                    {
+                    if lease.attachment_id == dispatch.attachment_id && dispatch.recovery_inspect {
                         lease.revision = Some(revision);
                         lease.invalidated = false;
                     } else if previous_revision.is_some_and(|old| old != revision)
@@ -1044,10 +1044,7 @@ impl SceneManager {
             .find(|(_, lease)| lease.attachment_id == attachment_id)
             .map(|(registration_id, _)| registration_id.clone());
         if let Some(registration_id) = registration_id {
-            let observed = router
-                .observed_revisions
-                .get(&registration_id)
-                .copied();
+            let observed = router.observed_revisions.get(&registration_id).copied();
             if let Some(lease) = router.write_leases.get_mut(&registration_id) {
                 if observed.is_some() {
                     lease.revision = observed;
@@ -1711,6 +1708,16 @@ impl SceneManager {
                     "assign_normal_map does not accept a batch, inspection query, render, export, save, snapshot, new project, open project, import model or insert component request.",
                 ))
             }
+            RequestAction::GeneratedComponent if query.is_none() => {
+                return Err(SceneFailure::new(codes::INCOMPATIBLE, "generatedComponent requires its verified request payload."));
+            }
+            RequestAction::GeneratedComponent
+                if batch.is_some() || render.is_some() || export.is_some() || save.is_some()
+                    || snapshot.is_some() || new_project.is_some() || open_project.is_some()
+                    || import_model.is_some() || insert_component.is_some() || assign_normal_map.is_some() =>
+            {
+                return Err(SceneFailure::new(codes::INCOMPATIBLE, "generatedComponent accepts only its query payload."));
+            }
             RequestAction::CameraView | RequestAction::BakeNormals if query.is_none() => {
                 return Err(SceneFailure::new(
                     codes::INCOMPATIBLE,
@@ -1753,7 +1760,15 @@ impl SceneManager {
                 .and_then(Value::as_str)
                 == Some("commit");
         let write_action = action_requires_write_ownership(action, query.as_ref());
-        if (action == RequestAction::Apply || bake_commit) && attachment.unknown_outcome {
+        let generated_apply = action == RequestAction::GeneratedComponent
+            && query
+                .as_ref()
+                .and_then(|payload| payload.get("mode"))
+                .and_then(Value::as_str)
+                == Some("apply");
+        if (action == RequestAction::Apply || bake_commit || generated_apply)
+            && attachment.unknown_outcome
+        {
             return Err(SceneFailure::new(
                 codes::EDIT_OUTCOME_UNKNOWN,
                 "A previous edit result was lost. Inspect the scene successfully before another edit.",
@@ -1769,10 +1784,7 @@ impl SceneManager {
             )
         };
 
-        let observed_revision = router
-            .observed_revisions
-            .get(&registration_id)
-            .copied();
+        let observed_revision = router.observed_revisions.get(&registration_id).copied();
         let base_revision = if write_action {
             payload_base_revision(
                 action,
@@ -1804,15 +1816,12 @@ impl SceneManager {
                     .cloned();
                 match existing {
                     Some(lease)
-                        if lease.attachment_id == attachment_id
-                            && lease.grant_id == grant_id =>
+                        if lease.attachment_id == attachment_id && lease.grant_id == grant_id =>
                     {
                         if lease.invalidated {
                             return Err(stale_delegated_plan());
                         }
-                        if let (Some(base), Some(observed)) =
-                            (base_revision, observed_revision)
-                        {
+                        if let (Some(base), Some(observed)) = (base_revision, observed_revision) {
                             if base != observed {
                                 return Err(stale_delegated_plan());
                             }
@@ -1838,9 +1847,7 @@ impl SceneManager {
                         });
                     }
                     None => {
-                        if let (Some(base), Some(observed)) =
-                            (base_revision, observed_revision)
-                        {
+                        if let (Some(base), Some(observed)) = (base_revision, observed_revision) {
                             if base != observed {
                                 return Err(stale_delegated_plan());
                             }
@@ -1896,7 +1903,7 @@ impl SceneManager {
                 key: key.clone(),
                 attachment_id: attachment_id.to_owned(),
                 action,
-                may_commit: bake_commit,
+                may_commit: bake_commit || generated_apply,
                 write_action: ownership_lease_id.is_some(),
                 recovery_inspect,
                 reply: sender,

@@ -1062,6 +1062,118 @@
       }
     },
     {
+      "name": "apply_generated_component",
+      "title": "Apply generated component",
+      "description": "Apply a bounded local procedural artifact by short receipt. Explicitly select preflight/apply and create/regenerate; regenerate requires targetRootId. Arguments carry pins and receipt metadata only; payload bytes stay in private local staging.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "operation",
+          "generation",
+          "baseRevision",
+          "artifactId",
+          "digest",
+          "compressedBytes",
+          "expiresAt"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "preflight",
+              "apply"
+            ]
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "create",
+              "regenerate"
+            ]
+          },
+          "generation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque generation pin from inspect_scene."
+          },
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Revision pin from inspect_scene."
+          },
+          "artifactId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "compressedBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 327680
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "parentGroupId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "translation": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            }
+          },
+          "targetRootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "examples": [
+          {
+            "mode": "preflight",
+            "operation": "create",
+            "generation": "project#1.0.session.0",
+            "baseRevision": 7,
+            "artifactId": "0123456789abcdef0123456789abcdef",
+            "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "compressedBytes": 19000,
+            "expiresAt": 1893456000000
+          }
+        ]
+      }
+    },
+    {
       "name": "insert_component",
       "title": "Insert a saved component",
       "description": "Insert a picked native component. Optional animated:true includes node clips and nested rig bindings. parentGroupId attaches at a pivot. Poll with requestId.",

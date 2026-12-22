@@ -31,6 +31,7 @@ use modler_scene_ipc::{INSPECTION_TOO_LARGE_MESSAGE, MAX_INSPECTION_RESPONSE_BYT
 
 pub mod compact_render_preview;
 pub mod diagnose;
+mod generated_artifact;
 pub mod orchestrator;
 pub mod specialist;
 
@@ -40,8 +41,8 @@ mod compact_build_assembly;
 mod compact_create_part;
 mod compact_inspect_object;
 mod compact_repeat;
-mod compact_style_parts;
 mod compact_review_model;
+mod compact_style_parts;
 mod native_cache;
 mod socket;
 mod toon;
@@ -86,6 +87,7 @@ pub const NEW_PROJECT: &str = "new_project";
 pub const OPEN_PROJECT: &str = "open_project";
 pub const IMPORT_MODEL: &str = "import_model";
 pub const INSERT_COMPONENT: &str = "insert_component";
+pub const APPLY_GENERATED_COMPONENT: &str = "apply_generated_component";
 pub const BAKE_SURFACE_NORMALS: &str = "bake_surface_normals";
 pub const ASSIGN_NORMAL_MAP: &str = "assign_normal_map";
 pub const GET_MODELING_REFERENCE: &str = "get_modeling_reference";
@@ -108,7 +110,24 @@ pub const REVIEW_MODEL: &str = "review_model";
 
 /// All stable tool names exposed by this release, in catalog order.
 /// Single source for capability comparisons (see [`diagnose`]).
-pub const EXPECTED_TOOL_NAMES: [&str; 14] = [
+pub const EXPECTED_TOOL_NAMES: [&str; 15] = [
+    INSPECT_SCENE,
+    APPLY_EDITS,
+    RENDER_SCENE,
+    EXPORT_SCENE,
+    SAVE_PROJECT,
+    SNAPSHOT_PROJECT,
+    NEW_PROJECT,
+    OPEN_PROJECT,
+    IMPORT_MODEL,
+    APPLY_GENERATED_COMPONENT,
+    INSERT_COMPONENT,
+    BAKE_SURFACE_NORMALS,
+    ASSIGN_NORMAL_MAP,
+    CAMERA_VIEW,
+    GET_MODELING_REFERENCE,
+];
+pub const EXPECTED_TOOL_NAMES_WITHOUT_GENERATED: [&str; 14] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -127,7 +146,32 @@ pub const EXPECTED_TOOL_NAMES: [&str; 14] = [
 
 /// Explicit compact catalog tool registry. Full-catalog tools keep their
 /// released order; compact-only tools are listed explicitly after them.
-pub const COMPACT_TOOL_NAMES: [&str; 22] = [
+pub const COMPACT_TOOL_NAMES: [&str; 23] = [
+    INSPECT_SCENE,
+    APPLY_EDITS,
+    RENDER_SCENE,
+    EXPORT_SCENE,
+    SAVE_PROJECT,
+    SNAPSHOT_PROJECT,
+    NEW_PROJECT,
+    OPEN_PROJECT,
+    IMPORT_MODEL,
+    APPLY_GENERATED_COMPONENT,
+    INSERT_COMPONENT,
+    BAKE_SURFACE_NORMALS,
+    ASSIGN_NORMAL_MAP,
+    CAMERA_VIEW,
+    GET_MODELING_REFERENCE,
+    CREATE_PART,
+    REPEAT,
+    ASSEMBLE,
+    STYLE_PARTS,
+    BUILD_ASSEMBLY,
+    RENDER_PREVIEW,
+    INSPECT_OBJECT,
+    REVIEW_MODEL,
+];
+pub const COMPACT_TOOL_NAMES_WITHOUT_GENERATED: [&str; 22] = [
     INSPECT_SCENE,
     APPLY_EDITS,
     RENDER_SCENE,
@@ -184,10 +228,12 @@ impl CatalogProfile {
         }
     }
 
-    pub const fn tool_names(self) -> &'static [&'static str] {
+    pub fn tool_names(self) -> &'static [&'static str] {
         match self {
-            Self::Full => &EXPECTED_TOOL_NAMES,
-            Self::Compact => &COMPACT_TOOL_NAMES,
+            Self::Full if generated_artifact::is_configured() => &EXPECTED_TOOL_NAMES,
+            Self::Compact if generated_artifact::is_configured() => &COMPACT_TOOL_NAMES,
+            Self::Full => &EXPECTED_TOOL_NAMES_WITHOUT_GENERATED,
+            Self::Compact => &COMPACT_TOOL_NAMES_WITHOUT_GENERATED,
         }
     }
 }
@@ -254,10 +300,7 @@ const REFERENCE_ROLE_NEUTRAL_SETUP: &[&str] = &[
     "transform-group",
 ];
 
-fn reference_with_role_fields(
-    mut value: Value,
-    role: Option<specialist::SpecialistRole>,
-) -> Value {
+fn reference_with_role_fields(mut value: Value, role: Option<specialist::SpecialistRole>) -> Value {
     if let Some(role) = role {
         if let Some(map) = value.as_object_mut() {
             map.insert("role".to_owned(), json!(role.as_str()));
@@ -270,10 +313,7 @@ fn reference_with_role_fields(
     value
 }
 
-fn reference_role_denied(
-    role: specialist::SpecialistRole,
-    topic: &str,
-) -> Value {
+fn reference_role_denied(role: specialist::SpecialistRole, topic: &str) -> Value {
     json!({
         "ok": false,
         "code": "role-not-allowed",
@@ -285,28 +325,22 @@ fn reference_role_denied(
     })
 }
 
-fn reference_role_allows_example(
-    role: specialist::SpecialistRole,
-    entry: &Value,
-) -> bool {
+fn reference_role_allows_example(role: specialist::SpecialistRole, entry: &Value) -> bool {
     let capability = specialist::role_capability(role);
     if capability.commands.is_empty() {
         return false;
     }
-    entry["commands"]
-        .as_array()
-        .is_some_and(|commands| {
-            commands.iter().any(|command| {
-                command["type"].as_str().is_some_and(|name| {
-                    capability.commands.contains(&name)
-                })
-            }) && commands.iter().all(|command| {
-                command["type"].as_str().is_some_and(|name| {
-                    capability.commands.contains(&name)
-                        || REFERENCE_ROLE_NEUTRAL_SETUP.contains(&name)
-                })
+    entry["commands"].as_array().is_some_and(|commands| {
+        commands.iter().any(|command| {
+            command["type"]
+                .as_str()
+                .is_some_and(|name| capability.commands.contains(&name))
+        }) && commands.iter().all(|command| {
+            command["type"].as_str().is_some_and(|name| {
+                capability.commands.contains(&name) || REFERENCE_ROLE_NEUTRAL_SETUP.contains(&name)
             })
         })
+    })
 }
 
 /// MCP protocol version this helper negotiates, as pinned by the stdio
@@ -357,8 +391,16 @@ pub fn catalog_fingerprint(catalog: &Value) -> String {
 }
 
 fn embedded_catalog_for(profile: CatalogProfile) -> Value {
-    serde_json::from_str(profile.catalog_schema())
-        .expect("checked-in scene tool schema must parse for build identity")
+    let mut catalog: Value = serde_json::from_str(profile.catalog_schema())
+        .expect("checked-in scene tool schema must parse for build identity");
+    if !generated_artifact::is_configured() {
+        if let Some(tools) = catalog.get_mut("tools").and_then(Value::as_array_mut) {
+            tools.retain(|tool| {
+                tool.get("name").and_then(Value::as_str) != Some(APPLY_GENERATED_COMPONENT)
+            });
+        }
+    }
+    catalog
 }
 
 /// Deterministic build identity for one profile and catalog value. Identical
@@ -519,13 +561,31 @@ pub trait SceneTransport: Send + Sync + 'static {
         &self,
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
+    /// Resolve a short local receipt and hand one bounded generated request to the desktop.
+    fn generated_component(
+        &self,
+        _request: Value,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        Box::pin(async {
+            Err(SceneTransportError::new(
+                codes::INCOMPATIBLE,
+                "Generated components are unavailable on this transport.",
+            ))
+        })
+    }
     fn assign_normal_map(
         &self,
         request: Value,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>>;
-    fn camera_view(&self, _query: Map<String, Value>) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+    fn camera_view(
+        &self,
+        _query: Map<String, Value>,
+    ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async {
-            Err(SceneTransportError::new(codes::INCOMPATIBLE, "A desktop viewport is required."))
+            Err(SceneTransportError::new(
+                codes::INCOMPATIBLE,
+                "A desktop viewport is required.",
+            ))
         })
     }
 
@@ -908,7 +968,8 @@ impl SceneTransport for FixtureTransport {
         query: Option<Map<String, Value>>,
     ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move {
-            if let (Some(script), Some(cursor)) = (&self.inspect_script, &self.inspect_script_cursor)
+            if let (Some(script), Some(cursor)) =
+                (&self.inspect_script, &self.inspect_script_cursor)
             {
                 let mut index = cursor.lock().unwrap();
                 let route = script.get(*index).ok_or_else(|| {
@@ -933,9 +994,7 @@ impl SceneTransport for FixtureTransport {
 
     fn apply(&self, _batch: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move {
-            if let (Some(script), Some(cursor)) =
-                (&self.apply_script, &self.apply_script_cursor)
-            {
+            if let (Some(script), Some(cursor)) = (&self.apply_script, &self.apply_script_cursor) {
                 let mut index = cursor.lock().unwrap();
                 let step = script.get(*index).ok_or_else(|| {
                     SceneTransportError::new(
@@ -952,8 +1011,7 @@ impl SceneTransport for FixtureTransport {
 
     fn render(&self, _request: Value) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
         Box::pin(async move {
-            if let (Some(script), Some(cursor)) =
-                (&self.render_script, &self.render_script_cursor)
+            if let (Some(script), Some(cursor)) = (&self.render_script, &self.render_script_cursor)
             {
                 let mut index = cursor.lock().unwrap();
                 let step = script.get(*index).ok_or_else(|| {
@@ -1157,8 +1215,17 @@ impl ToolSpec {
 }
 
 fn load_catalog_for(profile: CatalogProfile) -> ToolCatalog {
-    let catalog: ToolCatalog = serde_json::from_str(profile.catalog_schema())
+    load_catalog_for_capability(profile, generated_artifact::is_configured())
+}
+
+fn load_catalog_for_capability(profile: CatalogProfile, generated_enabled: bool) -> ToolCatalog {
+    let mut catalog: ToolCatalog = serde_json::from_str(profile.catalog_schema())
         .expect("checked-in scene tool schema must parse");
+    if !generated_enabled {
+        catalog
+            .tools
+            .retain(|tool| tool.name != APPLY_GENERATED_COMPONENT);
+    }
     assert_eq!(
         catalog.server_name, SERVER_NAME,
         "scene tool schema must name the released server"
@@ -1232,10 +1299,22 @@ fn reference_category(name: &str) -> &'static str {
         | "snap-sockets"
         | "attach-to-node"
         | "delete-group" => "group",
-        "create-clip" | "update-clip" | "delete-clip" | "set-key" | "move-key" | "delete-key"
-        | "set-camera-key" | "replace-camera-keys" | "move-camera-key"
-        | "delete-camera-key" | "bind-camera" | "detach-camera"
-        | "close-loop" | "animate-rotation" | "animate-orbit" | "animate-oscillate"
+        "create-clip"
+        | "update-clip"
+        | "delete-clip"
+        | "set-key"
+        | "move-key"
+        | "delete-key"
+        | "set-camera-key"
+        | "replace-camera-keys"
+        | "move-camera-key"
+        | "delete-camera-key"
+        | "bind-camera"
+        | "detach-camera"
+        | "close-loop"
+        | "animate-rotation"
+        | "animate-orbit"
+        | "animate-oscillate"
         | "animate-pulse" => "animation",
         "fill-face"
         | "make-face-paintable"
@@ -2920,6 +2999,14 @@ const REFERENCE_TOOL_INTENTS: &[ReferenceToolIntent] = &[
         arguments: r#"{"dslVersion":1,"baseRevision":7,"commands":[{"type":"add-part","primitive":"box","position":{"x":0,"y":0,"z":0}}]}"#,
     },
     ReferenceToolIntent {
+        name: APPLY_GENERATED_COMPONENT,
+        aliases: &["procedural component", "generated model", "local generator", "publish generated component"],
+        phrases: &["apply a generated component", "publish a local procedural model", "preflight generated geometry"],
+        keywords: &["generated", "procedural", "artifact", "receipt", "local", "preflight"],
+        when: "Opt-in local receipt handoff for one bounded native create or explicit-target regeneration. Pass only artifact receipt metadata and pins; payload bytes remain in private staging. Preflight is read-only, apply is one explicit write; inspect scoped output after apply.",
+        arguments: r#"{"mode":"preflight","operation":"create","generation":"project#1.0.session.0","baseRevision":7,"artifactId":"0123456789abcdef0123456789abcdef","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","compressedBytes":19000,"expiresAt":1893456000000}"#,
+    },
+    ReferenceToolIntent {
         name: RENDER_SCENE,
         aliases: &["render", "render image", "take a render", "render picture"],
         phrases: &[
@@ -3209,13 +3296,35 @@ struct ReferenceQueryIntent {
 const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     ReferenceQueryIntent {
         kind: "summary",
-        phrases: &["scene summary", "inspect the scene", "project summary", "what is in the scene", "scene overview"],
-        keywords: &["summary", "scene", "inspect", "overview", "revision", "totals"],
+        phrases: &[
+            "scene summary",
+            "inspect the scene",
+            "project summary",
+            "what is in the scene",
+            "scene overview",
+        ],
+        keywords: &[
+            "summary", "scene", "inspect", "overview", "revision", "totals",
+        ],
     },
     ReferenceQueryIntent {
         kind: "groups",
-        phrases: &["group hierarchy", "list groups", "child groups", "nested groups", "parent group"],
-        keywords: &["group", "groups", "hierarchy", "parent", "children", "pivot", "transforms"],
+        phrases: &[
+            "group hierarchy",
+            "list groups",
+            "child groups",
+            "nested groups",
+            "parent group",
+        ],
+        keywords: &[
+            "group",
+            "groups",
+            "hierarchy",
+            "parent",
+            "children",
+            "pivot",
+            "transforms",
+        ],
     },
     ReferenceQueryIntent {
         kind: "clips",
@@ -3224,17 +3333,41 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "keys",
-        phrases: &["animation keys", "list keyframes", "keyframe list", "filtered keys", "node keys"],
-        keywords: &["keys", "keyframes", "animation", "key", "clip", "node", "subtree", "scale"],
+        phrases: &[
+            "animation keys",
+            "list keyframes",
+            "keyframe list",
+            "filtered keys",
+            "node keys",
+        ],
+        keywords: &[
+            "keys",
+            "keyframes",
+            "animation",
+            "key",
+            "clip",
+            "node",
+            "subtree",
+            "scale",
+        ],
     },
     ReferenceQueryIntent {
         kind: "face-paint",
-        phrases: &["face paint mapping", "texture mapping of a face", "paint bounds", "face texture"],
+        phrases: &[
+            "face paint mapping",
+            "texture mapping of a face",
+            "paint bounds",
+            "face texture",
+        ],
         keywords: &["face", "paint", "texture", "mapping", "bounds", "texel"],
     },
     ReferenceQueryIntent {
         kind: "sheet-layout",
-        phrases: &["texture sheet layout", "named sheet layout", "paint sheet layout"],
+        phrases: &[
+            "texture sheet layout",
+            "named sheet layout",
+            "paint sheet layout",
+        ],
         keywords: &["sheet", "layout", "texture", "regions", "digest"],
     },
     ReferenceQueryIntent {
@@ -3244,13 +3377,36 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "intersections",
-        phrases: &["find intersections", "overlapping parts", "part collisions", "overlaps"],
-        keywords: &["intersections", "overlap", "collision", "parts", "intersect"],
+        phrases: &[
+            "find intersections",
+            "overlapping parts",
+            "part collisions",
+            "overlaps",
+        ],
+        keywords: &[
+            "intersections",
+            "overlap",
+            "collision",
+            "parts",
+            "intersect",
+        ],
     },
     ReferenceQueryIntent {
         kind: "contact-graph",
-        phrases: &["contact graph", "what touches what", "part contacts", "contact and gaps"],
-        keywords: &["contact", "graph", "touching", "gaps", "isolation", "assembly"],
+        phrases: &[
+            "contact graph",
+            "what touches what",
+            "part contacts",
+            "contact and gaps",
+        ],
+        keywords: &[
+            "contact",
+            "graph",
+            "touching",
+            "gaps",
+            "isolation",
+            "assembly",
+        ],
     },
     ReferenceQueryIntent {
         kind: "shared-rig",
@@ -3259,7 +3415,12 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "part-topology",
-        phrases: &["part topology", "mesh topology", "vertices edges faces", "face loops"],
+        phrases: &[
+            "part topology",
+            "mesh topology",
+            "vertices edges faces",
+            "face loops",
+        ],
         keywords: &["topology", "vertices", "edges", "faces", "mesh", "part"],
     },
     ReferenceQueryIntent {
@@ -3274,13 +3435,36 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "changes",
-        phrases: &["what changed", "scene changes", "changes since revision", "journal delta"],
+        phrases: &[
+            "what changed",
+            "scene changes",
+            "changes since revision",
+            "journal delta",
+        ],
         keywords: &["changes", "delta", "revision", "journal", "resync"],
     },
     ReferenceQueryIntent {
         kind: "geometry",
-        phrases: &["geometry budget", "polygon count", "triangle count", "mesh budget", "mesh statistics", "detail overhang", "surface evidence", "near-coplanar faces"],
-        keywords: &["geometry", "polygons", "triangles", "vertices", "budget", "redundant", "overhang", "surface"],
+        phrases: &[
+            "geometry budget",
+            "polygon count",
+            "triangle count",
+            "mesh budget",
+            "mesh statistics",
+            "detail overhang",
+            "surface evidence",
+            "near-coplanar faces",
+        ],
+        keywords: &[
+            "geometry",
+            "polygons",
+            "triangles",
+            "vertices",
+            "budget",
+            "redundant",
+            "overhang",
+            "surface",
+        ],
     },
     ReferenceQueryIntent {
         kind: "simplify-job",
@@ -3289,7 +3473,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "simplify-preview",
-        phrases: &["simplify preview", "preview simplify savings", "coplanar simplify"],
+        phrases: &[
+            "simplify preview",
+            "preview simplify savings",
+            "coplanar simplify",
+        ],
         keywords: &["simplify", "preview", "coplanar", "savings", "budget"],
     },
     ReferenceQueryIntent {
@@ -3299,7 +3487,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "delete-group-preview",
-        phrases: &["delete group preview", "preview group delete", "group subtree delete"],
+        phrases: &[
+            "delete group preview",
+            "preview group delete",
+            "group subtree delete",
+        ],
         keywords: &["delete", "group", "preview", "subtree", "blockers"],
     },
     ReferenceQueryIntent {
@@ -3309,18 +3501,39 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "primitive-segments-preview",
-        phrases: &["primitive segments preview", "round primitive segments", "segment change preview"],
+        phrases: &[
+            "primitive segments preview",
+            "round primitive segments",
+            "segment change preview",
+        ],
         keywords: &["primitive", "segments", "preview", "round", "radial"],
     },
     ReferenceQueryIntent {
         kind: "export-budget",
-        phrases: &["export budget", "export byte count", "model-only export budget"],
+        phrases: &[
+            "export budget",
+            "export byte count",
+            "model-only export budget",
+        ],
         keywords: &["export", "budget", "glb", "bytes", "model"],
     },
     ReferenceQueryIntent {
         kind: "viewport-stats",
-        phrases: &["viewport stats", "live viewport frame", "webgl submission counts", "frame receipt"],
-        keywords: &["viewport", "stats", "frame", "webgl", "submissions", "draw", "receipt"],
+        phrases: &[
+            "viewport stats",
+            "live viewport frame",
+            "webgl submission counts",
+            "frame receipt",
+        ],
+        keywords: &[
+            "viewport",
+            "stats",
+            "frame",
+            "webgl",
+            "submissions",
+            "draw",
+            "receipt",
+        ],
     },
     ReferenceQueryIntent {
         kind: "node-metadata",
@@ -3339,42 +3552,158 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "relief-pages",
-        phrases: &["relief pages", "paint page relief", "height relief summaries"],
+        phrases: &[
+            "relief pages",
+            "paint page relief",
+            "height relief summaries",
+        ],
         keywords: &["relief", "pages", "paint", "height", "summaries"],
     },
     ReferenceQueryIntent {
         kind: "spatial",
-        phrases: &["spatial query", "world bounds", "bounding box", "world transforms"],
+        phrases: &[
+            "spatial query",
+            "world bounds",
+            "bounding box",
+            "world transforms",
+        ],
         keywords: &["spatial", "bounds", "world", "transforms", "position"],
     },
     ReferenceQueryIntent {
         kind: "motion-analysis",
-        phrases: &["motion analysis", "sampled motion bounds", "animation travel", "range bounds relative to a node", "moving clearance pairs", "surface gap between parts"],
-        keywords: &["motion", "analysis", "sampled", "range", "travel", "closure", "relative", "animation", "pair", "clearance", "gap", "contact", "penetration"],
+        phrases: &[
+            "motion analysis",
+            "sampled motion bounds",
+            "animation travel",
+            "range bounds relative to a node",
+            "moving clearance pairs",
+            "surface gap between parts",
+        ],
+        keywords: &[
+            "motion",
+            "analysis",
+            "sampled",
+            "range",
+            "travel",
+            "closure",
+            "relative",
+            "animation",
+            "pair",
+            "clearance",
+            "gap",
+            "contact",
+            "penetration",
+        ],
     },
     ReferenceQueryIntent {
         kind: "surface-analysis",
-        phrases: &["surface analysis", "paint coverage", "material bindings", "normal map coverage", "color palette summary", "unmapped solids", "shared sheets", "sheet digest", "texel statistics", "texture fingerprint"],
-        keywords: &["surface", "analysis", "paint", "color", "material", "normal", "map", "coverage", "sheet", "unmapped", "degenerate", "appearance", "digest", "texel", "fingerprint", "stats"],
+        phrases: &[
+            "surface analysis",
+            "paint coverage",
+            "material bindings",
+            "normal map coverage",
+            "color palette summary",
+            "unmapped solids",
+            "shared sheets",
+            "sheet digest",
+            "texel statistics",
+            "texture fingerprint",
+        ],
+        keywords: &[
+            "surface",
+            "analysis",
+            "paint",
+            "color",
+            "material",
+            "normal",
+            "map",
+            "coverage",
+            "sheet",
+            "unmapped",
+            "degenerate",
+            "appearance",
+            "digest",
+            "texel",
+            "fingerprint",
+            "stats",
+        ],
     },
     ReferenceQueryIntent {
         kind: "color-consolidation-proposal",
-        phrases: &["color consolidation proposal", "consolidate solid colors", "protected color merge preview", "solid palette cleanup"],
-        keywords: &["color", "consolidation", "solid", "palette", "recolor", "merge", "cleanup", "threshold", "channel", "delta", "exclusion", "protected", "proposal"],
+        phrases: &[
+            "color consolidation proposal",
+            "consolidate solid colors",
+            "protected color merge preview",
+            "solid palette cleanup",
+        ],
+        keywords: &[
+            "color",
+            "consolidation",
+            "solid",
+            "palette",
+            "recolor",
+            "merge",
+            "cleanup",
+            "threshold",
+            "channel",
+            "delta",
+            "exclusion",
+            "protected",
+            "proposal",
+        ],
     },
     ReferenceQueryIntent {
         kind: "cameras",
-        phrases: &["named cameras", "saved cameras", "camera list", "output camera", "locked camera"],
-        keywords: &["cameras", "saved", "named", "list", "view", "isoutput", "isdefault", "locked", "shift", "near", "far", "scope"],
+        phrases: &[
+            "named cameras",
+            "saved cameras",
+            "camera list",
+            "output camera",
+            "locked camera",
+        ],
+        keywords: &[
+            "cameras",
+            "saved",
+            "named",
+            "list",
+            "view",
+            "isoutput",
+            "isdefault",
+            "locked",
+            "shift",
+            "near",
+            "far",
+            "scope",
+        ],
     },
     ReferenceQueryIntent {
         kind: "camera-keys",
-        phrases: &["camera keys", "camera binding", "camera track", "sampled camera pose", "camera lane"],
-        keywords: &["camera", "keys", "binding", "track", "sampled", "pose", "coordinateSpace", "clip", "frame"],
+        phrases: &[
+            "camera keys",
+            "camera binding",
+            "camera track",
+            "sampled camera pose",
+            "camera lane",
+        ],
+        keywords: &[
+            "camera",
+            "keys",
+            "binding",
+            "track",
+            "sampled",
+            "pose",
+            "coordinateSpace",
+            "clip",
+            "frame",
+        ],
     },
     ReferenceQueryIntent {
         kind: "screen-layout",
-        phrases: &["screen layout", "screen rectangles", "projected screen bounds"],
+        phrases: &[
+            "screen layout",
+            "screen rectangles",
+            "projected screen bounds",
+        ],
         keywords: &["screen", "layout", "rectangles", "screen-space", "nodes"],
     },
     ReferenceQueryIntent {
@@ -3394,8 +3723,29 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     },
     ReferenceQueryIntent {
         kind: "shot-plan",
-        phrases: &["shot plan", "camera comparison sheet", "preview shot timing", "gif output clock plan", "camera frame pairs"],
-        keywords: &["shot", "plan", "shotplan", "camera", "comparison", "sheet", "preview", "timing", "clock", "coverage", "gate", "frames", "gif", "settings"],
+        phrases: &[
+            "shot plan",
+            "camera comparison sheet",
+            "preview shot timing",
+            "gif output clock plan",
+            "camera frame pairs",
+        ],
+        keywords: &[
+            "shot",
+            "plan",
+            "shotplan",
+            "camera",
+            "comparison",
+            "sheet",
+            "preview",
+            "timing",
+            "clock",
+            "coverage",
+            "gate",
+            "frames",
+            "gif",
+            "settings",
+        ],
     },
     ReferenceQueryIntent {
         kind: "instances",
@@ -3405,31 +3755,66 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
     ReferenceQueryIntent {
         kind: "lighting",
         phrases: &["scene lighting", "lighting query", "lights"],
-        keywords: &["lighting", "light", "lights", "directional", "ambient", "effective"],
+        keywords: &[
+            "lighting",
+            "light",
+            "lights",
+            "directional",
+            "ambient",
+            "effective",
+        ],
     },
     ReferenceQueryIntent {
         kind: "bulk-edit-preview",
-        phrases: &["bulk edit preview", "preview bulk edit", "filtered part scope preview"],
+        phrases: &[
+            "bulk edit preview",
+            "preview bulk edit",
+            "filtered part scope preview",
+        ],
         keywords: &["bulk", "edit", "preview", "filtered", "scope", "parts"],
     },
     ReferenceQueryIntent {
         kind: "edit-batch-preflight",
-        phrases: &["validate an edit batch", "dry run edit batch", "edit batch preflight", "preflight a batch"],
-        keywords: &["validate", "preflight", "dry", "run", "batch", "edit", "plan"],
+        phrases: &[
+            "validate an edit batch",
+            "dry run edit batch",
+            "edit batch preflight",
+            "preflight a batch",
+        ],
+        keywords: &[
+            "validate",
+            "preflight",
+            "dry",
+            "run",
+            "batch",
+            "edit",
+            "plan",
+        ],
     },
     ReferenceQueryIntent {
         kind: "weld-preview",
-        phrases: &["weld preview", "preview weld", "weld consequences", "check weld parts"],
-        keywords: &["weld", "preview", "union", "parts", "blockers", "relief", "keys"],
+        phrases: &[
+            "weld preview",
+            "preview weld",
+            "weld consequences",
+            "check weld parts",
+        ],
+        keywords: &[
+            "weld", "preview", "union", "parts", "blockers", "relief", "keys",
+        ],
     },
 ];
 
 fn reference_tool_intent(name: &str) -> Option<&'static ReferenceToolIntent> {
-    REFERENCE_TOOL_INTENTS.iter().find(|entry| entry.name == name)
+    REFERENCE_TOOL_INTENTS
+        .iter()
+        .find(|entry| entry.name == name)
 }
 
 fn reference_query_intent(kind: &str) -> Option<&'static ReferenceQueryIntent> {
-    REFERENCE_QUERY_INTENTS.iter().find(|entry| entry.kind == kind)
+    REFERENCE_QUERY_INTENTS
+        .iter()
+        .find(|entry| entry.kind == kind)
 }
 
 struct ReferenceToolRow {
@@ -3453,8 +3838,8 @@ struct ReferenceRecipeRow {
 }
 
 fn reference_profile_tool_rows(profile: CatalogProfile) -> Vec<ReferenceToolRow> {
-    let catalog: Value = serde_json::from_str(profile.catalog_schema())
-        .expect("checked-in tool catalog must parse");
+    let catalog: Value =
+        serde_json::from_str(profile.catalog_schema()).expect("checked-in tool catalog must parse");
     let empty = Vec::new();
     let tools = catalog["tools"].as_array().unwrap_or(&empty);
     tools
@@ -3806,10 +4191,7 @@ fn reference_tool_match_value(
     })
 }
 
-fn reference_query_match_value(
-    row: &ReferenceQueryRow,
-    matched: Option<String>,
-) -> Value {
+fn reference_query_match_value(row: &ReferenceQueryRow, matched: Option<String>) -> Value {
     let detail_lookup = json!({ "topic": REFERENCE_TOPIC_QUERY, "kind": row.kind });
     json!({
         "kind": "query",
@@ -3828,10 +4210,7 @@ fn reference_query_match_value(
     })
 }
 
-fn reference_recipe_match_value(
-    row: &ReferenceRecipeRow,
-    matched: Option<String>,
-) -> Value {
+fn reference_recipe_match_value(row: &ReferenceRecipeRow, matched: Option<String>) -> Value {
     let detail_lookup = json!({ "topic": REFERENCE_TOPIC_EXAMPLES, "name": row.name });
     json!({
         "kind": "recipe",
@@ -3911,9 +4290,7 @@ fn reference_query_exact_lookup(name: &str) -> Option<(ReferenceQueryRow, String
     None
 }
 
-fn reference_recipe_rows_for(
-    role: Option<specialist::SpecialistRole>,
-) -> Vec<ReferenceRecipeRow> {
+fn reference_recipe_rows_for(role: Option<specialist::SpecialistRole>) -> Vec<ReferenceRecipeRow> {
     let Some(role) = role else {
         return reference_recipe_rows();
     };
@@ -3969,9 +4346,7 @@ fn reference_command_exact_lookup(
     let all_rows = reference_index_rows();
     let rows: Vec<&ReferenceRow> = all_rows
         .iter()
-        .filter(|row| {
-            role.is_none_or(|role| specialist::role_allows_command(role, &row.name))
-        })
+        .filter(|row| role.is_none_or(|role| specialist::role_allows_command(role, &row.name)))
         .collect();
     if let Some(row) = rows
         .iter()
@@ -4036,18 +4411,12 @@ fn reference_wrong_kind_suggestion(
     }
     if allow_query {
         if let Some((row, matched)) = reference_query_exact_lookup(name) {
-            return Some((
-                "query",
-                reference_query_match_value(&row, Some(matched)),
-            ));
+            return Some(("query", reference_query_match_value(&row, Some(matched))));
         }
     }
     if allow_recipe {
         if let Some((row, matched)) = reference_recipe_exact_lookup(name, role) {
-            return Some((
-                "recipe",
-                reference_recipe_match_value(&row, Some(matched)),
-            ));
+            return Some(("recipe", reference_recipe_match_value(&row, Some(matched))));
         }
     }
     None
@@ -4065,9 +4434,7 @@ fn reference_attach_wrong_kind_fields(
     let mut suggested_tool = Value::Null;
     let mut kind_suggestion = Value::Null;
     let mut next_call = Value::Null;
-    if let Some((kind, suggestion)) =
-        reference_wrong_kind_suggestion(name, profile, source, role)
-    {
+    if let Some((kind, suggestion)) = reference_wrong_kind_suggestion(name, profile, source, role) {
         suggested_kind = json!(kind);
         if let Some(topic) = suggestion.get("topic").and_then(Value::as_str) {
             suggested_topic = json!(topic);
@@ -4256,9 +4623,7 @@ fn modeling_reference_intent(
         None => reference_index_rows(),
     };
     for (index, entry) in REFERENCE_INTENTS.iter().enumerate() {
-        if role.is_some_and(|role| {
-            !specialist::role_allows_command(role, entry.command)
-        }) {
+        if role.is_some_and(|role| !specialist::role_allows_command(role, entry.command)) {
             continue;
         }
         let aliases: Vec<&str> = REFERENCE_COMMAND_ALIASES
@@ -4456,7 +4821,10 @@ fn modeling_reference_intent(
         "ambiguous"
     };
 
-    let mut matches: Vec<Value> = selected.into_iter().map(|candidate| candidate.row).collect();
+    let mut matches: Vec<Value> = selected
+        .into_iter()
+        .map(|candidate| candidate.row)
+        .collect();
     let status = if matches.is_empty() {
         "unknown"
     } else {
@@ -4563,11 +4931,7 @@ fn modeling_reference_command(
             "message": REFERENCE_UNKNOWN_COMMAND,
         });
         return Err(reference_attach_wrong_kind_fields(
-            response,
-            &name,
-            profile,
-            "command",
-            role,
+            response, &name, profile, "command", role,
         ));
     }
     let row = rows
@@ -4984,21 +5348,9 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "groups",
             "nextCursor",
         ],
-        "groups" => vec![
-            "kind",
-            "revision",
-            "scope",
-            "items",
-            "nextCursor",
-        ],
+        "groups" => vec!["kind", "revision", "scope", "items", "nextCursor"],
         "clips" => vec!["kind", "revision", "fps", "items", "nextCursor"],
-        "keys" => vec![
-            "kind",
-            "revision",
-            "clipId",
-            "items",
-            "nextCursor",
-        ],
+        "keys" => vec!["kind", "revision", "clipId", "items", "nextCursor"],
         "face-paint" => vec![
             "kind",
             "revision",
@@ -5007,13 +5359,7 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "texture",
             "paintBounds",
         ],
-        "sheet-layout" => vec![
-            "kind",
-            "revision",
-            "textureId",
-            "layout",
-            "digest",
-        ],
+        "sheet-layout" => vec!["kind", "revision", "textureId", "layout", "digest"],
         "uv-layout" => vec![
             "kind",
             "revision",
@@ -5059,20 +5405,8 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "items",
             "nextCursor",
         ],
-        "parts" => vec![
-            "kind",
-            "revision",
-            "scope",
-            "items",
-            "nextCursor",
-        ],
-        "faces" => vec![
-            "kind",
-            "revision",
-            "scope",
-            "items",
-            "nextCursor",
-        ],
+        "parts" => vec!["kind", "revision", "scope", "items", "nextCursor"],
+        "faces" => vec!["kind", "revision", "scope", "items", "nextCursor"],
         "changes" => vec![
             "kind",
             "revision",
@@ -5224,14 +5558,7 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "context",
             "scope",
         ],
-        "node-metadata" => vec![
-            "kind",
-            "revision",
-            "nodeId",
-            "nodeKind",
-            "name",
-            "extras",
-        ],
+        "node-metadata" => vec!["kind", "revision", "nodeId", "nodeKind", "name", "extras"],
         "asset-check" => vec![
             "kind",
             "revision",
@@ -5357,17 +5684,30 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "sampled",
             "nextCursor",
         ],
-        "screen-layout" => vec![
+        "screen-layout" => vec!["kind", "revision", "sampleSize", "clipId", "frame", "items"],
+        "target-preview" => vec![
             "kind",
             "revision",
-            "sampleSize",
             "clipId",
-            "frame",
-            "items",
+            "commands",
+            "affectedNodeIds",
+            "replacedKeyCount",
+            "frameCount",
+            "pointError",
+            "angleError",
+            "worstPointFrame",
+            "worstAngleFrame",
         ],
-        "target-preview" => vec!["kind", "revision", "clipId", "commands", "affectedNodeIds", "replacedKeyCount", "frameCount", "pointError", "angleError", "worstPointFrame", "worstAngleFrame"],
         "saved-poses" => vec!["kind", "revision", "items"],
-        "pose-preview" => vec!["kind", "revision", "clipId", "commands", "affectedNodeIds", "replacedKeyCount", "frameCount"],
+        "pose-preview" => vec![
+            "kind",
+            "revision",
+            "clipId",
+            "commands",
+            "affectedNodeIds",
+            "replacedKeyCount",
+            "frameCount",
+        ],
         "shot-plan" => vec![
             "clearance",
             "kind",
@@ -5434,7 +5774,11 @@ struct ReferenceQueryMeta {
     continuation: &'static str,
     notes: &'static [&'static str],
     paginated: bool,
-    projection: Option<(&'static [&'static str], &'static [&'static str], &'static str)>,
+    projection: Option<(
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static str,
+    )>,
 }
 
 const PART_PROJECTION_FIELDS: &[&str] = &[
@@ -6101,8 +6445,8 @@ fn modeling_reference_query(
         .map(|field| json!(field))
         .collect();
 
-    let examples_registry: Value =
-        serde_json::from_str(QUERY_RECIPE_EXAMPLES).expect("checked-in query recipe examples must parse");
+    let examples_registry: Value = serde_json::from_str(QUERY_RECIPE_EXAMPLES)
+        .expect("checked-in query recipe examples must parse");
     let examples = examples_registry["examples"]
         .as_object()
         .expect("query recipe examples must carry an examples object");
@@ -6138,11 +6482,7 @@ fn modeling_reference_query(
                 "message": REFERENCE_UNKNOWN_QUERY_KIND,
             });
             return Err(reference_attach_wrong_kind_fields(
-                response,
-                &kind,
-                profile,
-                "query",
-                role,
+                response, &kind, profile, "query", role,
             ));
         };
         let Some(meta) = reference_query_meta(&kind) else {
@@ -6155,11 +6495,7 @@ fn modeling_reference_query(
                 "message": REFERENCE_UNKNOWN_QUERY_KIND,
             });
             return Err(reference_attach_wrong_kind_fields(
-                response,
-                &kind,
-                profile,
-                "query",
-                role,
+                response, &kind, profile, "query", role,
             ));
         };
         let Some(properties) = variant["properties"].as_object() else {
@@ -6182,10 +6518,7 @@ fn modeling_reference_query(
             .map(String::as_str)
             .collect();
         optional_names.sort_unstable();
-        let optional: Vec<Value> = optional_names
-            .iter()
-            .map(|field| json!(field))
-            .collect();
+        let optional: Vec<Value> = optional_names.iter().map(|field| json!(field)).collect();
         let fields: Map<String, Value> = properties
             .iter()
             .filter(|(field, _)| *field != "kind")
@@ -6244,7 +6577,10 @@ fn modeling_reference_query(
         let Some(meta) = reference_query_meta(kind) else {
             continue;
         };
-        let properties = variant["properties"].as_object().cloned().unwrap_or_default();
+        let properties = variant["properties"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
         let required_names: Vec<&str> = variant["required"]
             .as_array()
             .map(|fields| {
@@ -6330,7 +6666,6 @@ fn modeling_reference_query(
         end -= 1;
     }
 }
-
 
 fn reference_examples_entries() -> Vec<Value> {
     let registry: Value = serde_json::from_str(MODELING_EXAMPLES_REGISTRY)
@@ -6454,11 +6789,7 @@ fn modeling_reference_examples(
             "message": REFERENCE_UNKNOWN_EXAMPLE,
         });
         return Err(reference_attach_wrong_kind_fields(
-            response,
-            &name,
-            profile,
-            "examples",
-            role,
+            response, &name, profile, "examples", role,
         ));
     };
 
@@ -6485,6 +6816,7 @@ fn modeling_reference_examples(
 pub struct SceneServer {
     server_name: String,
     catalog_profile: CatalogProfile,
+    build_identity: BuildIdentity,
     tools: Vec<Tool>,
     transport: Arc<dyn SceneTransport>,
     specialist: Option<Arc<specialist::SpecialistHost>>,
@@ -6502,11 +6834,41 @@ impl SceneServer {
         transport: Arc<dyn SceneTransport>,
         catalog_profile: CatalogProfile,
     ) -> Self {
-        let catalog = load_catalog_for(catalog_profile);
+        Self::with_profile_capability(
+            transport,
+            catalog_profile,
+            generated_artifact::is_configured(),
+        )
+    }
+
+    pub fn with_profile_capability(
+        transport: Arc<dyn SceneTransport>,
+        catalog_profile: CatalogProfile,
+        generated_enabled: bool,
+    ) -> Self {
+        let catalog = load_catalog_for_capability(catalog_profile, generated_enabled);
+        let mut identity_catalog: Value = serde_json::from_str(catalog_profile.catalog_schema())
+            .expect("checked-in scene tool schema must parse for identity");
+        if !generated_enabled {
+            if let Some(tools) = identity_catalog
+                .get_mut("tools")
+                .and_then(Value::as_array_mut)
+            {
+                tools.retain(|tool| {
+                    tool.get("name").and_then(Value::as_str) != Some(APPLY_GENERATED_COMPONENT)
+                });
+            }
+        }
+        let build_identity = build_identity_for_catalog_profile(
+            active_profile(),
+            catalog_profile,
+            &identity_catalog,
+        );
         let tools = catalog.tools.into_iter().map(ToolSpec::into_tool).collect();
         Self {
             server_name: catalog.server_name,
             catalog_profile,
+            build_identity,
             tools,
             transport,
             specialist: None,
@@ -6565,7 +6927,9 @@ impl SceneServer {
     /// Only an explicit host role opts into restrictions. The current brief
     /// stage can change on handoff and must never determine permissions.
     fn enforcement_role(&self) -> Option<specialist::SpecialistRole> {
-        self.specialist.as_ref().and_then(|host| host.configured_role())
+        self.specialist
+            .as_ref()
+            .and_then(|host| host.configured_role())
     }
 
     /// Dispatch one tool call without going through MCP framing.
@@ -6582,11 +6946,21 @@ impl SceneServer {
         match name {
             CAMERA_VIEW => {
                 if arguments.len() != 2
-                    || arguments.get("baseRevision").and_then(Value::as_u64).is_none()
+                    || arguments
+                        .get("baseRevision")
+                        .and_then(Value::as_u64)
+                        .is_none()
                     || !matches!(arguments.get("cameraId"), Some(Value::Null))
-                        && !arguments.get("cameraId").and_then(Value::as_str).is_some_and(|id| !id.trim().is_empty())
+                        && !arguments
+                            .get("cameraId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| !id.trim().is_empty())
                 {
-                    return Ok(tool_error("invalid-arguments", "Expected baseRevision and a saved cameraId or null to restore.").into());
+                    return Ok(tool_error(
+                        "invalid-arguments",
+                        "Expected baseRevision and a saved cameraId or null to restore.",
+                    )
+                    .into());
                 }
                 Ok(match self.transport.camera_view(arguments).await {
                     Ok(value) => {
@@ -6594,7 +6968,8 @@ impl SceneServer {
                         tool_result(value, failed)
                     }
                     Err(error) => transport_error_result(error),
-                }.into())
+                }
+                .into())
             }
             INSPECT_SCENE => Ok(self.inspect_value(arguments).await.into()),
             APPLY_EDITS => Ok(self.apply_value(arguments).await.into()),
@@ -6609,6 +6984,7 @@ impl SceneServer {
             OPEN_PROJECT => Ok(self.open_value(arguments).await.into()),
             IMPORT_MODEL => Ok(self.import_value(arguments).await.into()),
             INSERT_COMPONENT => Ok(self.insert_value(arguments).await.into()),
+            APPLY_GENERATED_COMPONENT => Ok(self.generated_component_value(arguments).await.into()),
             BAKE_SURFACE_NORMALS => Ok(self.bake_value(arguments).await.into()),
             ASSIGN_NORMAL_MAP => Ok(self.assign_value(arguments).await.into()),
             // Offline by construction: served from the embedded generated
@@ -6638,32 +7014,38 @@ impl SceneServer {
                     .await
                     .into(),
             ),
-            REVIEW_MODEL if self.catalog_profile == CatalogProfile::Compact => Ok(
-                compact_review_model::review_model_value(self, arguments)
+            REVIEW_MODEL if self.catalog_profile == CatalogProfile::Compact => {
+                Ok(compact_review_model::review_model_value(self, arguments)
                     .await
-                    .into(),
-            ),
+                    .into())
+            }
             specialist::SPECIALIST_BRIEF_TOOL if self.specialist.is_some() => {
                 let host = self.specialist.as_ref().expect("specialist host present");
                 Ok(specialist::brief_value(host, &arguments).into())
             }
             specialist::SPECIALIST_HANDOFF_TOOL if self.specialist.is_some() => {
                 let host = self.specialist.as_ref().expect("specialist host present");
-                Ok(specialist::handoff_tool_value(host, self.transport.as_ref(), arguments)
-                    .await
-                    .into())
+                Ok(
+                    specialist::handoff_tool_value(host, self.transport.as_ref(), arguments)
+                        .await
+                        .into(),
+                )
             }
             specialist::SPECIALIST_RESUME_TOOL if self.specialist.is_some() => {
                 let host = self.specialist.as_ref().expect("specialist host present");
-                Ok(specialist::resume_value(host, self.transport.as_ref(), arguments)
-                    .await
-                    .into())
+                Ok(
+                    specialist::resume_value(host, self.transport.as_ref(), arguments)
+                        .await
+                        .into(),
+                )
             }
             specialist::SPECIALIST_REVIEW_TOOL if self.specialist.is_some() => {
                 let host = self.specialist.as_ref().expect("specialist host present");
-                Ok(specialist::review_tool_value(host, self.transport.as_ref(), arguments)
-                    .await
-                    .into())
+                Ok(
+                    specialist::review_tool_value(host, self.transport.as_ref(), arguments)
+                        .await
+                        .into(),
+                )
             }
             other => Err(McpError::invalid_params(
                 format!("unknown tool: {other}"),
@@ -6976,8 +7358,7 @@ impl SceneServer {
 
     async fn create_part_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            if let Err(denial) = specialist::validate_role_raw_nested_batches(role, &arguments, "")
             {
                 return specialist::role_denial_result(role, denial);
             }
@@ -6989,9 +7370,7 @@ impl SceneServer {
             }
         };
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_expanded_batch(role, &batch, None)
-            {
+            if let Err(denial) = specialist::validate_role_expanded_batch(role, &batch, None) {
                 return specialist::role_denial_result(role, denial);
             }
         }
@@ -7003,8 +7382,7 @@ impl SceneServer {
 
     async fn repeat_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            if let Err(denial) = specialist::validate_role_raw_nested_batches(role, &arguments, "")
             {
                 return specialist::role_denial_result(role, denial);
             }
@@ -7016,9 +7394,7 @@ impl SceneServer {
             }
         };
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_expanded_batch(role, &batch, None)
-            {
+            if let Err(denial) = specialist::validate_role_expanded_batch(role, &batch, None) {
                 return specialist::role_denial_result(role, denial);
             }
         }
@@ -7030,8 +7406,7 @@ impl SceneServer {
 
     async fn assemble_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            if let Err(denial) = specialist::validate_role_raw_nested_batches(role, &arguments, "")
             {
                 return specialist::role_denial_result(role, denial);
             }
@@ -7043,9 +7418,7 @@ impl SceneServer {
             }
         };
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_expanded_batch(role, &batch, None)
-            {
+            if let Err(denial) = specialist::validate_role_expanded_batch(role, &batch, None) {
                 return specialist::role_denial_result(role, denial);
             }
         }
@@ -7057,8 +7430,7 @@ impl SceneServer {
 
     async fn style_parts_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            if let Err(denial) = specialist::validate_role_raw_nested_batches(role, &arguments, "")
             {
                 return specialist::role_denial_result(role, denial);
             }
@@ -7070,9 +7442,7 @@ impl SceneServer {
             }
         };
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_expanded_batch(role, &plan.batch, None)
-            {
+            if let Err(denial) = specialist::validate_role_expanded_batch(role, &plan.batch, None) {
                 return specialist::role_denial_result(role, denial);
             }
         }
@@ -7087,8 +7457,7 @@ impl SceneServer {
 
     async fn build_assembly_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_raw_nested_batches(role, &arguments, "")
+            if let Err(denial) = specialist::validate_role_raw_nested_batches(role, &arguments, "")
             {
                 return specialist::role_denial_result(role, denial);
             }
@@ -7120,9 +7489,9 @@ impl SceneServer {
                     let reported = compact_build_assembly::with_assembly_report(mapped, &plan);
                     compact_build_assembly::preflight_result(reported)
                 }
-                Err(error) => transport_error_result(
-                    compact_build_assembly::map_transport_error(error, &plan),
-                ),
+                Err(error) => transport_error_result(compact_build_assembly::map_transport_error(
+                    error, &plan,
+                )),
             };
         }
         match self.transport.apply(plan.batch.clone()).await {
@@ -7131,17 +7500,15 @@ impl SceneServer {
                 let reported = compact_build_assembly::with_assembly_report(mapped, &plan);
                 apply_result(reported)
             }
-            Err(error) => transport_error_result(
-                compact_build_assembly::map_transport_error(error, &plan),
-            ),
+            Err(error) => {
+                transport_error_result(compact_build_assembly::map_transport_error(error, &plan))
+            }
         }
     }
 
     async fn render_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_render_arguments(role, &arguments)
-            {
+            if let Err(denial) = specialist::validate_role_render_arguments(role, &arguments) {
                 return specialist::role_denial_result(role, denial);
             }
         }
@@ -7157,9 +7524,7 @@ impl SceneServer {
 
     async fn render_preview_value(&self, arguments: JsonObject) -> CallToolResult {
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_render_arguments(role, &arguments)
-            {
+            if let Err(denial) = specialist::validate_role_render_arguments(role, &arguments) {
                 return specialist::role_denial_result(role, denial);
             }
         }
@@ -7196,12 +7561,17 @@ impl SceneServer {
     async fn insert_value(&self, arguments: JsonObject) -> CallToolResult {
         let mut picker = arguments.clone();
         if !arguments.contains_key("requestId") {
-            if picker.remove("animated").is_some_and(|value| !value.is_boolean())
-                || picker.remove("parentGroupId").is_some_and(|value| {
-                    !value.as_str().is_some_and(|id| !id.trim().is_empty())
-                })
+            if picker
+                .remove("animated")
+                .is_some_and(|value| !value.is_boolean())
+                || picker
+                    .remove("parentGroupId")
+                    .is_some_and(|value| !value.as_str().is_some_and(|id| !id.trim().is_empty()))
             {
-                return tool_error("invalid-arguments", "Expected optional animated boolean and parentGroupId string.");
+                return tool_error(
+                    "invalid-arguments",
+                    "Expected optional animated boolean and parentGroupId string.",
+                );
             }
         }
         if let Err(message) = open_project_request(&picker, INSERT_COMPONENT) {
@@ -7210,6 +7580,20 @@ impl SceneServer {
         let request = Value::Object(arguments);
         match self.transport.insert_component(request).await {
             Ok(value) => insert_component_result(value),
+            Err(error) => transport_error_result(error),
+        }
+    }
+
+    async fn generated_component_value(&self, arguments: JsonObject) -> CallToolResult {
+        if let Err(message) = generated_component_request(&arguments) {
+            return tool_error("invalid-arguments", &message);
+        }
+        let request = Value::Object(arguments);
+        match self.transport.generated_component(request).await {
+            Ok(value) => tool_result(
+                value.clone(),
+                value.get("ok").and_then(Value::as_bool) == Some(false),
+            ),
             Err(error) => transport_error_result(error),
         }
     }
@@ -7230,9 +7614,7 @@ impl SceneServer {
             return tool_error("invalid-arguments", &message);
         }
         if let Some(role) = self.enforcement_role() {
-            if let Err(denial) =
-                specialist::validate_role_bake_arguments(role, &arguments)
-            {
+            if let Err(denial) = specialist::validate_role_bake_arguments(role, &arguments) {
                 return specialist::role_denial_result(role, denial);
             }
         }
@@ -7331,9 +7713,9 @@ fn bake_request(arguments: &Map<String, Value>) -> Result<(), String> {
                     .as_f64()
                     .is_some_and(|strength| strength.is_finite() && (0.0..=4.0).contains(&strength))
             });
-            let pose_policy_ok = arguments.get("posePolicy").is_none_or(|value| {
-                matches!(value.as_str(), Some("strict" | "rigid-rest"))
-            });
+            let pose_policy_ok = arguments
+                .get("posePolicy")
+                .is_none_or(|value| matches!(value.as_str(), Some("strict" | "rigid-rest")));
             let receivers_ok = nonempty_id_list(arguments.get("receiverPartIds"))
                 || nonempty_id_list(arguments.get("receiverFaceIds"));
             if safe_revision(arguments.get("baseRevision"))
@@ -7387,6 +7769,116 @@ fn bake_result(value: Value) -> CallToolResult {
 /// Validate the outer `save_project`/`snapshot_project` arguments before any
 /// transport call: exactly `{ baseRevision }` with a JavaScript-safe
 /// non-negative integer. The revision pin itself is decided by the editor.
+fn generated_component_request(arguments: &Map<String, Value>) -> Result<(), String> {
+    let allowed = [
+        "mode",
+        "operation",
+        "generation",
+        "baseRevision",
+        "artifactId",
+        "digest",
+        "compressedBytes",
+        "expiresAt",
+        "parentGroupId",
+        "translation",
+        "targetRootId",
+    ];
+    if arguments.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err("Only generated component pins, receipt fields, placement and targetRootId are accepted.".to_owned());
+    }
+    if !matches!(arguments.get("mode"), Some(Value::String(mode)) if mode == "preflight" || mode == "apply")
+    {
+        return Err("mode must be preflight or apply.".to_owned());
+    }
+    let operation = arguments.get("operation").and_then(Value::as_str);
+    if !matches!(operation, Some("create" | "regenerate")) {
+        return Err("operation must be create or regenerate.".to_owned());
+    }
+    for key in ["generation", "baseRevision", "expiresAt"] {
+        if key == "generation" {
+            if !arguments
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty() && value.len() <= 128)
+            {
+                return Err("generation must be a bounded opaque scene token.".to_owned());
+            }
+        } else if !arguments
+            .get(key)
+            .and_then(Value::as_u64)
+            .is_some_and(|value| value <= 9_007_199_254_740_991)
+        {
+            return Err(
+                "baseRevision and expiresAt must be safe non-negative integers.".to_owned(),
+            );
+        }
+    }
+    if !arguments
+        .get("artifactId")
+        .and_then(Value::as_str)
+        .is_some_and(|value| {
+            value.len() == 32
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        || !arguments
+            .get("digest")
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+    {
+        return Err("artifactId or digest is invalid.".to_owned());
+    }
+    if !arguments
+        .get("compressedBytes")
+        .and_then(Value::as_u64)
+        .is_some_and(|size| (1..=320 * 1024).contains(&size))
+    {
+        return Err("compressedBytes is outside the allowed limit.".to_owned());
+    }
+    if let Some(parent) = arguments.get("parentGroupId") {
+        if !parent
+            .as_str()
+            .is_some_and(|value| !value.trim().is_empty() && value.len() <= 128)
+        {
+            return Err("parentGroupId must be a bounded non-empty id.".to_owned());
+        }
+    }
+    if let Some(translation) = arguments.get("translation") {
+        let Some(translation) = translation.as_object() else {
+            return Err("translation must contain finite x, y and z values.".to_owned());
+        };
+        if translation.len() != 3
+            || ["x", "y", "z"].iter().any(|key| {
+                !translation
+                    .get(*key)
+                    .and_then(Value::as_f64)
+                    .is_some_and(f64::is_finite)
+            })
+        {
+            return Err("translation must contain finite x, y and z values.".to_owned());
+        }
+    }
+    match (operation, arguments.get("targetRootId")) {
+        (Some("create"), None) => Ok(()),
+        (Some("regenerate"), Some(Value::String(target)))
+            if !target.trim().is_empty()
+                && target.len() <= 128
+                && !arguments.contains_key("parentGroupId")
+                && !arguments.contains_key("translation") =>
+        {
+            Ok(())
+        }
+        (Some("create"), Some(_)) => Err("create does not accept targetRootId.".to_owned()),
+        _ => Err("regenerate requires an explicit targetRootId.".to_owned()),
+    }
+}
+
 fn pinned_revision_request(
     arguments: &Map<String, Value>,
     tool: &'static str,
@@ -7525,9 +8017,7 @@ pub(crate) struct ToolArgumentError {
 /// when present, `fovDegrees` must be finite with 0 < fov < 180, and the
 /// two are incompatible (fov has no orthographic meaning). All other
 /// render fields keep their existing schema/editor validation layers.
-fn render_projection_request(
-    arguments: &Map<String, Value>,
-) -> Result<(), ToolArgumentError> {
+fn render_projection_request(arguments: &Map<String, Value>) -> Result<(), ToolArgumentError> {
     let projection = arguments.get("projection");
     let fov = arguments.get("fovDegrees");
     let projection_text = match projection {
@@ -7670,14 +8160,12 @@ pub(crate) fn tool_argument_error_dynamic(
     }
     .sanitized();
     if let Some(details) = details {
-        value["details"] =
-            serde_json::to_value(details).expect("error details must serialize");
+        value["details"] = serde_json::to_value(details).expect("error details must serialize");
     }
     tool_result(value, true)
 }
 
-const STALE_REVISION_REFERENCE: &str =
-    "inspect_scene {\"query\":{\"kind\":\"summary\"}}";
+const STALE_REVISION_REFERENCE: &str = "inspect_scene {\"query\":{\"kind\":\"summary\"}}";
 const STALE_REVISION_GUIDANCE: &str = "The batch was not applied because baseRevision does not match the current revision. Call inspect_scene to read the current revision, then resubmit with baseRevision set to it; nothing was applied.";
 const EDIT_OUTCOME_UNKNOWN_REFERENCE: &str = "inspect_scene {}";
 const EDIT_OUTCOME_UNKNOWN_GUIDANCE: &str = "The edit outcome is uncertain; do not replay the batch. Inspect the whole scene with inspect_scene {} to recover the current revision, then recompute the edit.";
@@ -7715,9 +8203,7 @@ fn apply_result(value: Value) -> CallToolResult {
     match value.get("ok").and_then(Value::as_bool) {
         Some(ok) => {
             let mut value = value;
-            if !ok
-                && value.get("code").and_then(Value::as_str) == Some("stale-revision")
-            {
+            if !ok && value.get("code").and_then(Value::as_str) == Some("stale-revision") {
                 if let Some(object) = value.as_object_mut() {
                     object.insert("path".to_owned(), json!("baseRevision"));
                     object.insert(
@@ -7834,9 +8320,7 @@ fn render_result(value: Value) -> CallToolResult {
                     && entry
                         .get("type")
                         .and_then(Value::as_str)
-                        .is_some_and(|kind| {
-                            matches!(kind, "simplify-parts" | "bulk-edit-parts")
-                        })
+                        .is_some_and(|kind| matches!(kind, "simplify-parts" | "bulk-edit-parts"))
                     && entry.get("commandIndex").and_then(Value::as_u64).is_some()
             })
         });
@@ -8135,8 +8619,10 @@ fn snapshot_resource_uri(filename: &str) -> String {
 /// Only a complete artifact is a displayable GIF. Chunks are opaque bytes.
 fn gif_export_result(mut value: Value) -> CallToolResult {
     let invalid = || tool_error(codes::INCOMPATIBLE, "Unexpected GIF export response.");
-    if !matches!(value["outcome"].as_str(), Some("pending" | "ready" | "busy" | "canceled"))
-        || !value["revision"].is_u64()
+    if !matches!(
+        value["outcome"].as_str(),
+        Some("pending" | "ready" | "busy" | "canceled")
+    ) || !value["revision"].is_u64()
         || !value["requestId"].is_string()
         || !value["completed"].is_u64()
         || !value["total"].is_u64()
@@ -8179,10 +8665,12 @@ fn gif_export_result(mut value: Value) -> CallToolResult {
     }
     let (uri, mime) = match value.get("nextOffset") {
         Some(Value::Null) if offset == 0 => (export_resource_uri(filename), "image/gif"),
-        Some(next) if next.is_null() || next.as_u64().is_some_and(|n| offset < n && n < length) => (
-            format!("{}?offset={offset}", export_resource_uri(filename)),
-            "application/octet-stream",
-        ),
+        Some(next) if next.is_null() || next.as_u64().is_some_and(|n| offset < n && n < length) => {
+            (
+                format!("{}?offset={offset}", export_resource_uri(filename)),
+                "application/octet-stream",
+            )
+        }
         _ => return invalid(),
     };
     let mut result = CallToolResult::structured(value);
@@ -8595,7 +9083,7 @@ impl ServerHandler for SceneServer {
         let mut meta = MetaObject::new();
         meta.insert(
             BUILD_IDENTITY_META_KEY.to_owned(),
-            serde_json::to_value(embedded_build_identity_for(self.catalog_profile))
+            serde_json::to_value(self.build_identity.clone())
                 .expect("build identity serializes to JSON"),
         );
         if let Some(host) = &self.specialist {
@@ -8665,12 +9153,88 @@ pub fn tool_catalog_for(catalog_profile: CatalogProfile) -> (String, Vec<Tool>) 
     (server_name, tools)
 }
 
+pub fn tool_catalog_for_capability(
+    catalog_profile: CatalogProfile,
+    generated_enabled: bool,
+) -> (String, Vec<Tool>) {
+    let catalog = load_catalog_for_capability(catalog_profile, generated_enabled);
+    (
+        catalog.server_name,
+        catalog.tools.into_iter().map(ToolSpec::into_tool).collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Map;
     use std::collections::VecDeque;
     use std::sync::Mutex;
+
+    #[test]
+    fn generated_component_tool_catalog_and_receipt_contract_are_strict() {
+        for profile in [CatalogProfile::Full, CatalogProfile::Compact] {
+            let (_, tools) = tool_catalog_for_capability(profile, true);
+            let tool = tools
+                .iter()
+                .find(|tool| tool.name.as_ref() == APPLY_GENERATED_COMPONENT)
+                .unwrap();
+            let schema = serde_json::to_value(tool).unwrap();
+            assert_eq!(schema["inputSchema"]["additionalProperties"], false);
+            assert_eq!(
+                schema["inputSchema"]["properties"]["generation"]["type"],
+                "string"
+            );
+            assert_eq!(
+                schema["inputSchema"]["properties"]["operation"]["enum"],
+                json!(["create", "regenerate"])
+            );
+        }
+        let create = json!({"mode":"preflight","operation":"create","generation":"project#1.0.session.0","baseRevision":7,
+            "artifactId":"0123456789abcdef0123456789abcdef","digest":"a".repeat(64),"compressedBytes":19000,"expiresAt":1893456000000u64});
+        assert!(generated_component_request(create.as_object().unwrap()).is_ok());
+        let mut regenerate = create.as_object().unwrap().clone();
+        regenerate.insert("operation".into(), json!("regenerate"));
+        assert!(generated_component_request(&regenerate).is_err());
+        regenerate.insert("targetRootId".into(), json!("root-one"));
+        assert!(generated_component_request(&regenerate).is_ok());
+        regenerate.insert("translation".into(), json!({"x":0,"y":0,"z":0}));
+        assert!(generated_component_request(&regenerate).is_err());
+        assert!(specialist::validate_role_tool(
+            specialist::SpecialistRole::Reviewer,
+            APPLY_GENERATED_COMPONENT
+        )
+        .is_err());
+        assert!(specialist::validate_role_tool(
+            specialist::SpecialistRole::Geometry,
+            APPLY_GENERATED_COMPONENT
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn generated_component_discovery_and_identity_follow_capability() {
+        for profile in [CatalogProfile::Full, CatalogProfile::Compact] {
+            let off =
+                SceneServer::with_profile_capability(Arc::new(DetachedTransport), profile, false);
+            let on =
+                SceneServer::with_profile_capability(Arc::new(DetachedTransport), profile, true);
+            assert!(!off
+                .tools
+                .iter()
+                .any(|tool| tool.name.as_ref() == APPLY_GENERATED_COMPONENT));
+            assert!(on
+                .tools
+                .iter()
+                .any(|tool| tool.name.as_ref() == APPLY_GENERATED_COMPONENT));
+            assert_ne!(
+                off.build_identity.catalog_fingerprint,
+                on.build_identity.catalog_fingerprint
+            );
+            assert_eq!(off.build_identity.catalog_profile, profile.as_str());
+            assert_eq!(on.build_identity.catalog_profile, profile.as_str());
+        }
+    }
 
     const SCENE: &str = include_str!("../fixtures/scene-inspection.json");
     const SUCCESS: &str = include_str!("../fixtures/apply-success-result.json");
@@ -8715,7 +9279,10 @@ mod tests {
     }
 
     impl SceneTransport for RecordingTransport {
-        fn camera_view(&self, query: Map<String, Value>) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
+        fn camera_view(
+            &self,
+            query: Map<String, Value>,
+        ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
             Box::pin(async move {
                 *self.query.lock().unwrap() = Some(Some(Value::Object(query)));
                 Ok(json!({"ok": true, "revision": 7}))
@@ -8942,14 +9509,23 @@ mod tests {
         let server = SceneServer::new(transport.clone());
         for id in [json!("wide"), Value::Null] {
             let input = json!({"baseRevision":7,"cameraId":id});
-            let result = server.dispatch(CAMERA_VIEW, input.as_object().unwrap().clone()).await.unwrap();
+            let result = server
+                .dispatch(CAMERA_VIEW, input.as_object().unwrap().clone())
+                .await
+                .unwrap();
             assert_eq!(complete_result(result).is_error, Some(false));
             assert_eq!(*transport.query.lock().unwrap(), Some(Some(input)));
         }
         let invalid = server.dispatch(CAMERA_VIEW, Map::new()).await.unwrap();
         assert_eq!(complete_result(invalid).is_error, Some(true));
         let insert = json!({"baseRevision":7,"animated":true,"parentGroupId":"mount"});
-        assert_eq!(server.insert_value(insert.as_object().unwrap().clone()).await.is_error, Some(false));
+        assert_eq!(
+            server
+                .insert_value(insert.as_object().unwrap().clone())
+                .await
+                .is_error,
+            Some(false)
+        );
         assert_eq!(*transport.insert_component.lock().unwrap(), Some(insert));
     }
 
@@ -9059,10 +9635,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("without re-applying"));
-        assert!(bake["description"]
-            .as_str()
-            .unwrap()
-            .contains("rigid-rest"));
+        assert!(bake["description"].as_str().unwrap().contains("rigid-rest"));
         let render = value["tools"]
             .as_array()
             .unwrap()
@@ -9227,7 +9800,7 @@ mod tests {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         assert_eq!(value["serverName"], SERVER_NAME);
         let tools = value["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 15);
         let inspect = &tools[0];
         assert_eq!(inspect["name"], INSPECT_SCENE);
         assert_eq!(inspect["annotations"]["readOnlyHint"], true);
@@ -9455,9 +10028,14 @@ mod tests {
             json!(0)
         );
         assert_eq!(fixed_camera["properties"]["shift"]["type"], "object");
-        assert_eq!(fixed_camera["properties"]["shift"]["additionalProperties"], false);
         assert_eq!(
-            fixed_camera["properties"]["shift"]["required"].as_array().unwrap(),
+            fixed_camera["properties"]["shift"]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            fixed_camera["properties"]["shift"]["required"]
+                .as_array()
+                .unwrap(),
             &vec![json!("x"), json!("y")]
         );
         assert_eq!(
@@ -9468,8 +10046,14 @@ mod tests {
             fixed_camera["properties"]["shift"]["properties"]["y"]["type"],
             "number"
         );
-        assert_eq!(fixed_camera["properties"]["near"]["exclusiveMinimum"], json!(0));
-        assert_eq!(fixed_camera["properties"]["far"]["exclusiveMinimum"], json!(0));
+        assert_eq!(
+            fixed_camera["properties"]["near"]["exclusiveMinimum"],
+            json!(0)
+        );
+        assert_eq!(
+            fixed_camera["properties"]["far"]["exclusiveMinimum"],
+            json!(0)
+        );
         // Local vec3 def inside the render schema (no cross-tool $ref).
         assert_eq!(
             render["inputSchema"]["$defs"]["vec3"],
@@ -9576,10 +10160,7 @@ mod tests {
             weld_preview["required"].as_array().unwrap(),
             &vec![json!("kind"), json!("baseRevision"), json!("command")]
         );
-        assert_eq!(
-            weld_preview["properties"]["kind"]["const"],
-            "weld-preview"
-        );
+        assert_eq!(weld_preview["properties"]["kind"]["const"], "weld-preview");
         assert_eq!(
             weld_preview["properties"]["command"]["required"]
                 .as_array()
@@ -9604,15 +10185,15 @@ mod tests {
         let groups = &defs["groupsQuery"];
         assert_eq!(groups["properties"]["kind"]["const"], "groups");
         assert_eq!(groups["additionalProperties"], false);
-        assert_eq!(
-            groups["required"].as_array().unwrap(),
-            &vec![json!("kind")]
-        );
+        assert_eq!(groups["required"].as_array().unwrap(), &vec![json!("kind")]);
         assert_eq!(
             groups["properties"]["parentGroupId"]["$ref"],
             "#/$defs/referenceId"
         );
-        assert_eq!(groups["properties"]["includeDescendants"]["type"], "boolean");
+        assert_eq!(
+            groups["properties"]["includeDescendants"]["type"],
+            "boolean"
+        );
         assert_eq!(
             groups["properties"]["cursor"]["$ref"],
             "#/$defs/inspectionCursor"
@@ -9628,18 +10209,15 @@ mod tests {
             keys["required"].as_array().unwrap(),
             &vec![json!("kind"), json!("clipId")]
         );
-        assert_eq!(
-            keys["properties"]["clipId"]["$ref"],
-            "#/$defs/referenceId"
-        );
-        assert_eq!(
-            keys["properties"]["nodeId"]["$ref"],
-            "#/$defs/referenceId"
-        );
+        assert_eq!(keys["properties"]["clipId"]["$ref"], "#/$defs/referenceId");
+        assert_eq!(keys["properties"]["nodeId"]["$ref"], "#/$defs/referenceId");
         assert_eq!(keys["properties"]["nodeIds"]["minItems"], 1);
         assert_eq!(keys["properties"]["nodeIds"]["maxItems"], 32);
         assert_eq!(keys["properties"]["nodeIds"]["uniqueItems"], true);
-        assert_eq!(keys["properties"]["nodeIds"]["items"]["$ref"], "#/$defs/referenceId");
+        assert_eq!(
+            keys["properties"]["nodeIds"]["items"]["$ref"],
+            "#/$defs/referenceId"
+        );
         assert_eq!(keys["properties"]["channels"]["minItems"], 1);
         assert_eq!(keys["properties"]["channels"]["uniqueItems"], true);
         assert_eq!(keys["properties"]["includeDescendants"]["type"], "boolean");
@@ -9745,7 +10323,14 @@ mod tests {
         assert_eq!(faces["properties"]["includeDescendants"]["type"], "boolean");
         assert_eq!(
             faces["properties"]["fields"]["items"]["enum"],
-            json!(["id", "partId", "baseColor", "textureId", "paintable", "materialId"])
+            json!([
+                "id",
+                "partId",
+                "baseColor",
+                "textureId",
+                "paintable",
+                "materialId"
+            ])
         );
         assert_eq!(
             faces["properties"]["cursor"]["$ref"],
@@ -10005,10 +10590,7 @@ mod tests {
             .map(String::as_str)
             .collect();
         cameras_property_keys.sort_unstable();
-        assert_eq!(
-            cameras_property_keys,
-            vec!["cameraId", "cursor", "kind"]
-        );
+        assert_eq!(cameras_property_keys, vec!["cameraId", "cursor", "kind"]);
         assert_eq!(
             cameras_query["properties"]["cameraId"]["$ref"],
             "#/$defs/referenceId"
@@ -10031,10 +10613,7 @@ mod tests {
             camera_keys_query["properties"]["clipId"]["$ref"],
             "#/$defs/referenceId"
         );
-        assert_eq!(
-            camera_keys_query["properties"]["frame"]["type"],
-            "integer"
-        );
+        assert_eq!(camera_keys_query["properties"]["frame"]["type"], "integer");
         assert_eq!(
             camera_keys_query["properties"]["cursor"]["$ref"],
             "#/$defs/inspectionCursor"
@@ -11994,10 +12573,8 @@ mod tests {
 
     #[test]
     fn render_result_passes_shot_plan_metadata_through() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../fixtures/render-shot-plan-result.json"
-        ))
-        .unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("../fixtures/render-shot-plan-result.json")).unwrap();
         let result = render_result(fixture.clone());
         assert_eq!(result.is_error, Some(false));
         let payload = structured(&result);
@@ -12873,11 +13450,16 @@ mod tests {
             (3, Value::Null, "application/octet-stream"),
         ] {
             let mut ready = status.clone();
-            ready.as_object_mut().unwrap().extend(json!({
-                "outcome": "ready", "completed": 24, "artifactIndex": 0,
-                "offset": offset, "nextOffset": next, "filename": "sheet.gif",
-                "mediaType": "image/gif", "byteLength": 6, "gif": "R0lG"
-            }).as_object().unwrap().clone());
+            ready.as_object_mut().unwrap().extend(
+                json!({
+                    "outcome": "ready", "completed": 24, "artifactIndex": 0,
+                    "offset": offset, "nextOffset": next, "filename": "sheet.gif",
+                    "mediaType": "image/gif", "byteLength": 6, "gif": "R0lG"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
             let result = export_result(ready);
             assert!(structured(&result).get("gif").is_none());
             let content = serde_json::to_value(&result.content).unwrap();
@@ -13034,10 +13616,7 @@ mod tests {
             "zoom": 1.25
         });
         let result = server
-            .dispatch(
-                RENDER_PREVIEW,
-                arguments.as_object().unwrap().clone(),
-            )
+            .dispatch(RENDER_PREVIEW, arguments.as_object().unwrap().clone())
             .await
             .unwrap();
         let call = complete_result(result);
@@ -13095,10 +13674,8 @@ mod tests {
     #[tokio::test]
     async fn compact_render_preview_forwards_shot_plan_cells_and_returns_plan_metadata() {
         let transport = Arc::new(RecordingTransport::default());
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../fixtures/render-shot-plan-result.json"
-        ))
-        .unwrap();
+        let fixture: Value =
+            serde_json::from_str(include_str!("../fixtures/render-shot-plan-result.json")).unwrap();
         *transport.render_reply.lock().unwrap() = Some(fixture);
         let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
         let result = server
@@ -13149,8 +13726,17 @@ mod tests {
         assert_eq!(metadata["settings"]["frameCount"], 12);
         assert_eq!(metadata["cells"][1]["frame"], 12);
         assert_eq!(metadata["cells"][1]["animated"], true);
-        assert_eq!(metadata["cells"][0]["viewMatrix"].as_array().unwrap().len(), 16);
-        assert_eq!(metadata["cells"][1]["projectionMatrix"].as_array().unwrap().len(), 16);
+        assert_eq!(
+            metadata["cells"][0]["viewMatrix"].as_array().unwrap().len(),
+            16
+        );
+        assert_eq!(
+            metadata["cells"][1]["projectionMatrix"]
+                .as_array()
+                .unwrap()
+                .len(),
+            16
+        );
         assert!(metadata.get("png").is_none());
     }
 
@@ -13178,10 +13764,8 @@ mod tests {
 
         let message = "Modler is not running. Open a project to use scene tools.";
         *transport.render_reply.lock().unwrap() = None;
-        *transport.render_error.lock().unwrap() = Some(SceneTransportError::new(
-            codes::APP_UNAVAILABLE,
-            message,
-        ));
+        *transport.render_error.lock().unwrap() =
+            Some(SceneTransportError::new(codes::APP_UNAVAILABLE, message));
         let result = server
             .dispatch(
                 RENDER_PREVIEW,
@@ -14405,18 +14989,18 @@ mod tests {
     async fn modeling_reference_query_publishes_complete_recipe_for_every_advertised_kind() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
         let available = catalog_available_query_kinds();
-        assert_eq!(available.len(), 43, "every advertised query kind is covered");
-        let examples_registry: Value =
-            serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
+        assert_eq!(
+            available.len(),
+            43,
+            "every advertised query kind is covered"
+        );
+        let examples_registry: Value = serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
         let fixture = json_of(include_str!("../fixtures/inspection-queries.json"));
         let valid_fixtures = fixture["valid"].as_array().unwrap();
 
         for kind in &available {
-            let result = reference_command(
-                &server,
-                json!({ "topic": "query", "kind": kind }),
-            )
-            .await;
+            let result =
+                reference_command(&server, json!({ "topic": "query", "kind": kind })).await;
             assert_eq!(result.is_error, Some(false), "kind {kind}: {result:?}");
             let value = structured(&result).clone();
             assert_eq!(value["ok"], true);
@@ -14428,7 +15012,10 @@ mod tests {
                 compact_json(&value).len()
             );
             assert!(value["title"].as_str().unwrap().len() > 0, "{kind} title");
-            assert!(value["summary"].as_str().unwrap().len() > 0, "{kind} summary");
+            assert!(
+                value["summary"].as_str().unwrap().len() > 0,
+                "{kind} summary"
+            );
 
             let variant = catalog_query_variant(kind);
             let properties = variant["properties"].as_object().unwrap();
@@ -14454,7 +15041,10 @@ mod tests {
                 .collect();
             for field in &optional {
                 assert!(properties.contains_key(*field), "{kind} optional {field}");
-                assert!(!required.contains(field), "{kind} optional {field} required");
+                assert!(
+                    !required.contains(field),
+                    "{kind} optional {field} required"
+                );
             }
             for field in properties.keys() {
                 if field == "kind" {
@@ -14483,17 +15073,26 @@ mod tests {
             let mut unique = result_fields.clone();
             unique.sort_unstable();
             unique.dedup();
-            assert_eq!(unique.len(), result_fields.len(), "{kind} resultFields unique");
+            assert_eq!(
+                unique.len(),
+                result_fields.len(),
+                "{kind} resultFields unique"
+            );
             assert!(
                 !result_fields.iter().any(|field| *field == "limit"),
                 "{kind} result fields must not invent limit"
             );
             for rule in ["units", "scope", "continuation"] {
                 let text = value["rules"][rule].as_str().unwrap();
-                assert!(text.len() > 20, "{kind} rules.{rule} must explain the contract");
+                assert!(
+                    text.len() > 20,
+                    "{kind} rules.{rule} must explain the contract"
+                );
             }
             assert!(
-                value["rules"]["notes"].as_array().is_some_and(|notes| !notes.is_empty()),
+                value["rules"]["notes"]
+                    .as_array()
+                    .is_some_and(|notes| !notes.is_empty()),
                 "{kind} notes"
             );
             if kind == "cameras" {
@@ -14513,10 +15112,19 @@ mod tests {
 
             let example = &value["example"];
             let example_registry_entry = &examples_registry["examples"][kind];
-            assert_eq!(example["query"], example_registry_entry["query"], "{kind} query");
-            assert_eq!(example["result"], example_registry_entry["result"], "{kind} result");
+            assert_eq!(
+                example["query"], example_registry_entry["query"],
+                "{kind} query"
+            );
+            assert_eq!(
+                example["result"], example_registry_entry["result"],
+                "{kind} result"
+            );
             let example_query = example["query"].as_object().unwrap();
-            assert!(!example_query.contains_key("limit"), "{kind} example has no limit");
+            assert!(
+                !example_query.contains_key("limit"),
+                "{kind} example has no limit"
+            );
             for field in example_query.keys() {
                 assert!(
                     properties.contains_key(field),
@@ -14531,7 +15139,11 @@ mod tests {
                 );
             }
             let result_keys = example["result"].as_object().unwrap();
-            assert_eq!(result_keys["kind"], json!(kind), "{kind} example result kind");
+            assert_eq!(
+                result_keys["kind"],
+                json!(kind),
+                "{kind} example result kind"
+            );
             for field in result_keys.keys() {
                 assert!(
                     result_fields.contains(&field.as_str()),
@@ -14542,7 +15154,8 @@ mod tests {
             assert!(
                 valid_fixtures
                     .iter()
-                    .any(|fixture| fixture["name"] == json!(example_fixture) && fixture["query"] == example["query"]),
+                    .any(|fixture| fixture["name"] == json!(example_fixture)
+                        && fixture["query"] == example["query"]),
                 "{kind} example must be the checked-in valid fixture {example_fixture}"
             );
 
@@ -14559,7 +15172,8 @@ mod tests {
                 assert!(
                     valid_fixtures
                         .iter()
-                        .any(|fixture| fixture["name"] == json!(next_fixture) && fixture["query"] == *next_query),
+                        .any(|fixture| fixture["name"] == json!(next_fixture)
+                            && fixture["query"] == *next_query),
                     "{kind} nextQuery must be the checked-in valid fixture {next_fixture}"
                 );
                 assert!(
@@ -14611,7 +15225,8 @@ mod tests {
             }
         }
 
-        let summary = reference_command(&server, json!({ "topic": "query", "kind": "summary" })).await;
+        let summary =
+            reference_command(&server, json!({ "topic": "query", "kind": "summary" })).await;
         let summary_value = structured(&summary);
         assert!(summary_value["rules"]["continuation"]
             .as_str()
@@ -14622,11 +15237,8 @@ mod tests {
             json!({ "kind": "summary" })
         );
 
-        let face_paint = reference_command(
-            &server,
-            json!({ "topic": "query", "kind": "face-paint" }),
-        )
-        .await;
+        let face_paint =
+            reference_command(&server, json!({ "topic": "query", "kind": "face-paint" })).await;
         let face_value = structured(&face_paint);
         assert!(
             face_value["fields"]["faceRef"].is_object(),
@@ -14662,7 +15274,9 @@ mod tests {
             preflight_value["example"]["query"]["commands"][0]["type"],
             json!("create-group")
         );
-        assert!(preflight_value["example"]["query"].get("dslVersion").is_none());
+        assert!(preflight_value["example"]["query"]
+            .get("dslVersion")
+            .is_none());
         assert!(preflight_value["example"]["query"].get("kind").is_some());
     }
 
@@ -14699,7 +15313,10 @@ mod tests {
             for row in rows {
                 let kind = row["kind"].as_str().unwrap().to_owned();
                 assert!(available.contains(&kind));
-                assert_eq!(row["detailLookup"], json!({ "topic": "query", "kind": kind }));
+                assert_eq!(
+                    row["detailLookup"],
+                    json!({ "topic": "query", "kind": kind })
+                );
                 assert!(row["title"].as_str().unwrap().len() > 0);
                 assert!(row["summary"].as_str().unwrap().len() > 0);
                 assert!(row["required"].is_array());
@@ -14719,21 +15336,18 @@ mod tests {
             }
         }
         assert!(pages > 1, "discovery must be paged");
-        assert_eq!(kinds, available, "discovery lists each advertised kind once in order");
+        assert_eq!(
+            kinds, available,
+            "discovery lists each advertised kind once in order"
+        );
 
         // Reusing a returned discovery cursor is deterministic and returns the
         // same next page without changing the cursor.
         let first_cursor = &page_cursors[0];
-        let reused_a = reference_command(
-            &server,
-            json!({ "topic": "query", "cursor": first_cursor }),
-        )
-        .await;
-        let reused_b = reference_command(
-            &server,
-            json!({ "topic": "query", "cursor": first_cursor }),
-        )
-        .await;
+        let reused_a =
+            reference_command(&server, json!({ "topic": "query", "cursor": first_cursor })).await;
+        let reused_b =
+            reference_command(&server, json!({ "topic": "query", "cursor": first_cursor })).await;
         assert_eq!(structured(&reused_a), structured(&reused_b));
 
         // A discovery cursor is only valid for query discovery, not detail or
@@ -14749,22 +15363,16 @@ mod tests {
         }
         let index_page = reference_command(&server, json!({ "topic": "index" })).await;
         let index_cursor = structured(&index_page)["nextCursor"].as_str().unwrap();
-        let crossed = reference_command(
-            &server,
-            json!({ "topic": "query", "cursor": index_cursor }),
-        )
-        .await;
+        let crossed =
+            reference_command(&server, json!({ "topic": "query", "cursor": index_cursor })).await;
         assert_eq!(crossed.is_error, Some(true));
         assert_eq!(structured(&crossed)["code"], "invalid-arguments");
         assert!(!text_of(&crossed).contains(index_cursor));
 
         let mut forged = first_cursor.clone();
         forged.push('x');
-        let rejected = reference_command(
-            &server,
-            json!({ "topic": "query", "cursor": forged }),
-        )
-        .await;
+        let rejected =
+            reference_command(&server, json!({ "topic": "query", "cursor": forged })).await;
         assert_eq!(rejected.is_error, Some(true));
         assert_eq!(structured(&rejected)["code"], "invalid-arguments");
         assert!(!text_of(&rejected).contains(&forged));
@@ -14773,11 +15381,7 @@ mod tests {
     #[tokio::test]
     async fn modeling_reference_query_unknown_kind_suggests_without_echoing() {
         let server = SceneServer::new(Arc::new(DetachedTransport));
-        let near = reference_command(
-            &server,
-            json!({ "topic": "query", "kind": "summry" }),
-        )
-        .await;
+        let near = reference_command(&server, json!({ "topic": "query", "kind": "summry" })).await;
         assert_eq!(near.is_error, Some(true));
         let value = structured(&near);
         assert_eq!(value["code"], "unknown-kind");
@@ -14785,11 +15389,7 @@ mod tests {
         assert!(!text_of(&near).contains("summry"));
 
         let secret = "/Users/example-user/secret-token-xyz";
-        let far = reference_command(
-            &server,
-            json!({ "topic": "query", "kind": secret }),
-        )
-        .await;
+        let far = reference_command(&server, json!({ "topic": "query", "kind": secret })).await;
         assert_eq!(far.is_error, Some(true));
         assert_eq!(structured(&far)["code"], "unknown-kind");
         assert!(structured(&far)["suggestion"].is_null());
@@ -15817,10 +16417,7 @@ mod tests {
             for entry in matches {
                 match entry["kind"].as_str().unwrap_or("command") {
                     "command" => {
-                        assert_eq!(
-                            entry["minimal"]["type"], entry["command"],
-                            "query {query}"
-                        );
+                        assert_eq!(entry["minimal"]["type"], entry["command"], "query {query}");
                         assert_eq!(
                             entry["detailLookup"],
                             json!({ "topic": "command", "name": entry["command"] }),
@@ -15964,11 +16561,8 @@ mod tests {
             assert!(compact_json(&value).len() <= 16 * 1024);
         }
 
-        let command_alias = reference_command(
-            &server,
-            json!({ "topic": "intent", "intent": "add-box" }),
-        )
-        .await;
+        let command_alias =
+            reference_command(&server, json!({ "topic": "intent", "intent": "add-box" })).await;
         let command_value = structured(&command_alias).clone();
         assert_eq!(command_value["matches"][0]["kind"], "command");
         assert_eq!(command_value["matches"][0]["command"], "add-part");
@@ -16012,7 +16606,11 @@ mod tests {
 
             let compact_result =
                 reference_command(&compact, json!({ "topic": "intent", "intent": name })).await;
-            assert_eq!(compact_result.is_error, Some(false), "compact intent {name}");
+            assert_eq!(
+                compact_result.is_error,
+                Some(false),
+                "compact intent {name}"
+            );
             let compact_value = structured(&compact_result).clone();
             assert!(
                 compact_json(&compact_value).len() <= 16 * 1024,
@@ -16089,7 +16687,8 @@ mod tests {
                 assert_eq!(compact_value["suggestedKind"], "tool");
                 assert_eq!(compact_value["suggestedTool"], json!(name));
                 assert_eq!(
-                    compact_value["nextCall"]["tool"], json!(name),
+                    compact_value["nextCall"]["tool"],
+                    json!(name),
                     "next call executes {name}"
                 );
                 assert!(compact_value["nextCall"]["arguments"].is_object());
@@ -16152,7 +16751,11 @@ mod tests {
             );
             assert!(!row.title.trim().is_empty());
             assert!(!row.summary.trim().is_empty());
-            assert!(row.example.is_object(), "{} needs a query example", row.kind);
+            assert!(
+                row.example.is_object(),
+                "{} needs a query example",
+                row.kind
+            );
         }
         let recipes = reference_recipe_rows();
         assert!(!recipes.is_empty());
@@ -16195,11 +16798,8 @@ mod tests {
             assert!(compact_json(&value).len() <= 16 * 1024, "{arguments}");
         }
 
-        let query_guess = reference_command(
-            &server,
-            json!({ "topic": "command", "name": "summary" }),
-        )
-        .await;
+        let query_guess =
+            reference_command(&server, json!({ "topic": "command", "name": "summary" })).await;
         assert_eq!(query_guess.is_error, Some(true));
         let query_value = structured(&query_guess).clone();
         assert_eq!(query_value["code"], "unknown-command");
@@ -16212,11 +16812,8 @@ mod tests {
             json!({ "topic": "query", "kind": "summary" })
         );
 
-        let recipe_guess = reference_command(
-            &server,
-            json!({ "topic": "command", "name": "loft-rail" }),
-        )
-        .await;
+        let recipe_guess =
+            reference_command(&server, json!({ "topic": "command", "name": "loft-rail" })).await;
         let recipe_value = structured(&recipe_guess).clone();
         assert_eq!(recipe_value["kindSuggestion"]["kind"], "recipe");
         assert_eq!(recipe_value["kindSuggestion"]["recipe"], "loft-rail");
@@ -16226,11 +16823,8 @@ mod tests {
             json!({ "topic": "examples", "name": "loft-rail" })
         );
 
-        let command_guess = reference_command(
-            &server,
-            json!({ "topic": "query", "kind": "add-part" }),
-        )
-        .await;
+        let command_guess =
+            reference_command(&server, json!({ "topic": "query", "kind": "add-part" })).await;
         let command_value = structured(&command_guess).clone();
         assert_eq!(command_value["code"], "unknown-kind");
         assert_eq!(command_value["kindSuggestion"]["kind"], "command");
@@ -16243,9 +16837,15 @@ mod tests {
 
         for (arguments, kind) in [
             (json!({ "topic": "examples", "name": "summary" }), "query"),
-            (json!({ "topic": "examples", "name": "add-part" }), "command"),
+            (
+                json!({ "topic": "examples", "name": "add-part" }),
+                "command",
+            ),
             (json!({ "topic": "query", "kind": "loft-rail" }), "recipe"),
-            (json!({ "topic": "command", "name": "bake-surface-normals" }), "tool"),
+            (
+                json!({ "topic": "command", "name": "bake-surface-normals" }),
+                "tool",
+            ),
         ] {
             let result = reference_command(&server, arguments.clone()).await;
             assert_eq!(result.is_error, Some(true), "{arguments}");
@@ -16743,7 +17343,7 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(full_names, EXPECTED_TOOL_NAMES);
-        assert_eq!(full_tools.len(), 14);
+        assert_eq!(full_tools.len(), 15);
         assert_eq!(compact_tools.len(), COMPACT_TOOL_NAMES.len());
         assert_eq!(
             compact_tools.len(),
@@ -16807,14 +17407,20 @@ mod tests {
             );
             let examples = schema["examples"].as_array().expect("schema examples");
             assert_eq!(examples.len(), 1, "{name} has one minimal request sample");
-            assert!(examples[0].is_object(), "{name} example is an argument object");
+            assert!(
+                examples[0].is_object(),
+                "{name} example is an argument object"
+            );
         }
 
         let create_part = compact_tools
             .iter()
             .find(|tool| tool["name"] == CREATE_PART)
             .expect("compact catalog advertises create_part");
-        assert_eq!(create_part["title"], "Create a primitive part with dimensions");
+        assert_eq!(
+            create_part["title"],
+            "Create a primitive part with dimensions"
+        );
         assert_eq!(create_part["annotations"]["readOnlyHint"], false);
         assert_eq!(create_part["annotations"]["destructiveHint"], false);
         let create_desc = create_part["description"].as_str().unwrap();
@@ -16912,11 +17518,18 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == STYLE_PARTS)
             .expect("compact catalog advertises style_parts");
-        assert_eq!(style_parts["title"], "Style parts, faces, materials and detail");
+        assert_eq!(
+            style_parts["title"],
+            "Style parts, faces, materials and detail"
+        );
         assert_eq!(style_parts["annotations"]["readOnlyHint"], false);
         assert_eq!(style_parts["annotations"]["destructiveHint"], false);
         let style_desc = style_parts["description"].as_str().unwrap();
-        assert!(style_desc.len() <= 420, "style_parts description {}", style_desc.len());
+        assert!(
+            style_desc.len() <= 420,
+            "style_parts description {}",
+            style_desc.len()
+        );
         let style_schema = &style_parts["inputSchema"];
         assert_no_nested_schema_combinators(style_schema, STYLE_PARTS);
         assert_eq!(style_schema["type"], "object");
@@ -16973,7 +17586,10 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == REPEAT)
             .expect("compact catalog advertises repeat");
-        assert_eq!(repeat["title"], "Repeat a part or group as a row, ring or mirror");
+        assert_eq!(
+            repeat["title"],
+            "Repeat a part or group as a row, ring or mirror"
+        );
         assert_eq!(repeat["annotations"]["readOnlyHint"], false);
         assert_eq!(repeat["annotations"]["destructiveHint"], false);
         let repeat_desc = repeat["description"].as_str().unwrap();
@@ -17092,8 +17708,14 @@ mod tests {
                 "render_preview missing {field}"
             );
         }
-        assert_eq!(preview_schema["properties"]["candidates"]["minItems"], json!(2));
-        assert_eq!(preview_schema["properties"]["candidates"]["maxItems"], json!(3));
+        assert_eq!(
+            preview_schema["properties"]["candidates"]["minItems"],
+            json!(2)
+        );
+        assert_eq!(
+            preview_schema["properties"]["candidates"]["maxItems"],
+            json!(3)
+        );
         assert_eq!(
             preview_schema["properties"]["candidates"]["items"]["required"],
             json!(["id", "previewBatch"])
@@ -17111,11 +17733,15 @@ mod tests {
             ])
         );
         assert!(preview_schema.to_string().len() <= 4096);
-        let preview_examples = preview_schema["examples"].as_array().expect("schema examples");
+        let preview_examples = preview_schema["examples"]
+            .as_array()
+            .expect("schema examples");
         assert_eq!(preview_examples.len(), 1);
         assert_eq!(preview_examples[0]["baseRevision"], 7);
         // Compact-only additions stay out of the full catalog.
-        assert!(!full_names.iter().any(|name| name.as_str() == RENDER_PREVIEW));
+        assert!(!full_names
+            .iter()
+            .any(|name| name.as_str() == RENDER_PREVIEW));
         let inspect_object = compact_tools
             .iter()
             .find(|tool| tool["name"] == INSPECT_OBJECT)
@@ -17137,7 +17763,9 @@ mod tests {
             inspect_object["inputSchema"]["examples"][0],
             json!({ "nodeId": "part-1" })
         );
-        assert!(!full_names.iter().any(|name| name.as_str() == INSPECT_OBJECT));
+        assert!(!full_names
+            .iter()
+            .any(|name| name.as_str() == INSPECT_OBJECT));
         assert!(!full_names.iter().any(|name| name.as_str() == ASSEMBLE));
         let review_model = compact_tools
             .iter()
@@ -17184,9 +17812,15 @@ mod tests {
         assert_eq!(review_props["protectedIds"]["maxItems"], json!(16));
         assert_eq!(review_props["acceptedViews"]["maxItems"], json!(9));
         assert_eq!(review_props["finishIntent"]["maxLength"], json!(512));
-        assert_eq!(review_props["reviewLimits"]["properties"]["maxReviewRounds"]["maximum"], json!(8));
+        assert_eq!(
+            review_props["reviewLimits"]["properties"]["maxReviewRounds"]["maximum"],
+            json!(8)
+        );
         assert_eq!(review_props["affectedIds"]["maxItems"], json!(12));
-        assert_eq!(review_props["candidates"]["items"]["required"], json!(["id", "previewBatch"]));
+        assert_eq!(
+            review_props["candidates"]["items"]["required"],
+            json!(["id", "previewBatch"])
+        );
         assert_eq!(review_props["captureBaseline"]["type"], json!("boolean"));
         assert_eq!(review_props["compareTo"]["type"], json!("string"));
         assert_eq!(review_props["compareTo"]["maxLength"], json!(256));
@@ -17218,8 +17852,14 @@ mod tests {
             visibility_item["properties"]["view"]["enum"],
             json!(["front", "back", "left", "right", "three-quarter", "top"])
         );
-        assert_eq!(visibility_item["properties"]["targetIds"]["maxItems"], json!(16));
-        assert_eq!(review_model["inputSchema"]["examples"][0], json!({ "baseRevision": 7 }));
+        assert_eq!(
+            visibility_item["properties"]["targetIds"]["maxItems"],
+            json!(16)
+        );
+        assert_eq!(
+            review_model["inputSchema"]["examples"][0],
+            json!({ "baseRevision": 7 })
+        );
         assert!(!full_names.iter().any(|name| name.as_str() == REVIEW_MODEL));
 
         let apply_compact = compact_tools
@@ -17277,21 +17917,22 @@ mod tests {
         );
         assert_ne!(full.catalog_fingerprint, compact.catalog_fingerprint);
         assert_ne!(full.build_id, compact.build_id);
-        assert_eq!(embedded_build_identity_for(CatalogProfile::Compact), compact);
+        assert_eq!(
+            embedded_build_identity_for(CatalogProfile::Compact),
+            compact
+        );
 
         let compact_catalog: Value = serde_json::from_str(COMPACT_TOOLS_SCHEMA).unwrap();
-        let direct = build_identity_for_catalog_profile(
-            "debug",
-            CatalogProfile::Compact,
-            &compact_catalog,
-        );
+        let direct =
+            build_identity_for_catalog_profile("debug", CatalogProfile::Compact, &compact_catalog);
         assert_eq!(direct.catalog_profile, "compact");
         assert_eq!(
             direct.catalog_fingerprint,
             catalog_fingerprint(&compact_catalog)
         );
 
-        let server = SceneServer::with_profile(Arc::new(DetachedTransport), CatalogProfile::Compact);
+        let server =
+            SceneServer::with_profile(Arc::new(DetachedTransport), CatalogProfile::Compact);
         let info = server.get_info();
         let meta = info.meta.expect("compact initialize carries metadata");
         let published: BuildIdentity =
@@ -17323,13 +17964,13 @@ mod tests {
         );
         let result = complete_result(result);
         assert_eq!(result.is_error, Some(true));
-        assert_eq!(result.structured_content.as_ref().unwrap()["code"], "invalid-batch");
+        assert_eq!(
+            result.structured_content.as_ref().unwrap()["code"],
+            "invalid-batch"
+        );
     }
 
-    async fn dispatch_create_part(
-        server: &SceneServer,
-        arguments: Value,
-    ) -> CallToolResult {
+    async fn dispatch_create_part(server: &SceneServer, arguments: Value) -> CallToolResult {
         let response = server
             .dispatch(CREATE_PART, arguments.as_object().unwrap().clone())
             .await
@@ -17337,10 +17978,7 @@ mod tests {
         complete_result(response)
     }
 
-    async fn dispatch_assemble(
-        server: &SceneServer,
-        arguments: Value,
-    ) -> CallToolResult {
+    async fn dispatch_assemble(server: &SceneServer, arguments: Value) -> CallToolResult {
         let response = server
             .dispatch(ASSEMBLE, arguments.as_object().unwrap().clone())
             .await
@@ -17348,10 +17986,7 @@ mod tests {
         complete_result(response)
     }
 
-    async fn dispatch_style_parts(
-        server: &SceneServer,
-        arguments: Value,
-    ) -> CallToolResult {
+    async fn dispatch_style_parts(server: &SceneServer, arguments: Value) -> CallToolResult {
         let response = server
             .dispatch(STYLE_PARTS, arguments.as_object().unwrap().clone())
             .await
@@ -18058,7 +18693,10 @@ mod tests {
                 {"type": "set-part", "partId": "crate-2", "baseColor": [200, 150, 60, 255]}
             ]
         });
-        assert_eq!(transport.batch.lock().unwrap().as_ref(), Some(&expected_batch));
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&expected_batch)
+        );
         let value = structured(&result);
         assert_eq!(value["style"]["kind"], "color");
         assert_eq!(value["style"]["commands"], 2);
@@ -18980,8 +19618,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compact_assemble_rejects_ambiguous_modes_cycles_and_degenerate_spans_without_forwarding()
-    {
+    async fn compact_assemble_rejects_ambiguous_modes_cycles_and_degenerate_spans_without_forwarding(
+    ) {
         let transport = Arc::new(RecordingTransport::default());
         let server = SceneServer::with_profile(transport.clone(), CatalogProfile::Compact);
         let cases = [
@@ -19272,8 +19910,7 @@ mod tests {
         );
 
         let explicit = Arc::new(RecordingTransport::default());
-        let explicit_server =
-            SceneServer::with_profile(explicit.clone(), CatalogProfile::Compact);
+        let explicit_server = SceneServer::with_profile(explicit.clone(), CatalogProfile::Compact);
         let result = dispatch_repeat(
             &explicit_server,
             json!({
@@ -19832,10 +20469,7 @@ mod tests {
         assert!(transport.batch.lock().unwrap().is_none());
     }
 
-    async fn dispatch_build_assembly(
-        server: &SceneServer,
-        arguments: Value,
-    ) -> CallToolResult {
+    async fn dispatch_build_assembly(server: &SceneServer, arguments: Value) -> CallToolResult {
         let response = server
             .dispatch(
                 BUILD_ASSEMBLY,
@@ -20071,7 +20705,10 @@ mod tests {
         });
         let result = dispatch_build_assembly(&server, request.clone()).await;
         assert_eq!(result.is_error, Some(false));
-        assert!(transport.batch.lock().unwrap().is_none(), "preflight never applies");
+        assert!(
+            transport.batch.lock().unwrap().is_none(),
+            "preflight never applies"
+        );
         let query = transport.query.lock().unwrap().clone().flatten().unwrap();
         assert_eq!(query["kind"], "edit-batch-preflight");
         assert_eq!(query["baseRevision"], 7);
@@ -20108,7 +20745,10 @@ mod tests {
         *transport.query.lock().unwrap() = None;
         let result = dispatch_build_assembly(&server, request.clone()).await;
         assert_eq!(result.is_error, Some(true));
-        assert!(transport.batch.lock().unwrap().is_none(), "failed preflight never applies");
+        assert!(
+            transport.batch.lock().unwrap().is_none(),
+            "failed preflight never applies"
+        );
         let structured_value = structured(&result);
         assert_eq!(structured_value["code"], "invalid-batch");
         assert_eq!(structured_value["issues"][0]["path"], "steps[1].partId");
@@ -20185,10 +20825,7 @@ mod tests {
             }));
         }
         let cases = [
-            (
-                json!({ "baseRevision": 7, "commands": [] }),
-                "commands",
-            ),
+            (json!({ "baseRevision": 7, "commands": [] }), "commands"),
             (
                 json!({
                     "baseRevision": 7,
@@ -20207,14 +20844,8 @@ mod tests {
                 json!({ "baseRevision": 7, "steps": [{ "op": "weld" }] }),
                 "steps[0].op",
             ),
-            (
-                json!({ "baseRevision": 7, "steps": [42] }),
-                "steps[0]",
-            ),
-            (
-                json!({ "baseRevision": 7, "steps": [{}] }),
-                "steps[0].op",
-            ),
+            (json!({ "baseRevision": 7, "steps": [42] }), "steps[0]"),
+            (json!({ "baseRevision": 7, "steps": [{}] }), "steps[0].op"),
             (
                 json!({
                     "baseRevision": 7,
@@ -20346,10 +20977,7 @@ mod tests {
                 json!({ "baseRevision": 7, "steps": many_commands }),
                 "steps[32]",
             ),
-            (
-                json!({ "baseRevision": 7, "steps": many_steps }),
-                "steps",
-            ),
+            (json!({ "baseRevision": 7, "steps": many_steps }), "steps"),
         ];
         for (arguments, expected_path) in cases {
             let result = dispatch_build_assembly(&server, arguments.clone()).await;
@@ -20596,7 +21224,10 @@ mod tests {
             _request: Value,
         ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
             Box::pin(async {
-                Err(SceneTransportError::new(codes::INCOMPATIBLE, "unexpected new_project"))
+                Err(SceneTransportError::new(
+                    codes::INCOMPATIBLE,
+                    "unexpected new_project",
+                ))
             })
         }
 
@@ -20605,7 +21236,10 @@ mod tests {
             _request: Value,
         ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
             Box::pin(async {
-                Err(SceneTransportError::new(codes::INCOMPATIBLE, "unexpected open_project"))
+                Err(SceneTransportError::new(
+                    codes::INCOMPATIBLE,
+                    "unexpected open_project",
+                ))
             })
         }
 
@@ -20614,7 +21248,10 @@ mod tests {
             _request: Value,
         ) -> TransportFuture<'_, Result<Value, SceneTransportError>> {
             Box::pin(async {
-                Err(SceneTransportError::new(codes::INCOMPATIBLE, "unexpected import_model"))
+                Err(SceneTransportError::new(
+                    codes::INCOMPATIBLE,
+                    "unexpected import_model",
+                ))
             })
         }
 
@@ -20663,12 +21300,12 @@ mod tests {
                 json!({ "kind": "intersections" }),
                 "review-model-intersections-empty.json",
             ),
-            (
-                Value::Object(contact),
-                "review-model-contact-correct.json",
-            ),
+            (Value::Object(contact), "review-model-contact-correct.json"),
             (json!({ "kind": "geometry" }), "review-model-geometry.json"),
-            (json!({ "kind": "materials" }), "review-model-materials.json"),
+            (
+                json!({ "kind": "materials" }),
+                "review-model-materials.json",
+            ),
             (
                 json!({ "kind": "parts", "fields": [] }),
                 "review-model-parts.json",
@@ -20686,7 +21323,10 @@ mod tests {
                 "review-model-spatial-cap-correct.json",
             ),
         ] {
-            transport.push_inspect(query, fixture_at_revision(workflow_fixture(fixture), revision));
+            transport.push_inspect(
+                query,
+                fixture_at_revision(workflow_fixture(fixture), revision),
+            );
         }
     }
 
@@ -20711,7 +21351,10 @@ mod tests {
         let mut revision = 7;
 
         // build_assembly: named group plus ordered atomic steps.
-        transport.push_apply(apply_success(revision + 1, json!({"groupIds": ["group-root"]})));
+        transport.push_apply(apply_success(
+            revision + 1,
+            json!({"groupIds": ["group-root"]}),
+        ));
         let group = workflow_call(
             &server,
             BUILD_ASSEMBLY,
@@ -20731,10 +21374,34 @@ mod tests {
 
         // create_part: sized primitives with stable ids.
         for (part_id, primitive, dimensions, position, expected_revision) in [
-            ("part-base", "box", json!({"x": 4.0, "y": 0.5, "z": 4.0}), json!({"x": 0.0, "y": 0.25, "z": 0.0}), 9u64),
-            ("part-post", "cylinder", json!({"x": 1.0, "y": 1.5, "z": 1.0}), json!({"x": 0.0, "y": 1.25, "z": 0.0}), 10),
-            ("part-cap", "box", json!({"x": 1.5, "y": 0.3, "z": 1.5}), json!({"x": 0.0, "y": 2.15, "z": 0.0}), 11),
-            ("part-beam", "box", json!({"x": 1.0, "y": 1.0, "z": 1.0}), json!({"x": 2.0, "y": 0.5, "z": 0.0}), 12),
+            (
+                "part-base",
+                "box",
+                json!({"x": 4.0, "y": 0.5, "z": 4.0}),
+                json!({"x": 0.0, "y": 0.25, "z": 0.0}),
+                9u64,
+            ),
+            (
+                "part-post",
+                "cylinder",
+                json!({"x": 1.0, "y": 1.5, "z": 1.0}),
+                json!({"x": 0.0, "y": 1.25, "z": 0.0}),
+                10,
+            ),
+            (
+                "part-cap",
+                "box",
+                json!({"x": 1.5, "y": 0.3, "z": 1.5}),
+                json!({"x": 0.0, "y": 2.15, "z": 0.0}),
+                11,
+            ),
+            (
+                "part-beam",
+                "box",
+                json!({"x": 1.0, "y": 1.0, "z": 1.0}),
+                json!({"x": 2.0, "y": 0.5, "z": 0.0}),
+                12,
+            ),
         ] {
             transport.push_apply(apply_success(
                 expected_revision,
@@ -20825,7 +21492,13 @@ mod tests {
             let assembled = workflow_call(&server, ASSEMBLE, arguments).await;
             assert_eq!(assembled.is_error, Some(false), "{expected_command}");
             assert_eq!(structured(&assembled)["revision"], expected_revision);
-            let forwarded = transport.applied_batches.lock().unwrap().last().unwrap().clone();
+            let forwarded = transport
+                .applied_batches
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .clone();
             assert_eq!(forwarded["commands"][0]["type"], expected_command);
             revision = expected_revision;
         }
@@ -20942,7 +21615,10 @@ mod tests {
         assert_eq!(preview.is_error, Some(false));
         assert!(matches!(preview.content[0], ContentBlock::Image(_)));
         assert_eq!(structured(&preview)["revision"], revision);
-        assert_eq!(structured(&preview)["views"], json!(["front", "side", "three-quarter"]));
+        assert_eq!(
+            structured(&preview)["views"],
+            json!(["front", "side", "three-quarter"])
+        );
         assert_eq!(structured(&preview)["cells"].as_array().unwrap().len(), 3);
         assert!(compact_json(structured(&preview)).len() <= 4096);
         assert_eq!(
@@ -20953,11 +21629,17 @@ mod tests {
         // inspect_object: targeted spatial + contact checks for one node.
         transport.push_inspect(
             json!({ "kind": "spatial", "nodeId": "part-post" }),
-            fixture_at_revision(workflow_fixture("inspect-object-post-spatial.json"), revision),
+            fixture_at_revision(
+                workflow_fixture("inspect-object-post-spatial.json"),
+                revision,
+            ),
         );
         transport.push_inspect(
             json!({ "kind": "contact-graph" }),
-            fixture_at_revision(workflow_fixture("inspect-object-post-contact.json"), revision),
+            fixture_at_revision(
+                workflow_fixture("inspect-object-post-contact.json"),
+                revision,
+            ),
         );
         let object = workflow_call(
             &server,
@@ -20968,7 +21650,10 @@ mod tests {
         assert_eq!(object.is_error, Some(false));
         assert_eq!(structured(&object)["revision"], revision);
         assert_eq!(structured(&object)["object"]["bounds"]["height"], 2.0);
-        assert_eq!(structured(&object)["contact"]["touchingIds"], json!(["part-cap"]));
+        assert_eq!(
+            structured(&object)["contact"]["touchingIds"],
+            json!(["part-cap"])
+        );
         assert!(structured(&object).get("vertices").is_none());
 
         // review_model text-only: findings plus measured target comparison, no image.
@@ -20997,7 +21682,10 @@ mod tests {
         }
         assert_eq!(structured(&review)["revision"], revision);
         assert_eq!(structured(&review)["preview"]["included"], false);
-        assert_eq!(structured(&review)["facts"]["targetComparison"]["status"], "pass");
+        assert_eq!(
+            structured(&review)["facts"]["targetComparison"]["status"],
+            "pass"
+        );
 
         // Correction via assemble, then fallback apply_edits for a command the
         // wrapper does not expose; revisions advance one step per batch.
@@ -21057,7 +21745,10 @@ mod tests {
         assert_eq!(structured(&stale)["code"], "stale-revision");
         assert_eq!(structured(&stale)["revision"], revision);
         assert_eq!(structured(&stale)["path"], "baseRevision");
-        assert!(structured(&stale)["guidance"].as_str().unwrap().contains("inspect_scene"));
+        assert!(structured(&stale)["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("inspect_scene"));
 
         transport.push_inspect(
             json!({ "kind": "summary" }),
@@ -21115,7 +21806,10 @@ mod tests {
         assert_eq!(structured(&review_preview)["revision"], revision);
         assert_eq!(structured(&review_preview)["preview"]["included"], true);
         assert_eq!(structured(&review_preview)["preview"]["revision"], revision);
-        assert_eq!(structured(&review_preview)["preview"]["views"], json!(["front", "side", "three-quarter"]));
+        assert_eq!(
+            structured(&review_preview)["preview"]["views"],
+            json!(["front", "side", "three-quarter"])
+        );
         assert!(structured(&review_preview)["preview"].get("png").is_none());
         assert_eq!(
             transport.render_log.lock().unwrap().last().unwrap()["baseRevision"],
@@ -21123,24 +21817,15 @@ mod tests {
         );
 
         // Safe delivery: export, save and snapshot stay revision-pinned and path-free.
-        let exported = workflow_call(
-            &server,
-            EXPORT_SCENE,
-            json!({ "baseRevision": revision }),
-        )
-        .await;
+        let exported =
+            workflow_call(&server, EXPORT_SCENE, json!({ "baseRevision": revision })).await;
         assert_eq!(exported.is_error, Some(false));
         assert_eq!(structured(&exported)["revision"], revision);
         assert_eq!(structured(&exported)["filename"], "Export fixture.glb");
         assert!(structured(&exported).get("glb").is_none());
         assert!(matches!(exported.content[0], ContentBlock::Resource(_)));
 
-        let saved = workflow_call(
-            &server,
-            SAVE_PROJECT,
-            json!({ "baseRevision": revision }),
-        )
-        .await;
+        let saved = workflow_call(&server, SAVE_PROJECT, json!({ "baseRevision": revision })).await;
         assert_eq!(saved.is_error, Some(false));
         assert_eq!(structured(&saved)["outcome"], "saved");
         assert_eq!(structured(&saved)["revision"], revision);
@@ -21160,14 +21845,25 @@ mod tests {
         assert!(matches!(snapshot.content[0], ContentBlock::Resource(_)));
 
         // Explicit revision-pinned delivery logs.
-        assert_eq!(transport.export_log.lock().unwrap().last().unwrap()["baseRevision"], revision);
-        assert_eq!(transport.save_log.lock().unwrap().last().unwrap()["baseRevision"], revision);
-        assert_eq!(transport.snapshot_log.lock().unwrap().last().unwrap()["baseRevision"], revision);
+        assert_eq!(
+            transport.export_log.lock().unwrap().last().unwrap()["baseRevision"],
+            revision
+        );
+        assert_eq!(
+            transport.save_log.lock().unwrap().last().unwrap()["baseRevision"],
+            revision
+        );
+        assert_eq!(
+            transport.snapshot_log.lock().unwrap().last().unwrap()["baseRevision"],
+            revision
+        );
 
         // Every recorded batch pinned the revision returned by the previous call
         // (the stale attempt is the deliberate repeated baseRevision 22).
         let batches = transport.applied_batches.lock().unwrap().clone();
-        let expected_bases = [7u64, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 22, 23];
+        let expected_bases = [
+            7u64, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 22, 23,
+        ];
         assert_eq!(batches.len(), expected_bases.len());
         for (batch, expected_base) in batches.iter().zip(expected_bases) {
             assert_eq!(batch["baseRevision"], expected_base);
@@ -21214,11 +21910,13 @@ mod tests {
         revision = structured(&applied)["revision"].as_u64().unwrap();
         assert_eq!(revision, 8);
 
-        let rendered = workflow_call(&server, RENDER_SCENE, json!({ "baseRevision": revision })).await;
+        let rendered =
+            workflow_call(&server, RENDER_SCENE, json!({ "baseRevision": revision })).await;
         assert_eq!(rendered.is_error, Some(false));
         assert_eq!(structured(&rendered)["revision"], revision);
 
-        let exported = workflow_call(&server, EXPORT_SCENE, json!({ "baseRevision": revision })).await;
+        let exported =
+            workflow_call(&server, EXPORT_SCENE, json!({ "baseRevision": revision })).await;
         assert_eq!(exported.is_error, Some(false));
         assert_eq!(structured(&exported)["revision"], revision);
 
@@ -21226,8 +21924,12 @@ mod tests {
         assert_eq!(saved.is_error, Some(false));
         assert_eq!(structured(&saved)["revision"], revision);
 
-        let snapshot =
-            workflow_call(&server, SNAPSHOT_PROJECT, json!({ "baseRevision": revision })).await;
+        let snapshot = workflow_call(
+            &server,
+            SNAPSHOT_PROJECT,
+            json!({ "baseRevision": revision }),
+        )
+        .await;
         assert_eq!(snapshot.is_error, Some(false));
         assert_eq!(structured(&snapshot)["revision"], revision);
 
@@ -21259,39 +21961,25 @@ mod tests {
     }
 
     fn specialist_role_host_for_test(role: &str) -> Arc<specialist::SpecialistHost> {
-        let config = include_str!("../fixtures/specialist-config-role-director.json")
-            .replacen(
-                "\"role\": \"director\"",
-                &format!("\"role\": \"{role}\""),
-                1,
-            );
+        let config = include_str!("../fixtures/specialist-config-role-director.json").replacen(
+            "\"role\": \"director\"",
+            &format!("\"role\": \"{role}\""),
+            1,
+        );
         Arc::new(
             specialist::SpecialistHost::from_json_str(&config)
                 .expect("role fixture config is valid"),
         )
     }
 
-    fn specialist_role_server(
-        role: &str,
-        transport: Arc<RecordingTransport>,
-    ) -> SceneServer {
+    fn specialist_role_server(role: &str, transport: Arc<RecordingTransport>) -> SceneServer {
         SceneServer::with_profile(transport, CatalogProfile::Compact)
             .with_specialist(specialist_role_host_for_test(role))
     }
 
-    async fn role_dispatch(
-        server: &SceneServer,
-        name: &str,
-        arguments: Value,
-    ) -> CallToolResult {
+    async fn role_dispatch(server: &SceneServer, name: &str, arguments: Value) -> CallToolResult {
         match server
-            .dispatch(
-                name,
-                arguments
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default(),
-            )
+            .dispatch(name, arguments.as_object().cloned().unwrap_or_default())
             .await
             .expect("configured tool dispatches")
         {
@@ -21305,7 +21993,12 @@ mod tests {
         expected_path: Option<&str>,
         forbidden_echo: Option<&str>,
     ) {
-        assert_eq!(result.is_error, Some(true), "{:?}", result.structured_content);
+        assert_eq!(
+            result.is_error,
+            Some(true),
+            "{:?}",
+            result.structured_content
+        );
         let value = structured(result);
         assert_eq!(value["code"], specialist::ERR_ROLE_NOT_ALLOWED);
         assert_eq!(value["ok"], false);
@@ -21317,7 +22010,10 @@ mod tests {
         assert!(text.len() <= 1024, "role denial must stay bounded: {text}");
         if let Some(secret) = forbidden_echo {
             assert!(!text.contains(secret), "role denial leaked caller text");
-            assert!(!value.to_string().contains(secret), "structured denial leaked caller text");
+            assert!(
+                !value.to_string().contains(secret),
+                "structured denial leaked caller text"
+            );
         }
     }
 
@@ -21352,7 +22048,10 @@ mod tests {
         )
         .await;
         assert_role_denied(&mixed, Some("commands[1].type"), Some("fill-face"));
-        assert!(transport.batch.lock().unwrap().is_none(), "mixed batch forwarded");
+        assert!(
+            transport.batch.lock().unwrap().is_none(),
+            "mixed batch forwarded"
+        );
 
         let chunks = role_dispatch(
             &server,
@@ -21466,7 +22165,10 @@ mod tests {
         ] {
             let result = role_dispatch(&server, APPLY_EDITS, batch).await;
             assert_role_denied(&result, Some(path), Some("secret"));
-            assert!(transport.batch.lock().unwrap().is_none(), "{label} forwarded");
+            assert!(
+                transport.batch.lock().unwrap().is_none(),
+                "{label} forwarded"
+            );
         }
 
         // Secondary unrestricted read tools validate embedded batches too.
@@ -21523,7 +22225,11 @@ mod tests {
             }),
         )
         .await;
-        assert_role_denied(&weld_preview, Some("query.command.type"), Some("weld-parts"));
+        assert_role_denied(
+            &weld_preview,
+            Some("query.command.type"),
+            Some("weld-parts"),
+        );
         assert!(surface_transport.query.lock().unwrap().is_none());
 
         // Valid role-allowed batches still forward unchanged.
@@ -21688,7 +22394,10 @@ mod tests {
             ),
             (EXPORT_SCENE, json!({ "baseRevision": 7 })),
             (SAVE_PROJECT, json!({ "baseRevision": 7 })),
-            (NEW_PROJECT, json!({ "baseRevision": 7, "template": "blank" })),
+            (
+                NEW_PROJECT,
+                json!({ "baseRevision": 7, "template": "blank" }),
+            ),
             (OPEN_PROJECT, json!({ "baseRevision": 7 })),
             (IMPORT_MODEL, json!({ "baseRevision": 7 })),
             (INSERT_COMPONENT, json!({ "baseRevision": 7 })),
@@ -21778,12 +22487,8 @@ mod tests {
         assert_eq!(render.is_error, Some(false));
         assert!(transport.render.lock().unwrap().is_some());
 
-        let snapshot = role_dispatch(
-            &reviewer,
-            SNAPSHOT_PROJECT,
-            json!({ "baseRevision": 7 }),
-        )
-        .await;
+        let snapshot =
+            role_dispatch(&reviewer, SNAPSHOT_PROJECT, json!({ "baseRevision": 7 })).await;
         assert_eq!(snapshot.is_error, Some(false));
         assert!(transport.snapshot.lock().unwrap().is_some());
 
@@ -21835,7 +22540,14 @@ mod tests {
         assert!(transport.import_model.lock().unwrap().is_none());
         assert!(transport.bake.lock().unwrap().is_none());
 
-        for role in ["blockout", "geometry", "surface", "animation", "cinematographer", "reviewer"] {
+        for role in [
+            "blockout",
+            "geometry",
+            "surface",
+            "animation",
+            "cinematographer",
+            "reviewer",
+        ] {
             let transport = Arc::new(RecordingTransport::default());
             let server = specialist_role_server(role, transport.clone());
             let denied = role_dispatch(&server, EXPORT_SCENE, json!({ "baseRevision": 7 })).await;
@@ -21880,7 +22592,10 @@ mod tests {
         ] {
             let result = role_dispatch(&surface, BAKE_SURFACE_NORMALS, arguments).await;
             assert_eq!(result.is_error, Some(false), "{label}");
-            assert!(transport.bake.lock().unwrap().is_some(), "{label} forwarded");
+            assert!(
+                transport.bake.lock().unwrap().is_some(),
+                "{label} forwarded"
+            );
         }
 
         let removal_transport = Arc::new(RecordingTransport::default());
@@ -21913,7 +22628,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn specialist_cinematographer_allows_camera_edits_and_previews_and_denies_model_keys_and_files() {
+    async fn specialist_cinematographer_allows_camera_edits_and_previews_and_denies_model_keys_and_files(
+    ) {
         let transport = Arc::new(RecordingTransport::default());
         let camera = specialist_role_server("cinematographer", transport.clone());
         let camera_batch = json!({
@@ -21956,7 +22672,10 @@ mod tests {
         });
         let applied = role_dispatch(&camera, APPLY_EDITS, camera_batch.clone()).await;
         assert_eq!(applied.is_error, Some(false), "{applied:?}");
-        assert_eq!(transport.batch.lock().unwrap().as_ref(), Some(&camera_batch));
+        assert_eq!(
+            transport.batch.lock().unwrap().as_ref(),
+            Some(&camera_batch)
+        );
 
         // Shot preview and scoped subject reads remain available.
         let preview = role_dispatch(
@@ -22087,7 +22806,11 @@ mod tests {
             }),
         )
         .await;
-        assert_role_denied(&lighting, Some("commands[0].type"), Some("set-presentation"));
+        assert_role_denied(
+            &lighting,
+            Some("commands[0].type"),
+            Some("set-presentation"),
+        );
 
         let preview_model_key = role_dispatch(
             &camera,
@@ -22213,7 +22936,10 @@ mod tests {
         for (tool, arguments) in [
             (EXPORT_SCENE, json!({ "baseRevision": 7 })),
             (SAVE_PROJECT, json!({ "baseRevision": 7 })),
-            (NEW_PROJECT, json!({ "baseRevision": 7, "template": "blank" })),
+            (
+                NEW_PROJECT,
+                json!({ "baseRevision": 7, "template": "blank" }),
+            ),
             (OPEN_PROJECT, json!({ "baseRevision": 7 })),
             (IMPORT_MODEL, json!({ "baseRevision": 7 })),
             (INSERT_COMPONENT, json!({ "baseRevision": 7 })),
@@ -22314,12 +23040,7 @@ mod tests {
             "The user disconnected this scene connection.",
         ));
         let geometry = specialist_role_server("geometry", transport.clone());
-        let denied = role_dispatch(
-            &geometry,
-            RENDER_SCENE,
-            json!({ "baseRevision": 7 }),
-        )
-        .await;
+        let denied = role_dispatch(&geometry, RENDER_SCENE, json!({ "baseRevision": 7 })).await;
         assert_eq!(denied.is_error, Some(true));
         assert_eq!(structured(&denied)["code"], codes::ACCESS_DENIED);
 
@@ -22340,7 +23061,10 @@ mod tests {
         .await;
         assert_eq!(replaced.is_error, Some(true));
         assert_eq!(structured(&replaced)["code"], codes::PROJECT_REPLACED);
-        assert!(transport.batch.lock().unwrap().is_some(), "allowed batch forwarded before transport authority");
+        assert!(
+            transport.batch.lock().unwrap().is_some(),
+            "allowed batch forwarded before transport authority"
+        );
 
         *transport.apply_error.lock().unwrap() = None;
         *transport.inspect_error.lock().unwrap() = Some(SceneTransportError::new(

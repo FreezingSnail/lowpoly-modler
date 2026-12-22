@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     codes, tool_error, tool_result, transport_error_result, CatalogProfile, JsonObject,
-    SceneTransport, SceneServer,
+    SceneServer, SceneTransport,
 };
 
 const SELECTION_NOTE: &str = "Selected ids are projected helper-side from one internal full inspection because no targeted selection query exists; no mesh or face rows are returned.";
@@ -45,7 +45,12 @@ pub(crate) async fn inspect_object_value(
     if request.selection {
         inspect_selection(transport, request.base_revision).await
     } else {
-        inspect_node(transport, request.node_id.as_deref().unwrap(), request.base_revision).await
+        inspect_node(
+            transport,
+            request.node_id.as_deref().unwrap(),
+            request.base_revision,
+        )
+        .await
     }
 }
 
@@ -238,11 +243,11 @@ async fn inspect_node(
     base_revision: Option<u64>,
 ) -> crate::CallToolResult {
     let first_query = json!({ "kind": "spatial", "nodeId": node_id });
-    let first = match inspect_queries(transport, vec![("spatial", first_query)], base_revision).await
-    {
-        Ok(mut responses) => responses.remove(0),
-        Err(result) => return result,
-    };
+    let first =
+        match inspect_queries(transport, vec![("spatial", first_query)], base_revision).await {
+            Ok(mut responses) => responses.remove(0),
+            Err(result) => return result,
+        };
     let revision = match response_revision(&first) {
         Some(revision) => revision,
         None => return incompatible("The Modler app returned a spatial row without a revision."),
@@ -260,21 +265,13 @@ async fn inspect_node(
     let row = if is_group {
         let second_query =
             json!({ "kind": "spatial", "nodeId": node_id, "includeDescendants": true });
-        match inspect_queries(
-            transport,
-            vec![("spatial", second_query)],
-            Some(revision),
-        )
-        .await
-        {
+        match inspect_queries(transport, vec![("spatial", second_query)], Some(revision)).await {
             Ok(mut responses) => {
                 let second = responses.remove(0);
                 if second.get("nodeId").and_then(Value::as_str) != Some(node_id)
                     || second.get("nodeKind").and_then(Value::as_str) != Some("group")
                 {
-                    return incompatible(
-                        "The Modler app returned a spatial row for another node.",
-                    );
+                    return incompatible("The Modler app returned a spatial row for another node.");
                 }
                 second
             }
@@ -342,7 +339,10 @@ fn vec3_parts(value: &Value) -> Option<(f64, f64, f64)> {
     }
 }
 
-fn project_bounds(row: &Value, is_group: bool) -> Result<(Value, &'static str), crate::CallToolResult> {
+fn project_bounds(
+    row: &Value,
+    is_group: bool,
+) -> Result<(Value, &'static str), crate::CallToolResult> {
     match row.get("bounds") {
         None | Some(Value::Null) => Ok((
             Value::Null,
@@ -500,10 +500,7 @@ fn array_field(value: &Value, field: &str) -> Option<Vec<Value>> {
 }
 
 fn bool_field(value: &Value, field: &str) -> bool {
-    value
-        .get(field)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    value.get(field).and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn project_pair_row(row: &Value) -> Option<Value> {
@@ -584,10 +581,7 @@ fn project_contact(
             .filter_map(Value::as_str)
             .collect();
         let is_contact = row.get("relation").and_then(Value::as_str) == Some("contact");
-        let row_complete = row
-            .get("complete")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let row_complete = row.get("complete").and_then(Value::as_bool).unwrap_or(true);
         if !row_complete && (is_group || pair_ids.contains(&target)) {
             pair_row_incomplete = true;
         }
@@ -747,7 +741,10 @@ mod tests {
     }
 
     fn structured(result: &crate::CallToolResult) -> &Value {
-        result.structured_content.as_ref().expect("structured content")
+        result
+            .structured_content
+            .as_ref()
+            .expect("structured content")
     }
 
     fn text_of(result: &crate::CallToolResult) -> String {
@@ -917,7 +914,10 @@ mod tests {
         let contact = &value["contact"];
         assert_eq!(contact["incomplete"]["any"], true);
         assert_eq!(contact["incomplete"]["searchTruncated"], true);
-        assert_eq!(contact["incomplete"]["searchIncompleteReason"], "pair-budget");
+        assert_eq!(
+            contact["incomplete"]["searchIncompleteReason"],
+            "pair-budget"
+        );
         assert_eq!(contact["incomplete"]["pairsPageTruncated"], true);
         assert_eq!(contact["incomplete"]["pairsRowIncomplete"], true);
         assert_eq!(contact["incomplete"]["componentsTruncated"], true);
@@ -1043,11 +1043,13 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_arguments_are_rejected_without_transport() {
-        let transport = Arc::new(crate::FixtureTransport::from_fixtures_dir(
-            fixtures_dir(),
-            "transport-inspect-object-post.json",
-        )
-        .unwrap());
+        let transport = Arc::new(
+            crate::FixtureTransport::from_fixtures_dir(
+                fixtures_dir(),
+                "transport-inspect-object-post.json",
+            )
+            .unwrap(),
+        );
         let server = SceneServer::with_profile(transport, CatalogProfile::Compact);
         for bad in [
             json!({}),
@@ -1066,13 +1068,19 @@ mod tests {
 
     #[tokio::test]
     async fn full_profile_does_not_accept_compact_only_tool() {
-        let transport = Arc::new(crate::FixtureTransport::from_fixtures_dir(
-            fixtures_dir(),
-            "transport-inspect-object-post.json",
-        )
-        .unwrap());
+        let transport = Arc::new(
+            crate::FixtureTransport::from_fixtures_dir(
+                fixtures_dir(),
+                "transport-inspect-object-post.json",
+            )
+            .unwrap(),
+        );
         let server = SceneServer::with_profile(transport, CatalogProfile::Full);
-        let result = inspect_object_value(&server, json!({"nodeId":"part-post"}).as_object().unwrap().clone()).await;
+        let result = inspect_object_value(
+            &server,
+            json!({"nodeId":"part-post"}).as_object().unwrap().clone(),
+        )
+        .await;
         assert_eq!(result.is_error, Some(true));
         assert_eq!(structured(&result)["code"], "invalid-arguments");
     }

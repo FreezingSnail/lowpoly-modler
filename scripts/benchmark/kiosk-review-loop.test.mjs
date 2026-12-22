@@ -172,8 +172,8 @@ describe('deterministic kiosk review loop fixture and report', () => {
   it('preserves full and compact profile compatibility', () => {
     const contracts = loadProfileContracts()
     expect(SAMPLE_REPORT.profiles).toEqual(contracts)
-    expect(SAMPLE_REPORT.profiles.full.toolCount).toBe(14)
-    expect(SAMPLE_REPORT.profiles.compact.toolCount).toBe(22)
+    expect(SAMPLE_REPORT.profiles.full.toolCount).toBe(15)
+    expect(SAMPLE_REPORT.profiles.compact.toolCount).toBe(23)
     expect(SAMPLE_REPORT.profiles.compact.compactOnlyTools).toEqual([
       'create_part',
       'repeat',

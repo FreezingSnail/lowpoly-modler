@@ -164,6 +164,10 @@ function setup(
     requestId: 'normal-map-1',
   }))
   const cameraView = vi.fn(() => ({ ok: true, revision: 7 }))
+  const preflightGeneratedComponent = vi.fn(() => ({kind:'edit-batch-preflight',ok:true,complete:true,revision:7,commandCount:1,chunkCount:1,limits:{maxCommands:64,maxChunks:4,maxExpansionFacesPerCommand:4096,maxGeneratedParts:512,maxGeneratedFaces:12288,maxExpansionWork:32768,maxSmoothWork:32768,maxConformWork:32768},before:{partCount:0,groupCount:0,faceCount:0,vertexCount:0,clipCount:0,textureCount:0,materialCount:0,textureBytes:0},planned:{partCount:0,groupCount:1,faceCount:0,vertexCount:0,clipCount:0,textureCount:0,materialCount:0,textureBytes:0},expansion:{generatedParts:0,generatedFaces:0,generatedVertices:0,work:0},modifierWork:0,affected:{partCount:0,faceCount:0,groupCount:1,clipCount:0,textureCount:0,materialCount:0,cameraCount:0,vertexCount:0,sharedRigChanged:false}}))
+  const executeGeneratedComponent = vi.fn(() => ({ok:true,revision:8,affected:{partIds:[],faceIds:[]},label:'generated crate'}))
+  const regenerateGeneratedComponent = vi.fn(() => ({ok:true,revision:8,affected:{partIds:[],faceIds:[]},label:'regenerate generated component'}))
+  const inspectGeneratedComponent = vi.fn((rootId:string) => ({rootId,revision:8,modelKey:'crate',instanceKey:'crate-1',generatorVersion:'1',packageFingerprint:'f'.repeat(64),counts:{groupCount:1,partCount:0,faceCount:0,vertexCount:0},worldBounds:null}))
   const bakeSurfaceNormals = vi.fn((_value: unknown): Record<string, unknown> => ({
     ok: true,
     action: 'start',
@@ -191,6 +195,10 @@ function setup(
     assignNormalMap,
     bakeSurfaceNormals,
     cameraView,
+    preflightGeneratedComponent,
+    executeGeneratedComponent,
+    regenerateGeneratedComponent,
+    inspectGeneratedComponent,
   } as unknown as LiveEditorApi
   const client = createDesktopSceneClient({
     api,
@@ -205,7 +213,7 @@ function setup(
   const emit = (event: SceneEvent): void => {
     channel?.onmessage?.(event)
   }
-  return { client, invoke, inspect, inspectDetails, inspectDetailsAsync, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, assignNormalMap, bakeSurfaceNormals, cameraView, emit, calls, setRevision: (value: number) => { revision = value }, setGenerationToken: (value: string) => { generationToken = value } }
+  return { client, invoke, inspect, inspectDetails, inspectDetailsAsync, execute, executeAsync, renderScene, exportScene, saveProject, snapshotProject, newProject, openProject, importModel, insertComponent, assignNormalMap, bakeSurfaceNormals, cameraView, preflightGeneratedComponent, executeGeneratedComponent, regenerateGeneratedComponent, inspectGeneratedComponent, emit, calls, setRevision: (value: number) => { revision = value }, setGenerationToken: (value: string) => { generationToken = value } }
 }
 
 function requestEvent(
@@ -225,6 +233,66 @@ function requestEvent(
 }
 
 describe('desktop scene client', () => {
+  it('decodes and applies a verified generated package with its marker in the live API', async () => {
+    const fixture=setup()
+    await fixture.client.subscribeScene('Project')
+    const artifact={format:'modler-generated-v1',modelKey:'crate',instanceKey:'crate-1',generatorVersion:'1',logicalIds:{root:'gen-crate-1-root'},rootId:'gen-crate-1-root',chunks:[{commands:[{type:'create-group',groupId:'gen-crate-1-root',name:'Crate'}]}]}
+    const raw=new TextEncoder().encode(JSON.stringify(artifact))
+    const compressed=new Uint8Array(await new Response(new Blob([new Uint8Array(raw).buffer as ArrayBuffer]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer())
+    const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(compressed).buffer as ArrayBuffer))].map(x=>x.toString(16).padStart(2,'0')).join('')
+    const compressedBytes=btoa(String.fromCharCode(...compressed))
+    fixture.emit(requestEvent({action:'generatedComponent',query:{mode:'apply',operation:'create',generation:'project#1.1.session.0',baseRevision:7,artifactId:'a'.repeat(32),digest,compressedBytes,parentGroupId:'existing-parent',translation:{x:2,y:3,z:4}}}))
+    await new Promise(resolve=>setTimeout(resolve,20))
+    expect(fixture.executeGeneratedComponent).toHaveBeenCalledWith(expect.objectContaining({chunks:[{commands:[{type:'create-group',groupId:artifact.rootId,name:'Crate',parentGroupId:'existing-parent',position:{x:2,y:3,z:4}}]}]}),expect.objectContaining({modelKey:'crate',instanceKey:'crate-1',packageFingerprint:digest}),artifact.rootId,artifact,'existing-parent',expect.objectContaining({deadlineAt:5000}))
+    expect(fixture.inspectGeneratedComponent).toHaveBeenCalledWith(artifact.rootId)
+  })
+  it('routes an explicit regeneration request to the managed target API', async()=>{
+    const fixture=setup(); await fixture.client.subscribeScene('Project')
+    const artifact={format:'modler-generated-v1',modelKey:'crate',instanceKey:'crate-1',generatorVersion:'1',logicalIds:{root:'gen-crate-1-root'},rootId:'gen-crate-1-root',chunks:[{commands:[{type:'create-group',groupId:'gen-crate-1-root',name:'Crate'}]}]}
+    const raw=new TextEncoder().encode(JSON.stringify(artifact))
+    const compressed=new Uint8Array(await new Response(new Blob([new Uint8Array(raw).buffer as ArrayBuffer]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer())
+    const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(compressed).buffer as ArrayBuffer))].map(x=>x.toString(16).padStart(2,'0')).join('')
+    fixture.emit(requestEvent({action:'generatedComponent',query:{mode:'apply',operation:'regenerate',generation:'project#1.1.session.0',baseRevision:7,artifactId:'b'.repeat(32),digest,compressedBytes:btoa(String.fromCharCode(...compressed)),targetRootId:artifact.rootId}}))
+    await new Promise(resolve=>setTimeout(resolve,20))
+    expect(fixture.regenerateGeneratedComponent).toHaveBeenCalledWith(artifact,artifact.rootId,digest,true,expect.objectContaining({deadlineAt:5000}))
+  })
+
+  it('retires a pending registration before a remounted client subscribes', async () => {
+    const first = setup()
+    const next = setup()
+    const registration = deferred<SceneStateSnapshot>()
+    first.invoke.mockImplementationOnce(() => registration.promise)
+
+    const pending = first.client.subscribeScene('Project')
+    const cleanup = first.client.unsubscribeScene()
+    const replacement = next.client.subscribeScene('Project')
+    const overlapped = next.invoke.mock.calls.length > 0
+    registration.resolve(snapshot({ registrationId: 'retired' }))
+    await Promise.all([pending, cleanup, replacement])
+
+    expect(overlapped).toBe(false)
+    expect(first.invoke).toHaveBeenCalledWith('scene_unsubscribe', { registrationId: 'retired' })
+    expect(first.client.getState().registrationId).toBeNull()
+    first.emit(requestEvent())
+    next.emit(requestEvent({ query: { kind: 'summary' } }))
+    expect(first.inspect).not.toHaveBeenCalled()
+    expect(next.inspectDetails).toHaveBeenCalledOnce()
+    expect(next.calls.some(({ command }) => command === 'scene_reply')).toBe(true)
+    await next.client.unsubscribeScene()
+  })
+
+  it('lets a remount register after a pending subscription fails', async () => {
+    const first = setup()
+    const next = setup()
+    first.invoke.mockRejectedValueOnce(new Error('offline'))
+    const pending = first.client.subscribeScene('Project')
+    const replacement = next.client.subscribeScene('Project')
+    await expect(pending).rejects.toThrow('offline')
+    await replacement
+    expect(next.client.getState().status).toBe('ready')
+    await next.client.unsubscribeScene()
+  })
+
   it('keeps an automatic connection announced before subscribe returns', async () => {
     const { client, emit, inspect, invoke } = setup()
     const registration = deferred<SceneStateSnapshot>()

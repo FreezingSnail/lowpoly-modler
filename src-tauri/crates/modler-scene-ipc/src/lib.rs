@@ -127,9 +127,9 @@ impl DelegationRole {
 pub fn valid_delegation_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_DELEGATION_ID_BYTES
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
 }
 
 /// Opt-in delegated-session identity sent only by explicitly role-configured
@@ -220,6 +220,8 @@ pub enum RequestAction {
     ImportModel,
     #[serde(rename = "insertComponent")]
     InsertComponent,
+    #[serde(rename = "generatedComponent")]
+    GeneratedComponent,
     #[serde(rename = "assignNormalMap")]
     AssignNormalMap,
     /// Normal-bake job action (8ya.2); the request rides the opaque
@@ -869,6 +871,37 @@ mod tests {
         })
     }
 
+    fn request_with_generated_component() -> Envelope {
+        let generated = Map::from_iter([
+            ("mode".to_owned(), Value::from("preflight")),
+            ("operation".to_owned(), Value::from("create")),
+            ("generation".to_owned(), Value::from("project#1.0.session.0")),
+            ("baseRevision".to_owned(), Value::from(7)),
+            (
+                "artifactId".to_owned(),
+                Value::from("0123456789abcdef0123456789abcdef"),
+            ),
+            ("digest".to_owned(), Value::from("a".repeat(64))),
+            ("compressedBytes".to_owned(), Value::from("eJw=")),
+            ("expiresAt".to_owned(), Value::from(4_000_000_000_000u64)),
+        ]);
+        Envelope::Request(RequestFrame {
+            id: "generated-component-1".to_owned(),
+            action: RequestAction::GeneratedComponent,
+            batch: None,
+            query: Some(RequestPayload::Object(generated)),
+            render: None,
+            export: None,
+            save: None,
+            snapshot: None,
+            new_project: None,
+            open_project: None,
+            import_model: None,
+            insert_component: None,
+            assign_normal_map: None,
+        })
+    }
+
     fn request_with_assign_normal_map() -> Envelope {
         let assign_normal_map = Map::from_iter([
             ("baseRevision".to_owned(), Value::from(7)),
@@ -934,6 +967,7 @@ mod tests {
             request_with_open_project(),
             request_with_import_model(),
             request_with_insert_component(),
+            request_with_generated_component(),
             request_with_assign_normal_map(),
             Envelope::Result(ResultFrame {
                 id: "request-1".to_owned(),
@@ -1298,7 +1332,10 @@ mod tests {
         assert!(DelegationRole::Cinematographer.is_authoring());
         assert!(!DelegationRole::Director.is_authoring());
         assert!(!DelegationRole::Reviewer.is_authoring());
-        assert_eq!(DelegationRole::parse("reviewer"), Some(DelegationRole::Reviewer));
+        assert_eq!(
+            DelegationRole::parse("reviewer"),
+            Some(DelegationRole::Reviewer)
+        );
         assert_eq!(
             DelegationRole::parse("cinematographer"),
             Some(DelegationRole::Cinematographer)

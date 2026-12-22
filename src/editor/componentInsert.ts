@@ -7,8 +7,8 @@
  * pixels are cloned into independent buffers, and all intra-component
  * sharing is preserved (faces sharing one source texture/material share
  * the one new record). The fragment is returned under a fresh identity
- * wrapper group; transforms, UVs, slots and extras survive byte-equal
- * per part modulo ids.
+ * wrapper group; transforms, UVs and slots survive. Ordinary extras are
+ * cloned while generated-instance ownership markers are stripped.
  *
  * Asset profiles on fragment root groups are STRIPPED (with a warning
  * per strip): under the wrapper they would become non-top-level and
@@ -20,6 +20,7 @@
 
 import { cloneAnimationClips } from './animationClipValidation'
 import { evaluateSharedRigCompatibility } from './sharedRig'
+import { clearGeneratedComponentMarker } from './generatedComponent'
 import {
   cloneJsonRecord,
   createGroup,
@@ -34,6 +35,12 @@ import {
 export interface ComponentInsertWarning {
   kind: 'asset-profile-stripped'
   assetId: string
+}
+
+function cloneImportedExtras(extras: JsonRecord | undefined): Pick<GroupRecord, 'extras'> | {} {
+  if (!extras) return {}
+  const copied = clearGeneratedComponentMarker(cloneJsonRecord(extras))
+  return copied ? { extras: copied } : {}
 }
 
 export interface RemappedComponent {
@@ -167,7 +174,7 @@ export function remapComponentDocument(
   }
   const warnings: ComponentInsertWarning[] = []
   const groups: GroupRecord[] = source.groups.map((group) => {
-    let extras = group.extras === undefined ? undefined : cloneJsonRecord(group.extras)
+    let extras = group.extras === undefined ? undefined : clearGeneratedComponentMarker(cloneJsonRecord(group.extras))
     const profile = extras?.assetProfile
     if (extras !== undefined && profile !== undefined) {
       delete extras.assetProfile
@@ -232,9 +239,7 @@ export function remapComponentDocument(
           ? rootId
           : (groupIdBySource.get(part.parentGroupId) ?? rootId),
       mesh: { ...part.mesh, vertices, faces },
-      ...(part.extras === undefined
-        ? {}
-        : { extras: cloneJsonRecord(part.extras) }),
+      ...cloneImportedExtras(part.extras),
     }
   })
 

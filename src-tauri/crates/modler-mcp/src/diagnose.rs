@@ -50,8 +50,7 @@ use serde_json::{json, Map, Value};
 use crate::specialist::{self, SpecialistRole, SPECIALIST_META_KEY};
 use crate::{
     BuildIdentity, CatalogProfile, APPLY_EDITS, APPLY_EDITS_GENERATED_SCHEMA,
-    BUILD_IDENTITY_META_KEY, COMPACT_TOOLS_SCHEMA, DEFAULT_CATALOG_PROFILE,
-    MCP_PROTOCOL_VERSION, SCENE_TOOLS_SCHEMA,
+    BUILD_IDENTITY_META_KEY, DEFAULT_CATALOG_PROFILE, MCP_PROTOCOL_VERSION,
 };
 
 /// Default overall wall-clock deadline for one diagnostic run.
@@ -257,12 +256,7 @@ pub struct ExpectedContract {
 impl ExpectedContract {
     /// Compile-time embedded checked-in artifacts for one catalog profile.
     pub fn embedded(catalog_profile: CatalogProfile) -> Self {
-        let catalog_text = match catalog_profile {
-            CatalogProfile::Full => SCENE_TOOLS_SCHEMA,
-            CatalogProfile::Compact => COMPACT_TOOLS_SCHEMA,
-        };
-        let catalog: Value = serde_json::from_str(catalog_text)
-            .expect("checked-in scene tool schema must parse");
+        let catalog = crate::embedded_catalog_for(catalog_profile);
         let apply_edits_schema = catalog
             .get("tools")
             .and_then(Value::as_array)
@@ -278,7 +272,9 @@ impl ExpectedContract {
                 .cloned()
                 .expect("embedded generated apply_edits schema must have an inputSchema");
             if canonical_json(&generated_schema) != canonical_json(&apply_edits_schema) {
-                panic!("embedded full catalog apply_edits schema is stale against generated artifact");
+                panic!(
+                    "embedded full catalog apply_edits schema is stale against generated artifact"
+                );
             }
         }
         let catalog_fingerprint = schema_fingerprint(&catalog);
@@ -294,12 +290,26 @@ impl ExpectedContract {
 
     /// Read the checkout schema JSONs instead of the embedded copies for one
     /// selected catalog profile.
-    pub fn from_checkout_dir(dir: &Path, catalog_profile: CatalogProfile) -> Result<Self, DiagnoseError> {
+    pub fn from_checkout_dir(
+        dir: &Path,
+        catalog_profile: CatalogProfile,
+    ) -> Result<Self, DiagnoseError> {
         let catalog_name = match catalog_profile {
             CatalogProfile::Full => "scene-tools.schema.json",
             CatalogProfile::Compact => "compact-tools.schema.json",
         };
-        let catalog = read_json_file(dir, catalog_name)?;
+        let mut catalog = read_json_file(dir, catalog_name)?;
+        // The checked-in catalog contains the opt-in generated-component tool.
+        // Match the effective server catalog when local artifact staging is
+        // not configured, so diagnostics do not report a stale helper.
+        if !crate::generated_artifact::is_configured() {
+            if let Some(tools) = catalog.get_mut("tools").and_then(Value::as_array_mut) {
+                tools.retain(|tool| {
+                    tool.get("name").and_then(Value::as_str)
+                        != Some(crate::APPLY_GENERATED_COMPONENT)
+                });
+            }
+        }
         let tool_names =
             catalog_tool_names(&catalog).map_err(|message| DiagnoseError::ExpectedContract {
                 stage: catalog_name,
@@ -902,8 +912,7 @@ pub fn remediation_for(helper: &Path) -> Remediation {
     } else {
         "debug"
     };
-    let packaged = display.contains(".app/Contents/MacOS/")
-        || display.contains("/bundle/macos/");
+    let packaged = display.contains(".app/Contents/MacOS/") || display.contains("/bundle/macos/");
     let restage_command = if packaged {
         "npm run desktop:build".to_owned()
     } else {
@@ -1070,10 +1079,7 @@ fn parse_role_matrix(value: &Value) -> Option<SpecialistRoleMatrix> {
 /// Read the opt-in specialist metadata without echoing arbitrary helper
 /// strings: only exact bounded values matching the crate capability matrix
 /// are retained.
-fn observe_specialist_metadata(
-    init: &Value,
-    profile: CatalogProfile,
-) -> SpecialistObservation {
+fn observe_specialist_metadata(init: &Value, profile: CatalogProfile) -> SpecialistObservation {
     let Some(meta) = init.get("_meta").and_then(Value::as_object) else {
         return SpecialistObservation::Missing;
     };
@@ -1107,9 +1113,7 @@ fn observe_specialist_metadata(
     let Some(role_configured) = object.get("roleConfigured").and_then(Value::as_bool) else {
         return SpecialistObservation::Malformed;
     };
-    let Some(catalog_profile_text) =
-        object.get("catalogProfile").and_then(Value::as_str)
-    else {
+    let Some(catalog_profile_text) = object.get("catalogProfile").and_then(Value::as_str) else {
         return SpecialistObservation::Malformed;
     };
     let Some(catalog_profile) = CatalogProfile::parse(catalog_profile_text) else {
@@ -1118,8 +1122,7 @@ fn observe_specialist_metadata(
     if catalog_profile != profile {
         return SpecialistObservation::Malformed;
     }
-    let Some(catalog_filtered) = object.get("catalogFiltered").and_then(Value::as_bool)
-    else {
+    let Some(catalog_filtered) = object.get("catalogFiltered").and_then(Value::as_bool) else {
         return SpecialistObservation::Malformed;
     };
     let expected_filtered = role_configured && profile == CatalogProfile::Compact;
@@ -1136,22 +1139,19 @@ fn observe_specialist_metadata(
     let Some(authoring) = object.get("authoring").and_then(Value::as_bool) else {
         return SpecialistObservation::Malformed;
     };
-    let Some(export_authorized) =
-        object.get("exportAuthorized").and_then(Value::as_bool)
-    else {
+    let Some(export_authorized) = object.get("exportAuthorized").and_then(Value::as_bool) else {
         return SpecialistObservation::Malformed;
     };
     let export_authorization = match object.get("exportAuthorization") {
         Some(Value::Null) => None,
-        Some(Value::String(text))
-            if text == specialist::SPECIALIST_EXPORT_AUTHORIZATION =>
-        {
+        Some(Value::String(text)) if text == specialist::SPECIALIST_EXPORT_AUTHORIZATION => {
             Some(text.clone())
         }
         _ => return SpecialistObservation::Malformed,
     };
-    let Some(allowed_tools) =
-        object.get("allowedTools").and_then(|value| parse_bounded_string_list(value, 64))
+    let Some(allowed_tools) = object
+        .get("allowedTools")
+        .and_then(|value| parse_bounded_string_list(value, 64))
     else {
         return SpecialistObservation::Malformed;
     };
@@ -1176,8 +1176,7 @@ fn observe_specialist_metadata(
     let Some(role_guidance) = object.get("roleGuidance").and_then(Value::as_str) else {
         return SpecialistObservation::Malformed;
     };
-    let Some(matrix_values) = object.get("capabilityMatrix").and_then(Value::as_array)
-    else {
+    let Some(matrix_values) = object.get("capabilityMatrix").and_then(Value::as_array) else {
         return SpecialistObservation::Malformed;
     };
     if matrix_values.len() != specialist::role_capabilities().len() {
@@ -1549,8 +1548,7 @@ fn run_handshake(
         let report = specialist_report
             .as_ref()
             .expect("filtered specialist report is present");
-        let role = SpecialistRole::parse(&report.role)
-            .expect("validated specialist role parses");
+        let role = SpecialistRole::parse(&report.role).expect("validated specialist role parses");
         expected = contract
             .catalog_profile
             .tool_names()
@@ -1560,11 +1558,7 @@ fn run_handshake(
             .collect();
         expected_has_apply = expected.contains(APPLY_EDITS);
         if expected_has_apply {
-            specialist::apply_role_to_compact_schema(
-                APPLY_EDITS,
-                &mut expected_apply_schema,
-                role,
-            );
+            specialist::apply_role_to_compact_schema(APPLY_EDITS, &mut expected_apply_schema, role);
         }
     }
     let expected_fp = schema_fingerprint(&expected_apply_schema);
@@ -1929,7 +1923,10 @@ pub fn format_human(report: &DiagnosticReport) -> String {
             "  rebuild/restage helper: {}\n",
             remediation.restage_command
         ));
-        out.push_str(&format!("  reload/restart host: {}\n", remediation.restart_instruction));
+        out.push_str(&format!(
+            "  reload/restart host: {}\n",
+            remediation.restart_instruction
+        ));
     }
     match &report.host {
         Some(host) => {
@@ -1960,7 +1957,6 @@ pub fn format_human(report: &DiagnosticReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::EXPECTED_TOOL_NAMES;
 
     fn checkout_schema_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schema")
@@ -1989,10 +1985,7 @@ mod tests {
             "../fixtures/specialist-config-role-geometry.json"
         ))
         .expect("role fixture valid");
-        let metadata = crate::specialist::metadata_json(
-            &host,
-            CatalogProfile::Compact,
-        );
+        let metadata = crate::specialist::metadata_json(&host, CatalogProfile::Compact);
         let init = json!({ "_meta": { SPECIALIST_META_KEY: metadata.clone() } });
         let SpecialistObservation::Present(report) =
             observe_specialist_metadata(&init, CatalogProfile::Compact)
@@ -2052,23 +2045,21 @@ mod tests {
         assert_eq!(contract.catalog_profile, CatalogProfile::Full);
         let mut names = contract.tool_names.clone();
         names.sort();
-        let mut constants: Vec<String> = EXPECTED_TOOL_NAMES
+        let mut constants: Vec<String> = CatalogProfile::Full
+            .tool_names()
             .iter()
             .map(|name| (*name).to_owned())
             .collect();
         constants.sort();
         assert_eq!(names, constants);
-        assert_eq!(EXPECTED_TOOL_NAMES.len(), 14);
     }
 
     #[test]
     fn checkout_contract_matches_embedded_artifacts() {
         let embedded = ExpectedContract::embedded(CatalogProfile::Full);
-        let checkout = ExpectedContract::from_checkout_dir(
-            &checkout_schema_dir(),
-            CatalogProfile::Full,
-        )
-        .expect("checkout schema");
+        let checkout =
+            ExpectedContract::from_checkout_dir(&checkout_schema_dir(), CatalogProfile::Full)
+                .expect("checkout schema");
         assert_eq!(checkout.source, "checkout");
         let mut checkout_names = checkout.tool_names.clone();
         checkout_names.sort();
@@ -2090,22 +2081,15 @@ mod tests {
     fn compact_checkout_contract_matches_embedded_artifact() {
         let embedded = ExpectedContract::embedded(CatalogProfile::Compact);
         assert_eq!(embedded.catalog_profile, CatalogProfile::Compact);
-        let checkout = ExpectedContract::from_checkout_dir(
-            &checkout_schema_dir(),
-            CatalogProfile::Compact,
-        )
-        .expect("compact checkout schema");
+        let checkout =
+            ExpectedContract::from_checkout_dir(&checkout_schema_dir(), CatalogProfile::Compact)
+                .expect("compact checkout schema");
         assert_eq!(checkout.source, "checkout");
         assert_eq!(
             canonical_json(&checkout.apply_edits_schema),
             canonical_json(&embedded.apply_edits_schema)
         );
-        assert_eq!(
-            checkout.catalog_fingerprint,
-            schema_fingerprint(
-                &serde_json::from_str::<Value>(crate::COMPACT_TOOLS_SCHEMA).unwrap()
-            )
-        );
+        assert_eq!(checkout.catalog_fingerprint, embedded.catalog_fingerprint);
         let capabilities = extract_capabilities(&embedded.apply_edits_schema);
         assert_eq!(capabilities.command_count, 129);
         assert_eq!(capabilities.command_count, capabilities.command_types.len());

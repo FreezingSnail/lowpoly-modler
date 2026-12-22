@@ -20,6 +20,9 @@ import type {
   SceneInspectionQueryResult,
 } from './editDsl'
 import type { LiveEditorApi } from './liveEditorApi'
+import type { ProceduralPackage } from './proceduralModel'
+import { PROCEDURAL_FORMAT } from './proceduralModel'
+import type { GeneratedComponentMarker } from '../editor/generatedComponent'
 
 export interface SceneActiveGrant {
   grantId: string
@@ -68,6 +71,7 @@ export interface SceneRequestEvent {
     | 'assignNormalMap'
     | 'bakeNormals'
     | 'camera-view'
+    | 'generatedComponent'
   batch?: Record<string, unknown>
   /** Optional opaque inspection selector, omitted for full inspection. */
   query?: Record<string, unknown>
@@ -94,6 +98,47 @@ export interface SceneRequestEvent {
   /** Delegated write lease token; absent for ordinary unconfigured sessions. */
   ownershipLeaseId?: string
   expiresAt: number
+}
+
+type GeneratedComponentRequest = {mode:'preflight'|'apply';operation:'create'|'regenerate';generation:string;baseRevision:number;artifactId:string;digest:string;compressedBytes:string;parentGroupId?:string;translation?:{x:number;y:number;z:number};targetRootId?:string}
+const MAX_GENERATED_COMPRESSED_BYTES = 320 * 1024
+const MAX_GENERATED_DECODED_BYTES = 4 * 1024 * 1024
+function decodeBase64Bytes(value:string):Uint8Array {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw new Error('invalid generated artifact encoding')
+  const binary=atob(value)
+  if (binary.length > MAX_GENERATED_COMPRESSED_BYTES) throw new Error('generated artifact exceeds compressed size limit')
+  return Uint8Array.from(binary,c=>c.charCodeAt(0))
+}
+export async function decodeGeneratedArtifact(query:Record<string,unknown>):Promise<{request:GeneratedComponentRequest;artifact:ProceduralPackage;marker:GeneratedComponentMarker}> {
+  const required=['mode','operation','generation','baseRevision','artifactId','digest','compressedBytes']
+  const allowed=[...required,'parentGroupId','translation','targetRootId']
+  if (Object.keys(query).some(key=>!allowed.includes(key)) || !required.every(key=>key in query)) throw new Error('invalid generated component request fields')
+  const q=query as unknown as GeneratedComponentRequest
+  if (!['apply','preflight'].includes(q.mode)||!['create','regenerate'].includes(q.operation)||typeof q.generation!=='string'||q.generation.length<1||q.generation.length>256||!Number.isSafeInteger(q.baseRevision)||q.baseRevision<0||!/^[0-9a-f]{32}$/.test(q.artifactId)||!/^[0-9a-f]{64}$/.test(q.digest)||typeof q.compressedBytes!=='string') throw new Error('invalid generated component request')
+  if (q.operation==='regenerate' && (typeof q.targetRootId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(q.targetRootId))) throw new Error('regenerate requires a target root id')
+  if (q.operation==='create' && q.targetRootId!==undefined) throw new Error('create does not accept a target root id')
+  if (q.operation==='regenerate' && (q.parentGroupId!==undefined||q.translation!==undefined)) throw new Error('regenerate preserves existing root placement')
+  if (q.parentGroupId!==undefined && (typeof q.parentGroupId!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(q.parentGroupId))) throw new Error('invalid generated root parent')
+  if (q.translation!==undefined && (!q.translation||typeof q.translation!=='object'||['x','y','z'].some(axis=>!Number.isFinite(q.translation?.[axis as 'x'|'y'|'z'])))) throw new Error('invalid generated root translation')
+  const bytes=decodeBase64Bytes(q.compressedBytes)
+  const ownedBytes=new Uint8Array(bytes).buffer as ArrayBuffer
+  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',ownedBytes))
+  const digest=[...hash].map(x=>x.toString(16).padStart(2,'0')).join('')
+  if (digest!==q.digest) throw new Error('generated artifact digest mismatch')
+  if (typeof DecompressionStream==='undefined') throw new Error('generated artifact decompression unavailable')
+  const stream=new Blob([ownedBytes]).stream().pipeThrough(new DecompressionStream('deflate'))
+  const reader=stream.getReader(); const chunks:Uint8Array[]=[]; let size=0
+  try { while (true) { const {done,value}=await reader.read(); if(done) break; size+=value.length; if(size>MAX_GENERATED_DECODED_BYTES) { await reader.cancel(); throw new Error('generated artifact exceeds decoded size limit') }; chunks.push(value) } } finally { reader.releaseLock() }
+  const decoded=new Uint8Array(size); let offset=0; for(const chunk of chunks){decoded.set(chunk,offset);offset+=chunk.length}
+  const parsed=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(decoded)) as Record<string,unknown>
+  if (!parsed || typeof parsed!=='object' || Object.keys(parsed).some(k=>!['format','modelKey','instanceKey','generatorVersion','logicalIds','rootId','chunks'].includes(k)) || Object.keys(parsed).length!==7 || parsed.format!==PROCEDURAL_FORMAT || typeof parsed.modelKey!=='string'||typeof parsed.instanceKey!=='string'||typeof parsed.generatorVersion!=='string'||typeof parsed.rootId!=='string'||!parsed.logicalIds||typeof parsed.logicalIds!=='object'||!Array.isArray(parsed.chunks)) throw new Error('invalid generated artifact package')
+  const artifact=parsed as unknown as ProceduralPackage
+  const marker:GeneratedComponentMarker={version:1,modelKey:artifact.modelKey,instanceKey:artifact.instanceKey,generatorVersion:artifact.generatorVersion,packageFingerprint:digest}
+  return {request:q,artifact,marker}
+}
+function compactGeneratedReply(result:EditBatchResult, summary:ReturnType<NonNullable<LiveEditorApi['inspectGeneratedComponent']>>|null, rootId:string) {
+  if (!result.ok) return {ok:false,code:result.code,revision:result.revision,issues:result.issues.slice(0,32).map(issue=>({code:issue.code,path:issue.path,field:issue.field,message:issue.message.slice(0,240)})),rootId}
+  return {ok:true,revision:result.revision,label:result.label,rootId,counts:summary?.counts ?? null,worldBounds:summary?.worldBounds ?? null,modelKey:summary?.modelKey ?? null,instanceKey:summary?.instanceKey ?? null,generatorVersion:summary?.generatorVersion ?? null,packageFingerprint:summary?.packageFingerprint ?? null,affected:{partCount:result.affected.partIds.length,faceCount:result.affected.faceIds.length}}
 }
 
 export type SceneEvent =
@@ -145,6 +190,9 @@ export interface DesktopSceneClient {
 }
 
 const MAX_HANDLED_REQUESTS = 128
+// Rust keeps one registration per webview. Serialize across client instances
+// so a slow registration from a previous React mount cannot replace its successor.
+let pendingRegistration: Promise<SceneStateSnapshot> | undefined
 const MAX_INSPECTION_CACHE_ENTRIES = 128
 const MAX_INSPECTION_CACHE_BYTES = 2_000_000
 const CACHEABLE_INSPECTION_KINDS = new Set(['clips', 'cameras', 'keys', 'camera-keys', 'parts', 'groups'])
@@ -876,6 +924,45 @@ export function createDesktopSceneClient(
           kind: 'result',
           data: asRecord(viewed),
         }
+      } else if (request.action === 'generatedComponent') {
+        if (!request.query || typeof api.preflightGeneratedComponent !== 'function' || typeof api.executeGeneratedComponent !== 'function' || typeof api.regenerateGeneratedComponent !== 'function') {
+          replyAttention(request,'Generated component authoring is unavailable in this editor session.')
+          return
+        }
+        const {request:generated,artifact,marker}=await decodeGeneratedArtifact(request.query)
+        const stamp=api.getInspectionStamp?.()
+        if (!stamp || stamp.revision!==generated.baseRevision || stamp.generation!==generated.generation) {
+          result={kind:'result',data:{ok:false,code:'stale-revision',revision:stamp?.revision ?? -1,issues:[]}}
+        } else {
+          const chunks=artifact.chunks.map(chunk=>({commands:chunk.commands.map(command=>{
+            if(command.type!=='create-group'||command.groupId!==artifact.rootId)return command
+            const position=command.position ?? {x:0,y:0,z:0}
+            return {...command,...(generated.parentGroupId?{parentGroupId:generated.parentGroupId}:{}),...(generated.translation?{position:{x:position.x+generated.translation.x,y:position.y+generated.translation.y,z:position.z+generated.translation.z}}:{})}
+          })}))
+          const transaction={dslVersion:1,baseRevision:generated.baseRevision,label:`generated ${artifact.modelKey}`,chunks}
+          if (generated.operation==='regenerate') {
+            const targetRootId=generated.targetRootId!
+            const updated=api.regenerateGeneratedComponent(artifact,targetRootId,generated.digest,generated.mode==='apply',{
+              signal:undefined,deadlineAt:request.expiresAt,isCurrent:()=>!disposed&&isAuthorized(request),
+            })
+            if (disposed || !isAuthorized(request)) return
+            const summary=updated.ok ? api.inspectGeneratedComponent?.(targetRootId) ?? null : null
+            result={kind:'result',data:asRecord(compactGeneratedReply(updated,summary,targetRootId))}
+          } else if (generated.mode==='preflight') {
+            const preview=api.preflightGeneratedComponent(transaction,marker,generated.parentGroupId,artifact)
+            result={kind:'result',data:asRecord({...preview,rootId:artifact.rootId})}
+          } else {
+            const controller=new AbortController(); const key=requestKey(request); activeApplies.set(key,controller)
+            const remaining=request.expiresAt-now(); let timer:ReturnType<typeof setTimeout>|null=null
+            if(remaining<=0) controller.abort(); else timer=setTimeout(()=>controller.abort(),remaining)
+            try {
+              const applied=api.executeGeneratedComponent(transaction,marker,artifact.rootId,artifact,generated.parentGroupId,{signal:controller.signal,deadlineAt:request.expiresAt,isCurrent:()=>!disposed&&isAuthorized(request)})
+              if (disposed || !isAuthorized(request)) return
+              const summary=applied.ok ? api.inspectGeneratedComponent?.(artifact.rootId) ?? null : null
+              result={kind:'result',data:asRecord(compactGeneratedReply(applied,summary,artifact.rootId))}
+            } finally { if(timer!==null) clearTimeout(timer); if(activeApplies.get(key)===controller) activeApplies.delete(key) }
+          }
+        }
       } else {
         if (request.batch === undefined) {
           replyAttention(request, 'The edit request has no batch.')
@@ -1040,12 +1127,24 @@ export function createDesktopSceneClient(
     }
   }
 
-  async function subscribeScene(projectName: string): Promise<SceneStateSnapshot> {
+  function subscribeScene(projectName: string): Promise<SceneStateSnapshot> {
+    const start = () => registerScene(projectName)
+    const registration = pendingRegistration
+      ? pendingRegistration.then(start, start)
+      : start()
+    pendingRegistration = registration
+    return registration.finally(() => {
+      if (pendingRegistration === registration) pendingRegistration = undefined
+    })
+  }
+
+  async function registerScene(projectName: string): Promise<SceneStateSnapshot> {
     if (disposed) {
       throw new Error('The desktop scene client is closed.')
     }
     if (state.registrationId !== null) {
       await unsubscribeScene()
+      if (disposed) throw new Error('The desktop scene client is closed.')
     }
     const channel = createChannel<SceneEvent>()
     channel.onmessage = handleEvent
@@ -1064,6 +1163,11 @@ export function createDesktopSceneClient(
       const message = errorMessage(cause, 'Could not register this window for scene access.')
       publish({ status: 'error', error: message })
       throw new Error(message)
+    }
+    // Cleanup may have run before the registration id was available.
+    if (disposed) {
+      await releaseRegistration(snapshot.registrationId)
+      return snapshot
     }
     // A replacement can happen while the registration round trip is pending.
     // `projectChanged` records the newest identity locally but cannot notify
@@ -1199,6 +1303,10 @@ export function createDesktopSceneClient(
       registrationId: null,
       activeGrant: null,
     })
+    await releaseRegistration(registrationId)
+  }
+
+  async function releaseRegistration(registrationId: string): Promise<void> {
     try {
       await invoke('scene_unsubscribe', { registrationId })
     } catch {

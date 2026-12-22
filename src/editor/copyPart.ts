@@ -55,7 +55,13 @@ import type {
   Uv,
   Vec3,
 } from './document'
-import { authoredFaceFlags, cloneJsonRecord, isImportedTexture } from './document'
+import { authoredFaceFlags, isImportedTexture } from './document'
+import { cloneNodeExtrasWithoutGeneratedOwnership } from './generatedComponent'
+
+function copiedExtras(node: NodeRecord): Pick<NodeRecord, 'extras'> | {} {
+  const extras = cloneNodeExtrasWithoutGeneratedOwnership(node.extras)
+  return extras === undefined ? {} : { extras }
+}
 import type { DocumentEdit } from './session'
 import {
   allocateUv,
@@ -908,9 +914,7 @@ function copyPartStructure(
     rotation: { ...source.rotation },
     scale: { ...source.scale },
     pivot: { ...initialPivot },
-    ...(source.extras === undefined
-      ? {}
-      : { extras: cloneJsonRecord(source.extras) }),
+    ...copiedExtras(source),
     mesh: { vertices: [], faces: [] },
   }
 
@@ -1218,9 +1222,7 @@ function remapGroupSubtree(
       scale: { ...source.scale },
       pivot:
         axis === null ? { ...source.pivot } : reflectVec3(source.pivot, axis),
-      ...(source.extras === undefined
-        ? {}
-        : { extras: cloneJsonRecord(source.extras) }),
+      ...copiedExtras(source),
     }
   })
 
@@ -1269,9 +1271,7 @@ function remapGroupSubtree(
       scale: { ...source.scale },
       pivot:
         axis === null ? { ...source.pivot } : reflectVec3(source.pivot, axis),
-      ...(source.extras === undefined
-        ? {}
-        : { extras: cloneJsonRecord(source.extras) }),
+      ...copiedExtras(source),
       mesh: { vertices: [], faces: [] },
     }
 

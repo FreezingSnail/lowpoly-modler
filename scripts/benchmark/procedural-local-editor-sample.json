@@ -1,0 +1,759 @@
+{
+  "schemaVersion": 1,
+  "kind": "procedural-local-editor-iteration-report",
+  "generatedAt": "2026-12-22T00:30:52.015Z",
+  "environment": {
+    "node": "v26.0.0",
+    "platform": "darwin",
+    "architecture": "arm64"
+  },
+  "unsupported": [
+    "provider token counts",
+    "real compact-agent authoring",
+    "matched rendered preview quality",
+    "desktop preview latency",
+    "UI stalls and memory",
+    "Codex debug host",
+    "OpenCode release host"
+  ],
+  "runs": [
+    {
+      "caseId": "crate",
+      "runId": "crate-local-editor-1",
+      "temperature": "cold",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 2,
+        "packageBytes": 1053,
+        "zlibBytes": 377,
+        "base64Bytes": 504,
+        "nativeBatchRequestBytes": 881,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 1069,
+        "nativeBatchRequestBytes": 897,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 6,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "crate",
+      "runId": "crate-local-editor-2",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 2,
+        "packageBytes": 1053,
+        "zlibBytes": 377,
+        "base64Bytes": 504,
+        "nativeBatchRequestBytes": 881,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 1069,
+        "nativeBatchRequestBytes": 897,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 6,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "crate",
+      "runId": "crate-local-editor-3",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 2,
+        "packageBytes": 1053,
+        "zlibBytes": 377,
+        "base64Bytes": 504,
+        "nativeBatchRequestBytes": 881,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 1069,
+        "nativeBatchRequestBytes": 897,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 6,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "crate",
+      "runId": "crate-local-editor-4",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 2,
+        "packageBytes": 1053,
+        "zlibBytes": 377,
+        "base64Bytes": 504,
+        "nativeBatchRequestBytes": 881,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 1069,
+        "nativeBatchRequestBytes": 897,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 6,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "crate",
+      "runId": "crate-local-editor-5",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 2,
+        "packageBytes": 1053,
+        "zlibBytes": 377,
+        "base64Bytes": 504,
+        "nativeBatchRequestBytes": 881,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 1069,
+        "nativeBatchRequestBytes": 897,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 6,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "crate",
+      "runId": "crate-local-editor-6",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 2,
+        "packageBytes": 1053,
+        "zlibBytes": 377,
+        "base64Bytes": 504,
+        "nativeBatchRequestBytes": 881,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 1069,
+        "nativeBatchRequestBytes": 897,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 6,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "miner",
+      "runId": "miner-local-editor-1",
+      "temperature": "cold",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 30,
+        "packageBytes": 117572,
+        "zlibBytes": 12589,
+        "base64Bytes": 16788,
+        "nativeBatchRequestBytes": 115990,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 117956,
+        "nativeBatchRequestBytes": 116374,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": true,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "miner",
+      "runId": "miner-local-editor-2",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 30,
+        "packageBytes": 117572,
+        "zlibBytes": 12589,
+        "base64Bytes": 16788,
+        "nativeBatchRequestBytes": 115990,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 117956,
+        "nativeBatchRequestBytes": 116374,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": true,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "miner",
+      "runId": "miner-local-editor-3",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 30,
+        "packageBytes": 117572,
+        "zlibBytes": 12589,
+        "base64Bytes": 16788,
+        "nativeBatchRequestBytes": 115990,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 117956,
+        "nativeBatchRequestBytes": 116374,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": true,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "miner",
+      "runId": "miner-local-editor-4",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 30,
+        "packageBytes": 117572,
+        "zlibBytes": 12589,
+        "base64Bytes": 16788,
+        "nativeBatchRequestBytes": 115990,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 117956,
+        "nativeBatchRequestBytes": 116374,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": true,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "miner",
+      "runId": "miner-local-editor-5",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 30,
+        "packageBytes": 117572,
+        "zlibBytes": 12589,
+        "base64Bytes": 16788,
+        "nativeBatchRequestBytes": 115990,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 117956,
+        "nativeBatchRequestBytes": 116374,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": true,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "miner",
+      "runId": "miner-local-editor-6",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 30,
+        "packageBytes": 117572,
+        "zlibBytes": 12589,
+        "base64Bytes": 16788,
+        "nativeBatchRequestBytes": 115990,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 117956,
+        "nativeBatchRequestBytes": 116374,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": null,
+        "siblingIsolation": true,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "articulated-vehicle",
+      "runId": "articulated-vehicle-local-editor-1",
+      "temperature": "cold",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 11,
+        "packageBytes": 7428,
+        "zlibBytes": 888,
+        "base64Bytes": 1184,
+        "nativeBatchRequestBytes": 6628,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 7444,
+        "nativeBatchRequestBytes": 6644,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": true,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "articulated-vehicle",
+      "runId": "articulated-vehicle-local-editor-2",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 11,
+        "packageBytes": 7428,
+        "zlibBytes": 888,
+        "base64Bytes": 1184,
+        "nativeBatchRequestBytes": 6628,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 7444,
+        "nativeBatchRequestBytes": 6644,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": true,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "articulated-vehicle",
+      "runId": "articulated-vehicle-local-editor-3",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 11,
+        "packageBytes": 7428,
+        "zlibBytes": 888,
+        "base64Bytes": 1184,
+        "nativeBatchRequestBytes": 6628,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 7444,
+        "nativeBatchRequestBytes": 6644,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": true,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "articulated-vehicle",
+      "runId": "articulated-vehicle-local-editor-4",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 11,
+        "packageBytes": 7428,
+        "zlibBytes": 888,
+        "base64Bytes": 1184,
+        "nativeBatchRequestBytes": 6628,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 7444,
+        "nativeBatchRequestBytes": 6644,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": true,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "articulated-vehicle",
+      "runId": "articulated-vehicle-local-editor-5",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 11,
+        "packageBytes": 7428,
+        "zlibBytes": 888,
+        "base64Bytes": 1184,
+        "nativeBatchRequestBytes": 6628,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 7444,
+        "nativeBatchRequestBytes": 6644,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": true,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    },
+    {
+      "caseId": "articulated-vehicle",
+      "runId": "articulated-vehicle-local-editor-6",
+      "temperature": "warm",
+      "provenance": "local-editor-session",
+      "liveDesktop": false,
+      "hostEvidence": "unavailable: no configured Codex debug or OpenCode release helper evidence captured",
+      "firstBuild": {
+        "commandCount": 11,
+        "packageBytes": 7428,
+        "zlibBytes": 888,
+        "base64Bytes": 1184,
+        "nativeBatchRequestBytes": 6628,
+        "createRevision": 1
+      },
+      "revision": {
+        "packageBytes": 7444,
+        "nativeBatchRequestBytes": 6644,
+        "previewReadOnly": true,
+        "appliedOnce": true,
+        "preservedManualColor": true,
+        "stableNodeIds": true,
+        "savedAndReopened": true,
+        "undoRedo": true,
+        "identicalRerunNoOp": true,
+        "divergentConflictBlocked": true,
+        "vehicleAnimationPreserved": true,
+        "siblingIsolation": null,
+        "conflictIssueCount": 1
+      },
+      "measured": {
+        "localApiCalls": 7,
+        "modelTokens": null,
+        "wallClockMs": null,
+        "timeToPreviewMs": null,
+        "uiStallMs": null,
+        "memoryBytes": null,
+        "liveCalls": null,
+        "reason": "provider usage, desktop timing and resource telemetry are unavailable in this offline runner"
+      }
+    }
+  ]
+}

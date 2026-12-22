@@ -87,8 +87,8 @@ export function loadProfileContracts() {
   const compact = JSON.parse(readFileSync(COMPACT_TOOLS_PATH, 'utf8'))
   const fullTools = full.tools.map((tool) => tool.name)
   const compactTools = compact.tools.map((tool) => tool.name)
-  if (fullTools.length !== 14) fail('full profile tool count changed')
-  if (compactTools.length !== 22) fail('compact profile tool count changed')
+  if (fullTools.length !== 15) fail('full profile tool count changed')
+  if (compactTools.length !== 23) fail('compact profile tool count changed')
   if (compactTools.slice(0, fullTools.length).join(',') !== fullTools.join(',')) {
     fail('compact profile lost full tool parity')
   }
@@ -107,8 +107,8 @@ export function loadProfileContracts() {
       compactOnlyTools: compactOnly,
     },
     compatibility: {
-      fullToolCountPreserved: fullTools.length === 14,
-      compactToolCountPreserved: compactTools.length === 22,
+      fullToolCountPreserved: fullTools.length === 15,
+      compactToolCountPreserved: compactTools.length === 23,
       fullExcludesCompactOnly: fullTools.every(
         (name) => !COMPACT_ONLY_TOOLS.includes(name),
       ),

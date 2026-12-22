@@ -7,6 +7,10 @@ import { rankPolygonSavings } from './polygonSavings'
 import { classifySimplifyPart as classifyPart, geometryPartCounts, type GeometryPartCounts } from './simplifyClassification'
 import { SimplifyJobRegistry } from './simplifyJobs'
 import { runSimplifyWorker } from './runSimplifyWorker'
+import { readGeneratedComponentMarker, writeGeneratedComponentMarker, type GeneratedComponentMarker } from '../editor/generatedComponent'
+import { createGeneratedOwnershipFromCommittedDocument } from './generatedOwnership'
+import { planGeneratedDocumentRegeneration } from './generatedRegeneration'
+import type { ProceduralPackage } from './proceduralModel'
 /**
  * Browser-side live editor API for agent inspection and revision-checked DSL
  * execution.
@@ -592,6 +596,7 @@ import {
   type SessionCheckpoint,
 } from '../editor/session'
 import {
+  createTemplateDocument,
   isProjectTemplateId,
   type ProjectTemplateId,
 } from '../editor/projectTemplates'
@@ -1342,6 +1347,12 @@ export type SceneExportDeliveryHostOutcome = { filename: string } | null
 
 /** Inspection and revision-checked execution surface for agents. */
 export interface LiveEditorApi {
+  inspectGeneratedComponent?(rootId: string): {rootId:string;revision:number;modelKey:string;instanceKey:string;generatorVersion:string;packageFingerprint:string;counts:{groupCount:number;partCount:number;faceCount:number;vertexCount:number};worldBounds:{min:Vec3;max:Vec3;center:Vec3;size:Vec3}|null}
+  /** Restricted internal generated-component path; unavailable to ordinary MCP schemas. */
+  preflightGeneratedComponent?(value: unknown, marker?: GeneratedComponentMarker, parentGroupId?: string, packageInfo?: ProceduralPackage): EditBatchPreflightResult
+  /** Restricted internal generated-component path; only create-group/add-mesh/pivots are accepted. */
+  executeGeneratedComponent?(value: unknown, marker?: GeneratedComponentMarker, rootId?: string, packageInfo?: ProceduralPackage, parentGroupId?: string, execution?: LiveEditorExecutionContext): EditBatchResult
+  regenerateGeneratedComponent?(packageInfo: ProceduralPackage, targetRootId: string, desiredFingerprint: string, apply: boolean, execution?: LiveEditorExecutionContext): EditBatchResult
   disconnectJobs?(owner: string): void
   /** Synchronous committed inspection stamp used by the desktop dispatch cache. */
   getInspectionStamp?(): { revision: number; generation: string }
@@ -7094,19 +7105,71 @@ function inspectSocketFit(
  * resulting counts, limits, expansion and affected totals from the planned
  * working document. Nothing in the session is touched.
  */
+function validateGeneratedAddressedCommands(addressed: readonly AddressedEditBatchCommand[], allowedRootParent?: string): EditDslIssue[] {
+  const groups = new Set<string>()
+  const parts = new Set<string>()
+  let roots = 0
+  for (const entry of addressed) {
+    const c = entry.command
+    const reject = (field: string, message: string) => issue('invalid-command', `${entry.path}.${field}`, entry.index, field, message)
+    if (c.type === 'create-group') {
+      if (!c.parentGroupId) roots += 1
+      else if (!groups.has(c.parentGroupId)) {
+        if (roots > 0 || !allowedRootParent || c.parentGroupId !== allowedRootParent) return [reject('parentGroupId','Only the package root may use the caller-selected parent group')]
+        roots += 1
+      }
+      groups.add(c.groupId)
+    } else if (c.type === 'add-mesh') {
+      if (c.replaceExisting) return [reject('replaceExisting','Generated meshes cannot replace existing nodes')]
+      if (c.parentGroupId && !groups.has(c.parentGroupId)) return [reject('parentGroupId','Generated meshes may only parent to a group created earlier in this package')]
+      if (c.faces.some(face => face.mapping !== undefined || face.materialId !== undefined)) return [reject('faces','Generated meshes cannot bind external textures or materials')]
+      if (c.partId) parts.add(c.partId)
+    } else if (c.type === 'set-pivot') {
+      if (!parts.has(c.partId)) return [reject('partId','Generated pivots may target only a part created earlier in this package')]
+    } else if (c.type === 'set-group-pivot') {
+      if (!groups.has(c.groupId)) return [reject('groupId','Generated pivots may target only a group created earlier in this package')]
+    } else return [reject('type','Generated packages may only create groups, meshes and pivots')]
+  }
+  if (roots !== 1) return [issue('invalid-command','chunks',null,'parentGroupId','Generated package must create exactly one root group')]
+  return []
+}
+
+function validateGeneratedPackageIdentity(pkg: ProceduralPackage, addressed: readonly AddressedEditBatchCommand[]): EditDslIssue[] {
+  const stableIdPattern=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+  const reject=(field:string,message:string)=>[issue('invalid-command',`logicalIds.${field}`,null,field,message)]
+  if(!pkg.logicalIds||typeof pkg.logicalIds!=='object'||Array.isArray(pkg.logicalIds)||Object.keys(pkg.logicalIds).length<1||Object.keys(pkg.logicalIds).length>512) return reject('logicalIds','Generated logicalIds must bind 1 to 512 nodes')
+  const values=Object.entries(pkg.logicalIds)
+  if(values.some(([key,id])=>!stableIdPattern.test(key)||typeof id!=='string'||!stableIdPattern.test(id))||new Set(values.map(([,id])=>id)).size!==values.length) return reject('logicalIds','Generated logical keys and ids must be valid and unique')
+  const declared=new Set(values.map(([,id])=>id)), created=new Set<string>()
+  const groups=new Set<string>()
+  for(const {command} of addressed) {
+    if(command.type==='create-group') { created.add(command.groupId); groups.add(command.groupId) }
+    else if(command.type==='add-mesh') {
+      if(typeof command.partId!=='string') return reject('logicalIds','Every generated mesh must provide its stable partId')
+      created.add(command.partId)
+    }
+  }
+  if(created.size!==declared.size||[...created].some(id=>!declared.has(id))||[...declared].some(id=>!created.has(id))) return reject('logicalIds','logicalIds must map exactly to every created node id')
+  if(!groups.has(pkg.rootId)||!declared.has(pkg.rootId)) return reject('rootId','rootId must identify a created and logically bound root group')
+  return []
+}
+
 function inspectEditBatchPreflight(
   document: ProjectDocument,
   revision: number,
   query: EditBatchPreflightQuery,
   partViewState: PartViewState,
   isEditing: boolean,
+  generatedProfile = false,
 ): EditBatchPreflightResult {
   const chunked = query.chunks !== undefined
   const addressed = chunked
     ? addressEditBatchChunks(query.chunks ?? [])
     : addressEditBatchCommands(query.commands ?? [])
   const commandCount = addressed.length
-  const limits = EDIT_BATCH_PREFLIGHT_LIMITS
+  const limits = generatedProfile
+    ? { ...EDIT_BATCH_PREFLIGHT_LIMITS, maxGeneratedFaces: 12288 }
+    : EDIT_BATCH_PREFLIGHT_LIMITS
   const chunkCount = chunked ? (query.chunks?.length ?? 0) : undefined
   const envelope: EditBatchEnvelope = chunked
     ? {
@@ -7194,6 +7257,8 @@ function inspectEditBatchPreflight(
       addressed,
       query.baseRevision,
       partViewState,
+      undefined,
+      generatedProfile,
     )
   } catch (error) {
     if (error instanceof EditPlanError) {
@@ -11848,6 +11913,7 @@ function applyAddMesh(
   baseRevision: number,
   affected: MutableAffected,
   viewState: PartViewState,
+  generatedProfile = false,
 ): ProjectDocument {
   const commandPath = `commands[${index}]`
   const target = command.replaceExisting ? working.parts.find(part => part.id === command.partId) : undefined
@@ -11916,8 +11982,8 @@ function applyAddMesh(
       ? `add-mesh would generate ${counts.faces} faces, exceeding the per-command cap of ${MAX_EXPANSION_FACES_PER_COMMAND}`
       : batchParts > MAX_GENERATED_PARTS_PER_BATCH
         ? `batch generated ${batchParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
-        : batchFaces > MAX_GENERATED_FACES_PER_BATCH
-          ? `batch generated ${batchFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+      : batchFaces > (generatedProfile ? 12288 : MAX_GENERATED_FACES_PER_BATCH)
+        ? `batch generated ${batchFaces} faces, exceeding the cap of ${generatedProfile ? 12288 : MAX_GENERATED_FACES_PER_BATCH}`
           : batchWork > MAX_EXPANSION_WORK_PER_BATCH
             ? `batch generated ${batchWork} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
             : null
@@ -30127,6 +30193,7 @@ function applyPlannedCommand(
   baseRevision: number,
   viewState: PartViewState,
   affected: MutableAffected,
+  generatedProfile = false,
 ): ProjectDocument {
   linkedInstanceGuard(working, command, index)
   switch (command.type) {
@@ -30357,7 +30424,7 @@ function applyPlannedCommand(
     case 'loft-profile':
       return applyCreateLoft(working, command, index, baseRevision, affected)
     case 'add-mesh':
-      return applyAddMesh(working, command, index, baseRevision, affected, viewState)
+      return applyAddMesh(working, command, index, baseRevision, affected, viewState, generatedProfile)
     case 'set-metadata':
       return applySetMetadata(working, command, index, viewState, affected)
     case 'set-asset-profile':
@@ -30466,6 +30533,7 @@ function accountGeneratedExpansion(
   command: EditCommand,
   index: number,
   affected: MutableAffected,
+  generatedProfile = false,
 ): void {
   if (before === after) {
     return
@@ -30509,8 +30577,8 @@ function accountGeneratedExpansion(
   const exceeded =
     totals.generatedParts > MAX_GENERATED_PARTS_PER_BATCH
       ? `batch generated ${totals.generatedParts} parts, exceeding the cap of ${MAX_GENERATED_PARTS_PER_BATCH}`
-      : totals.generatedFaces > MAX_GENERATED_FACES_PER_BATCH
-        ? `batch generated ${totals.generatedFaces} faces, exceeding the cap of ${MAX_GENERATED_FACES_PER_BATCH}`
+      : totals.generatedFaces > (generatedProfile ? 12288 : MAX_GENERATED_FACES_PER_BATCH)
+        ? `batch generated ${totals.generatedFaces} faces, exceeding the cap of ${generatedProfile ? 12288 : MAX_GENERATED_FACES_PER_BATCH}`
         : work > MAX_EXPANSION_WORK_PER_BATCH
           ? `batch generated ${work} work units (parts+faces+vertices), exceeding the cap of ${MAX_EXPANSION_WORK_PER_BATCH}`
           : null
@@ -30683,6 +30751,7 @@ function planAddressedBatch(
     command: EditCommand,
     index: number,
   ) => void,
+  generatedProfile = false,
 ): PlannedBatch {
   const affected = newMutableAffected()
   let working = document
@@ -30696,6 +30765,7 @@ function planAddressedBatch(
         baseRevision,
         viewState,
         affected,
+        generatedProfile,
       )
       accountGeneratedExpansion(
         before,
@@ -30703,6 +30773,7 @@ function planAddressedBatch(
         entry.command,
         entry.index,
         affected,
+        generatedProfile,
       )
       onCommandPlanned?.(before, entry.command, entry.index)
     } catch (error) {
@@ -32222,6 +32293,11 @@ export function createLiveEditorApi(
   const executeTransaction = (
     value: unknown,
     execution?: LiveEditorExecutionContext,
+    generatedProfile = false,
+    generatedMarker?: GeneratedComponentMarker,
+    generatedRootId?: string,
+    generatedPackage?: ProceduralPackage,
+    generatedParentGroupId?: string,
   ): EditBatchResult => {
     const schemaIssues = validateEditBatchTransaction(value)
     if (schemaIssues.length > 0) {
@@ -32234,6 +32310,16 @@ export function createLiveEditorApi(
     }
 
     const transaction = value as EditBatchTransactionRequest
+    if (generatedProfile && generatedMarker) {
+      const existing = session.committedDocument.groups.find(group => {
+        const marker = readGeneratedComponentMarker(session.committedDocument, group.id)
+        return marker?.modelKey === generatedMarker.modelKey && marker.instanceKey === generatedMarker.instanceKey
+      })
+      if (existing) return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('invalid-command','chunks',null,'instanceKey','Generated instance already exists; inspect it before creating another copy')]}
+      if (!generatedRootId || !transaction.chunks.flatMap(chunk=>chunk.commands).some(command=>command.type === 'create-group' && command.groupId === generatedRootId && (command.parentGroupId ?? undefined) === generatedParentGroupId)) {
+        return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('invalid-command','chunks',null,'rootId','Generated marker root must be the package root group')]}
+      }
+    }
 
     if (transaction.baseRevision !== session.revision) {
       return {
@@ -32262,6 +32348,14 @@ export function createLiveEditorApi(
     }
 
     const addressed = addressEditBatchChunks(transaction.chunks)
+    if (generatedProfile) {
+      const generatedIssues = validateGeneratedAddressedCommands(addressed,generatedParentGroupId)
+      if (generatedIssues.length) return {ok:false,code:'invalid-batch',revision:session.revision,issues:generatedIssues}
+      if (generatedPackage) {
+        const identityIssues=validateGeneratedPackageIdentity(generatedPackage,addressed)
+        if(identityIssues.length) return {ok:false,code:'invalid-batch',revision:session.revision,issues:identityIssues}
+      }
+    }
     const unsupported =
       findEditBatchPreflightUnsupportedAddressedCommands(addressed)
     if (unsupported.length > 0) {
@@ -32310,7 +32404,9 @@ export function createLiveEditorApi(
                 '$',
                 null,
                 '$',
-                'failed to plan the edit transaction',
+                generatedProfile && error instanceof Error
+                  ? error.message.slice(0,240)
+                  : 'failed to plan the edit transaction',
               )
             : issue(
                 'invalid-paint-region',
@@ -32332,6 +32428,8 @@ export function createLiveEditorApi(
         addressed,
         transaction.baseRevision,
         partViewState,
+        undefined,
+        generatedProfile,
       )
     } catch (error) {
       return planFailure(error)
@@ -32414,7 +32512,14 @@ export function createLiveEditorApi(
 
     let applied = false
     try {
-      applied = session.apply(() => planned.document)
+      let candidate = planned.document
+      if (generatedProfile && generatedMarker && generatedRootId) {
+        const ownership = generatedPackage
+          ? createGeneratedOwnershipFromCommittedDocument(generatedPackage,candidate)
+          : generatedMarker.ownership
+        candidate = writeGeneratedComponentMarker(candidate,generatedRootId,{...generatedMarker,...(ownership ? {ownership} : {})})
+      }
+      applied = session.apply(() => candidate)
     } catch (error) {
       return planFailure(error)
     }
@@ -35046,6 +35151,98 @@ export function createLiveEditorApi(
       })
     },
 
+    preflightGeneratedComponent(value: unknown, marker?: GeneratedComponentMarker, parentGroupId?: string, packageInfo?: ProceduralPackage): EditBatchPreflightResult {
+      const issues = validateEditBatchTransaction(value)
+      if (issues.length) return { kind:'edit-batch-preflight', ok:false, complete:false, code:'invalid-batch', revision:session.revision, commandCount:0, chunkCount:0, limits:{...EDIT_BATCH_PREFLIGHT_LIMITS,maxGeneratedFaces:12288}, issues }
+      const transaction = value as EditBatchTransactionRequest
+      if (marker && session.committedDocument.groups.some(group => {
+        const existing=readGeneratedComponentMarker(session.committedDocument,group.id)
+        return existing?.modelKey===marker.modelKey&&existing.instanceKey===marker.instanceKey
+      })) return {kind:'edit-batch-preflight',ok:false,complete:false,code:'invalid-batch',revision:session.revision,commandCount:transaction.chunks.reduce((n,c)=>n+c.commands.length,0),chunkCount:transaction.chunks.length,limits:{...EDIT_BATCH_PREFLIGHT_LIMITS,maxGeneratedFaces:12288},issues:[issue('invalid-command','chunks',null,'instanceKey','Generated instance already exists; inspect it before creating another copy')]}
+      const addressed = addressEditBatchChunks(transaction.chunks)
+      const generatedIssues = validateGeneratedAddressedCommands(addressed,parentGroupId)
+      if (generatedIssues.length) return { kind:'edit-batch-preflight',ok:false,complete:false,code:'invalid-batch',revision:session.revision,commandCount:addressed.length,chunkCount:transaction.chunks.length,limits:{...EDIT_BATCH_PREFLIGHT_LIMITS,maxGeneratedFaces:12288},issues:generatedIssues }
+      if(packageInfo){
+        const identityIssues=validateGeneratedPackageIdentity(packageInfo,addressed)
+        if(identityIssues.length) return {kind:'edit-batch-preflight',ok:false,complete:false,code:'invalid-batch',revision:session.revision,commandCount:addressed.length,chunkCount:transaction.chunks.length,limits:{...EDIT_BATCH_PREFLIGHT_LIMITS,maxGeneratedFaces:12288},issues:identityIssues}
+      }
+      const preview=inspectEditBatchPreflight(session.committedDocument,session.revision,{kind:'edit-batch-preflight',baseRevision:transaction.baseRevision,chunks:transaction.chunks},getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,session.isEditing,true)
+      if(!preview.ok || !marker || !packageInfo) return preview
+      try {
+        const planned=planAddressedBatch(session.committedDocument,addressed,transaction.baseRevision,getPartViewState?.() ?? EMPTY_PART_VIEW_STATE,undefined,true)
+        const ownership=createGeneratedOwnershipFromCommittedDocument(packageInfo,planned.document)
+        writeGeneratedComponentMarker(planned.document,packageInfo.rootId,{...marker,ownership})
+      } catch(error) {
+        const message=error instanceof EditPlanError?error.issue.message:'generated ownership marker exceeds document metadata limits'
+        return {kind:'edit-batch-preflight',ok:false,complete:false,code:'invalid-batch',revision:session.revision,commandCount:addressed.length,chunkCount:transaction.chunks.length,limits:{...EDIT_BATCH_PREFLIGHT_LIMITS,maxGeneratedFaces:12288},issues:[issue('invalid-command','marker',null,'marker',message)]}
+      }
+      return preview
+    },
+    inspectGeneratedComponent(rootId: string) {
+      const document=session.committedDocument
+      const marker=readGeneratedComponentMarker(document,rootId)
+      if(!marker) throw new InspectionError('unknown-group','target group is not a managed generated component')
+      const groups=descendantGroupIds(document,rootId)
+      const partIds=collectGroupPartIds(document,rootId)
+      const parts=new Set(partIds)
+      const groupParts=document.parts.filter(part=>parts.has(part.id))
+      const faceCount=groupParts.reduce((total,part)=>total+part.mesh.faces.length,0)
+      const vertexCount=groupParts.reduce((total,part)=>total+part.mesh.vertices.length,0)
+      const worldPoints:Vec3[]=[]
+      for(const part of groupParts){const matrix=createNodeWorldMatrix(part,document);for(const vertex of part.mesh.vertices){const point=new THREE.Vector3(vertex.position.x,vertex.position.y,vertex.position.z).applyMatrix4(matrix);worldPoints.push({x:point.x,y:point.y,z:point.z})}}
+      const rawBounds=axisAlignedBounds(worldPoints)
+      const worldBounds=rawBounds===null?null:{...rawBounds,center:{x:(rawBounds.min.x+rawBounds.max.x)/2,y:(rawBounds.min.y+rawBounds.max.y)/2,z:(rawBounds.min.z+rawBounds.max.z)/2},size:{x:rawBounds.max.x-rawBounds.min.x,y:rawBounds.max.y-rawBounds.min.y,z:rawBounds.max.z-rawBounds.min.z}}
+      return {rootId,revision:session.revision,modelKey:marker.modelKey,instanceKey:marker.instanceKey,generatorVersion:marker.generatorVersion,packageFingerprint:marker.packageFingerprint,counts:{groupCount:groups.size,partCount:parts.size,faceCount,vertexCount},worldBounds}
+    },
+    executeGeneratedComponent(value: unknown, marker?: GeneratedComponentMarker, rootId?: string, packageInfo?: ProceduralPackage, parentGroupId?: string, execution?: LiveEditorExecutionContext): EditBatchResult {
+      return executeTransaction(value,execution,true,marker,rootId,packageInfo,parentGroupId)
+    },
+    regenerateGeneratedComponent(packageInfo: ProceduralPackage, targetRootId: string, desiredFingerprint: string, apply: boolean, execution?: LiveEditorExecutionContext): EditBatchResult {
+      const capturedRevision=session.revision, capturedDocument=session.committedDocument
+      const capturedGeneration=options.getProjectGeneration?.()
+      const stale=():EditBatchResult=>({ok:false,code:'stale-revision',revision:session.revision,issues:[]})
+      if (session.isEditing) return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('editor-busy','$',null,'$','the editor is busy with an active transaction')]}
+      if (!/^[0-9a-f]{64}$/.test(desiredFingerprint)) return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('invalid-digest','digest',null,'digest','generated package digest is invalid')]}
+      const currentMarker=readGeneratedComponentMarker(capturedDocument,targetRootId)
+      if (!currentMarker) return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('unknown-group','targetRootId',null,'targetRootId','target root is not a managed generated component')]}
+      if (currentMarker.modelKey!==packageInfo.modelKey || currentMarker.instanceKey!==packageInfo.instanceKey) return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('invalid-target','targetRootId',null,'targetRootId','package identity does not match the target generated instance')]}
+      const schemaIssues=validateEditBatchTransaction({dslVersion:EDIT_DSL_VERSION,baseRevision:session.revision,chunks:packageInfo.chunks})
+      if(schemaIssues.length) return {ok:false,code:'invalid-batch',revision:session.revision,issues:schemaIssues}
+      const addressed=addressEditBatchChunks(packageInfo.chunks)
+      const generatedIssues=validateGeneratedAddressedCommands(addressed)
+      if(generatedIssues.length) return {ok:false,code:'invalid-batch',revision:session.revision,issues:generatedIssues}
+      const identityIssues=validateGeneratedPackageIdentity(packageInfo,addressed)
+      if(identityIssues.length) return {ok:false,code:'invalid-batch',revision:session.revision,issues:identityIssues}
+      for(const [key,id] of Object.entries(currentMarker.ownership?.bindings ?? {})) {
+        if(Object.hasOwn(packageInfo.logicalIds,key)&&packageInfo.logicalIds[key]!==id) return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('invalid-command',`logicalIds.${key}`,null,key,'Regeneration must retain the stable node id for every existing logical key')]}
+      }
+      let desiredDocument:ProjectDocument
+      try {
+        const blank=createTemplateDocument('blank')
+        desiredDocument=planAddressedBatch(blank,addressed,0,EMPTY_PART_VIEW_STATE,undefined,true).document
+        const liveRoot=capturedDocument.groups.find(group=>group.id===targetRootId)
+        const desiredRoot=desiredDocument.groups.find(group=>group.id===packageInfo.rootId)
+        if(!liveRoot||!desiredRoot) return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('unknown-group','targetRootId',null,'targetRootId','generated root group is unavailable')]}
+        desiredDocument={...desiredDocument,groups:desiredDocument.groups.map(group=>group.id===packageInfo.rootId?{...group,parentGroupId:liveRoot.parentGroupId,position:liveRoot.position,rotation:liveRoot.rotation,scale:liveRoot.scale,pivot:liveRoot.pivot}:group)}
+      } catch (error) {
+        const message=error instanceof EditPlanError?error.issue.message:'generated package failed native planning'
+        return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('invalid-command','chunks',null,'chunks',message)]}
+      }
+      let ownership
+      try { ownership=createGeneratedOwnershipFromCommittedDocument(packageInfo,desiredDocument) }
+      catch { return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('invalid-command','logicalIds',null,'logicalIds','generated package ownership is invalid')]} }
+      const desiredMarker:GeneratedComponentMarker={version:1,modelKey:packageInfo.modelKey,instanceKey:packageInfo.instanceKey,generatorVersion:packageInfo.generatorVersion,packageFingerprint:desiredFingerprint,ownership}
+      const plan=planGeneratedDocumentRegeneration(capturedDocument,desiredDocument,targetRootId,currentMarker,desiredMarker)
+      if(!plan.ok) return {ok:false,code:'invalid-batch',revision:session.revision,issues:plan.conflicts.map(conflict=>issue('invalid-command',`conflicts.${conflict.key}.${conflict.field}`,null,conflict.field,conflict.reason))}
+      if(!apply||plan.noOp) return {ok:true,revision:session.revision,affected:{partIds:[],faceIds:[]},label:'regenerate generated component'}
+      if (execution?.isCurrent && !execution.isCurrent()) return stale()
+      if (capturedGeneration!==undefined && options.getProjectGeneration?.()!==capturedGeneration) return stale()
+      if (execution?.deadlineAt!==undefined && (options.now??Date.now)()>execution.deadlineAt) return {ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('weld-timeout','$',null,'$','the generated update exceeded its request deadline')]}
+      if (execution?.signal?.aborted || session.isEditing || session.revision!==capturedRevision || session.committedDocument!==capturedDocument) return execution?.signal?.aborted?{ok:false,code:'invalid-batch',revision:session.revision,issues:[issue('weld-cancelled','$',null,'$','the generated update was cancelled before commit')]}:stale()
+      const applied=session.apply(()=>plan.document)
+      const ids=plan.changes.map(change=>plan.marker.ownership?.bindings[change.key]).filter((id):id is string=>Boolean(id))
+      return {ok:true,revision:session.revision,affected:{partIds:ids.filter(id=>plan.document.parts.some(part=>part.id===id)),faceIds:[]},label:applied?'regenerate generated component':'regenerate generated component (no-op)'}
+    },
     execute(value: unknown): EditBatchResult {
       if (isEditBatchTransactionEnvelope(value)) {
         return executeTransaction(value)

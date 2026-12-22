@@ -148,7 +148,7 @@ function validResizeCommand(partId = 'part-sign') {
 }
 
 describe('MCP scene tool schema', () => {
-  it('publishes the released server and exactly thirteen scene tools', () => {
+  it('publishes the released server and exactly fifteen scene tools', () => {
     expect(catalog.serverName).toBe('lowpoly-modler')
     expect(catalog.tools.map((entry) => entry.name)).toEqual([
       'inspect_scene',
@@ -160,6 +160,7 @@ describe('MCP scene tool schema', () => {
       'new_project',
       'open_project',
       'import_model',
+      'apply_generated_component',
       'insert_component',
       'bake_surface_normals',
       'assign_normal_map',

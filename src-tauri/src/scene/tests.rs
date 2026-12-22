@@ -3,6 +3,36 @@ use modler_scene_ipc::{DelegationFrame, DelegationRole};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[test]
+fn generated_component_preflight_is_read_only_and_apply_uses_pinned_revision() {
+    let preflight = Map::from_iter([("mode".to_owned(), Value::String("preflight".to_owned()))]);
+    let apply = Map::from_iter([
+        ("mode".to_owned(), Value::String("apply".to_owned())),
+        ("baseRevision".to_owned(), Value::from(17)),
+    ]);
+    assert!(!action_requires_write_ownership(
+        RequestAction::GeneratedComponent,
+        Some(&preflight)
+    ));
+    assert!(action_requires_write_ownership(
+        RequestAction::GeneratedComponent,
+        Some(&apply)
+    ));
+    assert_eq!(
+        payload_base_revision(
+            RequestAction::GeneratedComponent,
+            None,
+            Some(&apply),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
+        Some(17)
+    );
+}
+
 #[derive(Default)]
 struct RecordingSink {
     events: Mutex<Vec<SceneEvent>>,
@@ -1068,7 +1098,10 @@ fn delegated_writers_race_at_one_revision_and_only_owner_commits() {
         8,
     )
     .unwrap();
-    match owner_receiver.recv_timeout(Duration::from_millis(50)).unwrap() {
+    match owner_receiver
+        .recv_timeout(Duration::from_millis(50))
+        .unwrap()
+    {
         ReplyOutcome::Result(data) => assert_eq!(data["revision"], 8),
         other => panic!("expected owner result, got {other:?}"),
     }
@@ -1109,7 +1142,10 @@ fn pinned_parallel_delegated_readers_are_allowed() {
         )
         .unwrap();
     let requests = sink.requests();
-    let ids: Vec<_> = requests.iter().map(|request| request.request_id.as_str()).collect();
+    let ids: Vec<_> = requests
+        .iter()
+        .map(|request| request.request_id.as_str())
+        .collect();
     assert_eq!(ids, vec!["apply-owner", "review-read", "director-read"]);
     // Complete the reviewer read so its attachment is idle before probing a
     // denied write attempt.
@@ -1168,7 +1204,14 @@ fn delegated_ownership_releases_on_cancel_timeout_failure_and_replacement() {
         assert_eq!(sink.requests().len(), before + 1);
         assert_eq!(
             manager
-                .dispatch(&owner, "owner-late", RequestAction::Inspect, None, None, now_millis() + 1000)
+                .dispatch(
+                    &owner,
+                    "owner-late",
+                    RequestAction::Inspect,
+                    None,
+                    None,
+                    now_millis() + 1000
+                )
                 .unwrap_err()
                 .code,
             codes::SESSION_ENDED
@@ -1300,12 +1343,23 @@ fn user_edit_or_other_writer_advances_revision_and_invalidates_stale_delegated_p
     )
     .unwrap();
     let state = manager.snapshot("main", &snapshot.registration_id).unwrap();
-    assert_eq!(state.delegated_write_owner.as_ref().unwrap().plan_invalidated, true);
+    assert_eq!(
+        state
+            .delegated_write_owner
+            .as_ref()
+            .unwrap()
+            .plan_invalidated,
+        true
+    );
 
     let before = sink.requests().len();
     let stale = dispatch_apply(&manager, &owner, "apply-stale", 9).unwrap_err();
     assert_eq!(stale.code, codes::STALE_REVISION);
-    assert_eq!(sink.requests().len(), before, "stale plan never reached the editor");
+    assert_eq!(
+        sink.requests().len(),
+        before,
+        "stale plan never reached the editor"
+    );
 
     // Reinspect a fresh summary, then recompute at the current revision.
     let _inspect = manager
@@ -1424,7 +1478,10 @@ fn late_delegated_completion_after_release_is_rejected() {
         8,
     )
     .unwrap();
-    match new_receiver.recv_timeout(Duration::from_millis(50)).unwrap() {
+    match new_receiver
+        .recv_timeout(Duration::from_millis(50))
+        .unwrap()
+    {
         ReplyOutcome::Result(data) => assert_eq!(data["revision"], 8),
         other => panic!("expected replacement result, got {other:?}"),
     }

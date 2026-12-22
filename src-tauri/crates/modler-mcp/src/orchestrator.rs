@@ -872,11 +872,7 @@ impl ScriptedReview {
         {
             return Err(script_invalid());
         }
-        for reason in self
-            .evidence_reasons
-            .iter()
-            .chain(self.reasons.iter())
-        {
+        for reason in self.evidence_reasons.iter().chain(self.reasons.iter()) {
             if !is_bounded_text(reason, MAX_TEXT_BYTES) {
                 return Err(script_invalid());
             }
@@ -899,7 +895,6 @@ impl ScriptedReview {
         }
         Ok(())
     }
-
 }
 
 /// Scripted context status.
@@ -1177,9 +1172,15 @@ impl OrchestrationReport {
 #[derive(Debug, Clone)]
 enum DispatchRequest {
     Director,
-    Stage { index: usize, routed: Vec<ScriptedFinding> },
+    Stage {
+        index: usize,
+        routed: Vec<ScriptedFinding>,
+    },
     Review,
-    Correction { owner: SpecialistRole, routed: Vec<ScriptedFinding> },
+    Correction {
+        owner: SpecialistRole,
+        routed: Vec<ScriptedFinding>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1227,7 +1228,9 @@ struct Replay {
 
 /// Run a deterministic mode C fixture replay. Unsupported delegation returns
 /// an explicit fallback or blocked report before any context is dispatched.
-pub fn run_mode_c_fixture(input: ModeCFixtureInput) -> Result<OrchestrationReport, OrchestrationError> {
+pub fn run_mode_c_fixture(
+    input: ModeCFixtureInput,
+) -> Result<OrchestrationReport, OrchestrationError> {
     input.validate()?;
     if !input.config.delegation.supported {
         return Ok(unsupported_delegation_report(&input));
@@ -1276,11 +1279,7 @@ fn base_report(
 }
 
 fn unsupported_delegation_report(input: &ModeCFixtureInput) -> OrchestrationReport {
-    let mut report = base_report(
-        &input.config,
-        &input.brief,
-        input.script.len(),
-    );
+    let mut report = base_report(&input.config, &input.brief, input.script.len());
     report.final_revision = input.brief.baseline.revision;
     match &input.config.delegation.fallback {
         Some(fallback) => {
@@ -1456,10 +1455,8 @@ impl Replay {
                 .iter()
                 .map(|view| view.id.clone())
                 .collect();
-            let recheck_views: Vec<NormalizedView> = self
-                .previous_recheck_views
-                .clone()
-                .unwrap_or_else(|| {
+            let recheck_views: Vec<NormalizedView> =
+                self.previous_recheck_views.clone().unwrap_or_else(|| {
                     self.brief
                         .view_references
                         .iter()
@@ -1566,8 +1563,7 @@ impl Replay {
                     ),
                     ScriptedContextStatus::Completed => unreachable!(),
                 };
-                let report =
-                    self.stop_report(status, Some(reason), Some(code));
+                let report = self.stop_report(status, Some(reason), Some(code));
                 return Ok(report);
             }
 
@@ -1601,12 +1597,7 @@ impl Replay {
                 return Ok(report);
             }
 
-            match self.handle_completed(
-                &request,
-                &script_entry,
-                &context_id,
-                &mut context,
-            )? {
+            match self.handle_completed(&request, &script_entry, &context_id, &mut context)? {
                 CompletedAction::Continue(queue_items) => {
                     self.release_lease(&mut context);
                     self.contexts.push(context);
@@ -1632,8 +1623,7 @@ impl Replay {
                     if self.script_index < self.script.len() {
                         return Err(unused_script());
                     }
-                    let mut report =
-                        self.report_from_state(OrchestrationStatus::Completed);
+                    let mut report = self.report_from_state(OrchestrationStatus::Completed);
                     report.passed = true;
                     report.complete = true;
                     report.unresolved_findings = Vec::new();
@@ -1684,10 +1674,7 @@ impl Replay {
         let role = entry.role;
         match request {
             DispatchRequest::Director => {
-                let handoff = entry
-                    .handoff
-                    .as_ref()
-                    .ok_or_else(script_invalid)?;
+                let handoff = entry.handoff.as_ref().ok_or_else(script_invalid)?;
                 if handoff.from_role != SpecialistRole::Director {
                     return Err(script_invalid());
                 }
@@ -1706,10 +1693,7 @@ impl Replay {
                 if role != expected_role {
                     return Err(script_invalid());
                 }
-                let handoff = entry
-                    .handoff
-                    .as_ref()
-                    .ok_or_else(script_invalid)?;
+                let handoff = entry.handoff.as_ref().ok_or_else(script_invalid)?;
                 if handoff.from_role != role {
                     return Err(script_invalid());
                 }
@@ -1736,10 +1720,7 @@ impl Replay {
                 if role != *owner {
                     return Err(script_invalid());
                 }
-                let handoff = entry
-                    .handoff
-                    .as_ref()
-                    .ok_or_else(script_invalid)?;
+                let handoff = entry.handoff.as_ref().ok_or_else(script_invalid)?;
                 if handoff.from_role != role {
                     return Err(script_invalid());
                 }
@@ -1798,9 +1779,7 @@ impl Replay {
         context.review_finding_count = Some(review.findings.len());
         context.recheck_view_ids = current_views.iter().map(|view| view.id.clone()).collect();
 
-        if !review.evidence_complete
-            || review.outcome == ScriptedReviewOutcome::Incomplete
-        {
+        if !review.evidence_complete || review.outcome == ScriptedReviewOutcome::Incomplete {
             self.last_findings = review.findings.clone();
             return Ok(CompletedAction::Stop(
                 OrchestrationStatus::ReviewIncomplete,
@@ -1835,8 +1814,7 @@ impl Replay {
                     .iter()
                     .map(ScriptedFinding::fingerprint)
                     .collect();
-                let current_set: BTreeSet<&str> =
-                    fingerprints.iter().map(String::as_str).collect();
+                let current_set: BTreeSet<&str> = fingerprints.iter().map(String::as_str).collect();
                 if let Some(previous) = &self.previous_findings {
                     if previous.iter().all(|fp| current_set.contains(fp.as_str())) {
                         self.last_findings = review.findings.clone();
@@ -1878,7 +1856,10 @@ impl Replay {
                 let groups = group_findings_by_owner(&review.findings);
                 for group in &groups {
                     for finding in &group.findings {
-                        if !self.verification_criteria.contains(&finding.verification_criterion) {
+                        if !self
+                            .verification_criteria
+                            .contains(&finding.verification_criterion)
+                        {
                             self.verification_criteria
                                 .push(finding.verification_criterion.clone());
                         }
@@ -1937,9 +1918,7 @@ impl Replay {
     }
 
     fn previous_finding_count(&self) -> usize {
-        self.previous_findings
-            .as_ref()
-            .map_or(0, Vec::len)
+        self.previous_findings.as_ref().map_or(0, Vec::len)
     }
 
     fn validate_review_views(
@@ -1957,7 +1936,8 @@ impl Replay {
                     frame: reference.frame,
                 };
                 let matched = review.views.iter().find(|view| {
-                    (view.id == reference.id || view.camera.view.as_deref() == Some(reference.view.as_str()))
+                    (view.id == reference.id
+                        || view.camera.view.as_deref() == Some(reference.view.as_str()))
                         && view.camera.clip_id == expected_camera.clip_id
                         && view.camera.frame == expected_camera.frame
                         && view.camera.view.is_some() == expected_camera.view.is_some()
@@ -1992,18 +1972,15 @@ impl Replay {
 enum CompletedAction {
     Continue(Vec<DispatchRequest>),
     Complete(Vec<DispatchRequest>),
-    Stop(
-        OrchestrationStatus,
-        Option<String>,
-        Option<String>,
-    ),
+    Stop(OrchestrationStatus, Option<String>, Option<String>),
 }
 
 fn same_view_specs(left: &[NormalizedView], right: &[NormalizedView]) -> bool {
     left.len() == right.len()
-        && left.iter().zip(right.iter()).all(|(left, right)| {
-            left.id == right.id && left.camera.equivalent(&right.camera)
-        })
+        && left
+            .iter()
+            .zip(right.iter())
+            .all(|(left, right)| left.id == right.id && left.camera.equivalent(&right.camera))
 }
 
 fn group_findings_by_owner(findings: &[ScriptedFinding]) -> Vec<PendingOwnerGroup> {
@@ -2053,8 +2030,14 @@ mod tests {
         let config = &fixture().config;
         assert!(config.validate().is_ok());
         assert_eq!(config.workflow, MODE_C_WORKFLOW);
-        assert_eq!(config.models.resolve(SpecialistRole::Geometry), &config.models.default);
-        assert_eq!(config.models.resolve(SpecialistRole::Reviewer), &config.models.default);
+        assert_eq!(
+            config.models.resolve(SpecialistRole::Geometry),
+            &config.models.default
+        );
+        assert_eq!(
+            config.models.resolve(SpecialistRole::Reviewer),
+            &config.models.default
+        );
 
         let valid_json = serde_json::to_value(config).unwrap();
         for (label, mutate) in [
@@ -2110,15 +2093,21 @@ mod tests {
             ),
             (
                 "unknown fallback",
-                Box::new(|value: &mut Value| value["delegation"]["fallback"] = json!("silent-degrade")),
+                Box::new(|value: &mut Value| {
+                    value["delegation"]["fallback"] = json!("silent-degrade")
+                }),
             ),
             (
                 "unsafe model path",
-                Box::new(|value: &mut Value| value["models"]["default"]["model"] = json!("/Users/me/model")),
+                Box::new(|value: &mut Value| {
+                    value["models"]["default"]["model"] = json!("/Users/me/model")
+                }),
             ),
             (
                 "unknown role override",
-                Box::new(|value: &mut Value| value["models"]["byRole"]["wizard"] = json!({"provider":"p","model":"m"})),
+                Box::new(|value: &mut Value| {
+                    value["models"]["byRole"]["wizard"] = json!({"provider":"p","model":"m"})
+                }),
             ),
         ] {
             let mut candidate = valid_json.clone();
@@ -2181,10 +2170,7 @@ mod tests {
             assert!(context.fresh_context);
             assert!(ids.insert(context.context_id.clone()));
             assert_eq!(context.excluded_sections, EXCLUDED_CONTEXT_SECTIONS);
-            assert_eq!(
-                context.author_self_assessment_included,
-                false
-            );
+            assert_eq!(context.author_self_assessment_included, false);
             assert_eq!(context.handoff_transcript_included, false);
             assert_eq!(context.model, report_contract_model(context.role));
             let capability = role_capability(context.role);
@@ -2219,7 +2205,10 @@ mod tests {
             );
         }
         assert_ne!(reviewers[0].context_id, reviewers[1].context_id);
-        assert_eq!(reviewers[0].review_outcome.as_deref(), Some("revision-required"));
+        assert_eq!(
+            reviewers[0].review_outcome.as_deref(),
+            Some("revision-required")
+        );
         assert_eq!(reviewers[1].review_outcome.as_deref(), Some("pass"));
 
         // The first reviewer finding is routed to its geometry owner with the
@@ -2339,18 +2328,12 @@ mod tests {
             assert!(context
                 .excluded_sections
                 .contains(&"handoffTranscript".to_owned()));
-            assert!(context
-                .excluded_sections
-                .contains(&"transcript".to_owned()));
+            assert!(context.excluded_sections.contains(&"transcript".to_owned()));
             assert!(context
                 .excluded_sections
                 .contains(&"credentials".to_owned()));
-            assert!(context
-                .excluded_sections
-                .contains(&"tokens".to_owned()));
-            assert!(context
-                .excluded_sections
-                .contains(&"approvals".to_owned()));
+            assert!(context.excluded_sections.contains(&"tokens".to_owned()));
+            assert!(context.excluded_sections.contains(&"approvals".to_owned()));
             assert!(context
                 .excluded_sections
                 .contains(&"unrestrictedHostTools".to_owned()));
@@ -2378,7 +2361,9 @@ mod tests {
         missing_view["script"][2]["review"]["views"] = json!([
             { "id": "front", "camera": { "view": "front" } }
         ]);
-        let error = from_json(&missing_view).err().expect("missing approved view fails");
+        let error = from_json(&missing_view)
+            .err()
+            .expect("missing approved view fails");
         assert_eq!(error.code, ERR_REVIEW_VIEW_MISMATCH);
 
         // Fresh recheck must use the same views/poses as the first review.
@@ -2387,7 +2372,9 @@ mod tests {
             { "id": "front", "camera": { "view": "front" } },
             { "id": "side", "camera": { "view": "side" } }
         ]);
-        let error = from_json(&changed_view).err().expect("changed recheck view fails");
+        let error = from_json(&changed_view)
+            .err()
+            .expect("changed recheck view fails");
         assert_eq!(error.code, ERR_REVIEW_VIEW_MISMATCH);
 
         // Changed pose for an approved view also fails.
@@ -2429,7 +2416,10 @@ mod tests {
             .find(|context| context.role == SpecialistRole::Surface)
             .unwrap();
         assert_eq!(surface.purpose, ContextPurpose::Stage);
-        assert_eq!(surface.routed_finding_codes, vec!["front-panel-paint".to_owned()]);
+        assert_eq!(
+            surface.routed_finding_codes,
+            vec!["front-panel-paint".to_owned()]
+        );
         assert!(!surface.verification_criteria.is_empty());
         assert!(report.routed_findings.iter().any(|finding| {
             finding["ownerRole"] == "surface" && finding["code"] == "front-panel-paint"
@@ -2464,12 +2454,14 @@ mod tests {
         assert_eq!(report.user_approval_claimed, false);
         assert_eq!(report.approval_changed, false);
         // No author self-assessment or approval is fabricated.
-        assert!(report
-            .write_leases
-            .iter()
-            .filter(|transition| transition.action == "acquired")
-            .count()
-            >= 3);
+        assert!(
+            report
+                .write_leases
+                .iter()
+                .filter(|transition| transition.action == "acquired")
+                .count()
+                >= 3
+        );
     }
 
     #[test]
@@ -2566,11 +2558,7 @@ mod tests {
         let report = from_json(&value).expect("budget fixture runs");
         assert_eq!(report.status, OrchestrationStatus::BudgetExhausted);
         assert_eq!(report.error_code.as_deref(), Some("budget-exhausted"));
-        assert!(report
-            .reason
-            .as_deref()
-            .unwrap_or("")
-            .contains("tokens"));
+        assert!(report.reason.as_deref().unwrap_or("").contains("tokens"));
         assert_eq!(report.passed, false);
         assert_eq!(report.unresolved_findings.len(), 1);
         assert_eq!(report.unresolved_findings[0]["code"], "silhouette");
@@ -2578,11 +2566,10 @@ mod tests {
         assert_eq!(report.user_approval_claimed, false);
         assert_eq!(report.approval_changed, false);
         // No writer remains active after the stop.
-        let active = report
-            .write_leases
-            .iter()
-            .rev()
-            .find(|transition| transition.action == "acquired" || transition.action == "released");
+        let active =
+            report.write_leases.iter().rev().find(|transition| {
+                transition.action == "acquired" || transition.action == "released"
+            });
         assert!(match active {
             None => true,
             Some(transition) => transition.action == "released",
@@ -2592,9 +2579,24 @@ mod tests {
     #[test]
     fn cancellation_timeout_and_failure_stop_without_claiming_success() {
         for (label, status, expected_status, code) in [
-            ("cancel", "cancelled", OrchestrationStatus::Cancelled, "cancelled"),
-            ("timeout", "timed-out", OrchestrationStatus::TimedOut, "timeout"),
-            ("failure", "failed", OrchestrationStatus::Failed, "context-failed"),
+            (
+                "cancel",
+                "cancelled",
+                OrchestrationStatus::Cancelled,
+                "cancelled",
+            ),
+            (
+                "timeout",
+                "timed-out",
+                OrchestrationStatus::TimedOut,
+                "timeout",
+            ),
+            (
+                "failure",
+                "failed",
+                OrchestrationStatus::Failed,
+                "context-failed",
+            ),
         ] {
             let mut value = fixture_json();
             // Cancel/timeout/fail the geometry context after the review routed
@@ -2617,7 +2619,10 @@ mod tests {
             assert_eq!(report.complete, false, "{label}");
             assert_eq!(report.error_code.as_deref(), Some(code), "{label}");
             assert_eq!(report.unresolved_findings.len(), 1, "{label}");
-            assert_eq!(report.unresolved_findings[0]["code"], "silhouette", "{label}");
+            assert_eq!(
+                report.unresolved_findings[0]["code"], "silhouette",
+                "{label}"
+            );
             assert_eq!(report.user_approval_claimed, false, "{label}");
             // No active writer remains; geometry acquired then released.
             let acquired = report
@@ -2631,10 +2636,14 @@ mod tests {
                 .filter(|transition| transition.action == "released")
                 .count();
             assert_eq!(acquired, released, "{label}: every lease released");
-            assert!(!report
-                .contexts
-                .iter()
-                .any(|context| context.role == SpecialistRole::Geometry && context.status == "completed"), "{label}");
+            assert!(
+                !report
+                    .contexts
+                    .iter()
+                    .any(|context| context.role == SpecialistRole::Geometry
+                        && context.status == "completed"),
+                "{label}"
+            );
         }
 
         // A completed context exceeding the per-context timeout is timed out.
@@ -2650,8 +2659,7 @@ mod tests {
     fn review_incomplete_and_invalid_view_revision_never_succeed() {
         let mut incomplete = fixture_json();
         incomplete["script"][2]["review"]["evidenceComplete"] = json!(false);
-        incomplete["script"][2]["review"]["evidenceReasons"] =
-            json!(["missing image: front"]);
+        incomplete["script"][2]["review"]["evidenceReasons"] = json!(["missing image: front"]);
         let report = from_json(&incomplete).expect("incomplete fixture runs");
         assert_eq!(report.status, OrchestrationStatus::ReviewIncomplete);
         assert_eq!(report.passed, false);
@@ -2660,7 +2668,9 @@ mod tests {
 
         let mut stale = fixture_json();
         stale["script"][2]["review"]["revision"] = json!(7);
-        let error = from_json(&stale).err().expect("stale review revision fails");
+        let error = from_json(&stale)
+            .err()
+            .expect("stale review revision fails");
         assert_eq!(error.code, codes::STALE_REVISION);
 
         let mut stale_handoff = fixture_json();
@@ -2673,8 +2683,8 @@ mod tests {
 
     #[test]
     fn unsupported_delegation_requires_explicit_fallback_and_never_silently_degrades() {
-        let input = ModeCFixtureInput::from_json_str(FALLBACK_FIXTURE)
-            .expect("fallback fixture valid");
+        let input =
+            ModeCFixtureInput::from_json_str(FALLBACK_FIXTURE).expect("fallback fixture valid");
         let report = run_mode_c_fixture(input).expect("fallback runs");
         assert_eq!(report.status, OrchestrationStatus::Fallback);
         assert_eq!(report.passed, false);
@@ -2701,7 +2711,10 @@ mod tests {
         no_fallback["config"]["delegation"] = json!({ "supported": false });
         let report = from_json(&no_fallback).expect("blocked fixture runs");
         assert_eq!(report.status, OrchestrationStatus::Blocked);
-        assert_eq!(report.reason.as_deref(), Some(MODE_C_REASON_DELEGATION_UNSUPPORTED));
+        assert_eq!(
+            report.reason.as_deref(),
+            Some(MODE_C_REASON_DELEGATION_UNSUPPORTED)
+        );
         assert_eq!(report.contexts.len(), 0);
         assert_eq!(report.fallback.unwrap().used, false);
         assert_eq!(report.passed, false);
@@ -2723,31 +2736,28 @@ mod tests {
         assert!(!error.message.contains("secret-fixture-value"));
 
         let mut bad_owner = fixture_json();
-        bad_owner["script"][2]["review"]["findings"][0]["suggestedOwnerRole"] =
-            json!("reviewer");
+        bad_owner["script"][2]["review"]["findings"][0]["suggestedOwnerRole"] = json!("reviewer");
         let error = ModeCFixtureInput::from_json_str(&bad_owner.to_string())
             .err()
             .expect("reviewer owner fails");
         assert_eq!(error.code, ERR_MODE_C_SCRIPT);
 
         let mut unused = fixture_json();
-        unused["script"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({
-                "role": "reviewer",
-                "status": "failed",
-                "errorCode": "extra",
-                "usage": { "calls": 0, "tokens": 0, "costUsd": 0, "durationMs": 0 }
-            }));
-        let error = from_json(&unused).err().expect("unused trailing script fails");
+        unused["script"].as_array_mut().unwrap().push(json!({
+            "role": "reviewer",
+            "status": "failed",
+            "errorCode": "extra",
+            "usage": { "calls": 0, "tokens": 0, "costUsd": 0, "durationMs": 0 }
+        }));
+        let error = from_json(&unused)
+            .err()
+            .expect("unused trailing script fails");
         assert_eq!(error.code, ERR_MODE_C_UNUSED_SCRIPT);
     }
 
     #[test]
     fn single_writer_coordinator_allows_parallel_readers_and_old_owner_loses_write_access() {
-        let mut coordinator =
-            WriteLeaseCoordinator::new("run-test", "project#test.session.0");
+        let mut coordinator = WriteLeaseCoordinator::new("run-test", "project#test.session.0");
         let blockout = coordinator
             .begin_context(SpecialistRole::Blockout, "specialist-blockout", "ctx-1")
             .expect("first writer acquires")

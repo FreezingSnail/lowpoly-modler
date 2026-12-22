@@ -6,10 +6,9 @@
 use serde_json::{json, Map, Value};
 
 use crate::compact_adapter::{
-    build_edit_batch, euler_degrees_to_quaternion, parse_color, parse_name,
-    parse_positive_length, parse_reference_id, parse_rotation_order, parse_safe_revision,
-    parse_stable_id, parse_vec3, quaternion_value, reject_unknown_fields, vec3_value,
-    CompactArgumentError,
+    build_edit_batch, euler_degrees_to_quaternion, parse_color, parse_name, parse_positive_length,
+    parse_reference_id, parse_rotation_order, parse_safe_revision, parse_stable_id, parse_vec3,
+    quaternion_value, reject_unknown_fields, vec3_value, CompactArgumentError,
 };
 use crate::compact_assemble::{parse_placement, placement_commands, PLACEMENT_GUIDANCE};
 
@@ -104,10 +103,7 @@ impl Dimensions {
     }
 }
 
-fn parse_dimensions(
-    value: &Value,
-    native: [f64; 3],
-) -> Result<Dimensions, CompactArgumentError> {
+fn parse_dimensions(value: &Value, native: [f64; 3]) -> Result<Dimensions, CompactArgumentError> {
     let Some(object) = value.as_object() else {
         return Err(CompactArgumentError::new(
             "dimensions",
@@ -217,11 +213,7 @@ pub(crate) fn compile_create_part(
 
     let parent_group_id = match arguments.get("parentGroupId") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(parse_reference_id(
-            value,
-            "parentGroupId",
-            PARENT_GUIDANCE,
-        )?),
+        Some(value) => Some(parse_reference_id(value, "parentGroupId", PARENT_GUIDANCE)?),
     };
 
     let rotation = match (
@@ -251,12 +243,8 @@ pub(crate) fn compile_create_part(
                 ROTATION_GUIDANCE,
             )?;
             let order = parse_rotation_order(order_value, "rotationOrder", ORDER_GUIDANCE)?;
-            let quaternion = euler_degrees_to_quaternion(
-                degrees,
-                order,
-                "rotationDegrees",
-                ROTATION_GUIDANCE,
-            )?;
+            let quaternion =
+                euler_degrees_to_quaternion(degrees, order, "rotationDegrees", ROTATION_GUIDANCE)?;
             Some(quaternion)
         }
     };
@@ -313,10 +301,7 @@ pub(crate) fn compile_create_part(
     set_dimensions.insert("partId".to_owned(), json!(part_id));
     set_dimensions.insert("dimensions".to_owned(), dimensions.to_value());
 
-    let mut commands = vec![
-        Value::Object(add_part),
-        Value::Object(set_dimensions),
-    ];
+    let mut commands = vec![Value::Object(add_part), Value::Object(set_dimensions)];
     if let Some(placement) = &placement {
         commands.extend(placement_commands(&part_id, placement));
     }

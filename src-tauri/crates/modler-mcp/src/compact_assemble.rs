@@ -8,9 +8,9 @@ use serde_json::{json, Map, Value};
 
 use crate::compact_adapter::{
     build_compact_edit_batch, build_edit_batch, mirror_group_command, mirror_part_command,
-    parse_axis, parse_boolean, parse_color, parse_finite_number, parse_name,
-    parse_positive_length, parse_reference_id, parse_safe_revision, parse_stable_id, parse_vec3,
-    reject_unknown_fields, vec3_value, CompactArgumentError,
+    parse_axis, parse_boolean, parse_color, parse_finite_number, parse_name, parse_positive_length,
+    parse_reference_id, parse_safe_revision, parse_stable_id, parse_vec3, reject_unknown_fields,
+    vec3_value, CompactArgumentError,
 };
 
 const LEGACY_FIELDS: [&str; 3] = ["baseRevision", "partId", "placement"];
@@ -66,14 +66,7 @@ const MIRROR_FIELDS: [&str; 7] = [
     "idPrefix",
     "name",
 ];
-const PLACEMENT_FIELDS: [&str; 6] = [
-    "relativeTo",
-    "face",
-    "side",
-    "align",
-    "gap",
-    "axis",
-];
+const PLACEMENT_FIELDS: [&str; 6] = ["relativeTo", "face", "side", "align", "gap", "axis"];
 
 const FIELDS_GUIDANCE: &str =
     "Allowed placement fields: baseRevision, partId, placement; other modes use mode with their own fields.";
@@ -97,8 +90,7 @@ const SPAN_GUIDANCE: &str =
 const FIT_AXIS_GUIDANCE: &str =
     "axis selects a canonical axis: for fit use x, y, z, -x, -y or -z; for mirror use x, y or z.";
 const PRIMITIVE_GUIDANCE: &str = "primitive must be box or cylinder for connect.";
-const SIZE_GUIDANCE: &str =
-    "size is the finite transverse width in meters greater than 0.";
+const SIZE_GUIDANCE: &str = "size is the finite transverse width in meters greater than 0.";
 const SEGMENTS_GUIDANCE: &str =
     "segments is optional and allowed only on cylinder struts: 8, 16 or 32.";
 const MIRROR_GUIDANCE: &str =
@@ -107,8 +99,7 @@ const PREFIX_GUIDANCE: &str =
     "idPrefix is a stable id base (1-128 characters: letter or digit then letters, digits, dot, underscore or hyphen); generated ids are `${idPrefix}-${sourceId}` and reject on collisions or over-length natively.";
 const GROUP_GUIDANCE: &str =
     "groupId must be an existing stored group id from inspect_scene; provide exactly one of partId or groupId.";
-const SEGMENTS_BOX_GUIDANCE: &str =
-    "segments is only supported for cylinder connect primitives.";
+const SEGMENTS_BOX_GUIDANCE: &str = "segments is only supported for cylinder connect primitives.";
 const STABLE_ID_GUIDANCE: &str =
     "partId is a stable id of 1-128 characters: a letter or digit followed by letters, digits, dot, underscore or hyphen.";
 pub(crate) const PLACEMENT_GUIDANCE: &str = "placement needs relativeTo plus face (exact generated suffix such as top, bottom, front, back, left, right or side-0) or side (on-top, on-bottom, on-front, on-back, on-left, on-right), or relativeTo plus align. gap is clearance meters >=0 along the face normal; align lists world axes x,y,z to center on target (default lateral axes for a named face); axis is an optional node-local contact axis.";
@@ -245,9 +236,7 @@ fn parse_face(value: &Value) -> Result<String, CompactArgumentError> {
     Ok(text.to_owned())
 }
 
-pub(crate) fn parse_placement(
-    value: &Value,
-) -> Result<Placement, CompactArgumentError> {
+pub(crate) fn parse_placement(value: &Value) -> Result<Placement, CompactArgumentError> {
     let Some(object) = value.as_object() else {
         return Err(CompactArgumentError::new(
             "placement",
@@ -255,22 +244,21 @@ pub(crate) fn parse_placement(
             PLACEMENT_GUIDANCE,
         ));
     };
-    reject_unknown_fields(object, &PLACEMENT_FIELDS, "placement", PLACEMENT_GUIDANCE)
-        .map_err(|mut error| {
+    reject_unknown_fields(object, &PLACEMENT_FIELDS, "placement", PLACEMENT_GUIDANCE).map_err(
+        |mut error| {
             error.path = "placement";
             error
-        })?;
+        },
+    )?;
 
     let relative_to = parse_reference_id(
-        object
-            .get("relativeTo")
-            .ok_or_else(|| {
-                CompactArgumentError::new(
-                    "placement.relativeTo",
-                    "missing required field placement.relativeTo",
-                    RELATIVE_GUIDANCE,
-                )
-            })?,
+        object.get("relativeTo").ok_or_else(|| {
+            CompactArgumentError::new(
+                "placement.relativeTo",
+                "missing required field placement.relativeTo",
+                RELATIVE_GUIDANCE,
+            )
+        })?,
         "placement.relativeTo",
         RELATIVE_GUIDANCE,
     )?;
@@ -686,11 +674,7 @@ fn parse_connect_mode(
     let segments = parse_segments(arguments, primitive)?;
     let parent_group_id = match arguments.get("parentGroupId") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(parse_reference_id(
-            value,
-            "parentGroupId",
-            PARENT_GUIDANCE,
-        )?),
+        Some(value) => Some(parse_reference_id(value, "parentGroupId", PARENT_GUIDANCE)?),
     };
     let name = match arguments.get("name") {
         None | Some(Value::Null) => None,

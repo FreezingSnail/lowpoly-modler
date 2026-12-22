@@ -31,49 +31,135 @@
           },
           "query": {
             "oneOf": [
-              { "$ref": "#/$defs/summaryQuery" },
-              { "$ref": "#/$defs/groupsQuery" },
-              { "$ref": "#/$defs/clipsQuery" },
-              { "$ref": "#/$defs/keysQuery" },
-              { "$ref": "#/$defs/facePaintQuery" },
-              { "$ref": "#/$defs/sheetLayoutQuery" },
-              { "$ref": "#/$defs/uvLayoutQuery" },
-              { "$ref": "#/$defs/intersectionsQuery" },
-              { "$ref": "#/$defs/contactGraphQuery" },
-              { "$ref": "#/$defs/sharedRigQuery" },
-              { "$ref": "#/$defs/partTopologyQuery" },
-              { "$ref": "#/$defs/partsQuery" },
-              { "$ref": "#/$defs/facesQuery" },
-              { "$ref": "#/$defs/changesQuery" },
-              { "$ref": "#/$defs/geometryQuery" },
-              { "$ref": "#/$defs/simplifyJobQuery" },
-              { "$ref": "#/$defs/simplifyPreviewQuery" },
-              { "$ref": "#/$defs/packPreviewQuery" },
-              { "$ref": "#/$defs/deleteGroupPreviewQuery" },
-              { "$ref": "#/$defs/socketFitQuery" },
-              { "$ref": "#/$defs/primitiveSegmentsPreviewQuery" },
-              { "$ref": "#/$defs/exportBudgetQuery" },
-              { "$ref": "#/$defs/viewportStatsQuery" },
-              { "$ref": "#/$defs/nodeMetadataQuery" },
-              { "$ref": "#/$defs/assetCheckQuery" },
-              { "$ref": "#/$defs/materialsQuery" },
-              { "$ref": "#/$defs/reliefPagesQuery" },
-              { "$ref": "#/$defs/spatialQuery" },
-              { "$ref": "#/$defs/motionAnalysisQuery" },
-              { "$ref": "#/$defs/surfaceAnalysisQuery" },
-              { "$ref": "#/$defs/colorConsolidationProposalQuery" },
-              { "$ref": "#/$defs/camerasQuery" },
-              { "$ref": "#/$defs/cameraKeysQuery" },
-              { "$ref": "#/$defs/screenLayoutQuery" },
-              { "$ref": "#/$defs/targetPreviewQuery" },
-              { "$ref": "#/$defs/savedPosesQuery" },
-              { "$ref": "#/$defs/posePreviewQuery" },
-              { "$ref": "#/$defs/shotPlanQuery" },
-              { "$ref": "#/$defs/instancesQuery" },
-              { "$ref": "#/$defs/lightingQuery" },
-              { "$ref": "#/$defs/bulkEditPreviewQuery" },
-              { "$ref": "#/$defs/editBatchPreflightQuery" },
-              { "$ref": "#/$defs/weldPreviewQuery" }
+              {
+                "$ref": "#/$defs/summaryQuery"
+              },
+              {
+                "$ref": "#/$defs/groupsQuery"
+              },
+              {
+                "$ref": "#/$defs/clipsQuery"
+              },
+              {
+                "$ref": "#/$defs/keysQuery"
+              },
+              {
+                "$ref": "#/$defs/facePaintQuery"
+              },
+              {
+                "$ref": "#/$defs/sheetLayoutQuery"
+              },
+              {
+                "$ref": "#/$defs/uvLayoutQuery"
+              },
+              {
+                "$ref": "#/$defs/intersectionsQuery"
+              },
+              {
+                "$ref": "#/$defs/contactGraphQuery"
+              },
+              {
+                "$ref": "#/$defs/sharedRigQuery"
+              },
+              {
+                "$ref": "#/$defs/partTopologyQuery"
+              },
+              {
+                "$ref": "#/$defs/partsQuery"
+              },
+              {
+                "$ref": "#/$defs/facesQuery"
+              },
+              {
+                "$ref": "#/$defs/changesQuery"
+              },
+              {
+                "$ref": "#/$defs/geometryQuery"
+              },
+              {
+                "$ref": "#/$defs/simplifyJobQuery"
+              },
+              {
+                "$ref": "#/$defs/simplifyPreviewQuery"
+              },
+              {
+                "$ref": "#/$defs/packPreviewQuery"
+              },
+              {
+                "$ref": "#/$defs/deleteGroupPreviewQuery"
+              },
+              {
+                "$ref": "#/$defs/socketFitQuery"
+              },
+              {
+                "$ref": "#/$defs/primitiveSegmentsPreviewQuery"
+              },
+              {
+                "$ref": "#/$defs/exportBudgetQuery"
+              },
+              {
+                "$ref": "#/$defs/viewportStatsQuery"
+              },
+              {
+                "$ref": "#/$defs/nodeMetadataQuery"
+              },
+              {
+                "$ref": "#/$defs/assetCheckQuery"
+              },
+              {
+                "$ref": "#/$defs/materialsQuery"
+              },
+              {
+                "$ref": "#/$defs/reliefPagesQuery"
+              },
+              {
+                "$ref": "#/$defs/spatialQuery"
+              },
+              {
+                "$ref": "#/$defs/motionAnalysisQuery"
+              },
+              {
+                "$ref": "#/$defs/surfaceAnalysisQuery"
+              },
+              {
+                "$ref": "#/$defs/colorConsolidationProposalQuery"
+              },
+              {
+                "$ref": "#/$defs/camerasQuery"
+              },
+              {
+                "$ref": "#/$defs/cameraKeysQuery"
+              },
+              {
+                "$ref": "#/$defs/screenLayoutQuery"
+              },
+              {
+                "$ref": "#/$defs/targetPreviewQuery"
+              },
+              {
+                "$ref": "#/$defs/savedPosesQuery"
+              },
+              {
+                "$ref": "#/$defs/posePreviewQuery"
+              },
+              {
+                "$ref": "#/$defs/shotPlanQuery"
+              },
+              {
+                "$ref": "#/$defs/instancesQuery"
+              },
+              {
+                "$ref": "#/$defs/lightingQuery"
+              },
+              {
+                "$ref": "#/$defs/bulkEditPreviewQuery"
+              },
+              {
+                "$ref": "#/$defs/editBatchPreflightQuery"
+              },
+              {
+                "$ref": "#/$defs/weldPreviewQuery"
+              }
             ]
           }
         },
@@ -82,7 +168,10 @@
           "inspectionCursor": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["revision", "offset"],
+            "required": [
+              "revision",
+              "offset"
+            ],
             "properties": {
               "revision": {
                 "type": "integer",
@@ -110,35 +199,55 @@
           "summaryQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Compact scene summary counted directly from the document: project name, generation, revision, selection counts, part/group/face/paintable/clip totals on every page, plus one bounded page of direct-child group counts (partCount, groupCount, faceCount, paintableFaceCount) with a cursor. No face rows.",
             "properties": {
-              "kind": { "const": "summary" },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "kind": {
+                "const": "summary"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "groupsQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Paged stored group rows in document order with id, name, parentGroupId and parent-local position, rotation, scale and pivot. Omit parentGroupId for every stored group, or supply an exact stored group id for its direct-child groups; includeDescendants:true (parentGroupId only) folds in all descendant subgroups. The parent group itself is never a row. Unknown parent ids reject unknown-group; valid empty scopes return an empty page. Rows are bounded to 64 per page and 4000 UTF-8 bytes with a revision-pinned cursor; stale cursors reject stale-revision. Read-only; returned transforms are clones.",
             "properties": {
-              "kind": { "const": "groups" },
-              "parentGroupId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "groups"
+              },
+              "parentGroupId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With parentGroupId only: true includes all descendant subgroups; false or omitted lists direct-child groups only."
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "clipsQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "properties": {
-              "kind": { "const": "clips" },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" },
+              "kind": {
+                "const": "clips"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              },
               "includeLibraryEligibility": {
                 "type": "boolean",
                 "description": "When true, each clip row carries libraryEligibility ({eligible:true} or {eligible:false,reason,nodeId?}) computed with the same checks as animation-library export. Absent or false preserves the legacy clip row shape."
@@ -148,43 +257,75 @@
           "camerasQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Paged named camera records (R15, extended FL8.4/FL8.15): saved ids, effective poses, projection and lens values, isDefault startup flag, isOutput output-camera flag, authored locked flag, normalized shift ({x,y} or null) and manual near/far depth planes (numbers or null); a fresh project returns an empty page. Optional cameraId scopes the page to one exact saved camera (unknown ids reject unknown-camera); omitted pages every camera. The cursor is revision-pinned; expired cursors reject stale-revision. Read-only.",
             "properties": {
-              "kind": { "const": "cameras" },
-              "cameraId": { "$ref": "#/$defs/referenceId" },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "kind": {
+                "const": "cameras"
+              },
+              "cameraId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "cameraKeysQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "cameraId"],
+            "required": [
+              "kind",
+              "cameraId"
+            ],
             "description": "Scoped read of one saved camera's node binding and clip camera-key lane (FL8.15). Required cameraId names an existing saved camera (unknown-camera). Optional clipId pages that clip's authored cameraTracks lane for the camera (unknown-clip when missing; omitted returns no key rows). Optional frame requires clipId and resolves the world sampled pose through the shared camera lane and node binding sampler (invalid-arguments when outside the clip). Each row names cameraId, clipId, frame, coordinateSpace (world or binding), eye, rotation, focus, lens, shift, hold and easing; keySelection names the page camera/clip/frames, binding clones the stored attachment/aim offsets and spaces or null, and sampled carries eye/rotation/target/up/focus/lens/shift with coordinateSpace world or null. Pages hold at most 64 rows with revision-pinned cursors; stale cursors reject stale-revision. Read-only.",
             "properties": {
-              "kind": { "const": "camera-keys" },
-              "cameraId": { "$ref": "#/$defs/referenceId" },
-              "clipId": { "$ref": "#/$defs/referenceId" },
-              "frame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "kind": {
+                "const": "camera-keys"
+              },
+              "cameraId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "lightingQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Read-only compact lighting snapshot: revision, cloned present-only authored lighting (ditheredLighting, grain, directionSpace, ambient, directional, pointLights, glow) and effective lighting resolved over legacy defaults (enabled, grain or null, space, normalized direction, directional and ambient colour/intensity, ambientFloor, pointLights or an empty array, glow). Colours are sRGB bytes; the reply is bounded by the light list (at most eight point lights) and independent of geometry size. No scope, cursor or other fields are accepted.",
             "properties": {
-              "kind": { "const": "lighting" }
+              "kind": {
+                "const": "lighting"
+              }
             }
           },
           "bulkEditPreviewQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "scope"],
+            "required": [
+              "kind",
+              "scope"
+            ],
             "description": "Read-only impact preview for one filtered bulk part scope (aff.4). scope is exactly one of partIds (1-256 unique stored ids) or groupId, with includeDescendants only with groupId and an optional case-sensitive nameFilter (exact, prefix, suffix or contains). Matches resolve in document order; unknown ids fail unknown-part, unknown groups unknown-group and more than 256 matches part-scope-too-large. Returns revision, exact partCount, bounded partIds, faceCount, mappedFaceCount, and bounded hidden/locked matched part id lists with exact totals from host view state. Echo the returned revision as previewRevision on bulk-edit-parts. Never mutates the document, revision, selection or undo history.",
             "properties": {
-              "kind": { "const": "bulk-edit-preview" },
+              "kind": {
+                "const": "bulk-edit-preview"
+              },
               "scope": {
                 "type": "object",
                 "additionalProperties": false,
@@ -193,9 +334,13 @@
                     "type": "array",
                     "minItems": 1,
                     "maxItems": 256,
-                    "items": { "$ref": "#/$defs/referenceId" }
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    }
                   },
-                  "groupId": { "$ref": "#/$defs/referenceId" },
+                  "groupId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
                   "includeDescendants": {
                     "type": "boolean",
                     "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
@@ -203,10 +348,24 @@
                   "nameFilter": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["kind", "value"],
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
                     "properties": {
-                      "kind": { "enum": ["exact", "prefix", "suffix", "contains"] },
-                      "value": { "type": "string", "minLength": 1, "maxLength": 120 }
+                      "kind": {
+                        "enum": [
+                          "exact",
+                          "prefix",
+                          "suffix",
+                          "contains"
+                        ]
+                      },
+                      "value": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                      }
                     },
                     "description": "Case-sensitive part-name filter applied after scope resolution."
                   }
@@ -218,56 +377,92 @@
           "sharedRigQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "properties": {
-              "kind": { "const": "shared-rig" },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "kind": {
+                "const": "shared-rig"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "keysQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "clipId"],
+            "required": [
+              "kind",
+              "clipId"
+            ],
             "description": "Paged authored keys for one clip in stored track order then ascending frame. nodeId filters one exact stored node, or nodeIds filters 1-32 distinct exact stored nodes; nodeIds cannot combine with nodeId/includeDescendants. Filters apply before counting and paging. includeDescendants:true (nodeId only) folds a group's descendant groups and parts into the filter. channels optionally projects a nonempty unique subset of position, rotation and scale; identity and frame remain. Filtered rows report authoredScale only when scale is included. Pages hold at most 64 rows with revision-pinned cursors; stale cursors reject stale-revision. Read-only.",
             "properties": {
-              "kind": { "const": "keys" },
-              "clipId": { "$ref": "#/$defs/referenceId" },
-              "nodeId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "keys"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "nodeIds": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 32,
                 "uniqueItems": true,
-                "items": { "$ref": "#/$defs/referenceId" },
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
                 "description": "Filter to 1-32 distinct exact stored part or group ids. Mutually exclusive with nodeId and includeDescendants."
               },
               "channels": {
                 "type": "array",
                 "minItems": 1,
                 "uniqueItems": true,
-                "items": { "enum": ["position", "rotation", "scale"] },
+                "items": {
+                  "enum": [
+                    "position",
+                    "rotation",
+                    "scale"
+                  ]
+                },
                 "description": "Nonempty unique transform channel subset to include; omitted means all channels."
               },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With nodeId only: true includes keys on descendant groups and parts of a group node."
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "facePaintQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "properties": {
-              "kind": { "const": "face-paint" },
-              "faceId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "face-paint"
+              },
+              "faceId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "faceRef": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["partId", "name"],
+                "required": [
+                  "partId",
+                  "name"
+                ],
                 "properties": {
-                  "partId": { "$ref": "#/$defs/referenceId" },
+                  "partId": {
+                    "$ref": "#/$defs/referenceId"
+                  },
                   "name": {
                     "type": "string",
                     "minLength": 1,
@@ -280,44 +475,86 @@
               }
             },
             "anyOf": [
-              { "required": ["faceId"] },
-              { "required": ["faceRef"] }
+              {
+                "required": [
+                  "faceId"
+                ]
+              },
+              {
+                "required": [
+                  "faceRef"
+                ]
+              }
             ]
           },
           "sheetLayoutQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "textureId"],
+            "required": [
+              "kind",
+              "textureId"
+            ],
             "properties": {
-              "kind": { "const": "sheet-layout" },
-              "textureId": { "$ref": "#/$defs/referenceId" }
+              "kind": {
+                "const": "sheet-layout"
+              },
+              "textureId": {
+                "$ref": "#/$defs/referenceId"
+              }
             }
           },
           "uvLayoutQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "textureId"],
+            "required": [
+              "kind",
+              "textureId"
+            ],
             "properties": {
-              "kind": { "const": "uv-layout" },
-              "textureId": { "$ref": "#/$defs/referenceId" },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "kind": {
+                "const": "uv-layout"
+              },
+              "textureId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "assetCheckQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "rootGroupId"],
+            "required": [
+              "kind",
+              "rootGroupId"
+            ],
             "description": "Read-only placement/fit/export validation of one asset root group: ground-contact sockets within 1mm of the declared horizontal plane through the profile origin, named descendants, unique socket names, optional span and mesh/surface limits, and finite positive XZ footprint. Checks needing the asset profile report skipped with an absent-metadata diagnostic when absent. Never edits.",
             "properties": {
-              "kind": { "const": "asset-check" },
-              "rootGroupId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "asset-check"
+              },
+              "rootGroupId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "limits": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                  "maxSpanM": { "type": "number", "exclusiveMinimum": 0 },
-                  "maxMeshes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
-                  "maxSurfaces": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+                  "maxSpanM": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "maxMeshes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "maxSurfaces": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
                 }
               }
             }
@@ -325,25 +562,41 @@
           "intersectionsQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "properties": {
-              "kind": { "const": "intersections" },
+              "kind": {
+                "const": "intersections"
+              },
               "nodeIds": {
                 "type": "array",
-                "items": { "$ref": "#/$defs/referenceId" }
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                }
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "contactGraphQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Read-only bounded contact graph for one scope: transformed-bounds broad phase, triangle-level confirmation with explicit tolerance, contact/near-gap/clearance classification, optional anchor reachability, isolated and hidden part ids, revision-pinned paging, and per-assembly cost ranking with labeled geometry-derived submission estimates. Search truncation is explicit. Read-only.",
             "properties": {
-              "kind": { "const": "contact-graph" },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "contact-graph"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups."
@@ -351,7 +604,9 @@
               "anchorIds": {
                 "type": "array",
                 "maxItems": 64,
-                "items": { "$ref": "#/$defs/referenceId" },
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
                 "description": "Scoped part ids expected to stay connected; unanchored components and isolated parts are reported."
               },
               "tolerance": {
@@ -366,38 +621,64 @@
                 "default": 0.05,
                 "description": "World-unit near-gap threshold; must be at least tolerance."
               },
-              "clipId": { "$ref": "#/$defs/referenceId" },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "frame": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "partTopologyQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "partId", "element"],
+            "required": [
+              "kind",
+              "partId",
+              "element"
+            ],
             "properties": {
-              "kind": { "const": "part-topology" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "part-topology"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "element": {
                 "type": "string",
-                "enum": ["vertices", "edges", "faces"]
+                "enum": [
+                  "vertices",
+                  "edges",
+                  "faces"
+                ]
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "partsQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Scoped parts page in document order. Omit scope for every part, set partId for one part, or set groupId for direct-child parts (includeDescendants:true folds in descendant subgroups). fields selects allowlisted full-inspection fields; omit it for all fields, [] for ids only. Ids are always returned; unknown or duplicate fields, groupId and partId together, and includeDescendants without groupId are rejected. A page holds at most 64 rows and 4000 UTF-8 bytes of items.",
             "properties": {
-              "kind": { "const": "parts" },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "parts"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct children only."
@@ -406,22 +687,41 @@
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "enum": ["id", "name", "parentGroupId", "position", "rotation", "scale", "pivot", "bounds"]
+                  "enum": [
+                    "id",
+                    "name",
+                    "parentGroupId",
+                    "position",
+                    "rotation",
+                    "scale",
+                    "pivot",
+                    "bounds"
+                  ]
                 },
                 "description": "Allowlisted part fields to return. Omit for every field, [] for ids only; id is always returned even when unlisted."
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "facesQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Scoped faces page in document order (parts in document order, then mesh order). Omit scope for every face, set partId for one part's faces, or set groupId for faces of direct-child parts (includeDescendants:true folds in descendant subgroups). fields selects allowlisted full-inspection fields; omit it for all fields, [] for ids only. Face id and owning partId are always returned; unknown or duplicate fields, groupId and partId together, and includeDescendants without groupId are rejected. Use face-paint and part-topology queries for texture and topology detail. A page holds at most 64 rows and 4000 UTF-8 bytes of items.",
             "properties": {
-              "kind": { "const": "faces" },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "faces"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes faces of parts in descendant subgroups; false or omitted means direct-child parts only."
@@ -430,53 +730,85 @@
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "enum": ["id", "partId", "baseColor", "textureId", "paintable", "materialId"]
+                  "enum": [
+                    "id",
+                    "partId",
+                    "baseColor",
+                    "textureId",
+                    "paintable",
+                    "materialId"
+                  ]
                 },
                 "description": "Allowlisted face fields to return. Omit for every field, [] for ids only; id and partId are always returned even when unlisted."
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "changesQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "sinceRevision"],
+            "required": [
+              "kind",
+              "sinceRevision"
+            ],
             "description": "Bounded net changes since a cached revision, from the per-project journal: created/modified/removed part, group, clip, face and texture ids, pre-existing faces whose paint changed, and per-target key frames touched, paged by a flattened row cursor (at most 64 rows and 4000 UTF-8 bytes per page, totals exact on every page). Echo the generation token from an earlier changes result so a replaced project or a reused revision number resyncs (resyncRequired:true with reason project-replaced, evicted-history or unknown-revision and empty lists) instead of leaking ids. Read-only.",
             "properties": {
-              "kind": { "const": "changes" },
+              "kind": {
+                "const": "changes"
+              },
               "sinceRevision": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991,
                 "description": "Revision of the caller's cached scene. Equal to the current revision (same generation) returns an empty delta; ahead of the current revision returns an unknown-revision resync."
               },
-              "generation": { "$ref": "#/$defs/referenceId" },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "generation": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "geometryQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Ranked geometry budgets and redundant-mesh candidates for one scope (same scope rules as parts/faces: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts with includeDescendants folding in descendant subgroups). Returns scoped totals (part, group, polygon, fan-equivalent triangle, vertex, per-part unique-edge and hidden counts), per-part rows ranked descending by rankBy (default triangles; ties keep document order) with polygon/triangle/vertex/unique-edge counts and the host view-state hidden flag, group rows ranked by triangles with subtree-inclusive scoped rollups, and bounded candidates (at most 64 rows, exact totalCandidateCount): duplicate-mesh sets by identical local mesh signature, hidden parts, and enclosed parts whose rest-pose world AABB sits inside another scoped part (sphere-in-aabb is the stronger containment; any intersecting visible neighbour demotes a candidate to possible with possiblyVisibleRisk). The enclosed search performs at most 100000 document-order AABB pair comparisons and flags searchTruncated when the budget runs out. One cursor offset pages the ranked parts and groups lists in parallel (at most 64 rows and 4000 UTF-8 bytes per list per page). Optional surfaceNodeIds (1-32 part ids) and detailPairs ({detailId,supportId}, 1-16 pairs) add rest-pose surfaceEvidence: projected detail span/overhang measurements in the support face plane with tolerance, and near-coplanar face candidates requiring overlapping projected faces, nearly parallel normals and small plane distance (candidate warnings, not defect proof) under a bounded face-pair budget. Read-only: never mutates, deletes or simplifies anything.",
             "properties": {
-              "kind": { "const": "geometry" },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "geometry"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
               },
               "rankBy": {
                 "type": "string",
-                "enum": ["triangles", "polygons", "vertices"],
+                "enum": [
+                  "triangles",
+                  "polygons",
+                  "vertices"
+                ],
                 "description": "Per-part ranking metric, descending with document-order tie-breaks; group rows always rank by triangles. Omit for triangles."
               },
               "surfaceNodeIds": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 32,
-                "items": { "$ref": "#/$defs/referenceId" },
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
                 "description": "Optional distinct stored part ids scanned for possible near-coplanar face pairs; unknown or group ids reject unknown-part."
               },
               "detailPairs": {
@@ -486,10 +818,17 @@
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["detailId", "supportId"],
+                  "required": [
+                    "detailId",
+                    "supportId"
+                  ],
                   "properties": {
-                    "detailId": { "$ref": "#/$defs/referenceId" },
-                    "supportId": { "$ref": "#/$defs/referenceId" }
+                    "detailId": {
+                      "$ref": "#/$defs/referenceId"
+                    },
+                    "supportId": {
+                      "$ref": "#/$defs/referenceId"
+                    }
                   }
                 },
                 "description": "Optional explicit detail/support part pairs measured as projected spans in the support face plane with overhang as a measurement."
@@ -508,87 +847,143 @@
                 "default": 5,
                 "description": "Normal parallel-deviation tolerance in degrees for near-coplanar candidates; requires surfaceNodeIds or detailPairs."
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "exportBudgetQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Model-only export cost counted from the committed document without encoding: revision, mode model-only, meshes, primitives (a surface cost proxy, not measured draw calls), triangles, unique materials, used textures and unencoded textureBytes (sum of width*height*4 per used texture). Counts equal the decoded model-only GLB; unreferenced textures are excluded. Read-only.",
             "properties": {
-              "kind": { "const": "export-budget" }
+              "kind": {
+                "const": "export-budget"
+              }
             }
           },
           "viewportStatsQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Last completed live viewport frame receipt (status observed) or explicit stale, transient, context-lost or unavailable observation: frame, timestamp, viewport CSS/pixel dimensions, camera identity and pose, generation, revision, animation sample or null, render pass scope/coverage and actual WebGL submissions (calls, triangles, lines, points). Exact query {kind:\"viewport-stats\"} only, no scope or cursor; read-only and never forces a redraw. Distinct from export-budget (which counts decoded model-only GLB rather than live submissions) and never an FPS estimate.",
             "properties": {
-              "kind": { "const": "viewport-stats" }
+              "kind": {
+                "const": "viewport-stats"
+              }
             }
           },
           "materialsQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Paged named materials sorted by id ascending: effective appearance flags (unlit, emissive, mapTint, alphaMode, effective alphaCutoff) plus face/part usage counts, at most 64 rows and 4000 UTF-8 bytes per page with a revision-pinned cursor. Read-only.",
             "properties": {
-              "kind": { "const": "materials" },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "kind": {
+                "const": "materials"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "reliefPagesQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Paged paint-page relief summaries (7t3.8) in document order: textureId, display name (imported source name or the id), width/height, sourceKind (none|height|png), enabled/strength (null when flat), referenced part/face counts, authoredBytes (stored source PNG length), runtimeNormalBytes (decoded RGBA normals a lit page holds; 0 when flat, disabled or strength 0) and colorBytes. At most 64 rows and 4000 UTF-8 bytes per page with a revision-pinned cursor; totalPageCount and reliefPageCount are global on every page. No pixel or PNG payloads are returned. Read-only.",
             "properties": {
-              "kind": { "const": "relief-pages" },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "kind": {
+                "const": "relief-pages"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "spatialQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "anyOf": [
-              { "required": ["nodeId"] },
-              { "required": ["groupId"] }
+              {
+                "required": [
+                  "nodeId"
+                ]
+              },
+              {
+                "required": [
+                  "groupId"
+                ]
+              }
             ],
             "description": "Read one node's rest-pose world transform by stable id: parentGroupId, cloned local TRS and pivot, column-major parent and world matrices, world pivot, normalized signed basis columns, determinant, and the verified world TRS decomposition (null with a diagnostic under shear or degeneracy; never a fabricated rotation). Also returns measured bounds over transformed mesh vertices: local and world axis-aligned min/max/size plus oriented centre/axes/half-extents (null with a diagnostic under shear or degeneracy; axis-aligned bounds still returned), or null bounds when the measured node set has no vertices. Group scope (groupId instead of nodeId) pages spatial rows for the group and its child nodes (descendants when includeDescendants is true) with a cursor bound to revision, frame and clip; replaying a cursor at another frame, clip or revision fails stale-revision. clipId requires frame; frame alone samples every clip (render semantics); neither samples the rest pose. Unknown or ambiguous node ids reject with unknown-node. Read-only.",
             "properties": {
-              "kind": { "const": "spatial" },
-              "nodeId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "spatial"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
-                "description": "Group nodes only: measure descendant parts' vertices into bounds (group-local and world frames) and, in rows mode, include descendant nodes. Defaults false — a bare group returns null bounds. Rejected for part nodes."
+                "description": "Group nodes only: measure descendant parts' vertices into bounds (group-local and world frames) and, in rows mode, include descendant nodes. Defaults false \u2014 a bare group returns null bounds. Rejected for part nodes."
               },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "clipId": { "$ref": "#/$defs/referenceId" },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "frame": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
-              "cursor": { "$ref": "#/$defs/spatialPageCursor" }
+              "cursor": {
+                "$ref": "#/$defs/spatialPageCursor"
+              }
             }
           },
           "motionAnalysisQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "clipId", "targetIds", "frameRange"],
+            "required": [
+              "kind",
+              "clipId",
+              "targetIds",
+              "frameRange"
+            ],
             "description": "Bounded sampled motion analysis over one committed clip range: samples 1-16 target part/group nodes at integer frames in frameRange {start,end,step} (positive integer step, endpoint included exactly once including a final short step, bounds inside the clip), composing parent/pivot transforms and converting target mesh vertices into the optional relativeTo node's frame (inverse(reference world) * target world). Returns per-target union bounds and axis extrema with frames in reference-frame coordinates, endpoint closure first/last bounds and positions, travel and delta distances in world metres, measured/evaluated frame counts and bounded work accounting. Optional pairs (1-16 independent explicit stored part pairs, each with optional tolerance/clearance overrides and request-level nonnegative finite tolerance/clearance defaults) resolve through the editor distance kernel at every sampled frame and report minimum world gap, worst frame, designed contact, clearance violation, surface intersection, AABB penetration candidate and containment caveat separately. Start caps are 16 targets, 16 pairs, 256 poses, 250000 vertex samples, 250000 shared triangle-pair surface checks and 12288 result-row bytes; pose/vertex/work/result caps and cancellation return explicit partial status with unmeasured frames/targets/pairs instead of silently truncating. Unknown ids, invalid ranges, invalid pair specs/tolerances and singular references reject. Read-only; never changes revision, selection, playhead or history. Sampled integer frames only; never proves between-sample motion, continuous collision absence or volume containment.",
             "properties": {
-              "kind": { "const": "motion-analysis" },
-              "autoPairs": { "type": "boolean", "description": "Review candidate pairs among target descendants. Listed pairs mark intended contact. Returns automatic findings and frame sheet requests." },
-              "clipId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "motion-analysis"
+              },
+              "autoPairs": {
+                "type": "boolean",
+                "description": "Review candidate pairs among target descendants. Listed pairs mark intended contact. Returns automatic findings and frame sheet requests."
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "targetIds": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 16,
-                "items": { "$ref": "#/$defs/referenceId" },
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
                 "description": "1-16 distinct stored part or group ids to measure."
               },
               "relativeTo": {
@@ -598,7 +993,11 @@
               "frameRange": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["start", "end", "step"],
+                "required": [
+                  "start",
+                  "end",
+                  "step"
+                ],
                 "description": "Integer frame bounds inside the clip with a positive integer step; the end frame is included exactly once.",
                 "properties": {
                   "start": {
@@ -626,13 +1025,17 @@
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["partIds"],
+                  "required": [
+                    "partIds"
+                  ],
                   "properties": {
                     "partIds": {
                       "type": "array",
                       "minItems": 2,
                       "maxItems": 2,
-                      "items": { "$ref": "#/$defs/referenceId" },
+                      "items": {
+                        "$ref": "#/$defs/referenceId"
+                      },
                       "description": "Exactly two distinct stored part ids."
                     },
                     "tolerance": {
@@ -663,12 +1066,20 @@
           "surfaceAnalysisQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Scoped surface summary for one part, a group's direct-child parts (includeDescendants:true folds descendant subgroups) or the whole scene, using the same scope rules as parts/faces. Reports rest-pose world-space face areas, deterministic top base RGBA and resolved solid colors (max 32 rows each, exact omitted counts), named/dangling material bindings, resolved appearance flags (unlit, emissive, transparency, alphaMode counts, two-sided), mapped and enabled-normal-map area fractions with explicit measured-area denominators, unmapped solid/missing/unmapped-paintable splits, and unique referenced sheet rows sorted by textureId (shared sheets count once). `sheets` pages at most 64 rows and 4000 UTF-8 bytes with a revision-pinned cursor. Optional includeSheetEvidence:true (4m0.5) adds bounded per-sheet color digest (canonical dimensions + decoded RGBA), normal digest (canonical dimensions + decoded normal/height bytes), stored vs effective normal enablement, stored full-sheet texel counts/ranges, and a top-level sheetEvidence caps/work/partial summary; decoded pixel work is capped at 4194304 bytes per request, cached only against immutable content + project generation and cleared on edits/undo/replacement/grant loss; results contain no texel bytes, PNG payloads or base64, and omitted keeps the legacy response unchanged. Read-only: never changes revision, selection, history or dirty state.",
             "properties": {
-              "kind": { "const": "surface-analysis" },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "surface-analysis"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
@@ -677,24 +1088,35 @@
                 "type": "boolean",
                 "description": "Opt into bounded per-sheet color/normal digests, enablement and stored texel statistics on paged sheets rows plus sheetEvidence caps/work/partial; omitted or false keeps the legacy response unchanged."
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "colorConsolidationProposalQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "maxChannelDelta"],
+            "required": [
+              "kind",
+              "maxChannelDelta"
+            ],
             "description": "Bounded read-only deterministic solid-color consolidation proposal over opaque, unmapped, unbound, non-emissive solid faces using the surface-analysis scope and ranking conventions. Excludes locked, mapped (including shared UV), transparent/alpha or explicit-alphaMode, material-bound (including dangling) and emissive faces with exact reason counts. Candidate colors rank by face count descending then RGBA ascending; each is a representative unless within the inclusive maxChannelDelta of the nearest original representative (distance, then representative face count, then RGBA ascending), with no transitive drift. Reports mappings, per-mapping/maximum shifts, affected scope, exclusions, a ready-to-apply atomic recolor-faces batch bound by previewDigest/proposalDigest, and prospective preflight plus before/after model-only budget counts; oversized selector/batch plans are reported blocked with no batch. Read-only: never changes revision, selection, history or dirty state.",
             "properties": {
-              "kind": { "const": "color-consolidation-proposal" },
+              "kind": {
+                "const": "color-consolidation-proposal"
+              },
               "maxChannelDelta": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 255,
                 "description": "Required inclusive maximum sRGB byte channel delta max(|R1-R2|,|G1-G2|,|B1-B2|)."
               },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
@@ -704,32 +1126,71 @@
           "screenLayoutQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "nodeIds"],
+            "required": [
+              "kind",
+              "nodeIds"
+            ],
             "anyOf": [
-              { "required": ["cameraId"] },
-              { "required": ["camera"] }
+              {
+                "required": [
+                  "cameraId"
+                ]
+              },
+              {
+                "required": [
+                  "camera"
+                ]
+              }
             ],
             "description": "Measure normalized top-left screen rectangles for explicit node ids under one fixed physical camera (saved cameraId xor explicit camera with position/target/up and perspective fovDegrees or orthographic orthoHeight) resolved through the same shot optics as render_scene and GIF (saved-camera normalized shift and manual near/far honored); triangles clip to the frustum in homogeneous space, behind-camera nodes return rect null and crossing nodes report clipped. Optional clipId+frame sampling pins the pose. Read-only.",
             "properties": {
-              "kind": { "const": "screen-layout" },
+              "kind": {
+                "const": "screen-layout"
+              },
               "nodeIds": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 64,
-                "items": { "$ref": "#/$defs/referenceId" }
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                }
               },
-              "cameraId": { "$ref": "#/$defs/referenceId" },
+              "cameraId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "camera": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["position", "target"],
+                "required": [
+                  "position",
+                  "target"
+                ],
                 "properties": {
-                  "position": { "$ref": "#/$defs/vec3" },
-                  "target": { "$ref": "#/$defs/vec3" },
-                  "up": { "$ref": "#/$defs/vec3" },
-                  "projection": { "type": "string", "enum": ["perspective", "orthographic"] },
-                  "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
-                  "orthoHeight": { "type": "number", "exclusiveMinimum": 0 }
+                  "position": {
+                    "$ref": "#/$defs/vec3"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/vec3"
+                  },
+                  "up": {
+                    "$ref": "#/$defs/vec3"
+                  },
+                  "projection": {
+                    "type": "string",
+                    "enum": [
+                      "perspective",
+                      "orthographic"
+                    ]
+                  },
+                  "fovDegrees": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 180
+                  },
+                  "orthoHeight": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
                 }
               },
               "width": {
@@ -744,7 +1205,9 @@
                 "maximum": 1024,
                 "default": 512
               },
-              "clipId": { "$ref": "#/$defs/referenceId" },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "frame": {
                 "type": "integer",
                 "minimum": 0,
@@ -884,9 +1347,18 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
-              "toPoseId": { "$ref": "#/$defs/referenceId", "description": "Transition to a second saved pose at endFrame. Returns editable set-key commands." },
-              "endFrame": { "type": "integer", "minimum": 1 },
-              "overwrite": { "type": "boolean", "description": "Allow replacing existing keys in the transition interval." },
+              "toPoseId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Transition to a second saved pose at endFrame. Returns editable set-key commands."
+              },
+              "endFrame": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "overwrite": {
+                "type": "boolean",
+                "description": "Allow replacing existing keys in the transition interval."
+              },
               "counterparts": {
                 "minProperties": 1,
                 "type": "object",
@@ -899,8 +1371,16 @@
           "shotPlanQuery": {
             "type": "object",
             "additionalProperties": false,
-            "dependentRequired": { "clearance": ["baseRevision"] },
-            "required": ["kind", "clipId", "views"],
+            "dependentRequired": {
+              "clearance": [
+                "baseRevision"
+              ]
+            },
+            "required": [
+              "kind",
+              "clipId",
+              "views"
+            ],
             "description": "Read-only validated bounded shot plan (FL8.16): resolves 1-9 explicit view/cameraId + frame cell pairs through the same contact-sheet parser, output clock, gate, shot camera resolver and GIF planner as render_scene without allocating WebGL pixels. Returns revision, clipId, effective cell gate, sheet layout, per-cell source frames/matrices/framing, output-clock timing, honest coverage (never inferring unsampled frames) and normalized settings suitable for the export dialog. Optional baseRevision rejects stale-revision; stale camera ids, missing clips, out-of-range frames, invalid output settings and oversized composites reject before any work. Never writes files, media or mutates revision, selection, playhead or history.",
             "properties": {
               "clearance": {
@@ -926,13 +1406,17 @@
                 },
                 "description": "Scan the displayed schedule with one saved camera or sequence. Requires baseRevision. Signed margins are in output pixels."
               },
-              "kind": { "const": "shot-plan" },
+              "kind": {
+                "const": "shot-plan"
+              },
               "baseRevision": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
-              "clipId": { "$ref": "#/$defs/referenceId" },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "views": {
                 "type": "array",
                 "minItems": 1,
@@ -941,24 +1425,53 @@
                   "type": "object",
                   "additionalProperties": false,
                   "oneOf": [
-                    { "required": ["view"] },
-                    { "required": ["cameraId"] },
-                    { "required": ["source"] }
+                    {
+                      "required": [
+                        "view"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "cameraId"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "source"
+                      ]
+                    }
                   ],
                   "properties": {
                     "view": {
                       "type": "string",
-                      "enum": ["front", "back", "left", "right", "three-quarter", "top"]
+                      "enum": [
+                        "front",
+                        "back",
+                        "left",
+                        "right",
+                        "three-quarter",
+                        "top"
+                      ]
                     },
-                    "cameraId": { "$ref": "#/$defs/referenceId" },
+                    "cameraId": {
+                      "$ref": "#/$defs/referenceId"
+                    },
                     "source": {
                       "type": "object",
                       "additionalProperties": false,
-                      "required": ["kind"],
+                      "required": [
+                        "kind"
+                      ],
                       "description": "Per-cell hard-cut sequence source (FL8.19): {kind:\"sequence\"} selects the clip camera cut at or before the cell frame; requires frame and a clipId (cell or top-level).",
-                      "properties": { "kind": { "const": "sequence" } }
+                      "properties": {
+                        "kind": {
+                          "const": "sequence"
+                        }
+                      }
                     },
-                    "clipId": { "$ref": "#/$defs/referenceId" },
+                    "clipId": {
+                      "$ref": "#/$defs/referenceId"
+                    },
                     "frame": {
                       "type": "integer",
                       "minimum": 0,
@@ -971,29 +1484,77 @@
                   }
                 }
               },
-              "width": { "type": "integer", "minimum": 16, "maximum": 1024, "default": 512 },
-              "height": { "type": "integer", "minimum": 16, "maximum": 1024, "default": 512 },
-              "columns": { "type": "integer", "minimum": 1, "maximum": 9 },
-              "projection": { "type": "string", "enum": ["perspective", "orthographic"] },
-              "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
-              "cameraMode": { "type": "string", "enum": ["physical"] },
-              "padding": { "type": "number", "minimum": 0, "maximum": 10, "default": 0 },
-              "zoom": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000, "default": 1 },
+              "width": {
+                "type": "integer",
+                "minimum": 16,
+                "maximum": 1024,
+                "default": 512
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 16,
+                "maximum": 1024,
+                "default": 512
+              },
+              "columns": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9
+              },
+              "projection": {
+                "type": "string",
+                "enum": [
+                  "perspective",
+                  "orthographic"
+                ]
+              },
+              "fovDegrees": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 180
+              },
+              "cameraMode": {
+                "type": "string",
+                "enum": [
+                  "physical"
+                ]
+              },
+              "padding": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10,
+                "default": 0
+              },
+              "zoom": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1000,
+                "default": 1
+              },
               "targetPartIds": {
                 "type": "array",
-                "items": { "$ref": "#/$defs/referenceId" }
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                }
               },
               "targetGroupIds": {
                 "type": "array",
-                "items": { "$ref": "#/$defs/referenceId" }
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                }
               },
-              "repeat": { "type": "boolean" },
+              "repeat": {
+                "type": "boolean"
+              },
               "frameStep": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
               },
-              "fps": { "type": "number", "exclusiveMinimum": 0 },
+              "fps": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
               "startFrame": {
                 "type": "integer",
                 "minimum": 0,
@@ -1004,48 +1565,98 @@
                 "minimum": 1,
                 "maximum": 9007199254740991
               },
-              "speed": { "type": "number", "exclusiveMinimum": 0 },
-              "direction": { "type": "string", "enum": ["forward", "reverse", "bounce"] },
+              "speed": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "direction": {
+                "type": "string",
+                "enum": [
+                  "forward",
+                  "reverse",
+                  "bounce"
+                ]
+              },
               "background": {
                 "anyOf": [
-                  { "type": "string", "const": "transparent" },
+                  {
+                    "type": "string",
+                    "const": "transparent"
+                  },
                   {
                     "type": "array",
                     "minItems": 3,
                     "maxItems": 3,
-                    "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
                   }
                 ]
               },
-              "paletteBudget": { "type": "string", "enum": ["low", "high"] },
-              "dither": { "type": "boolean" },
-              "alphaPolicy": { "type": "string", "enum": ["binary", "composite"] }
+              "paletteBudget": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "high"
+                ]
+              },
+              "dither": {
+                "type": "boolean"
+              },
+              "alphaPolicy": {
+                "type": "string",
+                "enum": [
+                  "binary",
+                  "composite"
+                ]
+              }
             }
           },
           "instancesQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Paged linked instances (I03) sorted by copy root id: source group, current/stale/broken status against the stored source signature, correspondence counts, per-instance paint override counts and source part ids (I09), with a revision-pinned cursor. Read-only.",
             "properties": {
-              "kind": { "const": "instances" },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "kind": {
+                "const": "instances"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "vec3": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["x", "y", "z"],
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
             "properties": {
-              "x": { "type": "number" },
-              "y": { "type": "number" },
-              "z": { "type": "number" }
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
             }
           },
           "spatialPageCursor": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["revision", "offset"],
+            "required": [
+              "revision",
+              "offset"
+            ],
             "properties": {
               "revision": {
                 "type": "integer",
@@ -1064,13 +1675,19 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
-                  { "type": "null" }
+                  {
+                    "type": "null"
+                  }
                 ]
               },
               "clipId": {
                 "anyOf": [
-                  { "$ref": "#/$defs/referenceId" },
-                  { "type": "null" }
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ]
               }
             }
@@ -1078,39 +1695,86 @@
           "nodeMetadataQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "nodeId"],
+            "required": [
+              "kind",
+              "nodeId"
+            ],
             "description": "Read one node's semantic extras by stable node id: returns revision, nodeId, nodeKind (part or group), name and the cloned extras record (or null when absent). Bounded by the extras record limits (depth at most 8, at most 16 KiB serialized). Read-only.",
             "properties": {
-              "kind": { "const": "node-metadata" },
-              "nodeId": { "$ref": "#/$defs/referenceId" }
+              "kind": {
+                "const": "node-metadata"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              }
             }
           },
           "simplifyJobQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "action"],
+            "required": [
+              "kind",
+              "action"
+            ],
             "description": "Start a background simplify preview with optional part or group scope. Poll status, result or cancel with jobId. Only result accepts offset.",
             "properties": {
-              "kind": { "const": "simplify-job" },
-              "targetRatio": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1, "description": "Preview constrained triangle reduction on closed solid parts." },
-              "rankSavings": { "type": "boolean", "description": "On start, rank measured triangle savings and report repeated meshes, animation, paint and recent weld impact." },
-              "action": { "enum": ["start", "status", "result", "cancel"] },
-              "jobId": { "type": "string", "minLength": 1 },
-              "offset": { "type": "integer", "minimum": 0 },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
-              "includeDescendants": { "type": "boolean" }
+              "kind": {
+                "const": "simplify-job"
+              },
+              "targetRatio": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 1,
+                "description": "Preview constrained triangle reduction on closed solid parts."
+              },
+              "rankSavings": {
+                "type": "boolean",
+                "description": "On start, rank measured triangle savings and report repeated meshes, animation, paint and recent weld impact."
+              },
+              "action": {
+                "enum": [
+                  "start",
+                  "status",
+                  "result",
+                  "cancel"
+                ]
+              },
+              "jobId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "includeDescendants": {
+                "type": "boolean"
+              }
             }
           },
           "simplifyPreviewQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Read-only simplify preview for one scope (same scope rules as parts/faces/geometry: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts with includeDescendants folding in descendant subgroups; default mode classifies at most 512 scoped parts or fails with simplify-scope-too-large; batched:true traverses any scope size in deterministic document-order batches of at most 64 classified parts and 64 rows / 4000 UTF-8 bytes per call, without reprocessing the full scene each page). Runs the editor Simplify Model coplanar seam merge on copies of the scoped parts only and returns per-part rows in document order (never ranked) with status simplifiable, skipped (with skipReason locked, hidden, nonuniform-material, nonuniform-appearance or unsupported) or unchanged, before and after polygon, triangle, vertex and unique-edge counts (after absent for skipped parts) and savedTriangles per row. Default totals cover the full non-skipped scope on every page; batched totals cover only the returned page rows (sum beforeTriangles, afterTriangles, savedTriangles, simplifiableCount, skippedCount, unchangedCount and skipReasonCounts across pages; scopePartCount is exact for the full scope). skipReasonCounts appears when skippedCount > 0 and separates skipped geometry by reason from predicted savings, so savedTriangles === 0 is explained by skipReasonCounts plus unchangedCount. Rows page with a revision-pinned cursor at most 64 rows and 4000 UTF-8 bytes per page; batched continuation cursors also carry an opaque token pinning revision, query and project identity (mismatch: stale-revision for revision/project, invalid-arguments for a changed query). Echo the returned revision as previewRevision on the matching simplify-parts command to apply; the apply keeps its own 512-part bound and re-derives classification. The primitive-segments-preview query accepts the same scope, batching and totals contract plus required segments (8, 16 or 32) and returns read-only per-part round-primitive before/after polygon, triangle and vertex counts with eligibility (eligible, skipped with skipReason, or unchanged), recognized primitiveKind and currentSegments; its revision is echoed as previewRevision on set-primitive-segments. Narrow to group/part scopes of at most 512 parts to apply. Never mutates the document, revision, selection or undo history, and never deletes a part; enclosed-part candidates from the geometry query are reported separately and are not acted on.",
             "properties": {
-              "kind": { "const": "simplify-preview" },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "simplify-preview"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
@@ -1119,18 +1783,28 @@
                 "type": "boolean",
                 "description": "Opt into bounded batched traversal for any scoped part count: each call classifies at most 64 parts starting at the cursor offset, returns at most 64 rows / 4000 UTF-8 bytes, and reports page-local totals plus exact scopePartCount; continuation cursors carry a token pinning revision, query and project identity. Default false keeps the 512-part preview cap and full-scope totals; apply commands keep their 512-part cap."
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "packPreviewQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Read-only pack preview for one scope (same rules as simplify-preview: omit both ids for the whole scene, partId for one part, or groupId for direct-child parts with includeDescendants folding in descendant subgroups; at most 512 scoped parts or pack-scope-too-large). Runs the same hidden/locked/linked-instance/locked-layout classifier and sheet planner as a pack-parts apply without allocating sheet pixels. Returns revision, scope, effective options (solidIslandSize 2-256 default 32, gutter 0-8 default 1, maxAxis and maxPixels), status ready, blocked, overflow, unsupported-uv or no-scope, per-part rows in document order (eligible or skipped with skipReason), projected sheet dimensions and used area/gutters when ready, the required sheet size when overflow, sorted blocked locked-layout texture ids, affected part/face/texture/removed/retained ids with exact counts (each list capped at 512, truncated flag) and a revision-pinned rows cursor (at most 64 rows and 4000 UTF-8 bytes per page). Echo the returned revision as previewRevision on pack-parts. Never mutates the document, revision, selection or undo history; no pixel buffer is allocated.",
             "properties": {
-              "kind": { "const": "pack-preview" },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "pack-preview"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
@@ -1147,17 +1821,26 @@
                 "maximum": 8,
                 "description": "Padding in pixels around every packed region and island; defaults to 1."
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "deleteGroupPreviewQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "groupId"],
+            "required": [
+              "kind",
+              "groupId"
+            ],
             "description": "Read-only delete-group impact preview for one existing group. subtree false or omitted mirrors the empty-only delete-group default and reports group-not-empty for a populated group; subtree true uses the same descendant inventory as the editor impact prompt and the recursive delete. Returns revision, groupId, subtree, exact groupCount, partCount, faceCount, textureCount, clipCount, trackCount and keyCount for the requested scope, bounded lockedNodeIds with an exact lockedNodeCount, protected-reference/lock blockers with display messages, and deletable (true only with no blocker and no lock). Echo the returned revision as previewRevision on a subtree delete-group. Unknown group ids fail unknown-group. Never mutates the document, revision, selection or undo history.",
             "properties": {
-              "kind": { "const": "delete-group-preview" },
-              "groupId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "delete-group-preview"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "subtree": {
                 "type": "boolean",
                 "description": "Inventory the whole group subtree; false or omitted mirrors the empty-only delete-group default."
@@ -1167,13 +1850,26 @@
           "socketFitQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "movingRootId", "movingSocketId", "targetSocketId"],
+            "required": [
+              "kind",
+              "movingRootId",
+              "movingSocketId",
+              "targetSocketId"
+            ],
             "description": "Read-only socket-fit preview. Resolves two validated socket groups plus one explicit moving assembly (part or group id) and reports the current misalignment (distanceM the moving socket origin must travel, angleDegrees the assembly must rotate, and authored span moving/target/difference where difference is null when either spanM is absent) and the solved parent-local plan {position, rotation, scale} with the authored scale preserved and a verified post-fit residual. Mating convention: socket local +Y is the mating axis; the two frames mate anti-parallel; rollDegrees (finite, default 0) turns about that normal with 0 aligning the moving +X with the target +X; offset (finite vec3, default zero) clears in the target socket local axes. Both socket ids must resolve to groups carrying valid extras.socket; the moving socket must sit inside movingRootId; the target must not sit in the moving subtree; roles must mate (mount/hitch pair, or placement/ground-contact with the same role); keyed moving/socket/target frames fail animated-target; mirrored, sheared or singular frames fail transform-not-representable; a locked moving assembly fails part-locked. Echo the returned revision as fitRevision on snap-sockets. Never mutates the document, revision, selection or undo history.",
             "properties": {
-              "kind": { "const": "socket-fit" },
-              "movingRootId": { "$ref": "#/$defs/referenceId" },
-              "movingSocketId": { "$ref": "#/$defs/referenceId" },
-              "targetSocketId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "socket-fit"
+              },
+              "movingRootId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "movingSocketId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetSocketId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "rollDegrees": {
                 "type": "number",
                 "description": "Roll about the moving socket local +Y mating normal after the normal flip; finite, default 0 aligns the moving +X with the target +X."
@@ -1181,12 +1877,22 @@
               "offset": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["x", "y", "z"],
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
                 "description": "Clearance translation in the target socket local axes; finite, default zero.",
                 "properties": {
-                  "x": { "type": "number" },
-                  "y": { "type": "number" },
-                  "z": { "type": "number" }
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "z": {
+                    "type": "number"
+                  }
                 }
               }
             }
@@ -1194,38 +1900,76 @@
           "primitiveSegmentsPreviewQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "segments"],
+            "required": [
+              "kind",
+              "segments"
+            ],
             "description": "Read-only primitive-segments preview for one scope (same scope, batching and totals contract as simplify-preview). Requires segments (8, 16 or 32); rebuild-recognition classifies round primitives and reports eligible, skipped with skipReason (hidden, locked, mapped-paint, nonuniform-material, painted-mesh, nonuniform-appearance, unsupported-kind, edited-mesh, segments-out-of-range), or unchanged rows with primitiveKind, currentSegments, before/after polygon, triangle and vertex counts and savedTriangles. Default mode classifies at most 512 scoped parts or fails with primitive-segments-scope-too-large and reports full-scope totals on every page; batched:true traverses any scope in deterministic 64-part / 64-row / 4000-byte pages with page-local totals, exact scopePartCount and continuation tokens pinning revision, query and project identity. skipReasonCounts (present when skippedCount > 0) aggregates skipped geometry by reason separately from predicted savings so savedTriangles === 0 is explained alongside unchangedCount. Echo the returned revision as previewRevision on set-primitive-segments (which keeps the 512-part cap and re-derives classification); narrow to group/part scopes of at most 512 parts to apply. Never mutates the document, revision, selection or undo history.",
             "properties": {
-              "kind": { "const": "primitive-segments-preview" },
-              "groupId": { "$ref": "#/$defs/referenceId" },
-              "partId": { "$ref": "#/$defs/referenceId" },
+              "kind": {
+                "const": "primitive-segments-preview"
+              },
+              "groupId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "partId": {
+                "$ref": "#/$defs/referenceId"
+              },
               "includeDescendants": {
                 "type": "boolean",
                 "description": "With groupId only: true includes parts in descendant subgroups; false or omitted means direct-child parts only."
               },
               "segments": {
-                "enum": [8, 16, 32],
+                "enum": [
+                  8,
+                  16,
+                  32
+                ],
                 "description": "Target radial segments: 8, 16 or 32, the builder-supported set shared by cylinder, tube and sphere."
               },
               "batched": {
                 "type": "boolean",
                 "description": "Opt into bounded batched traversal for any scoped part count: each call classifies at most 64 parts starting at the cursor offset, returns at most 64 rows / 4000 UTF-8 bytes, and reports page-local totals plus exact scopePartCount; continuation cursors carry a token pinning revision, query and project identity. Default false keeps the 512-part preview cap and full-scope totals; apply commands keep their 512-part cap."
               },
-              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
             }
           },
           "editBatchPreflightQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "baseRevision"],
+            "required": [
+              "kind",
+              "baseRevision"
+            ],
             "oneOf": [
-              { "required": ["commands"], "not": { "required": ["chunks"] } },
-              { "required": ["chunks"], "not": { "required": ["commands"] } }
+              {
+                "required": [
+                  "commands"
+                ],
+                "not": {
+                  "required": [
+                    "chunks"
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "chunks"
+                ],
+                "not": {
+                  "required": [
+                    "commands"
+                  ]
+                }
+              }
             ],
             "description": "Read-only edit-batch preflight. baseRevision must equal the current revision (an older value returns stale-revision with the current revision and no issues). Supply exactly one of commands (legacy single batch, 1 to 64) or chunks (bounded transaction, 1 to 4 chunks of 1 to 64 commands sharing one revision pin and one working document). Command shape stays deferred so a rejected envelope reports the same issue paths an apply would return: commands[i]... or chunks[c].commands[j]... with the global command index across chunks. The envelope is planned on a discarded working document with shared aggregate expansion and modifier-work accounting, so a later chunk can exceed a budget charged by an earlier chunk. On success returns complete:true with commandCount, chunkCount for a transaction, configured limits (including maxChunks), before/planned counts (parts, groups, faces, vertices, clips, textures, materials, decoded RGBA texture bytes), generated parts/faces/vertices/work expansion, cumulative modifierWork and affected-id totals. A rejected envelope returns complete:false and the exact apply issues; a busy editor returns editor-busy; worker-only weld-parts cannot be planned synchronously and returns complete:false with an unsupported list carrying the chunk path. Never mutates the document, revision, selection, caches, undo history or dirty state.",
             "properties": {
-              "kind": { "const": "edit-batch-preflight" },
+              "kind": {
+                "const": "edit-batch-preflight"
+              },
               "baseRevision": {
                 "type": "integer",
                 "minimum": 0,
@@ -1234,7 +1978,9 @@
               },
               "commands": {
                 "type": "array",
-                "items": { "type": "object" },
+                "items": {
+                  "type": "object"
+                },
                 "description": "Ordered edit commands, validated and planned exactly like apply_edits (at most 64). Mutually exclusive with chunks."
               },
               "chunks": {
@@ -1244,13 +1990,17 @@
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["commands"],
+                  "required": [
+                    "commands"
+                  ],
                   "properties": {
                     "commands": {
                       "type": "array",
                       "minItems": 1,
                       "maxItems": 64,
-                      "items": { "type": "object" }
+                      "items": {
+                        "type": "object"
+                      }
                     }
                   }
                 },
@@ -1261,10 +2011,16 @@
           "weldPreviewQuery": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "baseRevision", "command"],
+            "required": [
+              "kind",
+              "baseRevision",
+              "command"
+            ],
             "description": "Read-only weld consequence preview for one weld-parts command pinned to the inspected revision. baseRevision must equal the current revision (otherwise status blocked with code stale-revision and no blockers). Runs the same asynchronous desktop worker candidate path as apply_edits, including selection, lock, visibility, sibling, keyed-part, solid, exterior and paint-bake checks, then discards the candidate after measuring removed/retained part and texture ids, geometry counts (before selected inputs, after destination), paint mapping counts (solid, direct texture, baked), face material assignment changes, relief conflicts/preserved normal maps and affected animation/keys. Blocked previews return status blocked with blockers carrying the exact native planner/worker issue codes and paths (for example keyed-target, part-locked, ineligible-weld, paint-allocation-failed for unsupported relief, weld-cancelled, weld-timeout) and omit impact predictions. The preview never clears relief or keys and never mutates the document, revision, selection, history, caches or dirty state; applying still requires a separate explicit apply_edits request with full validation. Requires the asynchronous desktop worker path; synchronous transports reject with worker-unavailable.",
             "properties": {
-              "kind": { "const": "weld-preview" },
+              "kind": {
+                "const": "weld-preview"
+              },
               "baseRevision": {
                 "type": "integer",
                 "minimum": 0,
@@ -1274,17 +2030,27 @@
               "command": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["type", "partIds", "destinationId"],
+                "required": [
+                  "type",
+                  "partIds",
+                  "destinationId"
+                ],
                 "description": "One canonical weld-parts command, validated and planned exactly as apply_edits.",
                 "properties": {
-                  "type": { "const": "weld-parts" },
+                  "type": {
+                    "const": "weld-parts"
+                  },
                   "partIds": {
                     "type": "array",
                     "minItems": 1,
-                    "items": { "$ref": "#/$defs/referenceId" },
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    },
                     "description": "Unique stored sibling part ids to fuse; at least two members at runtime."
                   },
-                  "destinationId": { "$ref": "#/$defs/referenceId" }
+                  "destinationId": {
+                    "$ref": "#/$defs/referenceId"
+                  }
                 }
               }
             }
@@ -11074,7 +11840,7 @@
     {
       "name": "render_scene",
       "title": "Render a revision-pinned PNG",
-      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Optionally supply projection ('perspective' default, or 'orthographic') and, for perspective only, an explicit vertical fovDegrees (>0 and <180; combining fovDegrees with orthographic is invalid-arguments). Optionally supply cameraMode 'physical' for a real perspective camera fitted aspect-safely to the framing bounds (returns additive camera metadata and rasterProjection 'perspective'; incompatible with projection 'orthographic'); omitted keeps the legacy raster. Alternatively supply cameraId to render through a saved named camera exactly like an explicit fixed camera (unknown ids fail unknown-camera; the result echoes cameraId). Optionally supply previewBatch (a normal edit envelope pinned to baseRevision) to preview pure synchronous transform-part/transform-group, additive (add-part/create-group/add-mesh), paint and key commands plus delete-part/delete-group/reparent-node, simplify-parts and bulk-edit-parts on a discarded working copy for this render only; batches may also include async weld-parts, which run the shared cancellable worker pipeline as a verified disposable candidate and render its exterior and transferred paint exactly once (whole batch validated before rendering and unsupported mixtures reject by commands[i].type before any worker dispatch; simplify skips/material conflicts, bulk guard/previewRevision rules and key/texture ownership match apply; the returned previewDigest binds generation, base revision, ordered commands and any verified weld result fingerprint and commits exactly that batch, and previewImpacts returns per-command simplify/bulk impact counts measured on the same working copy; everything else rejects by commands[i].type index) — the committed document, revision, history, selection and dirty state are untouched on success and failure, and passing the returned previewDigest to apply_edits commits exactly that batch (weld commit recomputes and rejects result drift with digest-mismatch). Optionally supply isolateNodeIds with physical rendering to draw only those subjects (groups include descendants) at the same framing; unknown ids fail unknown-node. Optionally supply visiblePixelTargets (1-16 part/group ids) to count visible pixels per target on a flat ID render against the whole scene (sample capped at 256 on the longest side; unselected occluders still hide pixels). Optionally add visiblePixelMasks true to return bit-packed scene/visible/silhouette masks, composition evidence (normalized occupied bounds, edge margins, visible fraction, documented local silhouette-edge luminance contrast, separate occlusion/clipping/deliberate-crop/transparency/transparent-foreground/subpixel-mask/unknown-background/missing-mask flags and FNV-1a mask digests; sampled frames only, never an artistic score or unsampled pose inference) and baselineMetrics (resolved membership, geometry counts and mapped/normal-mapped world surface fractions); incompatible with views/frames. Optionally supply deliberateCropTargets (1-16 ids inside visiblePixelTargets) to mark matching clipped targets as deliberate-crop. Optionally supply animated true with cameraId, clipId and frame to resolve the saved camera through the clip camera lane at that frame (incompatible with storedCamera, views, frames, camera and fit controls) and return animatedCamera plus clip-shot seam evidence; omitting keeps the static camera. Optionally supply views (1-9 preset or saved-camera cells, row-major) with columns to render one composite contact sheet at fixed cell size (composites capped at 1024px per side); per-cell cameras ride in cells[]. Optionally supply frames (1-9 clip frames) instead of views to compare poses under one locked camera at the same fixed cell size. Optionally supply background as an opaque [r,g,b] clear color (alpha 255) or 'transparent'; omitted keeps the legacy transparent raster. Optionally supply ditheredLighting (default true; false renders flat matte shading with no dither grain) and antialias (default true; the result reports the effective antialiasing actually provided). Optionally supply outline true for a bounded crease and boundary edge overlay (capture-only; no lines are exported). Alternatively supply an explicit fixed camera object (camera with absolute position/target/up, a perspective fovDegrees or orthographic orthoHeight, optional normalized shift {x,y} and paired manual near/far clip planes) that stays fixed across sampled frames and returns additive fixedCamera metadata (including applied shift and manualDepth); it is incompatible with cameraMode, view, explicit angles, fit targets, padding/zoom, and top-level projection/fovDegrees. Results also carry rasterProjection and column-major 16-number viewMatrix/projectionMatrix of the camera actually used (legacy composition is projection * view * pivotRotation(heading) * point; physical is projection * view * point). The returned framing always carries its projection, plus fovDegrees for perspective or frustumWidth/frustumHeight/orthoScale/pixelsPerUnit for orthographic. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
+      "description": "Read-only render of the committed project currently open in Modler. Pin baseRevision to the revision from inspect_scene. Returns one PNG of the committed rest pose in an MCP image/png content block, with structuredContent {ok:true,revision,width,height,framing}; temporary editor previews, selection and viewport state are never included. width and height default to 512 and accept integers from 16 through 1024. yawDegrees rotates the model around world +Y from the front (0), side (90 or -90) through three-quarter (for example 45); tiltDegrees is the fixed camera pitch and defaults to -20. Both angles must be finite. Alternatively supply view (front/back/left/right/three-quarter/top); explicit yawDegrees/tiltDegrees override the preset per axis. Supply targetPartIds/targetGroupIds to frame the posed union of those nodes instead of the whole scene (unknown ids return unknown-part/unknown-group; targets with no geometry return empty-scene), padding (0-10, fraction of bounds size per side) and zoom (>0 to 1000, distance divisor) to adjust the fit. Optionally supply projection ('perspective' default, or 'orthographic') and, for perspective only, an explicit vertical fovDegrees (>0 and <180; combining fovDegrees with orthographic is invalid-arguments). Optionally supply cameraMode 'physical' for a real perspective camera fitted aspect-safely to the framing bounds (returns additive camera metadata and rasterProjection 'perspective'; incompatible with projection 'orthographic'); omitted keeps the legacy raster. Alternatively supply cameraId to render through a saved named camera exactly like an explicit fixed camera (unknown ids fail unknown-camera; the result echoes cameraId). Optionally supply previewBatch (a normal edit envelope pinned to baseRevision) to preview pure synchronous transform-part/transform-group, additive (add-part/create-group/add-mesh), paint and key commands plus delete-part/delete-group/reparent-node, simplify-parts and bulk-edit-parts on a discarded working copy for this render only; batches may also include async weld-parts, which run the shared cancellable worker pipeline as a verified disposable candidate and render its exterior and transferred paint exactly once (whole batch validated before rendering and unsupported mixtures reject by commands[i].type before any worker dispatch; simplify skips/material conflicts, bulk guard/previewRevision rules and key/texture ownership match apply; the returned previewDigest binds generation, base revision, ordered commands and any verified weld result fingerprint and commits exactly that batch, and previewImpacts returns per-command simplify/bulk impact counts measured on the same working copy; everything else rejects by commands[i].type index) \u2014 the committed document, revision, history, selection and dirty state are untouched on success and failure, and passing the returned previewDigest to apply_edits commits exactly that batch (weld commit recomputes and rejects result drift with digest-mismatch). Optionally supply isolateNodeIds with physical rendering to draw only those subjects (groups include descendants) at the same framing; unknown ids fail unknown-node. Optionally supply visiblePixelTargets (1-16 part/group ids) to count visible pixels per target on a flat ID render against the whole scene (sample capped at 256 on the longest side; unselected occluders still hide pixels). Optionally add visiblePixelMasks true to return bit-packed scene/visible/silhouette masks, composition evidence (normalized occupied bounds, edge margins, visible fraction, documented local silhouette-edge luminance contrast, separate occlusion/clipping/deliberate-crop/transparency/transparent-foreground/subpixel-mask/unknown-background/missing-mask flags and FNV-1a mask digests; sampled frames only, never an artistic score or unsampled pose inference) and baselineMetrics (resolved membership, geometry counts and mapped/normal-mapped world surface fractions); incompatible with views/frames. Optionally supply deliberateCropTargets (1-16 ids inside visiblePixelTargets) to mark matching clipped targets as deliberate-crop. Optionally supply animated true with cameraId, clipId and frame to resolve the saved camera through the clip camera lane at that frame (incompatible with storedCamera, views, frames, camera and fit controls) and return animatedCamera plus clip-shot seam evidence; omitting keeps the static camera. Optionally supply views (1-9 preset or saved-camera cells, row-major) with columns to render one composite contact sheet at fixed cell size (composites capped at 1024px per side); per-cell cameras ride in cells[]. Optionally supply frames (1-9 clip frames) instead of views to compare poses under one locked camera at the same fixed cell size. Optionally supply background as an opaque [r,g,b] clear color (alpha 255) or 'transparent'; omitted keeps the legacy transparent raster. Optionally supply ditheredLighting (default true; false renders flat matte shading with no dither grain) and antialias (default true; the result reports the effective antialiasing actually provided). Optionally supply outline true for a bounded crease and boundary edge overlay (capture-only; no lines are exported). Alternatively supply an explicit fixed camera object (camera with absolute position/target/up, a perspective fovDegrees or orthographic orthoHeight, optional normalized shift {x,y} and paired manual near/far clip planes) that stays fixed across sampled frames and returns additive fixedCamera metadata (including applied shift and manualDepth); it is incompatible with cameraMode, view, explicit angles, fit targets, padding/zoom, and top-level projection/fovDegrees. Results also carry rasterProjection and column-major 16-number viewMatrix/projectionMatrix of the camera actually used (legacy composition is projection * view * pivotRotation(heading) * point; physical is projection * view * point). The returned framing always carries its projection, plus fovDegrees for perspective or frustumWidth/frustumHeight/orthoScale/pixelsPerUnit for orthographic. Supply clipId and frame together to sample one committed clip at that exact frame (0 through its end frame), or frame alone to sample every committed clip at that frame with per-clip clamping past the end; omit both to keep the rest pose. Bounds are resolved at the sampled frame. Rendering does not change the revision, selection, viewport, playhead or Undo history. A stale baseRevision, empty scene, unknown clip or target, out-of-range frame, invalid size, angle, padding or zoom and a render failure return stable structured errors, and an encoded response above the scene IPC limit returns scene-too-large.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -11088,7 +11854,9 @@
         "description": "render_scene pins baseRevision and optionally selects a bounded width/height, finite yaw/tilt angles or a named view preset, target part/group framing with padding and zoom, and a committed clip frame. Omitted fields use the documented defaults; clipId requires frame, while frame alone samples every committed clip.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["baseRevision"],
+        "required": [
+          "baseRevision"
+        ],
         "properties": {
           "baseRevision": {
             "type": "integer",
@@ -11166,12 +11934,22 @@
           },
           "view": {
             "type": "string",
-            "enum": ["front", "back", "left", "right", "three-quarter", "top"],
+            "enum": [
+              "front",
+              "back",
+              "left",
+              "right",
+              "three-quarter",
+              "top"
+            ],
             "description": "Named camera preset (front/back/left/right/three-quarter/top). Explicit yawDegrees/tiltDegrees override the preset per axis."
           },
           "projection": {
             "type": "string",
-            "enum": ["perspective", "orthographic"],
+            "enum": [
+              "perspective",
+              "orthographic"
+            ],
             "description": "Structured framing projection. Absent or 'perspective' keeps the legacy perspective-helper fit (default vertical FOV 45 unless fovDegrees is supplied); 'orthographic' reports the turntable orthographic fit (frustum extents and pixels-per-unit) that the PNG raster actually uses."
           },
           "fovDegrees": {
@@ -11182,17 +11960,26 @@
           },
           "cameraMode": {
             "type": "string",
-            "enum": ["physical"],
+            "enum": [
+              "physical"
+            ],
             "description": "Explicit camera mode. 'physical' renders a real perspective camera fitted aspect-safely to the framing bounds (effective vertical FOV from fovDegrees, default 45) and returns additive camera metadata (pose, distance, near, far) with framing near/far/distance mirroring it; incompatible with projection 'orthographic'. Omitted keeps the legacy orthographic raster (rasterProjection 'orthographic', no camera metadata)."
           },
           "background": {
             "anyOf": [
-              { "type": "string", "const": "transparent" },
+              {
+                "type": "string",
+                "const": "transparent"
+              },
               {
                 "type": "array",
                 "minItems": 3,
                 "maxItems": 3,
-                "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                }
               }
             ],
             "description": "Solid background (R09): 'transparent' (default/legacy) or an opaque [r,g,b] clear color with alpha 255. Omitted keeps the legacy transparent raster byte-identical."
@@ -11213,27 +12000,64 @@
           "camera": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["position", "target"],
+            "required": [
+              "position",
+              "target"
+            ],
             "description": "Explicit fixed camera: absolute position/target (required), up (default +Y, not parallel to the view), projection ('perspective' default, or 'orthographic' implied by orthoHeight), fovDegrees for perspective or orthoHeight (world-unit frustum height, required for orthographic), optional normalized shift {x,y} in full frame widths/heights (positive x moves the subject right, positive y moves it up), and optional paired manual near/far clip planes (finite 0 < near < far; supplied together; omitted derives planes from rest-pose scene depth). Clip planes derive from rest-pose scene depth unless manual near/far are supplied, and the pose never refits across sampled frames. Returns additive fixedCamera metadata including the applied shift ({x,y}, zero when unshifted) and manualDepth:true when authored manual planes were used. Incompatible with cameraMode, view, yawDegrees/tiltDegrees, targetPartIds/targetGroupIds, padding, zoom, and top-level projection/fovDegrees; conflicting or singular fields reject invalid-arguments naming the field.",
             "properties": {
-              "position": { "$ref": "#/$defs/vec3" },
-              "target": { "$ref": "#/$defs/vec3" },
-              "up": { "$ref": "#/$defs/vec3" },
-              "projection": { "type": "string", "enum": ["perspective", "orthographic"] },
-              "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
-              "orthoHeight": { "type": "number", "exclusiveMinimum": 0 },
+              "position": {
+                "$ref": "#/$defs/vec3"
+              },
+              "target": {
+                "$ref": "#/$defs/vec3"
+              },
+              "up": {
+                "$ref": "#/$defs/vec3"
+              },
+              "projection": {
+                "type": "string",
+                "enum": [
+                  "perspective",
+                  "orthographic"
+                ]
+              },
+              "fovDegrees": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 180
+              },
+              "orthoHeight": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
               "shift": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["x", "y"],
+                "required": [
+                  "x",
+                  "y"
+                ],
                 "description": "Normalized framing shift in full frame widths/heights; positive x moves the subject right and positive y moves it up.",
                 "properties": {
-                  "x": { "type": "number" },
-                  "y": { "type": "number" }
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  }
                 }
               },
-              "near": { "type": "number", "exclusiveMinimum": 0, "description": "Manual near clip plane, supplied together with far (finite 0 < near < far)." },
-              "far": { "type": "number", "exclusiveMinimum": 0, "description": "Manual far clip plane, supplied together with near (finite far > near > 0)." }
+              "near": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Manual near clip plane, supplied together with far (finite 0 < near < far)."
+              },
+              "far": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Manual far clip plane, supplied together with near (finite far > near > 0)."
+              }
             }
           },
           "cameraId": {
@@ -11245,10 +12069,14 @@
           "source": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind"],
+            "required": [
+              "kind"
+            ],
             "description": "Hard-cut sequence shot source (FL8.19): {kind:\"sequence\"} resolves the clip cameraCuts last cut at or before the sampled frame for single renders; requires clipId and frame (or frames sheet) and is incompatible with fit/saved-camera controls, views, animated and storedCamera. Explicit cameraId/animated overrides ignore cuts.",
             "properties": {
-              "kind": { "const": "sequence" }
+              "kind": {
+                "const": "sequence"
+              }
             }
           },
           "previewBatch": {
@@ -11258,14 +12086,22 @@
           "isolateNodeIds": {
             "type": "array",
             "minItems": 1,
-            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
-            "description": "Isolate subjects (V05): when supplied with physical rendering (cameraMode 'physical' or an explicit/saved camera), only these nodes' parts are drawn — groups include descendants — while framing is computed independently from the fit targets exactly as without isolation. Unknown ids fail unknown-node; committed visibility state is untouched. Omitted keeps the legacy render."
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "description": "Isolate subjects (V05): when supplied with physical rendering (cameraMode 'physical' or an explicit/saved camera), only these nodes' parts are drawn \u2014 groups include descendants \u2014 while framing is computed independently from the fit targets exactly as without isolation. Unknown ids fail unknown-node; committed visibility state is untouched. Omitted keeps the legacy render."
           },
           "visiblePixelTargets": {
             "type": "array",
             "minItems": 1,
             "maxItems": 16,
-            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "description": "Visible-pixel counting (V09): 1-16 part/group ids whose visible pixels are counted on a flat ID render against the entire visible depth buffer (unselected occluders still hide pixels). Sample size is capped at 256 on the longest side and reported with per-target counts in visiblePixels, including isolated silhouette counts and visibility ratios (visible/silhouette, null for an empty silhouette; alpha or subpixel targets are flagged approximate). Unknown ids fail unknown-part/unknown-group."
           },
           "visiblePixelMasks": {
@@ -11280,7 +12116,11 @@
             "type": "array",
             "minItems": 1,
             "maxItems": 16,
-            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "description": "1-16 distinct target ids (a subset of visiblePixelTargets) whose frame-edge clipping is declared intentional; matching clipped compositions gain clipping.deliberateCrop and the deliberate-crop flag."
           },
           "views": {
@@ -11291,23 +12131,68 @@
               "type": "object",
               "additionalProperties": false,
               "anyOf": [
-                { "required": ["view"] },
-                { "required": ["cameraId"] },
-                { "required": ["source"] }
+                {
+                  "required": [
+                    "view"
+                  ]
+                },
+                {
+                  "required": [
+                    "cameraId"
+                  ]
+                },
+                {
+                  "required": [
+                    "source"
+                  ]
+                }
               ],
               "properties": {
-                "view": { "type": "string", "enum": ["front", "back", "left", "right", "three-quarter", "top"] },
-                "cameraId": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                "view": {
+                  "type": "string",
+                  "enum": [
+                    "front",
+                    "back",
+                    "left",
+                    "right",
+                    "three-quarter",
+                    "top"
+                  ]
+                },
+                "cameraId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
                 "source": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["kind"],
+                  "required": [
+                    "kind"
+                  ],
                   "description": "Per-cell hard-cut sequence source (FL8.19): {kind:\"sequence\"} selects the clip camera cut at or before the cell frame; requires frame and a clipId (cell or top-level).",
-                  "properties": { "kind": { "const": "sequence" } }
+                  "properties": {
+                    "kind": {
+                      "const": "sequence"
+                    }
+                  }
                 },
-                "clipId": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Per-cell clip override; requires frame." },
-                "frame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Per-cell source frame sampled for this cell only." },
-                "animated": { "type": "boolean", "description": "With cameraId, clipId and frame: resolve that camera's clip camera lane at the cell frame; legacy static calls remain static." }
+                "clipId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "description": "Per-cell clip override; requires frame."
+                },
+                "frame": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Per-cell source frame sampled for this cell only."
+                },
+                "animated": {
+                  "type": "boolean",
+                  "description": "With cameraId, clipId and frame: resolve that camera's clip camera lane at the cell frame; legacy static calls remain static."
+                }
               }
             },
             "description": "Contact sheet (V03, extended FL8.16): 1-9 cells in row-major order, each exactly one preset view, saved cameraId or sequence source, optionally with per-cell clipId/frame sampling and animated:true for a saved camera lane, rendered at the fixed width x height cell size and composited into one PNG. Incompatible with top-level view/angles/camera/cameraId/visiblePixelTargets; saved-camera cells also reject cameraMode/targets/padding/zoom/projection/fovDegrees. Composites beyond 1024px per side reject before rendering. With clipId the result also carries the validated shot-plan metadata (sourceFrames, gate, sheet, timing, coverage, settings). Omitted keeps the legacy single render."
@@ -11321,7 +12206,11 @@
             "type": "array",
             "minItems": 1,
             "maxItems": 9,
-            "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
             "description": "Frame comparison sheet (V04): 1-9 clip frame numbers, one cell per frame in row-major order at the fixed width x height cell size, all under ONE locked camera (explicit/saved camera when supplied, otherwise a single fit over the union of the sampled poses). Alternative to views (supplying both rejects); incompatible with top-level frame and visiblePixelTargets. Frames are sampled through clipId when supplied. Out-of-range frames for a named clip reject before rendering. Columns follow the shared contact-sheet rule; composites beyond 1024px per side reject."
           },
           "repeat": {
@@ -11358,12 +12247,19 @@
           },
           "direction": {
             "type": "string",
-            "enum": ["forward", "reverse", "bounce"],
+            "enum": [
+              "forward",
+              "reverse",
+              "bounce"
+            ],
             "description": "Output traversal direction (requires clipId)."
           },
           "paletteBudget": {
             "type": "string",
-            "enum": ["low", "high"],
+            "enum": [
+              "low",
+              "high"
+            ],
             "description": "Normalized GIF palette budget reported in settings (requires clipId)."
           },
           "dither": {
@@ -11372,7 +12268,10 @@
           },
           "alphaPolicy": {
             "type": "string",
-            "enum": ["binary", "composite"],
+            "enum": [
+              "binary",
+              "composite"
+            ],
             "description": "Normalized alpha policy reported in settings (requires clipId); must agree with background."
           },
           "bakeCandidateId": {
@@ -11385,13 +12284,21 @@
           "hidePartIds": {
             "type": "array",
             "maxItems": 1024,
-            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "description": "Parts hidden for this candidate comparison render only (8ya.2): the proposed-removal set in the editor preview. Requires bakeCandidateId; unknown part ids fail invalid-arguments. Committed visibility is untouched; the result echoes hiddenPartIds."
           },
           "removePartIds": {
             "type": "array",
             "maxItems": 1024,
-            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "description": "Proposed eligible bake removals to hide for this candidate comparison render (8ya.3): only parts the candidate reports eligible for removal are hidden (unioned with hidePartIds); any other id fails invalid-arguments. Requires bakeCandidateId; committed visibility is untouched; the result echoes removedPartIds and hiddenPartIds."
           },
           "lightDirection": {
@@ -11403,11 +12310,21 @@
           "vec3": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["x", "y", "z"],
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
             "properties": {
-              "x": { "type": "number" },
-              "y": { "type": "number" },
-              "z": { "type": "number" }
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
             }
           }
         }
@@ -11566,7 +12483,9 @@
         "description": "save_project accepts exactly {baseRevision} with a non-negative JavaScript-safe integer revision. It accepts no filename, path or destination; the active authorized destination is owned by the desktop app.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["baseRevision"],
+        "required": [
+          "baseRevision"
+        ],
         "properties": {
           "baseRevision": {
             "type": "integer",
@@ -11593,7 +12512,9 @@
         "description": "snapshot_project accepts exactly {baseRevision} with a non-negative JavaScript-safe integer revision. It accepts no filename or filesystem destination. The suggested .lowpoly name is derived from the committed project name.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["baseRevision"],
+        "required": [
+          "baseRevision"
+        ],
         "properties": {
           "baseRevision": {
             "type": "integer",
@@ -11606,7 +12527,7 @@
     {
       "name": "new_project",
       "title": "Create a blank or template project",
-      "description": "Replace the project currently open in Modler with a built-in template (blank or prop-starter) through the same guarded replacement path as the editor's New command. Pin baseRevision to the revision from inspect_scene. Guard order: a stale baseRevision returns stale-revision, an active edit gesture or a pending save returns busy, and unsaved work returns confirmation-required with the current revision and generation and no mutation of the document, history, selection or save destination — resolve that locally in the editor; there is no force flag and no filesystem path input. On success the template replaces the open project with fresh Undo/Redo history and selection, the prior save destination is forgotten, and the result is {ok:true,outcome:'created',revision,generation,template,dirty:false,savedRevision} with the new revision and generation token; pre-replacement cursors are stale and old changes journals resync as project-replaced. Invalid arguments return {ok:false,code:'invalid-arguments',message} and this call is a tool error in that case.",
+      "description": "Replace the project currently open in Modler with a built-in template (blank or prop-starter) through the same guarded replacement path as the editor's New command. Pin baseRevision to the revision from inspect_scene. Guard order: a stale baseRevision returns stale-revision, an active edit gesture or a pending save returns busy, and unsaved work returns confirmation-required with the current revision and generation and no mutation of the document, history, selection or save destination \u2014 resolve that locally in the editor; there is no force flag and no filesystem path input. On success the template replaces the open project with fresh Undo/Redo history and selection, the prior save destination is forgotten, and the result is {ok:true,outcome:'created',revision,generation,template,dirty:false,savedRevision} with the new revision and generation token; pre-replacement cursors are stale and old changes journals resync as project-replaced. Invalid arguments return {ok:false,code:'invalid-arguments',message} and this call is a tool error in that case.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -11620,7 +12541,10 @@
         "description": "new_project accepts exactly {baseRevision, template} with a non-negative JavaScript-safe integer revision and a built-in template name. It accepts no filename, path, destination or force flag.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["baseRevision", "template"],
+        "required": [
+          "baseRevision",
+          "template"
+        ],
         "properties": {
           "baseRevision": {
             "type": "integer",
@@ -11629,7 +12553,10 @@
           },
           "template": {
             "type": "string",
-            "enum": ["blank", "prop-starter"]
+            "enum": [
+              "blank",
+              "prop-starter"
+            ]
           }
         }
       }
@@ -11651,7 +12578,9 @@
         "description": "open_project accepts exactly {baseRevision} to start, or {baseRevision, requestId} to poll a minted request id. It accepts no filename, path, destination or force flag.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["baseRevision"],
+        "required": [
+          "baseRevision"
+        ],
         "properties": {
           "baseRevision": {
             "type": "integer",
@@ -11683,7 +12612,9 @@
         "description": "import_model accepts exactly {baseRevision} to start, or {baseRevision, requestId} to poll a minted request id on the shared picker slot. It accepts no filename, path, destination or force flag.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["baseRevision"],
+        "required": [
+          "baseRevision"
+        ],
         "properties": {
           "baseRevision": {
             "type": "integer",
@@ -11691,6 +12622,109 @@
             "maximum": 9007199254740991
           },
           "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        }
+      }
+    },
+    {
+      "name": "apply_generated_component",
+      "title": "Apply generated component",
+      "description": "Opt-in local procedural workflow. Resolve a short receipt from the owner-private staging directory and explicitly preflight or apply one bounded versioned command package. Apply requires generation and baseRevision pins. Create uses a unique instance; regenerate requires explicit targetRootId. Review with scoped inspect_scene after an apply. Never replay a lost apply response; inspect the stable root and fingerprint first.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://lowpoly-modler.local/schema/apply-generated-component.json",
+        "title": "ApplyGeneratedComponentInput",
+        "description": "Explicitly select preflight or apply and create or regenerate. Bind the request to the opaque generation token and base revision from inspect_scene. Submit only a short local artifact receipt; staging bytes are resolved by the helper. Regeneration requires an exact managed target root and rejects placement overrides.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "operation",
+          "generation",
+          "baseRevision",
+          "artifactId",
+          "digest",
+          "compressedBytes",
+          "expiresAt"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "preflight",
+              "apply"
+            ]
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "create",
+              "regenerate"
+            ]
+          },
+          "generation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque generation pin from inspect_scene."
+          },
+          "baseRevision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "artifactId": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "compressedBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 327680
+          },
+          "expiresAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "parentGroupId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "translation": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            }
+          },
+          "targetRootId": {
             "type": "string",
             "minLength": 1,
             "maxLength": 128
@@ -11756,11 +12790,18 @@
         "description": "bake_surface_normals accepts exactly one action: start {action, baseRevision, sourcePartIds, receiverPartIds and/or receiverFaceIds, projectionDistance, optional normalStrength, replaceExistingNormalLayer, supersample, gutter, posePolicy}; status or cancel {action, jobId and/or candidateId}; commit {action, candidateId, baseRevision, optional removePartIds}. Ids are opaque strings minted by start/status. No other fields are accepted.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["action"],
+        "required": [
+          "action"
+        ],
         "properties": {
           "action": {
             "type": "string",
-            "enum": ["start", "status", "cancel", "commit"],
+            "enum": [
+              "start",
+              "status",
+              "cancel",
+              "commit"
+            ],
             "description": "Job action. start pins the committed document/generation and returns a jobId; status reports progress or the ready candidate summary; cancel releases the job; commit publishes the ready candidate as one undoable edit."
           },
           "baseRevision": {
@@ -11773,19 +12814,31 @@
             "type": "array",
             "minItems": 1,
             "maxItems": 1024,
-            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "description": "Bounded source parts whose rest-pose geometry is projected. Required for start."
           },
           "receiverPartIds": {
             "type": "array",
             "maxItems": 1024,
-            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "description": "Receiver parts (all faces). At least one of receiverPartIds/receiverFaceIds is required for start."
           },
           "receiverFaceIds": {
             "type": "array",
             "maxItems": 16384,
-            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "description": "Explicit receiver faces. At least one of receiverPartIds/receiverFaceIds is required for start."
           },
           "projectionDistance": {
@@ -11818,7 +12871,10 @@
           },
           "posePolicy": {
             "type": "string",
-            "enum": ["strict", "rigid-rest"],
+            "enum": [
+              "strict",
+              "rigid-rest"
+            ],
             "default": "strict",
             "description": "Pose validation policy for start. Default/omitted strict preserves existing rejection of any keyed source/receiver lineage. Explicit rigid-rest opts into baking the committed rest pose only when sources and receivers share one rigid animated ancestor chain and source-to-receiver relative transforms are static: independent keys below that chain, scale animation, ambiguous ancestry, uncertain rig dependencies, links and locks reject typed with bounded blockers; keyed sources stay protected, all removals are disabled, and hierarchy, clips, tracks and keys are preserved byte-for-byte through start, status, preview, commit, Undo and Redo. On unsupported motion the blockers name the nodes and suggest baking before keying in a new workflow."
           },
@@ -11837,7 +12893,11 @@
           "removePartIds": {
             "type": "array",
             "maxItems": 1024,
-            "items": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
             "description": "Explicit eligible source parts to remove in the same undoable commit as the maps (one undo restores both). Every named part must be reported eligible in the candidate summary; an ineligible id fails typed ineligible-removal, applies nothing, and retains the candidate. Omit or send [] for a maps-only commit with sources retained."
           }
         }
@@ -11860,7 +12920,10 @@
         "description": "assign_normal_map accepts {baseRevision, textureId, optional directXInput, strength, enabled} to start (strength is a number in [0, 4], flags are booleans), or {baseRevision, requestId} to poll a minted request id on the shared picker slot. It accepts no filename, path, destination or image bytes.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["baseRevision", "textureId"],
+        "required": [
+          "baseRevision",
+          "textureId"
+        ],
         "properties": {
           "baseRevision": {
             "type": "integer",
@@ -11955,14 +13018,26 @@
         "description": "get_modeling_reference accepts exactly {topic} with topic \"index\", plus an optional opaque cursor echoed verbatim from an earlier index page's nextCursor; exactly {topic, name} with topic \"command\" and one canonical command name or curated alias; exactly {topic} with topic \"primitives\" and no other fields; topic \"query\" accepts exactly {topic}, {topic, cursor} with an opaque discovery cursor, or {topic, kind} with one advertised inspection query kind; exactly {topic} with topic \"examples\" plus an optional name, or exactly {topic, intent} with topic \"intent\" and non-empty intent text of at most 128 bytes. No other fields are accepted for any topic; invalid values are rejected with a static invalid-arguments message that never echoes request text.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["topic"],
+        "required": [
+          "topic"
+        ],
         "properties": {
           "topic": {
             "type": "string",
-            "enum": ["index", "command", "primitives", "query", "examples", "intent"],
+            "enum": [
+              "index",
+              "command",
+              "primitives",
+              "query",
+              "examples",
+              "intent"
+            ],
             "description": "Reference topic. index enumerates every supported editing command once with its category and one-line purpose. command describes one canonical command named by name (or a curated alias such as add-box, move-part, rotate-part or paint-face) with variants, defaults, prerequisites and related names. primitives publishes geometry and transform conventions: per-primitive native dimensions, axes, face names and UV orientation, plus project units, pivot, quaternion order and frame rate. query discovers all advertised inspect_scene query kinds in bounded pages (omit kind, optional discovery cursor) or returns one kind's complete read-only recipe (include kind): required/optional fields, schema field summaries and referenced definitions, projection allowlists for parts/faces, result fields, units, scope and continuation rules, and validated examples. Covers summary, parts, faces, spatial, screen-layout, edit-batch-preflight and every other advertised kind; edit-batch-preflight is a read-only query distinct from the apply_edits write envelope. examples lists or fetches (by optional name) validated modeling-example batches that parse against the canonical DSL at generation time. intent returns typed, profile-aware matches across advertised tools, canonical commands, inspection query kinds and validated recipes for plain-language intent, guessed names and aliases, each with shown fields and actionable nextCall guidance; wrong-topic command/query/examples names return kindSuggestion with the correct kind/topic and nextCall without echoing request text, and unknown or ambiguous input returns bounded static fallbacks."
           },
-          "cursor": { "$ref": "#/$defs/referenceCursor", "description": "Opaque paging cursor: for topic=index an earlier index nextCursor; for topic=query (without kind) an earlier query discovery nextCursor. Bound to catalog version, topic and page content; forged, edited or cross-topic cursors are rejected and must be restarted with no cursor." },
+          "cursor": {
+            "$ref": "#/$defs/referenceCursor",
+            "description": "Opaque paging cursor: for topic=index an earlier index nextCursor; for topic=query (without kind) an earlier query discovery nextCursor. Bound to catalog version, topic and page content; forged, edited or cross-topic cursors are rejected and must be restarted with no cursor."
+          },
           "kind": {
             "type": "string",
             "minLength": 1,

@@ -15,9 +15,9 @@
 use serde_json::{json, Map, Value};
 
 use crate::compact_adapter::{
-    build_compact_edit_batch, mirror_group_command, mirror_part_command, parse_axis,
-    parse_boolean, parse_finite_number, parse_name, parse_reference_id, parse_safe_revision,
-    parse_stable_id, parse_vec3, reject_unknown_fields, vec3_value, CompactArgumentError,
+    build_compact_edit_batch, mirror_group_command, mirror_part_command, parse_axis, parse_boolean,
+    parse_finite_number, parse_name, parse_reference_id, parse_safe_revision, parse_stable_id,
+    parse_vec3, reject_unknown_fields, vec3_value, CompactArgumentError,
 };
 
 const ALLOWED_FIELDS: [&str; 14] = [
@@ -51,7 +51,8 @@ const SOURCE_INCLUSION_GUIDANCE: &str =
 const OFFSET_GUIDANCE: &str = "linear only: offset is the parent-local spacing {x,y,z} in meters added once per step; step k sits at source position + k*offset.";
 const AXIS_GUIDANCE: &str =
     "axis is the parent-local rotation or mirror-plane axis: \"x\", \"y\" or \"z\". Required for radial and mirror.";
-const PIVOT_GUIDANCE: &str = "radial only: pivot is the parent-local rotation centre {x,y,z} in meters.";
+const PIVOT_GUIDANCE: &str =
+    "radial only: pivot is the parent-local rotation centre {x,y,z} in meters.";
 const SWEEP_GUIDANCE: &str = "radial only: sweepDegrees is the signed total sweep in degrees, absolute value at most 360. |sweepDegrees| = 360 is a seam-free complete circle (divides by total slots so no copy duplicates the source); smaller magnitudes are endpoint-inclusive arcs (divides by slots-1).";
 const PHASE_GUIDANCE: &str =
     "radial only: phaseDegrees is the finite initial angle offset in degrees added to every copy step angle; the included source is never moved.";
@@ -258,12 +259,8 @@ pub(crate) fn compile_repeat(
                 )?),
                 None => None,
             };
-            let align_rotation = optional_bool(
-                arguments,
-                "alignRotation",
-                "alignRotation",
-                ALIGN_GUIDANCE,
-            )?;
+            let align_rotation =
+                optional_bool(arguments, "alignRotation", "alignRotation", ALIGN_GUIDANCE)?;
             let include_source = optional_bool(
                 arguments,
                 "includeSource",

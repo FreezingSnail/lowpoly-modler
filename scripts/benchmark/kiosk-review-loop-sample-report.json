@@ -36,7 +36,7 @@
   },
   "profiles": {
     "full": {
-      "toolCount": 14,
+      "toolCount": 15,
       "tools": [
         "inspect_scene",
         "apply_edits",
@@ -47,6 +47,7 @@
         "new_project",
         "open_project",
         "import_model",
+        "apply_generated_component",
         "insert_component",
         "bake_surface_normals",
         "assign_normal_map",
@@ -55,7 +56,7 @@
       ]
     },
     "compact": {
-      "toolCount": 22,
+      "toolCount": 23,
       "tools": [
         "inspect_scene",
         "apply_edits",
@@ -66,6 +67,7 @@
         "new_project",
         "open_project",
         "import_model",
+        "apply_generated_component",
         "insert_component",
         "bake_surface_normals",
         "assign_normal_map",

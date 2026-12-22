@@ -63,14 +63,7 @@ const MAX_MODE_C_REVIEW_ROUNDS: u64 = 8;
 const MAX_MODE_C_FINDING_RETRIES: u64 = 4;
 const MAX_REVIEW_FINDINGS_PER_ROUND: u64 = 16;
 const BASELINE_GUIDANCE: &str = "Capture a fresh baseline with review_model {baseRevision, captureBaseline:true, visibilityChecks:[{cameraId|view, targetIds:[...], clipId?, frame?}]} using 1-3 fixed views and 1-16 stored targetIds per view before editing; baselines are immutable in memory for 30 minutes and expire on helper restart, revocation or project replacement.";
-const VISIBILITY_PRESETS: [&str; 6] = [
-    "front",
-    "back",
-    "left",
-    "right",
-    "three-quarter",
-    "top",
-];
+const VISIBILITY_PRESETS: [&str; 6] = ["front", "back", "left", "right", "three-quarter", "top"];
 const VISIBILITY_GUIDANCE: &str = "Supply visibilityChecks as 1-16 entries of {cameraId|view, targetIds:[...], clipId?, frame?, animated?, deliberateCrop?}; at most 3 distinct cameras/preset views and 16 distinct targetIds per view; clipId requires frame; animated requires cameraId plus clipId and frame; deliberateCrop flags clipped targets in that check as intentional.";
 
 const ALLOWED_FIELDS: [&str; 17] = [
@@ -123,7 +116,6 @@ impl VisibilityCamera {
             Self::View(view) => format!("view:{view}"),
         }
     }
-
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -229,7 +221,8 @@ struct ReviewRequest {
 }
 
 const FOCUS_GUIDANCE: &str = "Supply focusIds as 1-16 distinct stored part id strings read before general sampling; unknown or group ids reject.";
-const DETAIL_PAIR_GUIDANCE: &str = "Supply detailPairs as 1-16 objects {detailId,supportId} naming distinct stored part ids.";
+const DETAIL_PAIR_GUIDANCE: &str =
+    "Supply detailPairs as 1-16 objects {detailId,supportId} naming distinct stored part ids.";
 
 fn parse_focus_ids(value: Option<&Value>) -> Result<Vec<String>, ToolArgumentError> {
     let Some(value) = value else {
@@ -350,9 +343,10 @@ fn parse_detail_pairs(value: Option<&Value>) -> Result<Vec<DetailPair>, ToolArgu
                 DETAIL_PAIR_GUIDANCE,
             ));
         }
-        if pairs.iter().any(|pair| {
-            pair.detail_id == detail_id && pair.support_id == support_id
-        }) {
+        if pairs
+            .iter()
+            .any(|pair| pair.detail_id == detail_id && pair.support_id == support_id)
+        {
             return Err(argument_error(
                 "detailPairs",
                 format!(
@@ -405,7 +399,13 @@ fn parse_visibility_checks(
         if let Some(key) = object.keys().find(|key| {
             !matches!(
                 key.as_str(),
-                "cameraId" | "view" | "targetIds" | "clipId" | "frame" | "animated" | "deliberateCrop"
+                "cameraId"
+                    | "view"
+                    | "targetIds"
+                    | "clipId"
+                    | "frame"
+                    | "animated"
+                    | "deliberateCrop"
             )
         }) {
             return Err(visibility_error(format!(
@@ -599,9 +599,9 @@ fn nonnegative_number(
     let Some(value) = arguments.get(field) else {
         return Ok(default);
     };
-    let valid = value.as_f64().filter(|number| {
-        number.is_finite() && *number >= 0.0 && *number <= MAX_GAP_METERS
-    });
+    let valid = value
+        .as_f64()
+        .filter(|number| number.is_finite() && *number >= 0.0 && *number <= MAX_GAP_METERS);
     match valid {
         Some(number) => Ok(number),
         None => Err(argument_error(
@@ -621,9 +621,9 @@ fn positive_target_value(
     let Some(value) = target.get(field) else {
         return Ok(None);
     };
-    let valid = value.as_f64().filter(|number| {
-        number.is_finite() && *number > 0.0 && *number <= MAX_TARGET_METERS
-    });
+    let valid = value
+        .as_f64()
+        .filter(|number| number.is_finite() && *number > 0.0 && *number <= MAX_TARGET_METERS);
     match valid {
         Some(number) => Ok(Some(number)),
         None => Err(argument_error(
@@ -717,9 +717,7 @@ fn parse_string_list_field(
     Ok(Some(result))
 }
 
-fn parse_finish_intent(
-    value: Option<&Value>,
-) -> Result<Option<String>, ToolArgumentError> {
+fn parse_finish_intent(value: Option<&Value>) -> Result<Option<String>, ToolArgumentError> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -741,9 +739,7 @@ fn parse_finish_intent(
     Ok(Some(intent.to_owned()))
 }
 
-fn parse_review_limits(
-    value: Option<&Value>,
-) -> Result<ReviewLimits, ToolArgumentError> {
+fn parse_review_limits(value: Option<&Value>) -> Result<ReviewLimits, ToolArgumentError> {
     let Some(value) = value else {
         return Ok(ReviewLimits::default());
     };
@@ -779,7 +775,10 @@ fn parse_review_limits(
         explicit: true,
         ..ReviewLimits::default()
     };
-    let read_limit = |field: &'static str, min: u64, max: u64| -> Result<Option<u64>, ToolArgumentError> {
+    let read_limit = |field: &'static str,
+                      min: u64,
+                      max: u64|
+     -> Result<Option<u64>, ToolArgumentError> {
         let Some(raw) = object.get(field) else {
             return Ok(None);
         };
@@ -797,11 +796,7 @@ fn parse_review_limits(
     if let Some(number) = read_limit("maxReviewRounds", 1, MAX_MODE_C_REVIEW_ROUNDS)? {
         limits.max_review_rounds = number;
     }
-    if let Some(number) = read_limit(
-        "maxRetriesPerFinding",
-        0,
-        MAX_MODE_C_FINDING_RETRIES,
-    )? {
+    if let Some(number) = read_limit("maxRetriesPerFinding", 0, MAX_MODE_C_FINDING_RETRIES)? {
         limits.max_retries_per_finding = number;
     }
     if let Some(number) = read_limit("maxFindings", 1, MAX_REVIEW_FINDINGS_PER_ROUND)? {
@@ -964,9 +959,7 @@ impl ReviewRequest {
         };
         let compare_to = match arguments.get("compareTo") {
             None => None,
-            Some(Value::String(handle))
-                if !handle.trim().is_empty() && handle.len() <= 256 =>
-            {
+            Some(Value::String(handle)) if !handle.trim().is_empty() && handle.len() <= 256 => {
                 Some(handle.clone())
             }
             Some(_) => {
@@ -994,11 +987,7 @@ impl ReviewRequest {
             };
             let mut view_keys: Vec<(VisibilityCamera, Option<String>, Option<u64>)> = Vec::new();
             for check in checks {
-                let key = (
-                    check.camera.clone(),
-                    check.clip_id.clone(),
-                    check.frame,
-                );
+                let key = (check.camera.clone(), check.clip_id.clone(), check.frame);
                 if !view_keys.contains(&key) {
                     if view_keys.len() >= MAX_BASELINE_VIEWS {
                         return Err(argument_error(
@@ -1118,15 +1107,17 @@ async fn inspect_pinned(
 }
 
 fn array_field<'a>(value: &'a Value, field: &str) -> Result<&'a Vec<Value>, CallToolResult> {
-    value.get(field).and_then(Value::as_array).ok_or_else(|| {
-        incompatible("The Modler app returned an incomplete review inspection row.")
-    })
+    value
+        .get(field)
+        .and_then(Value::as_array)
+        .ok_or_else(|| incompatible("The Modler app returned an incomplete review inspection row."))
 }
 
 fn u64_field(value: &Value, field: &str) -> Result<u64, CallToolResult> {
-    value.get(field).and_then(Value::as_u64).ok_or_else(|| {
-        incompatible("The Modler app returned an incomplete review inspection row.")
-    })
+    value
+        .get(field)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| incompatible("The Modler app returned an incomplete review inspection row."))
 }
 
 fn string_id(value: &Value, field: &str) -> Result<String, CallToolResult> {
@@ -1247,12 +1238,16 @@ fn project_contact_pair(row: &Value) -> Result<Value, CallToolResult> {
     projected.insert("relation".to_owned(), json!(relation));
     projected.insert("gap".to_owned(), json!(gap));
     projected.insert("complete".to_owned(), json!(complete));
-    if let Some(bounds_overlap) = object.get("boundsOverlap").filter(|value| value.is_boolean()) {
+    if let Some(bounds_overlap) = object
+        .get("boundsOverlap")
+        .filter(|value| value.is_boolean())
+    {
         projected.insert("boundsOverlap".to_owned(), bounds_overlap.clone());
     }
-    if let Some(contact_point) = object.get("contactPoint").filter(|value| {
-        value.is_null() || value.is_object()
-    }) {
+    if let Some(contact_point) = object
+        .get("contactPoint")
+        .filter(|value| value.is_null() || value.is_object())
+    {
         projected.insert("contactPoint".to_owned(), contact_point.clone());
     }
     Ok(Value::Object(projected))
@@ -1286,7 +1281,9 @@ fn project_component(row: &Value) -> Result<Value, CallToolResult> {
 }
 
 fn finite_number(value: Option<&Value>) -> Option<f64> {
-    value.and_then(Value::as_f64).filter(|number| number.is_finite())
+    value
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
 }
 
 fn surface_incompatible() -> CallToolResult {
@@ -1303,10 +1300,7 @@ fn surface_object_field<'a>(
         .ok_or_else(surface_incompatible)
 }
 
-fn surface_number(
-    object: &Map<String, Value>,
-    field: &str,
-) -> Result<f64, CallToolResult> {
+fn surface_number(object: &Map<String, Value>, field: &str) -> Result<f64, CallToolResult> {
     object
         .get(field)
         .and_then(Value::as_f64)
@@ -1329,16 +1323,18 @@ fn surface_bool(object: &Map<String, Value>, field: &str) -> Result<bool, CallTo
 }
 
 fn validate_surface_span(value: Option<&Value>) -> Result<Value, CallToolResult> {
-    let span = value.and_then(Value::as_object).ok_or_else(surface_incompatible)?;
+    let span = value
+        .and_then(Value::as_object)
+        .ok_or_else(surface_incompatible)?;
     for axis in ["u", "v"] {
         let pair = span
             .get(axis)
             .and_then(Value::as_array)
             .filter(|entries| {
                 entries.len() == 2
-                    && entries.iter().all(|entry| {
-                        entry.as_f64().is_some_and(f64::is_finite)
-                    })
+                    && entries
+                        .iter()
+                        .all(|entry| entry.as_f64().is_some_and(f64::is_finite))
             })
             .ok_or_else(surface_incompatible)?;
         let _ = pair;
@@ -1347,7 +1343,9 @@ fn validate_surface_span(value: Option<&Value>) -> Result<Value, CallToolResult>
 }
 
 fn validate_surface_vec3(value: Option<&Value>) -> Result<Value, CallToolResult> {
-    let object = value.and_then(Value::as_object).ok_or_else(surface_incompatible)?;
+    let object = value
+        .and_then(Value::as_object)
+        .ok_or_else(surface_incompatible)?;
     let _ = vec3_parts(Some(&Value::Object(object.clone())))?;
     Ok(Value::Object(object.clone()))
 }
@@ -1381,9 +1379,7 @@ fn project_surface_evidence(
         let status = row_object
             .get("status")
             .and_then(Value::as_str)
-            .filter(|status| {
-                matches!(*status, "measured" | "no-support-face" | "unmeasurable")
-            })
+            .filter(|status| matches!(*status, "measured" | "no-support-face" | "unmeasurable"))
             .ok_or_else(surface_incompatible)?;
         let mut projected = Map::new();
         projected.insert("detailId".to_owned(), json!(detail_id));
@@ -1407,8 +1403,7 @@ fn project_surface_evidence(
             for field in ["uMin", "uMax", "vMin", "vMax"] {
                 let _ = surface_number(sides, field)?;
             }
-            let plane_distance =
-                surface_object_field(row_object, "detailPlaneDistance")?;
+            let plane_distance = surface_object_field(row_object, "detailPlaneDistance")?;
             let _ = surface_number(plane_distance, "min")?;
             let _ = surface_number(plane_distance, "max")?;
             let _ = surface_bool(row_object, "withinSupport")?;
@@ -1422,7 +1417,10 @@ fn project_surface_evidence(
             }
             projected.insert(
                 "supportFaceId".to_owned(),
-                row_object.get("supportFaceId").cloned().unwrap_or(Value::Null),
+                row_object
+                    .get("supportFaceId")
+                    .cloned()
+                    .unwrap_or(Value::Null),
             );
             projected.insert("supportNormal".to_owned(), normal);
             projected.insert(
@@ -1451,10 +1449,7 @@ fn project_surface_evidence(
                 json!(surface_number(row_object, "tolerance")?),
             );
             for field in ["detailVertexCount", "supportVertexCount"] {
-                projected.insert(
-                    field.to_owned(),
-                    json!(surface_u64(row_object, field)?),
-                );
+                projected.insert(field.to_owned(), json!(surface_u64(row_object, field)?));
             }
             projected.insert(
                 "facesTruncated".to_owned(),
@@ -1517,10 +1512,7 @@ fn project_surface_evidence(
             "tolerance",
             "angleToleranceDegrees",
         ] {
-            projected.insert(
-                field.to_owned(),
-                json!(surface_number(row_object, field)?),
-            );
+            projected.insert(field.to_owned(), json!(surface_number(row_object, field)?));
         }
         projected.insert("candidate".to_owned(), json!(true));
         projected.insert("defectClaim".to_owned(), json!(false));
@@ -1543,7 +1535,13 @@ fn project_surface_evidence(
     }
 
     let search = surface_object_field(object, "search")?;
-    for field in ["partsScanned", "facesScanned", "maxFacesPerPart", "facePairsChecked", "facePairBudget"] {
+    for field in [
+        "partsScanned",
+        "facesScanned",
+        "maxFacesPerPart",
+        "facePairsChecked",
+        "facePairBudget",
+    ] {
         let _ = surface_u64(search, field)?;
     }
     let _ = surface_bool(search, "truncated")?;
@@ -1589,9 +1587,7 @@ fn project_surface_evidence(
     }))
 }
 
-fn spatial_world_bounds(
-    response: &Value,
-) -> Result<Option<([f64; 3], [f64; 3])>, CallToolResult> {
+fn spatial_world_bounds(response: &Value) -> Result<Option<([f64; 3], [f64; 3])>, CallToolResult> {
     match response.get("bounds") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Object(bounds)) => {
@@ -1601,9 +1597,7 @@ fn spatial_world_bounds(
                 .ok_or_else(|| incompatible("The Modler app returned incomplete mesh bounds."))?;
             let min = vec3_parts(world.get("min"))?;
             let max = vec3_parts(world.get("max"))?;
-            if (0..3).any(|axis| {
-                !(max[axis] - min[axis]).is_finite() || max[axis] < min[axis]
-            }) {
+            if (0..3).any(|axis| !(max[axis] - min[axis]).is_finite() || max[axis] < min[axis]) {
                 return Err(incompatible(
                     "The Modler app returned incomplete mesh bounds.",
                 ));
@@ -1657,8 +1651,17 @@ fn render_camera_matrices(render_value: &Value) -> Option<Value> {
     let projection_matrix = matrix("projectionMatrix")?;
     let mut matrices = Map::new();
     matrices.insert("viewMatrix".to_owned(), Value::Array(view_matrix));
-    matrices.insert("projectionMatrix".to_owned(), Value::Array(projection_matrix));
-    for field in ["renderHeadingDegrees", "rasterProjection", "framing", "fixedCamera", "camera"] {
+    matrices.insert(
+        "projectionMatrix".to_owned(),
+        Value::Array(projection_matrix),
+    );
+    for field in [
+        "renderHeadingDegrees",
+        "rasterProjection",
+        "framing",
+        "fixedCamera",
+        "camera",
+    ] {
         if let Some(value) = render_value.get(field).filter(|value| !value.is_null()) {
             matrices.insert(field.to_owned(), value.clone());
         }
@@ -1666,7 +1669,10 @@ fn render_camera_matrices(render_value: &Value) -> Option<Value> {
     if let Some(camera_id) = render_value.get("cameraId").and_then(Value::as_str) {
         matrices.insert("cameraId".to_owned(), json!(camera_id));
     }
-    if let Some(pivot) = render_value.get("rasterPivot").filter(|value| value.is_object()) {
+    if let Some(pivot) = render_value
+        .get("rasterPivot")
+        .filter(|value| value.is_object())
+    {
         matrices.insert("pivot".to_owned(), pivot.clone());
     }
     if let Some(angle) = render_value
@@ -1676,7 +1682,10 @@ fn render_camera_matrices(render_value: &Value) -> Option<Value> {
     {
         matrices.insert("angleDegrees".to_owned(), json!(angle));
     }
-    if let Some(animated) = render_value.get("animatedCamera").filter(|value| value.is_object()) {
+    if let Some(animated) = render_value
+        .get("animatedCamera")
+        .filter(|value| value.is_object())
+    {
         matrices.insert("animatedCamera".to_owned(), animated.clone());
     }
     Some(Value::Object(matrices))
@@ -1717,7 +1726,8 @@ fn project_visibility_measurement(
         Some(Value::Array(caveats)) => {
             let mut result = Vec::new();
             for caveat in caveats {
-                let Some(caveat) = caveat.as_str().filter(|caveat| !caveat.trim().is_empty()) else {
+                let Some(caveat) = caveat.as_str().filter(|caveat| !caveat.trim().is_empty())
+                else {
                     return Err(incompatible(
                         "The Modler app returned an unexpected visibility caveat row.",
                     ));
@@ -1842,8 +1852,14 @@ fn project_visibility_measurement(
         caveats,
         targets,
         camera_matrices,
-        timing: render_value.get("timing").filter(|value| value.is_object()).cloned(),
-        seam: render_value.get("seam").filter(|value| value.is_object()).cloned(),
+        timing: render_value
+            .get("timing")
+            .filter(|value| value.is_object())
+            .cloned(),
+        seam: render_value
+            .get("seam")
+            .filter(|value| value.is_object())
+            .cloned(),
         masks_present,
         composition_available,
         appearance_lighting: render_value
@@ -1910,16 +1926,8 @@ fn bounded_issue_list(ids: &[String]) -> (Vec<Value>, usize) {
     (listed, omitted)
 }
 
-fn composition_sampled_frame_rows(
-    check_rows: &[Value],
-) -> (Vec<Value>, Vec<Value>, Value) {
-    let mut frame_rows: Vec<(
-        Option<f64>,
-        Option<f64>,
-        Vec<String>,
-        String,
-        Value,
-    )> = Vec::new();
+fn composition_sampled_frame_rows(check_rows: &[Value]) -> (Vec<Value>, Vec<Value>, Value) {
+    let mut frame_rows: Vec<(Option<f64>, Option<f64>, Vec<String>, String, Value)> = Vec::new();
     for check in check_rows {
         let Some(targets) = check.get("targets").and_then(Value::as_array) else {
             continue;
@@ -1935,27 +1943,16 @@ fn composition_sampled_frame_rows(
         } else {
             "view:unknown".to_owned()
         };
-        let clip = check
-            .get("clipId")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let clip = check.get("clipId").and_then(Value::as_str).unwrap_or("");
         let frame = check
             .get("frame")
             .and_then(Value::as_u64)
             .map(|value| value.to_string())
             .unwrap_or_default();
-        let masks_missing = check
-            .get("maskEvidence")
-            .and_then(Value::as_str)
-            == Some("missing");
-        let check_deliberate = check
-            .get("deliberateCrop")
-            .and_then(Value::as_bool)
-            == Some(true);
-        let check_composition_missing = check
-            .get("compositionAvailable")
-            .and_then(Value::as_bool)
-            == Some(false);
+        let masks_missing = check.get("maskEvidence").and_then(Value::as_str) == Some("missing");
+        let check_deliberate = check.get("deliberateCrop").and_then(Value::as_bool) == Some(true);
+        let check_composition_missing =
+            check.get("compositionAvailable").and_then(Value::as_bool) == Some(false);
         for target in targets {
             let Some(id) = target.get("id").and_then(Value::as_str) else {
                 continue;
@@ -1967,7 +1964,11 @@ fn composition_sampled_frame_rows(
             let contrast_status = composition
                 .and_then(|value| value.pointer("/contrast/status"))
                 .and_then(Value::as_str)
-                .unwrap_or(if composition.is_some() { "unmeasured" } else { "missing" });
+                .unwrap_or(if composition.is_some() {
+                    "unmeasured"
+                } else {
+                    "missing"
+                });
             let mut flags: Vec<String> = composition.map(composition_flags).unwrap_or_default();
             if masks_missing {
                 push_unique_string(&mut flags, "missing-masks");
@@ -1986,9 +1987,7 @@ fn composition_sampled_frame_rows(
             }
             let deliberate_crop = flags.iter().any(|flag| flag == "deliberate-crop");
             let occluded = flags.iter().any(|flag| flag == "occluded");
-            let transparent_foreground = flags
-                .iter()
-                .any(|flag| flag == "transparent-foreground");
+            let transparent_foreground = flags.iter().any(|flag| flag == "transparent-foreground");
             let missing_masks = masks_missing || flags.iter().any(|flag| flag == "missing-masks");
             let missing_composition =
                 composition.is_none() || flags.iter().any(|flag| flag == "missing-composition");
@@ -2078,9 +2077,7 @@ fn composition_sampled_frame_rows(
         .count();
     let mut margin_rows: Vec<(f64, String, Value)> = frame_rows
         .iter()
-        .filter_map(|(margin, _, _, id, row)| {
-            margin.map(|value| (value, id.clone(), row.clone()))
-        })
+        .filter_map(|(margin, _, _, id, row)| margin.map(|value| (value, id.clone(), row.clone())))
         .collect();
     margin_rows.sort_by(|left, right| {
         left.0
@@ -2139,10 +2136,7 @@ fn composition_sampled_frame_rows(
         let ids = category_lists.remove(key).unwrap_or_default();
         let (listed, omitted) = bounded_issue_list(&ids);
         let field = key.replace('-', "_");
-        category_json.insert(
-            format!("{field}Count"),
-            json!(ids.len()),
-        );
+        category_json.insert(format!("{field}Count"), json!(ids.len()));
         category_json.insert(
             field,
             json!({
@@ -2157,12 +2151,27 @@ fn composition_sampled_frame_rows(
     counts.insert("sampledFrames".to_owned(), json!(sampled));
     counts.insert("measuredMarginCount".to_owned(), json!(measured_margin));
     counts.insert("measuredContrastCount".to_owned(), json!(measured_contrast));
-    counts.insert("measuredSeparationCount".to_owned(), json!(measured_contrast));
+    counts.insert(
+        "measuredSeparationCount".to_owned(),
+        json!(measured_contrast),
+    );
     counts.insert("byWeakestMarginOmitted".to_owned(), json!(omitted_margin));
-    counts.insert("byWeakestContrastOmitted".to_owned(), json!(omitted_contrast));
-    counts.insert("byWeakestMargin".to_owned(), Value::Array(by_weakest_margin.clone()));
-    counts.insert("byWeakestContrast".to_owned(), Value::Array(by_weakest_contrast.clone()));
-    counts.insert("byWeakestSeparation".to_owned(), Value::Array(by_weakest_contrast.clone()));
+    counts.insert(
+        "byWeakestContrastOmitted".to_owned(),
+        json!(omitted_contrast),
+    );
+    counts.insert(
+        "byWeakestMargin".to_owned(),
+        Value::Array(by_weakest_margin.clone()),
+    );
+    counts.insert(
+        "byWeakestContrast".to_owned(),
+        Value::Array(by_weakest_contrast.clone()),
+    );
+    counts.insert(
+        "byWeakestSeparation".to_owned(),
+        Value::Array(by_weakest_contrast.clone()),
+    );
     counts.insert("categories".to_owned(), Value::Object(category_json));
     (
         by_weakest_margin,
@@ -2203,7 +2212,11 @@ async fn execute_visibility_checks(
             }
             if check.deliberate_crop {
                 for id in &check.target_ids {
-                    if !group.deliberate_crop_targets.iter().any(|existing| existing == id) {
+                    if !group
+                        .deliberate_crop_targets
+                        .iter()
+                        .any(|existing| existing == id)
+                    {
                         group.deliberate_crop_targets.push(id.clone());
                     }
                 }
@@ -2258,10 +2271,7 @@ async fn execute_visibility_checks(
                 json!(group.deliberate_crop_targets),
             );
         }
-        render_request.insert(
-            "visiblePixelTargets".to_owned(),
-            json!(group.target_ids),
-        );
+        render_request.insert("visiblePixelTargets".to_owned(), json!(group.target_ids));
         render_request.insert("visiblePixelMasks".to_owned(), json!(true));
         let render_value = match transport.render(Value::Object(render_request)).await {
             Ok(value) => value,
@@ -2341,7 +2351,11 @@ async fn execute_visibility_checks(
         row.insert("sampleHeight".to_owned(), json!(measurement.sample_height));
         row.insert(
             "maskEvidence".to_owned(),
-            json!(if measurement.masks_present { "present" } else { "missing" }),
+            json!(if measurement.masks_present {
+                "present"
+            } else {
+                "missing"
+            }),
         );
         row.insert(
             "compositionAvailable".to_owned(),
@@ -2450,11 +2464,7 @@ async fn execute_visibility_checks(
     let any_clip_camera = checks.iter().any(|check| {
         check.clip_id.is_some() && matches!(check.camera, VisibilityCamera::CameraId(_))
     });
-    let coverage_summary = visibility_coverage_summary(
-        &check_rows,
-        &groups,
-        &measurements,
-    );
+    let coverage_summary = visibility_coverage_summary(&check_rows, &groups, &measurements);
     let mut seam_rows: Vec<Value> = Vec::new();
     let mut seen_seam_sources: Vec<String> = Vec::new();
     for key in &measurement_order {
@@ -2466,10 +2476,15 @@ async fn execute_visibility_checks(
         };
         let identity = format!(
             "{}|{}",
-            seam.get("sourceId").and_then(Value::as_str).unwrap_or("unknown"),
+            seam.get("sourceId")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown"),
             seam.get("clipId").and_then(Value::as_str).unwrap_or("")
         );
-        if seen_seam_sources.iter().any(|existing| existing == &identity) {
+        if seen_seam_sources
+            .iter()
+            .any(|existing| existing == &identity)
+        {
             continue;
         }
         seen_seam_sources.push(identity);
@@ -2495,10 +2510,7 @@ async fn execute_visibility_checks(
         visibility.insert("seamEvidence".to_owned(), Value::Array(seam_rows.clone()));
     }
     if any_clip_camera {
-        visibility.insert(
-            "coverageEvidence".to_owned(),
-            coverage_summary.clone(),
-        );
+        visibility.insert("coverageEvidence".to_owned(), coverage_summary.clone());
     }
     if composition_counts["compositionAvailable"].as_bool() == Some(true) {
         let mut frame_evidence = Map::new();
@@ -2526,7 +2538,10 @@ async fn execute_visibility_checks(
             "byWeakestContrastOmitted".to_owned(),
             composition_counts["byWeakestContrastOmitted"].clone(),
         );
-        frame_evidence.insert("byWeakestMargin".to_owned(), Value::Array(by_weakest_margin));
+        frame_evidence.insert(
+            "byWeakestMargin".to_owned(),
+            Value::Array(by_weakest_margin),
+        );
         frame_evidence.insert(
             "byWeakestContrast".to_owned(),
             Value::Array(by_weakest_contrast.clone()),
@@ -2570,10 +2585,7 @@ async fn execute_visibility_checks(
 fn visibility_coverage_summary(
     check_rows: &[Value],
     groups: &[VisibilityGroup],
-    measurements: &HashMap<
-        (VisibilityCamera, Option<String>, Option<u64>, bool),
-        GroupVisibility,
-    >,
+    measurements: &HashMap<(VisibilityCamera, Option<String>, Option<u64>, bool), GroupVisibility>,
 ) -> Value {
     let mut planned_by_clip: HashMap<String, Vec<u64>> = HashMap::new();
     let mut sampled_by_clip: HashMap<String, Vec<u64>> = HashMap::new();
@@ -2592,12 +2604,7 @@ fn visibility_coverage_summary(
             .and_then(|item| item.timing.as_ref())
             .and_then(|timing| timing.get("sampleFrames"))
             .and_then(Value::as_array)
-            .map(|frames| {
-                frames
-                    .iter()
-                    .filter_map(Value::as_u64)
-                    .collect::<Vec<_>>()
-            });
+            .map(|frames| frames.iter().filter_map(Value::as_u64).collect::<Vec<_>>());
         if let Some(frames) = planned {
             planned_by_clip.insert(clip_id.clone(), frames);
         }
@@ -2622,9 +2629,9 @@ fn visibility_coverage_summary(
         }
     }
     if clip_ids.is_empty() {
-        let has_pose_frame = check_rows.iter().any(|row| {
-            row.get("frame").is_some() || row.get("clipId").is_some()
-        });
+        let has_pose_frame = check_rows
+            .iter()
+            .any(|row| row.get("frame").is_some() || row.get("clipId").is_some());
         return json!({
             "status": if has_pose_frame { "incomplete" } else { "not-applicable" },
             "complete": false,
@@ -2747,7 +2754,10 @@ fn visibility_actions(visibility: &Value) -> Vec<String> {
                 continue;
             };
             let status = target.get("status").and_then(Value::as_str).unwrap_or("");
-            let visible = target.get("visiblePixels").and_then(Value::as_u64).unwrap_or(0);
+            let visible = target
+                .get("visiblePixels")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             let silhouette = target
                 .get("silhouettePixels")
                 .and_then(Value::as_u64)
@@ -3101,7 +3111,9 @@ fn require_string_list(value: &Value, field: &str) -> Result<Vec<String>, Baseli
 fn project_baseline_counts(value: &Value) -> Result<Value, BaselineCaptureFailure> {
     let object = value
         .as_object()
-        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.counts"))?;
+        .ok_or(BaselineCaptureFailure::Unsupported(
+            "baselineMetrics.counts",
+        ))?;
     let _ = object;
     let mut projected = Map::new();
     for field in [
@@ -3116,10 +3128,7 @@ fn project_baseline_counts(value: &Value) -> Result<Value, BaselineCaptureFailur
         "mappedFaceCount",
         "normalMappedFaceCount",
     ] {
-        projected.insert(
-            field.to_owned(),
-            json!(require_u64_field(value, field)?),
-        );
+        projected.insert(field.to_owned(), json!(require_u64_field(value, field)?));
     }
     Ok(Value::Object(projected))
 }
@@ -3127,7 +3136,9 @@ fn project_baseline_counts(value: &Value) -> Result<Value, BaselineCaptureFailur
 fn project_baseline_surface(value: &Value) -> Result<Value, BaselineCaptureFailure> {
     let _ = value
         .as_object()
-        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.surface"))?;
+        .ok_or(BaselineCaptureFailure::Unsupported(
+            "baselineMetrics.surface",
+        ))?;
     if value.get("unit").and_then(Value::as_str) != Some("square-meters") {
         return Err(BaselineCaptureFailure::Unsupported(
             "baselineMetrics.surface.unit",
@@ -3204,37 +3215,31 @@ fn project_baseline_metrics(
             "baselineMetrics.scope.targetIds",
         ));
     }
-    let scope_counts = project_baseline_counts(
-        scope_value
-            .get("counts")
-            .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scope.counts"))?,
-    )?;
-    let scope_surface = project_baseline_surface(
-        scope_value
-            .get("surface")
-            .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scope.surface"))?,
-    )?;
+    let scope_counts = project_baseline_counts(scope_value.get("counts").ok_or(
+        BaselineCaptureFailure::Unsupported("baselineMetrics.scope.counts"),
+    )?)?;
+    let scope_surface = project_baseline_surface(scope_value.get("surface").ok_or(
+        BaselineCaptureFailure::Unsupported("baselineMetrics.scope.surface"),
+    )?)?;
 
     let scene_value = render_value
         .get("baselineMetrics")
         .and_then(|value| value.get("scene"))
         .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scene"))?;
-    let scene_counts = project_baseline_counts(
-        scene_value
-            .get("counts")
-            .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scene.counts"))?,
-    )?;
-    let scene_surface = project_baseline_surface(
-        scene_value
-            .get("surface")
-            .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.scene.surface"))?,
-    )?;
+    let scene_counts = project_baseline_counts(scene_value.get("counts").ok_or(
+        BaselineCaptureFailure::Unsupported("baselineMetrics.scene.counts"),
+    )?)?;
+    let scene_surface = project_baseline_surface(scene_value.get("surface").ok_or(
+        BaselineCaptureFailure::Unsupported("baselineMetrics.scene.surface"),
+    )?)?;
 
     let raw_targets = render_value
         .get("baselineMetrics")
         .and_then(|value| value.get("targets"))
         .and_then(Value::as_object)
-        .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.targets"))?;
+        .ok_or(BaselineCaptureFailure::Unsupported(
+            "baselineMetrics.targets",
+        ))?;
     let mut targets = Map::new();
     for target_id in requested_targets {
         let target = raw_targets
@@ -3253,16 +3258,12 @@ fn project_baseline_metrics(
                 "baselineMetrics.targets.kind",
             ))?;
         let member_part_ids = require_string_list(target_value, "memberPartIds")?;
-        let counts = project_baseline_counts(
-            target_value
-                .get("counts")
-                .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.targets.counts"))?,
-        )?;
-        let surface = project_baseline_surface(
-            target_value
-                .get("surface")
-                .ok_or(BaselineCaptureFailure::Unsupported("baselineMetrics.targets.surface"))?,
-        )?;
+        let counts = project_baseline_counts(target_value.get("counts").ok_or(
+            BaselineCaptureFailure::Unsupported("baselineMetrics.targets.counts"),
+        )?)?;
+        let surface = project_baseline_surface(target_value.get("surface").ok_or(
+            BaselineCaptureFailure::Unsupported("baselineMetrics.targets.surface"),
+        )?)?;
         targets.insert(
             target_id.clone(),
             json!({
@@ -3364,7 +3365,10 @@ fn project_capture_view(
     if let Some(camera_id) = render_value.get("cameraId").and_then(Value::as_str) {
         camera_matrices.insert("cameraId".to_owned(), json!(camera_id));
     }
-    if let Some(pivot) = render_value.get("rasterPivot").filter(|value| value.is_object()) {
+    if let Some(pivot) = render_value
+        .get("rasterPivot")
+        .filter(|value| value.is_object())
+    {
         camera_matrices.insert("pivot".to_owned(), pivot.clone());
     }
     if let Some(angle) = render_value
@@ -3391,23 +3395,14 @@ fn project_capture_view(
         ));
     }
     let expected = expected_mask_length(measurement.sample_width, measurement.sample_height);
-    let scene_mask = project_mask_string(
-        masks.get("scene"),
-        expected,
-        "visiblePixels.masks.scene",
+    let scene_mask =
+        project_mask_string(masks.get("scene"), expected, "visiblePixels.masks.scene")?;
+    let visible_masks = masks.get("visible").and_then(Value::as_object).ok_or(
+        BaselineCaptureFailure::Unsupported("visiblePixels.masks.visible"),
     )?;
-    let visible_masks = masks
-        .get("visible")
-        .and_then(Value::as_object)
-        .ok_or(BaselineCaptureFailure::Unsupported(
-            "visiblePixels.masks.visible",
-        ))?;
-    let silhouette_masks = masks
-        .get("silhouette")
-        .and_then(Value::as_object)
-        .ok_or(BaselineCaptureFailure::Unsupported(
-            "visiblePixels.masks.silhouette",
-        ))?;
+    let silhouette_masks = masks.get("silhouette").and_then(Value::as_object).ok_or(
+        BaselineCaptureFailure::Unsupported("visiblePixels.masks.silhouette"),
+    )?;
 
     let metrics = project_baseline_metrics(render_value, &group.target_ids)?;
     let mut target_rows = Map::new();
@@ -3531,10 +3526,7 @@ fn project_capture_view(
             "sampleHeight": measurement.sample_height,
         }),
     );
-    view.insert(
-        "cameraMatrices".to_owned(),
-        Value::Object(camera_matrices),
-    );
+    view.insert("cameraMatrices".to_owned(), Value::Object(camera_matrices));
     view.insert(
         "scope".to_owned(),
         json!({
@@ -3551,7 +3543,10 @@ fn project_capture_view(
         }),
     );
     view.insert("targets".to_owned(), Value::Object(target_rows));
-    if let Some(appearance) = render_value.get("appearance").filter(|value| value.is_object()) {
+    if let Some(appearance) = render_value
+        .get("appearance")
+        .filter(|value| value.is_object())
+    {
         view.insert("appearance".to_owned(), appearance.clone());
     }
     view.insert(
@@ -3588,7 +3583,15 @@ fn baseline_receipt(snapshot: &Value, insert: &BaselineInsert) -> Value {
     let mut views: Vec<Value> = Vec::new();
     for view in snapshot["views"].as_array().into_iter().flatten() {
         let mut view_summary = Map::new();
-        for field in ["key", "camera", "pose", "viewport", "cameraMatrices", "scope", "caveats"] {
+        for field in [
+            "key",
+            "camera",
+            "pose",
+            "viewport",
+            "cameraMatrices",
+            "scope",
+            "caveats",
+        ] {
             if let Some(value) = view.get(field) {
                 view_summary.insert(field.to_owned(), value.clone());
             }
@@ -3661,7 +3664,11 @@ async fn capture_baseline_snapshot(
             }
             if check.deliberate_crop {
                 for id in &check.target_ids {
-                    if !group.deliberate_crop_targets.iter().any(|existing| existing == id) {
+                    if !group
+                        .deliberate_crop_targets
+                        .iter()
+                        .any(|existing| existing == id)
+                    {
                         group.deliberate_crop_targets.push(id.clone());
                     }
                 }
@@ -3720,10 +3727,7 @@ async fn capture_baseline_snapshot(
                 json!(group.deliberate_crop_targets),
             );
         }
-        render_request.insert(
-            "visiblePixelTargets".to_owned(),
-            json!(group.target_ids),
-        );
+        render_request.insert("visiblePixelTargets".to_owned(), json!(group.target_ids));
         render_request.insert("visiblePixelMasks".to_owned(), json!(true));
         let render_value = match transport.render(Value::Object(render_request)).await {
             Ok(value) => value,
@@ -3772,11 +3776,7 @@ async fn capture_baseline_snapshot(
                     ),
                 ));
             }
-            None => {
-                return Ok(Err(BaselineCaptureFailure::Unsupported(
-                    "render.result",
-                )))
-            }
+            None => return Ok(Err(BaselineCaptureFailure::Unsupported("render.result"))),
         }
         let revision = response_revision(&render_value).ok_or_else(|| {
             incompatible("The Modler app returned an unexpected baseline capture render result.")
@@ -4021,8 +4021,14 @@ fn surface_fraction_delta(
         .get(fraction_field)
         .and_then(Value::as_f64)
         .filter(|value| value.is_finite());
-    let base_reason = base_surface.get("unmeasuredReason").cloned().unwrap_or(Value::Null);
-    let current_reason = current_surface.get("unmeasuredReason").cloned().unwrap_or(Value::Null);
+    let base_reason = base_surface
+        .get("unmeasuredReason")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let current_reason = current_surface
+        .get("unmeasuredReason")
+        .cloned()
+        .unwrap_or(Value::Null);
     match (base_fraction, current_fraction) {
         (Some(base), Some(current)) => (
             json!(round_delta(current - base)),
@@ -4030,18 +4036,8 @@ fn surface_fraction_delta(
             base_reason,
             current_reason,
         ),
-        (None, _) => (
-            Value::Null,
-            "unmeasured",
-            base_reason,
-            current_reason,
-        ),
-        (_, None) => (
-            Value::Null,
-            "unmeasured",
-            base_reason,
-            current_reason,
-        ),
+        (None, _) => (Value::Null, "unmeasured", base_reason, current_reason),
+        (_, None) => (Value::Null, "unmeasured", base_reason, current_reason),
     }
 }
 
@@ -4071,7 +4067,10 @@ fn compare_surface(base: Option<&Value>, current: Option<&Value>) -> Value {
             .filter(|number| number.is_finite())
     };
     let area_delta = |field: &str| -> Value {
-        match (number_field(base_value, field), number_field(current_value, field)) {
+        match (
+            number_field(base_value, field),
+            number_field(current_value, field),
+        ) {
             (Some(base), Some(current)) => json!(round_delta(current - base)),
             _ => Value::Null,
         }
@@ -4080,26 +4079,27 @@ fn compare_surface(base: Option<&Value>, current: Option<&Value>) -> Value {
     let current_measured = number_field(current_value, "measuredArea").unwrap_or(0.0);
     let (mapped_fraction_delta, mapped_status, base_mapped_reason, current_mapped_reason) =
         surface_fraction_delta(base_value, current_value, "mappedAreaFraction");
-    let (
-        normal_fraction_delta,
-        normal_status,
-        base_normal_reason,
-        current_normal_reason,
-    ) = surface_fraction_delta(base_value, current_value, "normalMappedAreaFraction");
-    let mapped_measured = base_measured > 0.0
-        && current_measured > 0.0
-        && mapped_status == "measured";
-    let normal_measured = base_measured > 0.0
-        && current_measured > 0.0
-        && normal_status == "measured";
+    let (normal_fraction_delta, normal_status, base_normal_reason, current_normal_reason) =
+        surface_fraction_delta(base_value, current_value, "normalMappedAreaFraction");
+    let mapped_measured =
+        base_measured > 0.0 && current_measured > 0.0 && mapped_status == "measured";
+    let normal_measured =
+        base_measured > 0.0 && current_measured > 0.0 && normal_status == "measured";
     let mut delta = Map::new();
     delta.insert("measuredArea".to_owned(), area_delta("measuredArea"));
     delta.insert("mappedArea".to_owned(), area_delta("mappedArea"));
-    delta.insert("normalMappedArea".to_owned(), area_delta("normalMappedArea"));
+    delta.insert(
+        "normalMappedArea".to_owned(),
+        area_delta("normalMappedArea"),
+    );
     delta.insert("mappedAreaFraction".to_owned(), mapped_fraction_delta);
     delta.insert(
         "mappedAreaFractionStatus".to_owned(),
-        json!(if mapped_measured { "measured" } else { "unmeasured" }),
+        json!(if mapped_measured {
+            "measured"
+        } else {
+            "unmeasured"
+        }),
     );
     delta.insert(
         "mappedAreaFractionUnmeasured".to_owned(),
@@ -4120,7 +4120,11 @@ fn compare_surface(base: Option<&Value>, current: Option<&Value>) -> Value {
     delta.insert("normalMappedAreaFraction".to_owned(), normal_fraction_delta);
     delta.insert(
         "normalMappedAreaFractionStatus".to_owned(),
-        json!(if normal_measured { "measured" } else { "unmeasured" }),
+        json!(if normal_measured {
+            "measured"
+        } else {
+            "unmeasured"
+        }),
     );
     delta.insert(
         "normalMappedAreaFractionUnmeasured".to_owned(),
@@ -4186,25 +4190,17 @@ fn appearance_mean_rgb(
     if rgb.len() != 3 {
         return None;
     }
-    let channels = rgb
-        .iter()
-        .map(Value::as_f64)
-        .collect::<Option<Vec<_>>>()?;
+    let channels = rgb.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()?;
     Some([channels[0], channels[1], channels[2]])
 }
 
-fn appearance_color_delta(
-    baseline: [f64; 3],
-    current: [f64; 3],
-) -> ([f64; 3], bool) {
+fn appearance_color_delta(baseline: [f64; 3], current: [f64; 3]) -> ([f64; 3], bool) {
     let delta = [
         round_delta(current[0] - baseline[0]),
         round_delta(current[1] - baseline[1]),
         round_delta(current[2] - baseline[2]),
     ];
-    let changed = delta
-        .iter()
-        .any(|channel| channel.abs() >= 0.5);
+    let changed = delta.iter().any(|channel| channel.abs() >= 0.5);
     (delta, changed)
 }
 
@@ -4306,27 +4302,19 @@ fn current_target_visibility(render: &Value, target_id: &str) -> Value {
     let visible_pixels = render["visiblePixels"]["visibility"][target_id]
         .get("visiblePixels")
         .and_then(Value::as_u64)
-        .or_else(|| {
-            render["visiblePixels"]["counts"][target_id]
-                .as_u64()
-        });
+        .or_else(|| render["visiblePixels"]["counts"][target_id].as_u64());
     let silhouette_pixels = render["visiblePixels"]["visibility"][target_id]
         .get("silhouettePixels")
         .and_then(Value::as_u64)
-        .or_else(|| {
-            render["visiblePixels"]["silhouettes"][target_id]
-                .as_u64()
-        });
+        .or_else(|| render["visiblePixels"]["silhouettes"][target_id].as_u64());
     let ratio = render["visiblePixels"]["visibility"][target_id]
         .get("visibilityRatio")
         .and_then(Value::as_f64)
-        .or_else(|| {
-            match (visible_pixels, silhouette_pixels) {
-                (Some(visible), Some(silhouette)) if silhouette > 0 => {
-                    Some(visible as f64 / silhouette as f64)
-                }
-                _ => None,
+        .or_else(|| match (visible_pixels, silhouette_pixels) {
+            (Some(visible), Some(silhouette)) if silhouette > 0 => {
+                Some(visible as f64 / silhouette as f64)
             }
+            _ => None,
         });
     let approximate = render["visiblePixels"]["visibility"][target_id]
         .get("approximate")
@@ -4354,12 +4342,7 @@ fn push_unique_string(list: &mut Vec<String>, value: &str) {
     }
 }
 
-fn compare_view_flag_finding(
-    code: &str,
-    view_key: &str,
-    reason: &str,
-    extra: Value,
-) -> Value {
+fn compare_view_flag_finding(code: &str, view_key: &str, reason: &str, extra: Value) -> Value {
     let mut map = Map::new();
     map.insert("code".to_owned(), json!(code));
     map.insert("evidence".to_owned(), json!("measured"));
@@ -4377,12 +4360,7 @@ fn compare_view_flag_finding(
     Value::Object(map)
 }
 
-fn skipped_compare_view(
-    view: &Value,
-    reason: &str,
-    flag: &str,
-    detail: &str,
-) -> Value {
+fn skipped_compare_view(view: &Value, reason: &str, flag: &str, detail: &str) -> Value {
     let key = view
         .get("key")
         .and_then(Value::as_str)
@@ -4499,7 +4477,8 @@ fn compare_composition_targets(
     let current_margin = current.and_then(composition_margin_min);
     let base_visible = baseline.and_then(|value| composition_fraction(value, "visibleFraction"));
     let current_visible = current.and_then(|value| composition_fraction(value, "visibleFraction"));
-    let base_frame = baseline.and_then(|value| composition_fraction(value, "occupiedFrameFraction"));
+    let base_frame =
+        baseline.and_then(|value| composition_fraction(value, "occupiedFrameFraction"));
     let current_frame =
         current.and_then(|value| composition_fraction(value, "occupiedFrameFraction"));
     let delta = |left: Option<f64>, right: Option<f64>| -> Value {
@@ -4690,8 +4669,14 @@ async fn compare_baseline_view(
         .and_then(Value::as_f64)
         .or_else(|| matrices.get("renderHeadingDegrees").and_then(Value::as_f64))
         .unwrap_or(0.0);
-    let pose = view.get("pose").cloned().unwrap_or_else(|| json!({ "rest": true }));
-    let pose_clip = pose.get("clipId").and_then(Value::as_str).map(str::to_owned);
+    let pose = view
+        .get("pose")
+        .cloned()
+        .unwrap_or_else(|| json!({ "rest": true }));
+    let pose_clip = pose
+        .get("clipId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let pose_frame = pose.get("frame").and_then(Value::as_u64);
     let animated = matrices.get("animated").and_then(Value::as_bool) == Some(true)
         || pose.get("animated").and_then(Value::as_bool) == Some(true);
@@ -4762,10 +4747,7 @@ async fn compare_baseline_view(
     render_request.insert("height".to_owned(), json!(height));
     render_request.insert("visiblePixelTargets".to_owned(), json!(target_ids));
     render_request.insert("visiblePixelMasks".to_owned(), json!(true));
-    render_request.insert(
-        "storedCamera".to_owned(),
-        Value::Object(stored_camera),
-    );
+    render_request.insert("storedCamera".to_owned(), Value::Object(stored_camera));
     if let Some(clip_id) = &pose_clip {
         render_request.insert("clipId".to_owned(), json!(clip_id));
     }
@@ -4837,8 +4819,10 @@ async fn compare_baseline_view(
         _ => false,
     };
     let resolution_matched = match (
-        view.pointer("/viewport/sampleWidth").and_then(Value::as_u64),
-        view.pointer("/viewport/sampleHeight").and_then(Value::as_u64),
+        view.pointer("/viewport/sampleWidth")
+            .and_then(Value::as_u64),
+        view.pointer("/viewport/sampleHeight")
+            .and_then(Value::as_u64),
         render_value
             .pointer("/visiblePixels/sampleWidth")
             .and_then(Value::as_u64),
@@ -5071,14 +5055,8 @@ async fn compare_baseline_view(
             );
             continue;
         }
-        let counts = compare_counts(
-            base_row.get("counts"),
-            current_metric.get("counts"),
-        );
-        let surface = compare_surface(
-            base_row.get("surface"),
-            current_metric.get("surface"),
-        );
+        let counts = compare_counts(base_row.get("counts"), current_metric.get("counts"));
+        let surface = compare_surface(base_row.get("surface"), current_metric.get("surface"));
         let baseline_visibility = json!({
             "status": base_row.get("status").cloned().unwrap_or(Value::Null),
             "visiblePixels": base_row.get("visiblePixels").cloned().unwrap_or(Value::Null),
@@ -5156,9 +5134,7 @@ async fn compare_baseline_view(
                 }));
             }
         }
-        let base_visible = base_row
-            .get("visiblePixels")
-            .and_then(Value::as_u64);
+        let base_visible = base_row.get("visiblePixels").and_then(Value::as_u64);
         let current_visible = current_visibility
             .get("visiblePixels")
             .and_then(Value::as_u64);
@@ -5166,9 +5142,7 @@ async fn compare_baseline_view(
             (Some(base), Some(current)) => Some(current as i128 - base as i128),
             _ => None,
         };
-        let base_ratio = base_row
-            .get("visibilityRatio")
-            .and_then(Value::as_f64);
+        let base_ratio = base_row.get("visibilityRatio").and_then(Value::as_f64);
         let current_ratio = current_visibility
             .get("visibilityRatio")
             .and_then(Value::as_f64);
@@ -5309,9 +5283,7 @@ async fn compare_baseline_view(
                 }));
             }
         }
-        let base_visible_mask = base_row
-            .get("masks")
-            .and_then(|masks| masks.get("visible"));
+        let base_visible_mask = base_row.get("masks").and_then(|masks| masks.get("visible"));
         let current_visible_mask = current_masks
             .and_then(|masks| masks.get("visible"))
             .and_then(|visible| visible.get(target_id));
@@ -5409,11 +5381,23 @@ async fn compare_baseline_view(
     let base_scene_counts = view
         .get("scene")
         .and_then(|scene| scene.get("counts"))
-        .or_else(|| if view_index == 0 { fallback_scene_counts } else { None });
+        .or_else(|| {
+            if view_index == 0 {
+                fallback_scene_counts
+            } else {
+                None
+            }
+        });
     let base_scene_surface = view
         .get("scene")
         .and_then(|scene| scene.get("surface"))
-        .or_else(|| if view_index == 0 { fallback_scene_surface } else { None });
+        .or_else(|| {
+            if view_index == 0 {
+                fallback_scene_surface
+            } else {
+                None
+            }
+        });
     let current_scene_counts = render_value
         .get("baselineMetrics")
         .and_then(|value| value.get("scene"))
@@ -5514,8 +5498,7 @@ fn aggregate_worst_sampled_frames(views: &[Value]) -> Value {
             if status != Some("compared") && status != Some("partial") {
                 continue;
             }
-            let Some(current) = composition.get("current").filter(|value| value.is_object())
-            else {
+            let Some(current) = composition.get("current").filter(|value| value.is_object()) else {
                 continue;
             };
             let contrast_status = composition
@@ -5526,7 +5509,10 @@ fn aggregate_worst_sampled_frames(views: &[Value]) -> Value {
             let contrast = if contrast_status == "measured" {
                 composition_contrast_mean(current)
             } else {
-                if matches!(contrast_status, "confounded-lighting" | "lighting-unmeasured") {
+                if matches!(
+                    contrast_status,
+                    "confounded-lighting" | "lighting-unmeasured"
+                ) {
                     confounded_contrast += 1;
                 }
                 None
@@ -5556,7 +5542,10 @@ fn aggregate_worst_sampled_frames(views: &[Value]) -> Value {
                 row.insert("compositionStatus".to_owned(), status.clone());
             }
             if flags.iter().any(|flag| flag == "clipped")
-                || current.pointer("/clipping/clipped").and_then(Value::as_bool) == Some(true)
+                || current
+                    .pointer("/clipping/clipped")
+                    .and_then(Value::as_bool)
+                    == Some(true)
             {
                 row.insert("clipped".to_owned(), json!(true));
             }
@@ -5579,16 +5568,17 @@ fn aggregate_worst_sampled_frames(views: &[Value]) -> Value {
         }
     }
     let sampled_frames = rows.len();
-    let measured_margin = rows.iter().filter(|(margin, _, _, _)| margin.is_some()).count();
+    let measured_margin = rows
+        .iter()
+        .filter(|(margin, _, _, _)| margin.is_some())
+        .count();
     let measured_contrast = rows
         .iter()
         .filter(|(_, contrast, _, _)| contrast.is_some())
         .count();
     let mut margin_rows: Vec<(f64, String, Value)> = rows
         .iter()
-        .filter_map(|(margin, _, id, row)| {
-            margin.map(|value| (value, id.clone(), row.clone()))
-        })
+        .filter_map(|(margin, _, id, row)| margin.map(|value| (value, id.clone(), row.clone())))
         .collect();
     margin_rows.sort_by(|left, right| {
         left.0
@@ -5598,9 +5588,7 @@ fn aggregate_worst_sampled_frames(views: &[Value]) -> Value {
     });
     let mut contrast_rows: Vec<(f64, String, Value)> = rows
         .iter()
-        .filter_map(|(_, contrast, id, row)| {
-            contrast.map(|value| (value, id.clone(), row.clone()))
-        })
+        .filter_map(|(_, contrast, id, row)| contrast.map(|value| (value, id.clone(), row.clone())))
         .collect();
     contrast_rows.sort_by(|left, right| {
         left.0
@@ -5627,7 +5615,11 @@ fn aggregate_worst_sampled_frames(views: &[Value]) -> Value {
     })
 }
 
-fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views: Vec<Value>) -> Value {
+fn aggregate_baseline_comparison(
+    snapshot: &Value,
+    current_revision: u64,
+    views: Vec<Value>,
+) -> Value {
     let baseline_id = snapshot
         .get("baselineId")
         .and_then(Value::as_str)
@@ -5735,7 +5727,9 @@ fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views:
         json!("Composition evidence compares matched sampled frames only (stored fixed camera matrices, resolution and pose); occlusion, clipping, deliberate crops, transparency, transparent foreground, missing masks/composition, subpixel masks, unknown background and lighting/matrix changes are separate flags; unsampled poses are never inferred and weak margins/edge separation are not a universal artistic score."),
     ];
     if appearance_confounded {
-        caveats.push(json!("Lighting changed between capture and comparison, so color differences are confounded."));
+        caveats.push(json!(
+            "Lighting changed between capture and comparison, so color differences are confounded."
+        ));
     }
     let mut summary = Map::new();
     summary.insert("viewsTotal".to_owned(), json!(views.len()));
@@ -5744,12 +5738,27 @@ fn aggregate_baseline_comparison(snapshot: &Value, current_revision: u64, views:
     summary.insert("meanSilhouetteIoU".to_owned(), mean_iou);
     summary.insert("targetsCompared".to_owned(), json!(targets_compared));
     summary.insert("targetsSkipped".to_owned(), json!(targets_skipped));
-    summary.insert("visibilityLossCount".to_owned(), json!(visibility_loss_count));
-    summary.insert("visibilityGainCount".to_owned(), json!(visibility_gain_count));
-    summary.insert("appearanceChangedCount".to_owned(), json!(appearance_changed_count));
-    summary.insert("lightingConfounded".to_owned(), json!(appearance_confounded));
+    summary.insert(
+        "visibilityLossCount".to_owned(),
+        json!(visibility_loss_count),
+    );
+    summary.insert(
+        "visibilityGainCount".to_owned(),
+        json!(visibility_gain_count),
+    );
+    summary.insert(
+        "appearanceChangedCount".to_owned(),
+        json!(appearance_changed_count),
+    );
+    summary.insert(
+        "lightingConfounded".to_owned(),
+        json!(appearance_confounded),
+    );
     summary.insert("skippedDeltas".to_owned(), json!(skipped_deltas.len()));
-    summary.insert("compositionFlagCount".to_owned(), json!(composition_flag_count));
+    summary.insert(
+        "compositionFlagCount".to_owned(),
+        json!(composition_flag_count),
+    );
     summary.insert("flags".to_owned(), json!(flags));
     let worst_sampled_frames = aggregate_worst_sampled_frames(&views);
     json!({
@@ -5824,18 +5833,12 @@ impl SummaryCoverage {
             json!([self.spatial_measured, self.spatial_total]),
         );
         map.insert("spatialComplete".to_owned(), json!(self.spatial_complete));
-        map.insert(
-            "contact".to_owned(),
-            json!(status(self.contact_partial)),
-        );
+        map.insert("contact".to_owned(), json!(status(self.contact_partial)));
         map.insert(
             "intersections".to_owned(),
             json!(status(self.intersections_partial)),
         );
-        map.insert(
-            "geometry".to_owned(),
-            json!(status(self.geometry_partial)),
-        );
+        map.insert("geometry".to_owned(), json!(status(self.geometry_partial)));
         map.insert(
             "materials".to_owned(),
             json!(status(self.materials_partial)),
@@ -5891,9 +5894,9 @@ fn summarize_coverage(review: &Value) -> SummaryCoverage {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let check_partial = |name: &str| {
-        checks.iter().any(|entry| {
-            entry.get("check").and_then(Value::as_str) == Some(name)
-        })
+        checks
+            .iter()
+            .any(|entry| entry.get("check").and_then(Value::as_str) == Some(name))
     };
     let focus_requested = review["facts"]["focus"]["requested"]
         .as_bool()
@@ -5905,9 +5908,7 @@ fn summarize_coverage(review: &Value) -> SummaryCoverage {
     let focus_count = focus_nodes.len() as u64;
     let focus_spatial_measured = focus_nodes
         .iter()
-        .filter(|node| {
-            node["spatial"]["measured"].as_bool() == Some(true)
-        })
+        .filter(|node| node["spatial"]["measured"].as_bool() == Some(true))
         .count() as u64;
     let focus_partial_count = focus_nodes
         .iter()
@@ -5918,14 +5919,8 @@ fn summarize_coverage(review: &Value) -> SummaryCoverage {
         })
         .count() as u64;
     let comparison = &review["baselineComparison"];
-    let comparison_requested = comparison
-        .get("requested")
-        .and_then(Value::as_bool)
-        == Some(true);
-    let comparison_partial = comparison
-        .get("status")
-        .and_then(Value::as_str)
-        == Some("partial");
+    let comparison_requested = comparison.get("requested").and_then(Value::as_bool) == Some(true);
+    let comparison_partial = comparison.get("status").and_then(Value::as_str) == Some("partial");
     let comparison_skipped_deltas = comparison
         .get("skippedDeltas")
         .and_then(Value::as_array)
@@ -5938,8 +5933,7 @@ fn summarize_coverage(review: &Value) -> SummaryCoverage {
         contact_partial: check_partial("contact-graph"),
         intersections_partial: check_partial("intersections")
             || check_partial("focus-intersections"),
-        geometry_partial: check_partial("geometry")
-            || check_partial("focus-geometry"),
+        geometry_partial: check_partial("geometry") || check_partial("focus-geometry"),
         materials_partial: check_partial("materials"),
         visibility_requested: review["facts"]["visibility"]["requested"]
             .as_bool()
@@ -5994,14 +5988,8 @@ fn summarize_incomplete_checks(review: &Value) -> Vec<Value> {
         if let Some(ids) = entry.get("scopeIds").and_then(Value::as_array) {
             map.insert("scopeIdCount".to_owned(), json!(ids.len()));
         }
-        if let Some(ids) = entry
-            .get("truncatedFacePartIds")
-            .and_then(Value::as_array)
-        {
-            map.insert(
-                "truncatedFacePartIdCount".to_owned(),
-                json!(ids.len()),
-            );
+        if let Some(ids) = entry.get("truncatedFacePartIds").and_then(Value::as_array) {
+            map.insert("truncatedFacePartIdCount".to_owned(), json!(ids.len()));
         }
         if check == "focus-geometry" {
             let surface_search = &geometry["surfaceEvidence"]["search"];
@@ -6012,9 +6000,7 @@ fn summarize_incomplete_checks(review: &Value) -> Vec<Value> {
                 "maxFacesPerPart",
             ] {
                 if !map.contains_key(field) {
-                    if let Some(value) =
-                        surface_search.get(field).filter(|value| value.is_u64())
-                    {
+                    if let Some(value) = surface_search.get(field).filter(|value| value.is_u64()) {
                         map.insert(field.to_owned(), value.clone());
                     }
                 }
@@ -6023,10 +6009,7 @@ fn summarize_incomplete_checks(review: &Value) -> Vec<Value> {
                 .get("truncatedFacePartIds")
                 .and_then(Value::as_array)
             {
-                map.insert(
-                    "truncatedFacePartIdCount".to_owned(),
-                    json!(ids.len()),
-                );
+                map.insert("truncatedFacePartIdCount".to_owned(), json!(ids.len()));
             }
         }
         if check == "contact-graph" {
@@ -6037,9 +6020,7 @@ fn summarize_incomplete_checks(review: &Value) -> Vec<Value> {
                 "triangleCheckBudget",
             ] {
                 if !map.contains_key(field) {
-                    if let Some(value) =
-                        search.get(field).filter(|value| value.is_u64())
-                    {
+                    if let Some(value) = search.get(field).filter(|value| value.is_u64()) {
                         map.insert(field.to_owned(), value.clone());
                     }
                 }
@@ -6053,17 +6034,12 @@ fn summarize_incomplete_checks(review: &Value) -> Vec<Value> {
                             .get("pairChecksPerformed")
                             .filter(|value| value.is_u64())
                         {
-                            map.insert(
-                                "pairChecksPerformed".to_owned(),
-                                value.clone(),
-                            );
+                            map.insert("pairChecksPerformed".to_owned(), value.clone());
                         }
                     }
                 }
                 "candidates-truncated" => {
-                    if let Some(value) =
-                        geometry["candidates"]["total"].as_u64()
-                    {
+                    if let Some(value) = geometry["candidates"]["total"].as_u64() {
                         map.insert("totalCandidateCount".to_owned(), json!(value));
                     }
                 }
@@ -6071,10 +6047,7 @@ fn summarize_incomplete_checks(review: &Value) -> Vec<Value> {
             }
         }
         if reason == "page-budget" {
-            map.insert(
-                "pageLimit".to_owned(),
-                json!(MAX_QUERY_PAGES),
-            );
+            map.insert("pageLimit".to_owned(), json!(MAX_QUERY_PAGES));
         }
         summarized.push(Value::Object(map));
     }
@@ -6186,9 +6159,7 @@ fn summarize_limitations(
                 .to_owned(),
         );
     }
-    if review["facts"]["targetComparison"]["status"].as_str()
-        == Some("incomplete")
-    {
+    if review["facts"]["targetComparison"]["status"].as_str() == Some("incomplete") {
         limitations.push(
             "target comparison incomplete because measured dimensions are unavailable or partial"
                 .to_owned(),
@@ -6197,14 +6168,13 @@ fn summarize_limitations(
     let isolation_possible = review["heuristics"]["suspiciousGaps"]
         .as_array()
         .map(|flags| {
-            flags.iter().any(|flag| {
-                flag.get("kind").and_then(Value::as_str) == Some("isolated-part")
-            })
+            flags
+                .iter()
+                .any(|flag| flag.get("kind").and_then(Value::as_str) == Some("isolated-part"))
         })
         .unwrap_or(false);
-    let coverage_limited = !coverage.spatial_complete
-        || coverage.contact_partial
-        || coverage.intersections_partial;
+    let coverage_limited =
+        !coverage.spatial_complete || coverage.contact_partial || coverage.intersections_partial;
     if isolation_possible && coverage_limited {
         limitations.push(
             "isolation candidates are unverified because contact, intersection or spatial coverage is incomplete"
@@ -6274,12 +6244,12 @@ fn summarize_findings(
     // facts; no defect or improvement claim is inferred from a delta).
     if let Some(comparison_findings) = review["baselineComparison"]["findings"].as_array() {
         for finding in comparison_findings {
-            let code = finding.get("code").and_then(Value::as_str).unwrap_or("compare");
-            let view = finding.get("view").and_then(Value::as_str).unwrap_or("");
-            let target = finding
-                .get("nodeId")
+            let code = finding
+                .get("code")
                 .and_then(Value::as_str)
-                .unwrap_or("");
+                .unwrap_or("compare");
+            let view = finding.get("view").and_then(Value::as_str).unwrap_or("");
+            let target = finding.get("nodeId").and_then(Value::as_str).unwrap_or("");
             let key = format!("comparison:{code}:{view}:{target}");
             push_summary_finding(
                 &mut findings,
@@ -6310,10 +6280,7 @@ fn summarize_findings(
             } else {
                 "view:unknown".to_owned()
             };
-            let clip_key = check
-                .get("clipId")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let clip_key = check.get("clipId").and_then(Value::as_str).unwrap_or("");
             let frame_key = check
                 .get("frame")
                 .and_then(Value::as_u64)
@@ -6326,9 +6293,7 @@ fn summarize_findings(
                 let Some(node_id) = target.get("id").and_then(Value::as_str) else {
                     continue;
                 };
-                let key = format!(
-                    "visibility:{selector_key}:{clip_key}:{frame_key}:{node_id}"
-                );
+                let key = format!("visibility:{selector_key}:{clip_key}:{frame_key}:{node_id}");
                 let mut map = Map::new();
                 map.insert(
                     "code".to_owned(),
@@ -6414,9 +6379,7 @@ fn summarize_findings(
             .get("pairId")
             .and_then(Value::as_str)
             .map(|pair_id| format!("intersection:{pair_id}"))
-            .unwrap_or_else(|| {
-                format!("intersection:{}", compact_json(&part_ids))
-            });
+            .unwrap_or_else(|| format!("intersection:{}", compact_json(&part_ids)));
         let mut map = Map::new();
         map.insert("code".to_owned(), json!("confirmed-intersection"));
         map.insert("evidence".to_owned(), json!("measured"));
@@ -6470,10 +6433,7 @@ fn summarize_findings(
         map.insert("evidence".to_owned(), json!("measured"));
         map.insert("basis".to_owned(), json!("projected-span-measurement"));
         map.insert("defectClaim".to_owned(), json!(false));
-        map.insert(
-            "affectedIds".to_owned(),
-            json!([detail_id, support_id]),
-        );
+        map.insert("affectedIds".to_owned(), json!([detail_id, support_id]));
         for field in [
             "supportFaceId",
             "supportNormal",
@@ -6510,9 +6470,7 @@ fn summarize_findings(
         if row.get("status").and_then(Value::as_str) != Some("measured") {
             continue;
         }
-        let min_distance = row["detailPlaneDistance"]["min"]
-            .as_f64()
-            .unwrap_or(0.0);
+        let min_distance = row["detailPlaneDistance"]["min"].as_f64().unwrap_or(0.0);
         let tolerance = row["tolerance"].as_f64().unwrap_or(0.0);
         if min_distance <= tolerance {
             continue;
@@ -6533,10 +6491,7 @@ fn summarize_findings(
         map.insert("evidence".to_owned(), json!("measured"));
         map.insert("basis".to_owned(), json!("support-plane-distance"));
         map.insert("defectClaim".to_owned(), json!(false));
-        map.insert(
-            "affectedIds".to_owned(),
-            json!([detail_id, support_id]),
-        );
+        map.insert("affectedIds".to_owned(), json!([detail_id, support_id]));
         map.insert("gap".to_owned(), json!(normalized(min_distance)));
         map.insert("tolerance".to_owned(), json!(tolerance));
         if let Some(value) = row.get("detailPlaneDistance") {
@@ -6581,10 +6536,7 @@ fn summarize_findings(
         map.insert("evidence".to_owned(), json!("candidate"));
         map.insert("basis".to_owned(), json!("geometry-bounds"));
         map.insert("defectClaim".to_owned(), json!(false));
-        map.insert(
-            "affectedIds".to_owned(),
-            json!([part_id, container_id]),
-        );
+        map.insert("affectedIds".to_owned(), json!([part_id, container_id]));
         for field in ["containment", "confidence", "possiblyVisibleRisk"] {
             if let Some(value) = candidate.get(field) {
                 map.insert(field.to_owned(), value.clone());
@@ -6683,9 +6635,7 @@ fn summarize_findings(
         if let Some(value) = flag.get("nearGap").filter(|value| value.is_number()) {
             map.insert("nearGap".to_owned(), value.clone());
         }
-        if flag.get("narrowPhaseComplete").and_then(Value::as_bool)
-            == Some(false)
-        {
+        if flag.get("narrowPhaseComplete").and_then(Value::as_bool) == Some(false) {
             map.insert("pairIncomplete".to_owned(), json!(true));
         }
         push_summary_finding(
@@ -6716,13 +6666,7 @@ fn summarize_findings(
             "defectClaim": false,
             "affectedIds": part_ids,
         });
-        push_summary_finding(
-            &mut findings,
-            &mut seen,
-            &mut collapsed,
-            key,
-            finding,
-        );
+        push_summary_finding(&mut findings, &mut seen, &mut collapsed, key, finding);
     }
 
     // 5. Isolation is always heuristic; mark it unverified whenever any
@@ -6785,11 +6729,7 @@ fn finding_affected_ids(finding: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn push_next_call(
-    calls: &mut Vec<Value>,
-    seen: &mut HashSet<String>,
-    call: Value,
-) {
+fn push_next_call(calls: &mut Vec<Value>, seen: &mut HashSet<String>, call: Value) {
     if calls.len() >= MAX_SUMMARY_NEXT_CALLS {
         return;
     }
@@ -6864,9 +6804,12 @@ fn summarize_next_calls(
                     );
                 }
             }
-            "compare-visibility-loss" | "compare-visibility-gain"
-            | "compare-appearance-change" | "compare-silhouette-change"
-            | "compare-count-change" | "compare-mapped-area-regression"
+            "compare-visibility-loss"
+            | "compare-visibility-gain"
+            | "compare-appearance-change"
+            | "compare-silhouette-change"
+            | "compare-count-change"
+            | "compare-mapped-area-regression"
             | "compare-mapped-area-increase"
             | "compare-normal-mapped-area-regression"
             | "compare-normal-mapped-area-increase" => {
@@ -6895,9 +6838,12 @@ fn summarize_next_calls(
                     );
                 }
             }
-            "compare-camera-missing" | "compare-camera-changed"
-            | "compare-pose-incompatible" | "compare-target-deleted"
-            | "compare-membership-changed" | "compare-lighting-confounded"
+            "compare-camera-missing"
+            | "compare-camera-changed"
+            | "compare-pose-incompatible"
+            | "compare-target-deleted"
+            | "compare-membership-changed"
+            | "compare-lighting-confounded"
             | "compare-camera-matrices-mismatch"
             | "compare-view-unavailable" => {
                 push_next_call(
@@ -6909,9 +6855,8 @@ fn summarize_next_calls(
                     }),
                 );
             }
-            "aabb-overlap" | "near-gap" | "possible-isolation"
-            | "detail-overhang" | "detail-gap" | "near-coplanar-pair"
-            | "possible-enclosure" => {
+            "aabb-overlap" | "near-gap" | "possible-isolation" | "detail-overhang"
+            | "detail-gap" | "near-coplanar-pair" | "possible-enclosure" => {
                 if let Some(id) = finding_affected_ids(finding).into_iter().next() {
                     push_next_call(
                         &mut calls,
@@ -6941,9 +6886,7 @@ fn summarize_next_calls(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
-        let tolerance = review["facts"]["gaps"]["tolerance"]
-            .as_f64()
-            .unwrap_or(0.0);
+        let tolerance = review["facts"]["gaps"]["tolerance"].as_f64().unwrap_or(0.0);
         let near_gap = review["facts"]["gaps"]["nearGap"]
             .as_f64()
             .unwrap_or(DEFAULT_NEAR_GAP);
@@ -7103,9 +7046,8 @@ fn summarize_visibility_rows(review: &Value) -> Vec<Value> {
                 ) {
                     row.insert("sample".to_owned(), json!([width, height]));
                 }
-                if let Some(composition) = target
-                    .get("composition")
-                    .filter(|value| value.is_object())
+                if let Some(composition) =
+                    target.get("composition").filter(|value| value.is_object())
                 {
                     if let Some(margin) = composition_margin_min(composition) {
                         row.insert("margin".to_owned(), json!(round_ratio(margin)));
@@ -7236,7 +7178,10 @@ fn summarize_visibility_frame_evidence(review: &Value) -> Option<Value> {
             })
         });
     let mut summary = Map::new();
-    summary.insert("sampledFrames".to_owned(), evidence["sampledFrames"].clone());
+    summary.insert(
+        "sampledFrames".to_owned(),
+        evidence["sampledFrames"].clone(),
+    );
     summary.insert(
         "measuredMarginCount".to_owned(),
         evidence["measuredMarginCount"].clone(),
@@ -7254,7 +7199,10 @@ fn summarize_visibility_frame_evidence(review: &Value) -> Option<Value> {
         Value::Array(compact_rows("byWeakestContrast")),
     );
     let categories = summarize_compact_categories(evidence);
-    if categories.as_object().is_some_and(|object| !object.is_empty()) {
+    if categories
+        .as_object()
+        .is_some_and(|object| !object.is_empty())
+    {
         summary.insert("categories".to_owned(), categories);
     }
     if let Some(coverage) = coverage {
@@ -7641,10 +7589,7 @@ fn build_summary_value(
         json!(total_findings.saturating_sub(findings.len())),
     );
     if collapsed_findings > 0 {
-        map.insert(
-            "collapsedFindings".to_owned(),
-            json!(collapsed_findings),
-        );
+        map.insert("collapsedFindings".to_owned(), json!(collapsed_findings));
     }
     if coverage.focus_requested {
         map.insert("focus".to_owned(), Value::Array(focus_rows.to_vec()));
@@ -7693,11 +7638,7 @@ fn build_summary_value(
 /// includes the highest-ranked whole findings that fit within 4,096 UTF-8
 /// bytes. Findings and stable ids are never sliced; whole low-ranked findings
 /// are dropped and counted in `omittedFindings` instead.
-fn bounded_review_text(
-    review: &Value,
-    revision: u64,
-    preview_included: bool,
-) -> String {
+fn bounded_review_text(review: &Value, revision: u64, preview_included: bool) -> String {
     let coverage = summarize_coverage(review);
     let incomplete = summarize_incomplete_checks(review);
     let limitations = summarize_limitations(review, &coverage, &incomplete);
@@ -7851,7 +7792,10 @@ fn record_dimension_bounds(
         normalized(max[1] - min[1]),
         normalized(max[2] - min[2]),
     ];
-    if size.iter().any(|extent| !extent.is_finite() || *extent < 0.0) {
+    if size
+        .iter()
+        .any(|extent| !extent.is_finite() || *extent < 0.0)
+    {
         return Err(incompatible(
             "The Modler app returned incomplete mesh bounds.",
         ));
@@ -8000,11 +7944,7 @@ fn build_scoped_review(
         }
     }
     let mut affected_ids: Vec<String> = Vec::new();
-    for id in request
-        .affected_ids
-        .iter()
-        .chain(structural_ids.iter())
-    {
+    for id in request.affected_ids.iter().chain(structural_ids.iter()) {
         if !affected_ids.iter().any(|existing| existing == id) {
             affected_ids.push(id.clone());
         }
@@ -8126,8 +8066,7 @@ fn build_handoff_value(
     baseline_snapshot: Option<&Value>,
     scoped_review_requested: bool,
 ) -> Value {
-    let (accepted_views, accepted_views_source) =
-        derive_accepted_views(request, baseline_snapshot);
+    let (accepted_views, accepted_views_source) = derive_accepted_views(request, baseline_snapshot);
     let (protected_ids, protected_ids_source) = if !request.protected_ids.is_empty() {
         (request.protected_ids.clone(), "request")
     } else if !request.focus_ids.is_empty() {
@@ -8170,17 +8109,14 @@ async fn execute_review(
     let mut incomplete_checks: Vec<Value> = Vec::new();
 
     // 1. Summary: canonical counts and first revision check.
-    let summary = inspect_pinned(
-        transport,
-        pinned,
-        json!({ "kind": "summary" }),
-        "summary",
-    )
-    .await?;
+    let summary =
+        inspect_pinned(transport, pinned, json!({ "kind": "summary" }), "summary").await?;
     let totals = summary
         .get("totals")
         .and_then(Value::as_object)
-        .ok_or_else(|| incompatible("The Modler app returned an incomplete review inspection row."))?;
+        .ok_or_else(|| {
+            incompatible("The Modler app returned an incomplete review inspection row.")
+        })?;
     let summary_counts = json!({
         "partCount": u64_field(summary.get("totals").unwrap(), "partCount")?,
         "groupCount": totals.get("groupCount").and_then(Value::as_u64),
@@ -8241,13 +8177,12 @@ async fn execute_review(
     // 1c. Focused parts: read explicit focusIds and detail pair endpoints
     // first (before general sampling) and validate they are stored parts.
     let mut focused_part_ids: Vec<String> = Vec::new();
-    for id in request
-        .focus_ids
-        .iter()
-        .chain(request.detail_pairs.iter().flat_map(|pair| {
-            [&pair.detail_id, &pair.support_id]
-        }))
-    {
+    for id in request.focus_ids.iter().chain(
+        request
+            .detail_pairs
+            .iter()
+            .flat_map(|pair| [&pair.detail_id, &pair.support_id]),
+    ) {
         if !focused_part_ids.iter().any(|existing| existing == id) {
             focused_part_ids.push(id.clone());
         }
@@ -8292,13 +8227,8 @@ async fn execute_review(
         if let Some(cursor_value) = &cursor {
             query.insert("cursor".to_owned(), cursor_value.clone());
         }
-        let response = inspect_pinned(
-            transport,
-            pinned,
-            Value::Object(query),
-            "intersections",
-        )
-        .await?;
+        let response =
+            inspect_pinned(transport, pinned, Value::Object(query), "intersections").await?;
         for item in array_field(&response, "items")? {
             intersection_rows.push(project_intersection(item)?);
         }
@@ -8334,13 +8264,8 @@ async fn execute_review(
             if let Some(cursor_value) = &cursor {
                 query.insert("cursor".to_owned(), cursor_value.clone());
             }
-            let response = inspect_pinned(
-                transport,
-                pinned,
-                Value::Object(query),
-                "intersections",
-            )
-            .await?;
+            let response =
+                inspect_pinned(transport, pinned, Value::Object(query), "intersections").await?;
             for item in array_field(&response, "items")? {
                 focus_intersection_rows.push(project_intersection(item)?);
             }
@@ -8370,14 +8295,10 @@ async fn execute_review(
             let pair_id = row.get("pairId").and_then(Value::as_str).unwrap_or("");
             if let Some(existing) = intersection_rows
                 .iter_mut()
-                .find(|candidate| {
-                    candidate.get("pairId").and_then(Value::as_str) == Some(pair_id)
-                })
+                .find(|candidate| candidate.get("pairId").and_then(Value::as_str) == Some(pair_id))
             {
-                if existing.get("status").and_then(Value::as_str)
-                    == Some("aabb-only")
-                    && row.get("status").and_then(Value::as_str)
-                        == Some("intersecting")
+                if existing.get("status").and_then(Value::as_str) == Some("aabb-only")
+                    && row.get("status").and_then(Value::as_str) == Some("intersecting")
                 {
                     *existing = row.clone();
                 }
@@ -8401,13 +8322,8 @@ async fn execute_review(
         if let Some(cursor_value) = &cursor {
             query.insert("cursor".to_owned(), cursor_value.clone());
         }
-        let response = inspect_pinned(
-            transport,
-            pinned,
-            Value::Object(query),
-            "contact-graph",
-        )
-        .await?;
+        let response =
+            inspect_pinned(transport, pinned, Value::Object(query), "contact-graph").await?;
         if first_contact.is_none() {
             first_contact = Some(response.clone());
         }
@@ -8435,8 +8351,9 @@ async fn execute_review(
     let contact = first_contact.ok_or_else(|| {
         incompatible("The Modler app returned an incomplete review inspection row.")
     })?;
-    let contact_tolerance = finite_number(contact.get("tolerance"))
-        .ok_or_else(|| incompatible("The Modler app returned an incomplete review inspection row."))?;
+    let contact_tolerance = finite_number(contact.get("tolerance")).ok_or_else(|| {
+        incompatible("The Modler app returned an incomplete review inspection row.")
+    })?;
     let contact_near_gap = finite_number(contact.get("nearGap")).ok_or_else(|| {
         incompatible("The Modler app returned an incomplete review inspection row.")
     })?;
@@ -8544,18 +8461,14 @@ async fn execute_review(
     } else {
         json!({ "kind": "geometry" })
     };
-    let geometry = inspect_pinned(
-        transport,
-        pinned,
-        geometry_query,
-        "geometry",
-    )
-    .await?;
+    let geometry = inspect_pinned(transport, pinned, geometry_query, "geometry").await?;
     let geometry_totals = geometry
         .get("totals")
         .filter(|value| value.is_object())
         .cloned()
-        .ok_or_else(|| incompatible("The Modler app returned an incomplete review inspection row."))?;
+        .ok_or_else(|| {
+            incompatible("The Modler app returned an incomplete review inspection row.")
+        })?;
     let geometry_candidates = array_field(&geometry, "candidates")?;
     let mut duplicate_count = 0u64;
     let mut hidden_candidate_count = 0u64;
@@ -8601,13 +8514,9 @@ async fn execute_review(
         .and_then(Value::as_u64)
         .unwrap_or(geometry_candidates.len() as u64);
     let surface_evidence = if focus_requested {
-        let raw = geometry
-            .get("surfaceEvidence")
-            .ok_or_else(|| {
-                incompatible(
-                    "The Modler app returned an incomplete review surface evidence row.",
-                )
-            })?;
+        let raw = geometry.get("surfaceEvidence").ok_or_else(|| {
+            incompatible("The Modler app returned an incomplete review surface evidence row.")
+        })?;
         let evidence = project_surface_evidence(raw, request)?;
         if evidence["search"]["truncated"].as_bool() == Some(true) {
             let mut extra = Map::new();
@@ -8652,14 +8561,10 @@ async fn execute_review(
         if let Some(cursor_value) = &cursor {
             query.insert("cursor".to_owned(), cursor_value.clone());
         }
-        let response = inspect_pinned(transport, pinned, Value::Object(query), "materials")
-            .await?;
+        let response = inspect_pinned(transport, pinned, Value::Object(query), "materials").await?;
         for item in array_field(&response, "items")? {
             let id = string_id(item, "id")?;
-            let face_count = item
-                .get("faceCount")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
+            let face_count = item.get("faceCount").and_then(Value::as_u64).unwrap_or(0);
             material_count += 1;
             if face_count > 0 {
                 material_used += 1;
@@ -8708,8 +8613,7 @@ async fn execute_review(
                     query.insert("cursor".to_owned(), cursor_value.clone());
                 }
                 let response =
-                    inspect_pinned(transport, pinned, Value::Object(query), "parts")
-                        .await?;
+                    inspect_pinned(transport, pinned, Value::Object(query), "parts").await?;
                 for row in array_field(&response, "items")? {
                     let id = string_id(row, "id")?;
                     if !seen_ids.iter().any(|existing| existing == &id) {
@@ -8769,8 +8673,7 @@ async fn execute_review(
                     query.insert("cursor".to_owned(), cursor_value.clone());
                 }
                 let response =
-                    inspect_pinned(transport, pinned, Value::Object(query), "parts")
-                        .await?;
+                    inspect_pinned(transport, pinned, Value::Object(query), "parts").await?;
                 for row in array_field(&response, "items")? {
                     if part_ids.len() >= target_part_ids {
                         break;
@@ -8978,7 +8881,9 @@ async fn execute_review(
                         .and_then(|evidence| evidence.get("partIds"))
                         .and_then(Value::as_array)
                         .is_some_and(|ids| {
-                            ids.iter().filter_map(Value::as_str).any(|id| focus_set.contains(id))
+                            ids.iter()
+                                .filter_map(Value::as_str)
+                                .any(|id| focus_set.contains(id))
                         }),
                     _ => false,
                 }
@@ -9062,9 +8967,7 @@ async fn execute_review(
                 let involves = row
                     .get("partIds")
                     .and_then(Value::as_array)
-                    .is_some_and(|ids| {
-                        ids.iter().filter_map(Value::as_str).any(|part| part == id)
-                    });
+                    .is_some_and(|ids| ids.iter().filter_map(Value::as_str).any(|part| part == id));
                 if !involves {
                     continue;
                 }
@@ -9115,9 +9018,7 @@ async fn execute_review(
                 let involves = pair
                     .get("partIds")
                     .and_then(Value::as_array)
-                    .is_some_and(|ids| {
-                        ids.iter().filter_map(Value::as_str).any(|part| part == id)
-                    });
+                    .is_some_and(|ids| ids.iter().filter_map(Value::as_str).any(|part| part == id));
                 if !involves {
                     continue;
                 }
@@ -9155,10 +9056,8 @@ async fn execute_review(
             let enclosure_ids: Vec<String> = focused_candidates
                 .iter()
                 .filter_map(|candidate| {
-                    if candidate.get("kind").and_then(Value::as_str)
-                        == Some("enclosed-part")
-                        && candidate.get("partId").and_then(Value::as_str)
-                            == Some(id.as_str())
+                    if candidate.get("kind").and_then(Value::as_str) == Some("enclosed-part")
+                        && candidate.get("partId").and_then(Value::as_str) == Some(id.as_str())
                     {
                         candidate
                             .get("containerPartId")
@@ -9173,10 +9072,9 @@ async fn execute_review(
             for candidate in &focused_candidates {
                 let kind = candidate.get("kind").and_then(Value::as_str).unwrap_or("");
                 let touches = match kind {
-                    "enclosed-part" | "hidden-part" => candidate
-                        .get("partId")
-                        .and_then(Value::as_str)
-                        == Some(id.as_str()),
+                    "enclosed-part" | "hidden-part" => {
+                        candidate.get("partId").and_then(Value::as_str) == Some(id.as_str())
+                    }
                     "duplicate-mesh" => candidate
                         .get("evidence")
                         .and_then(|evidence| evidence.get("partIds"))
@@ -9311,21 +9209,9 @@ async fn execute_review(
             let absolute = target.absolute_tolerance;
             let relative = target.relative_tolerance;
             let axes_spec: [(&str, Option<f64>, Option<f64>); 3] = [
-                (
-                    "width",
-                    target.width,
-                    measured_size.map(|size| size[0]),
-                ),
-                (
-                    "height",
-                    target.height,
-                    measured_size.map(|size| size[1]),
-                ),
-                (
-                    "depth",
-                    target.depth,
-                    measured_size.map(|size| size[2]),
-                ),
+                ("width", target.width, measured_size.map(|size| size[0])),
+                ("height", target.height, measured_size.map(|size| size[1])),
+                ("depth", target.depth, measured_size.map(|size| size[2])),
             ];
             let dims_usable = measured_size.is_some() && dimensions_complete;
             let mut axes = Map::new();
@@ -9473,9 +9359,7 @@ async fn execute_review(
                 row.get("status").and_then(Value::as_str) == Some("measured")
                     && row["detailPlaneDistance"]["min"]
                         .as_f64()
-                        .is_some_and(|distance| {
-                            distance > row["tolerance"].as_f64().unwrap_or(0.0)
-                        })
+                        .is_some_and(|distance| distance > row["tolerance"].as_f64().unwrap_or(0.0))
             })
             .take(2)
         {
@@ -9517,7 +9401,10 @@ async fn execute_review(
             })
             .take(2)
         {
-            let part = candidate.get("partId").and_then(Value::as_str).unwrap_or("");
+            let part = candidate
+                .get("partId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let container = candidate
                 .get("containerPartId")
                 .and_then(Value::as_str)
@@ -9570,11 +9457,14 @@ async fn execute_review(
                 .map(|axes| {
                     let mut parts = Vec::new();
                     for axis in ["width", "height", "depth"] {
-                        let Some(entry) = axes.get(axis) else { continue };
+                        let Some(entry) = axes.get(axis) else {
+                            continue;
+                        };
                         if entry.get("status").and_then(Value::as_str) != Some("fail") {
                             continue;
                         }
-                        let target_value = entry.get("target").and_then(Value::as_f64).unwrap_or(0.0);
+                        let target_value =
+                            entry.get("target").and_then(Value::as_f64).unwrap_or(0.0);
                         let measured = entry.get("measured").and_then(Value::as_f64).unwrap_or(0.0);
                         let delta = entry.get("delta").and_then(Value::as_f64).unwrap_or(0.0);
                         let tolerance = entry
@@ -9626,51 +9516,50 @@ async fn execute_review(
     // re-rendered through the stored fixed matrices without auto-fitting.
     // Missing cameras, incompatible poses, deleted targets and changed
     // membership are flagged and affected deltas are skipped, never zeroed.
-    let baseline_comparison = if let (Some(handle), Some(snapshot)) =
-        (&request.compare_to, &compare_snapshot)
-    {
-        let stored_views = snapshot
-            .get("views")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let fallback_counts = snapshot.get("counts");
-        let fallback_surface = snapshot.get("surface");
-        let mut views = Vec::with_capacity(stored_views.len());
-        for (index, view) in stored_views.iter().enumerate() {
-            views.push(
-                compare_baseline_view(
-                    transport,
-                    pinned,
-                    handle,
-                    index,
-                    view,
-                    fallback_counts,
-                    fallback_surface,
-                )
-                .await?,
-            );
-        }
-        Some(aggregate_baseline_comparison(snapshot, pinned, views))
-    } else {
-        None
-    };
+    let baseline_comparison =
+        if let (Some(handle), Some(snapshot)) = (&request.compare_to, &compare_snapshot) {
+            let stored_views = snapshot
+                .get("views")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let fallback_counts = snapshot.get("counts");
+            let fallback_surface = snapshot.get("surface");
+            let mut views = Vec::with_capacity(stored_views.len());
+            for (index, view) in stored_views.iter().enumerate() {
+                views.push(
+                    compare_baseline_view(
+                        transport,
+                        pinned,
+                        handle,
+                        index,
+                        view,
+                        fallback_counts,
+                        fallback_surface,
+                    )
+                    .await?,
+                );
+            }
+            Some(aggregate_baseline_comparison(snapshot, pinned, views))
+        } else {
+            None
+        };
 
     // Optional preview at the same pinned revision. Candidate alternatives
     // use the existing provisional previewBatch render path and are compared
     // at shared controls; no candidate is preferred or committed.
     let mut candidate_images: Vec<(String, String)> = Vec::new();
     let mut candidate_comparison: Option<Value> = None;
-    let (preview_value, preview_png, preview_rendered) = if let Some(candidates) = &request.candidates {
+    let (preview_value, preview_png, preview_rendered) = if let Some(candidates) =
+        &request.candidates
+    {
         let mut preview_arguments = Map::new();
         preview_arguments.insert("baseRevision".to_owned(), json!(pinned));
         if let Some(views) = &request.views {
             preview_arguments.insert("views".to_owned(), json!(views));
         }
-        let (native_request, plan) =
-            compact_render_preview::translate_request(&preview_arguments).map_err(|error| {
-                tool_argument_error(&error.message, error.path, &error.guidance)
-            })?;
+        let (native_request, plan) = compact_render_preview::translate_request(&preview_arguments)
+            .map_err(|error| tool_argument_error(&error.message, error.path, &error.guidance))?;
         let comparison = compact_render_preview::compare_candidates(
             transport,
             native_request,
@@ -9691,10 +9580,8 @@ async fn execute_review(
         if let Some(views) = &request.views {
             preview_arguments.insert("views".to_owned(), json!(views));
         }
-        let (native_request, plan) =
-            compact_render_preview::translate_request(&preview_arguments).map_err(|error| {
-                tool_argument_error(&error.message, error.path, &error.guidance)
-            })?;
+        let (native_request, plan) = compact_render_preview::translate_request(&preview_arguments)
+            .map_err(|error| tool_argument_error(&error.message, error.path, &error.guidance))?;
         let render_value = match transport.render(native_request).await {
             Ok(value) => value,
             Err(error) => return Err(transport_error_result(error)),
@@ -9740,14 +9627,8 @@ async fn execute_review(
                     .visibility_checks
                     .as_ref()
                     .expect("captureBaseline scope validated at parse");
-                match capture_baseline_snapshot(
-                    transport,
-                    cache,
-                    pinned,
-                    generation,
-                    checks,
-                )
-                .await?
+                match capture_baseline_snapshot(transport, cache, pinned, generation, checks)
+                    .await?
                 {
                     Ok((snapshot, insert)) => baseline_receipt(&snapshot, &insert),
                     Err(failure) => json!({
@@ -9864,10 +9745,7 @@ async fn execute_review(
     }
     if let Some(comparison) = baseline_comparison {
         if let Some(object) = review.as_object_mut() {
-            object.insert(
-                "baselineComparison".to_owned(),
-                comparison,
-            );
+            object.insert("baselineComparison".to_owned(), comparison);
         }
     }
     if let Some(comparison) = candidate_comparison {
@@ -9959,9 +9837,7 @@ pub(crate) async fn review_model_value(
     }
     let role = server.enforcement_role();
     if let Some(role) = role {
-        if let Err(denial) =
-            crate::specialist::validate_role_render_arguments(role, &arguments)
-        {
+        if let Err(denial) = crate::specialist::validate_role_render_arguments(role, &arguments) {
             return crate::specialist::role_denial_result(role, denial);
         }
     }
@@ -9971,10 +9847,11 @@ pub(crate) async fn review_model_value(
             return tool_argument_error(&error.message, error.path, &error.guidance);
         }
     };
-    let result = match execute_review(server.transport.as_ref(), &server.baseline_cache, &request).await {
-        Ok(result) => result,
-        Err(result) => result,
-    };
+    let result =
+        match execute_review(server.transport.as_ref(), &server.baseline_cache, &request).await {
+            Ok(result) => result,
+            Err(result) => result,
+        };
     clear_baseline_cache_on_revocation(server, &result);
     result
 }
@@ -9982,8 +9859,8 @@ pub(crate) async fn review_model_value(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
     use crate::{SceneServer, SceneTransportError, TransportFuture};
+    use base64::Engine as _;
     use std::collections::VecDeque;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -10062,16 +9939,12 @@ mod tests {
                 if let Some(reply) = self.render_replies.lock().unwrap().pop_front() {
                     return Ok(reply);
                 }
-                self.render_reply
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .ok_or_else(|| {
-                        SceneTransportError::new(
-                            codes::APP_UNAVAILABLE,
-                            "The mock transport has no render response.",
-                        )
-                    })
+                self.render_reply.lock().unwrap().clone().ok_or_else(|| {
+                    SceneTransportError::new(
+                        codes::APP_UNAVAILABLE,
+                        "The mock transport has no render response.",
+                    )
+                })
             })
         }
 
@@ -10188,14 +10061,8 @@ mod tests {
                 json!({ "kind": "summary" }),
                 fixture("review-model-summary.json"),
             ),
-            (
-                json!({ "kind": "intersections" }),
-                fixture(intersections),
-            ),
-            (
-                Value::Object(contact_query),
-                fixture(contact),
-            ),
+            (json!({ "kind": "intersections" }), fixture(intersections)),
+            (Value::Object(contact_query), fixture(contact)),
             (
                 json!({ "kind": "geometry" }),
                 fixture("review-model-geometry.json"),
@@ -10232,16 +10099,12 @@ mod tests {
         (result, transport)
     }
 
-    fn specialist_review_server(
-        transport: Arc<MockTransport>,
-        role: &str,
-    ) -> SceneServer {
-        let config = include_str!("../fixtures/specialist-config-role-director.json")
-            .replacen(
-                "\"role\": \"director\"",
-                &format!("\"role\": \"{role}\""),
-                1,
-            );
+    fn specialist_review_server(transport: Arc<MockTransport>, role: &str) -> SceneServer {
+        let config = include_str!("../fixtures/specialist-config-role-director.json").replacen(
+            "\"role\": \"director\"",
+            &format!("\"role\": \"{role}\""),
+            1,
+        );
         let host = Arc::new(
             crate::specialist::SpecialistHost::from_json_str(&config)
                 .expect("role fixture config is valid"),
@@ -10291,7 +10154,10 @@ mod tests {
     }
 
     fn structured(result: &CallToolResult) -> &Value {
-        result.structured_content.as_ref().expect("structured content")
+        result
+            .structured_content
+            .as_ref()
+            .expect("structured content")
     }
 
     fn text_blocks(result: &CallToolResult) -> Vec<String> {
@@ -10310,9 +10176,7 @@ mod tests {
             .content
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Image(image) => {
-                    Some((image.mime_type.clone(), image.data.clone()))
-                }
+                ContentBlock::Image(image) => Some((image.mime_type.clone(), image.data.clone())),
                 _ => None,
             })
             .collect()
@@ -10350,12 +10214,14 @@ mod tests {
         )
         .await;
         assert_eq!(result.is_error, Some(false));
-        assert!(image_blocks(&result).is_empty(), "text-only response has no image");
+        assert!(
+            image_blocks(&result).is_empty(),
+            "text-only response has no image"
+        );
         let texts = text_blocks(&result);
         assert_eq!(texts.len(), 1);
         assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
-        let summary: Value =
-            serde_json::from_str(&texts[0]).expect("bounded review text is JSON");
+        let summary: Value = serde_json::from_str(&texts[0]).expect("bounded review text is JSON");
         assert_eq!(summary["revision"], 7);
         assert_eq!(summary["coverage"]["spatial"], json!([3, 3]));
         assert_eq!(summary["coverage"]["spatialComplete"], true);
@@ -10381,7 +10247,10 @@ mod tests {
         assert_eq!(value["facts"]["geometry"]["totals"]["triangleCount"], 18);
         assert_eq!(value["facts"]["materials"]["count"], 2);
         assert_eq!(value["facts"]["materials"]["usedCount"], 1);
-        assert_eq!(value["facts"]["materials"]["unusedIds"], json!(["material-unused"]));
+        assert_eq!(
+            value["facts"]["materials"]["unusedIds"],
+            json!(["material-unused"])
+        );
         assert_eq!(value["facts"]["targetComparison"]["status"], "pass");
         assert_eq!(value["heuristics"]["suspiciousGaps"], json!([]));
         assert_eq!(value["incomplete"]["any"], false);
@@ -10394,7 +10263,10 @@ mod tests {
         assert!(transport.renders.lock().unwrap().is_empty());
         let queries = transport.queries.lock().unwrap();
         assert_eq!(queries.len(), 9);
-        assert_eq!(queries[2], json!({"kind":"contact-graph","tolerance":0.0,"nearGap":0.05}));
+        assert_eq!(
+            queries[2],
+            json!({"kind":"contact-graph","tolerance":0.0,"nearGap":0.05})
+        );
         assert_eq!(queries[5], json!({"kind":"parts","fields":[]}));
         assert_eq!(queries[6], json!({"kind":"spatial","nodeId":"part-base"}));
     }
@@ -10452,14 +10324,16 @@ mod tests {
         let actions = value["suggestedActions"].as_array().unwrap();
         assert!(actions.iter().any(|action| {
             action.as_str().unwrap().contains("part-cap")
-                && action.as_str().unwrap().contains("No automatic repair was applied")
+                && action
+                    .as_str()
+                    .unwrap()
+                    .contains("No automatic repair was applied")
         }));
         // Bounded text summary ranks the measured target failure first, then
         // drops low-ranked heuristic entries whole when they do not fit.
         let texts = text_blocks(&result);
         assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
-        let summary: Value =
-            serde_json::from_str(&texts[0]).expect("bounded review text is JSON");
+        let summary: Value = serde_json::from_str(&texts[0]).expect("bounded review text is JSON");
         let summary_findings = summary["findings"].as_array().unwrap();
         assert_eq!(summary_findings[0]["code"], "target-fail");
         assert_eq!(summary_findings[0]["evidence"], "measured");
@@ -10576,8 +10450,7 @@ mod tests {
         let texts = text_blocks(&result);
         assert_eq!(texts.len(), 1);
         assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
-        let summary: Value =
-            serde_json::from_str(&texts[0]).expect("bounded review text is JSON");
+        let summary: Value = serde_json::from_str(&texts[0]).expect("bounded review text is JSON");
         assert_eq!(summary["revision"], 7);
         assert_eq!(summary["coverage"]["spatial"], json!([3, 3]));
         assert_eq!(summary["omittedFindings"], 0);
@@ -10616,7 +10489,10 @@ mod tests {
         assert_eq!(result.is_error, Some(true));
         assert_eq!(structured(&result)["code"], "stale-revision");
         assert!(structured(&result).get("facts").is_none());
-        assert_eq!(text_blocks(&result), vec![compact_json(structured(&result))]);
+        assert_eq!(
+            text_blocks(&result),
+            vec![compact_json(structured(&result))]
+        );
         assert_eq!(transport.queries.lock().unwrap().len(), 2);
         assert_no_apply(&transport);
     }
@@ -10634,8 +10510,11 @@ mod tests {
         stale_preview["revision"] = json!(8);
         transport.render_reply = Mutex::new(Some(stale_preview));
         let transport = Arc::new(transport);
-        let (result, transport) =
-            run_review(transport, json!({"baseRevision": 7, "includePreview": true})).await;
+        let (result, transport) = run_review(
+            transport,
+            json!({"baseRevision": 7, "includePreview": true}),
+        )
+        .await;
         assert_eq!(result.is_error, Some(true));
         assert_eq!(structured(&result)["code"], "stale-revision");
         assert!(image_blocks(&result).is_empty());
@@ -10652,7 +10531,10 @@ mod tests {
         geometry["candidatesTruncated"] = json!(true);
         geometry["searchTruncated"] = json!(true);
         let script = vec![
-            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
+            (
+                json!({"kind":"summary"}),
+                fixture("review-model-summary.json"),
+            ),
             (
                 json!({"kind":"intersections"}),
                 fixture("review-model-intersections-empty.json"),
@@ -10692,9 +10574,12 @@ mod tests {
         assert!(checks.iter().any(|check| {
             check["check"] == "contact-graph" && check["reason"] == "search-truncated"
         }));
-        assert!(checks
-            .iter()
-            .any(|check| check["check"] == "geometry" && check["reason"] == "candidates-truncated"));
+        assert!(
+            checks
+                .iter()
+                .any(|check| check["check"] == "geometry"
+                    && check["reason"] == "candidates-truncated")
+        );
         assert!(checks
             .iter()
             .any(|check| check["check"] == "geometry" && check["reason"] == "search-truncated"));
@@ -10729,7 +10614,11 @@ mod tests {
         ] {
             let result = review_model_value(&server, arguments.as_object().unwrap().clone()).await;
             assert_eq!(result.is_error, Some(true), "{arguments}");
-            assert_eq!(structured(&result)["code"], "invalid-arguments", "{arguments}");
+            assert_eq!(
+                structured(&result)["code"],
+                "invalid-arguments",
+                "{arguments}"
+            );
         }
         assert!(transport.queries.lock().unwrap().is_empty());
         assert!(transport.renders.lock().unwrap().is_empty());
@@ -10753,7 +10642,10 @@ mod tests {
                 json!({"kind":"contact-graph","tolerance":0.0,"nearGap":0.05}),
                 fixture("review-model-contact-correct.json"),
             ),
-            (json!({"kind":"geometry"}), fixture("review-model-geometry.json")),
+            (
+                json!({"kind":"geometry"}),
+                fixture("review-model-geometry.json"),
+            ),
             (
                 json!({"kind":"materials"}),
                 fixture("review-model-materials.json"),
@@ -10776,22 +10668,22 @@ mod tests {
         assert_eq!(value["facts"]["dimensions"]["measuredPartCount"], 32);
         assert_eq!(value["facts"]["dimensions"]["scenePartCount"], 40);
         let checks = value["incomplete"]["checks"].as_array().unwrap();
-        assert!(checks.iter().any(|check| {
-            check["check"] == "spatial" && check["reason"] == "part-budget"
-        }));
-        assert_eq!(transport.queries.lock().unwrap().len(), 6 + MAX_REVIEW_PARTS);
+        assert!(checks
+            .iter()
+            .any(|check| { check["check"] == "spatial" && check["reason"] == "part-budget" }));
+        assert_eq!(
+            transport.queries.lock().unwrap().len(),
+            6 + MAX_REVIEW_PARTS
+        );
         assert_no_apply(&transport);
     }
 
     #[tokio::test]
     async fn dense_87_part_scene_fits_opencode_text_host_with_and_without_preview() {
         const OPENCODE_TEXT_CHAR_LIMIT: usize = 51_200;
-        let long_a =
-            "零件-窗-遮挡件-αβγδε-▶-东南侧外挂标识-001".to_owned();
-        let long_b =
-            "零件-支架-通风口-δΩθλμ-✦-北侧内嵌支撑件-002".to_owned();
-        let long_isolated =
-            "零件-孤立件-θλμ-✧-预留安装耳-003".to_owned();
+        let long_a = "零件-窗-遮挡件-αβγδε-▶-东南侧外挂标识-001".to_owned();
+        let long_b = "零件-支架-通风口-δΩθλμ-✦-北侧内嵌支撑件-002".to_owned();
+        let long_isolated = "零件-孤立件-θλμ-✧-预留安装耳-003".to_owned();
         let part_ids: Vec<String> = std::iter::once(long_a.clone())
             .chain(std::iter::once(long_b.clone()))
             .chain(std::iter::once(long_isolated.clone()))
@@ -10865,10 +10757,8 @@ mod tests {
                             "complete": false
                         }));
                     } else {
-                        let first =
-                            part_ids[(index + 10) % part_ids.len()].clone();
-                        let second =
-                            part_ids[(index + 11) % part_ids.len()].clone();
+                        let first = part_ids[(index + 10) % part_ids.len()].clone();
+                        let second = part_ids[(index + 11) % part_ids.len()].clone();
                         pairs.push(json!({
                             "pairId": format!("{first}::{second}"),
                             "partIds": [first, second],
@@ -10880,8 +10770,7 @@ mod tests {
                         }));
                     }
                 }
-                let mut contact =
-                    fixture("review-model-contact-floating.json");
+                let mut contact = fixture("review-model-contact-floating.json");
                 contact["measurements"]["scopedPartCount"] = json!(87);
                 contact["measurements"]["contactPairCount"] = json!(19);
                 contact["measurements"]["isolatedPartCount"] = json!(1);
@@ -10941,10 +10830,7 @@ mod tests {
             for id in part_ids.iter().take(MAX_REVIEW_PARTS) {
                 let mut spatial = spatial_template.clone();
                 spatial["nodeId"] = json!(id);
-                script.push((
-                    json!({"kind": "spatial", "nodeId": id}),
-                    spatial,
-                ));
+                script.push((json!({"kind": "spatial", "nodeId": id}), spatial));
             }
             script
         };
@@ -10967,12 +10853,10 @@ mod tests {
         let run = |include_preview: bool| {
             let script = build_script();
             let mut transport = MockTransport::with_script(script);
-            transport.render_reply =
-                Mutex::new(Some(fixture("render-preview-result.json")));
+            transport.render_reply = Mutex::new(Some(fixture("render-preview-result.json")));
             let transport = Arc::new(transport);
             async move {
-                let (result, transport) =
-                    run_review(transport, arguments(include_preview)).await;
+                let (result, transport) = run_review(transport, arguments(include_preview)).await;
                 (result, transport)
             }
         };
@@ -10981,7 +10865,12 @@ mod tests {
         let (with_preview, with_transport) = run(true).await;
 
         for (label, result, expect_preview, transport) in [
-            ("without preview", &without_preview, false, &without_transport),
+            (
+                "without preview",
+                &without_preview,
+                false,
+                &without_transport,
+            ),
             ("with preview", &with_preview, true, &with_transport),
         ] {
             assert_eq!(result.is_error, Some(false), "{label}");
@@ -11017,9 +10906,7 @@ mod tests {
             for block in &result.content {
                 match block {
                     ContentBlock::Text(block) => host_content.push_str(&block.text),
-                    ContentBlock::Image(block) => {
-                        host_content.push_str(&block.data)
-                    }
+                    ContentBlock::Image(block) => host_content.push_str(&block.data),
                     _ => {}
                 }
             }
@@ -11032,13 +10919,10 @@ mod tests {
                 "{label}: bounded text block is retained in full"
             );
             for marker in ["\"coverage\"", "\"findings\"", "\"next\""] {
-                assert!(
-                    retained.contains(marker),
-                    "{label}: host retains {marker}"
-                );
+                assert!(retained.contains(marker), "{label}: host retains {marker}");
             }
-            let summary: Value = serde_json::from_str(text)
-                .expect("bounded review text is complete JSON");
+            let summary: Value =
+                serde_json::from_str(text).expect("bounded review text is complete JSON");
             assert_eq!(summary["revision"], 7, "{label}");
             assert_eq!(summary["coverage"]["spatial"], json!([32, 87]));
             assert_eq!(summary["coverage"]["spatialComplete"], false);
@@ -11148,8 +11032,7 @@ mod tests {
             // Measure text, structured and combined host-visible size separately.
             let text_bytes = text.len();
             let text_chars = text.chars().count();
-            let structured_bytes =
-                compact_json(structured(result)).len();
+            let structured_bytes = compact_json(structured(result)).len();
             let image_base64_bytes: usize = result
                 .content
                 .iter()
@@ -11158,8 +11041,7 @@ mod tests {
                     _ => None,
                 })
                 .sum();
-            let combined_host_visible_bytes =
-                text_bytes + structured_bytes + image_base64_bytes;
+            let combined_host_visible_bytes = text_bytes + structured_bytes + image_base64_bytes;
             eprintln!(
                 "dense review_model ({label}): text_bytes={text_bytes} text_chars={text_chars} structured_bytes={structured_bytes} image_base64_bytes={image_base64_bytes} combined_host_visible_bytes={combined_host_visible_bytes} omitted_findings={}",
                 summary["omittedFindings"]
@@ -11202,11 +11084,13 @@ mod tests {
             0.0,
             0.05,
         ));
-        hidden.render_reply =
-            Mutex::new(Some(fixture("review-model-visibility-occluded.json")));
+        hidden.render_reply = Mutex::new(Some(fixture("review-model-visibility-occluded.json")));
         let (result, transport) = run_review(Arc::new(hidden), args.clone()).await;
         assert_eq!(result.is_error, Some(false));
-        assert!(image_blocks(&result).is_empty(), "text-only review has no image");
+        assert!(
+            image_blocks(&result).is_empty(),
+            "text-only review has no image"
+        );
         assert_eq!(result.content.len(), 1);
         let texts = text_blocks(&result);
         assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
@@ -11224,8 +11108,14 @@ mod tests {
         assert_eq!(summary["findings"][0]["sampleHeight"], 256);
         assert_eq!(summary["findings"][0]["approximate"], false);
         assert_eq!(summary["findings"][0]["next"]["tool"], "inspect_object");
-        assert_eq!(summary["findings"][0]["next"]["arguments"]["nodeId"], "window");
-        assert_eq!(summary["findings"][0]["next"]["arguments"]["baseRevision"], 7);
+        assert_eq!(
+            summary["findings"][0]["next"]["arguments"]["nodeId"],
+            "window"
+        );
+        assert_eq!(
+            summary["findings"][0]["next"]["arguments"]["baseRevision"],
+            7
+        );
         assert_eq!(summary["visibility"][0]["id"], "window");
         assert_eq!(summary["visibility"][0]["visiblePixels"], 0);
         assert_eq!(summary["visibility"][0]["silhouettePixels"], 460);
@@ -11283,8 +11173,7 @@ mod tests {
             0.0,
             0.05,
         ));
-        restored.render_reply =
-            Mutex::new(Some(fixture("review-model-visibility-restored.json")));
+        restored.render_reply = Mutex::new(Some(fixture("review-model-visibility-restored.json")));
         let (result, transport) = run_review(Arc::new(restored), args).await;
         assert_eq!(result.is_error, Some(false));
         assert!(image_blocks(&result).is_empty());
@@ -11296,8 +11185,7 @@ mod tests {
         assert_eq!(window["silhouettePixels"], 460);
         assert_eq!(window["visibilityRatio"].as_f64(), Some(1.0));
         assert!(window.get("next").is_none());
-        let summary: Value =
-            serde_json::from_str(&text_blocks(&result)[0]).unwrap();
+        let summary: Value = serde_json::from_str(&text_blocks(&result)[0]).unwrap();
         assert_eq!(summary["findings"], json!([]));
         assert_eq!(summary["visibility"][0]["status"], "visible");
         assert_eq!(summary["visibility"][0]["visiblePixels"], 460);
@@ -11322,8 +11210,7 @@ mod tests {
             0.0,
             0.05,
         ));
-        transport.render_reply =
-            Mutex::new(Some(fixture("review-model-visibility-cases.json")));
+        transport.render_reply = Mutex::new(Some(fixture("review-model-visibility-cases.json")));
         let (result, transport) = run_review(
             Arc::new(transport),
             json!({
@@ -11340,7 +11227,10 @@ mod tests {
         let value = structured(&result);
         let check = &value["facts"]["visibility"]["checks"][0];
         assert_eq!(check["view"], "front");
-        assert_eq!(check["caveats"], json!(["alpha-approximated", "subpixel-target"]));
+        assert_eq!(
+            check["caveats"],
+            json!(["alpha-approximated", "subpixel-target"])
+        );
         let rows = check["targets"].as_array().unwrap();
         let row = |id: &str| {
             rows.iter()
@@ -11408,7 +11298,10 @@ mod tests {
         };
         assert_eq!(summary_row("window")["status"], "occluded");
         assert_eq!(summary_row("offscreen")["status"], "unmeasurable");
-        assert_eq!(summary_row("glass")["caveats"], json!(["alpha-approximated"]));
+        assert_eq!(
+            summary_row("glass")["caveats"],
+            json!(["alpha-approximated"])
+        );
         assert_eq!(summary_row("tiny")["caveats"], json!(["subpixel-target"]));
         assert_eq!(summary_row("glass")["sample"], json!([256, 256]));
         let limitations = summary["limitations"]
@@ -11424,7 +11317,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn visibility_composition_evidence_reports_margins_contrast_flags_and_worst_sampled_frames() {
+    async fn visibility_composition_evidence_reports_margins_contrast_flags_and_worst_sampled_frames(
+    ) {
         let mut transport = MockTransport::with_script(base_script(
             "review-model-intersections-empty.json",
             "review-model-contact-correct.json",
@@ -11465,11 +11359,11 @@ mod tests {
         assert_eq!(bow["composition"]["occupiedBounds"]["minX"], 0.35);
         assert_eq!(bow["composition"]["edgeMargins"]["min"], 0.25);
         assert_eq!(bow["composition"]["visibleFraction"], 0.75);
+        assert_eq!(bow["composition"]["contrast"]["status"], "measured");
         assert_eq!(
-            bow["composition"]["contrast"]["status"],
-            "measured"
+            bow["composition"]["silhouetteMaskDigest"],
+            "aaaaaaaaaaaaaaaa"
         );
-        assert_eq!(bow["composition"]["silhouetteMaskDigest"], "aaaaaaaaaaaaaaaa");
         let stern = target("stern");
         assert_eq!(stern["composition"]["edgeMargins"]["min"], 0.02);
         assert_eq!(stern["composition"]["contrast"]["meanAbsoluteDelta"], 0.03);
@@ -11502,10 +11396,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("never a combined or universal artistic score"));
-        assert_eq!(
-            frame_evidence["limits"]["maxChecks"],
-            MAX_VISIBILITY_CHECKS
-        );
+        assert_eq!(frame_evidence["limits"]["maxChecks"], MAX_VISIBILITY_CHECKS);
 
         let texts = text_blocks(&result);
         assert!(texts[0].len() <= MAX_REVIEW_TEXT_BYTES);
@@ -11555,8 +11446,7 @@ mod tests {
             0.0,
             0.05,
         ));
-        transport.render_reply =
-            Mutex::new(Some(fixture("review-model-moving-shot-result.json")));
+        transport.render_reply = Mutex::new(Some(fixture("review-model-moving-shot-result.json")));
         let (result, transport) = run_review(
             Arc::new(transport),
             json!({
@@ -11579,7 +11469,10 @@ mod tests {
         assert_eq!(renders[0]["clipId"], "abyss");
         assert_eq!(renders[0]["frame"], 12);
         assert_eq!(renders[0]["animated"], true);
-        assert_eq!(renders[0]["deliberateCropTargets"], json!(["bow", "canopy"]));
+        assert_eq!(
+            renders[0]["deliberateCropTargets"],
+            json!(["bow", "canopy"])
+        );
         assert_eq!(renders[0]["visiblePixelMasks"], true);
         drop(renders);
         let value = structured(&result);
@@ -11589,8 +11482,20 @@ mod tests {
         assert_eq!(check["deliberateCrop"], true);
         assert_eq!(check["maskEvidence"], "present");
         assert_eq!(check["compositionAvailable"], true);
-        assert_eq!(check["cameraMatrices"]["viewMatrix"].as_array().unwrap().len(), 16);
-        assert_eq!(check["cameraMatrices"]["projectionMatrix"].as_array().unwrap().len(), 16);
+        assert_eq!(
+            check["cameraMatrices"]["viewMatrix"]
+                .as_array()
+                .unwrap()
+                .len(),
+            16
+        );
+        assert_eq!(
+            check["cameraMatrices"]["projectionMatrix"]
+                .as_array()
+                .unwrap()
+                .len(),
+            16
+        );
         assert_eq!(check["cameraMatrices"]["animatedCamera"]["clipId"], "abyss");
         let bow = check["targets"]
             .as_array()
@@ -11598,7 +11503,10 @@ mod tests {
             .iter()
             .find(|row| row["id"] == "bow")
             .unwrap();
-        assert_eq!(bow["composition"]["flags"], json!(["clipped", "deliberate-crop"]));
+        assert_eq!(
+            bow["composition"]["flags"],
+            json!(["clipped", "deliberate-crop"])
+        );
         assert_eq!(bow["composition"]["clipping"]["deliberateCrop"], true);
         let canopy = check["targets"]
             .as_array()
@@ -11610,10 +11518,12 @@ mod tests {
             canopy["composition"]["flags"],
             json!(["transparent-foreground"])
         );
-        assert!(canopy["composition"]["transparentForegroundPixels"]
-            .as_u64()
-            .unwrap()
-            > 0);
+        assert!(
+            canopy["composition"]["transparentForegroundPixels"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
 
         let evidence = &visibility["frameEvidence"];
         assert_eq!(evidence["sampledFrames"], 2);
@@ -11640,7 +11550,10 @@ mod tests {
         assert_eq!(evidence["coverage"]["complete"], false);
         assert_eq!(evidence["coverage"]["status"], "incomplete");
         assert_eq!(evidence["coverage"]["unsampledSampleCount"], 3);
-        assert_eq!(evidence["coverage"]["reasons"], json!(["unsampled-scheduled-frames"]));
+        assert_eq!(
+            evidence["coverage"]["reasons"],
+            json!(["unsampled-scheduled-frames"])
+        );
         assert_eq!(evidence["coverage"]["clips"][0]["clipId"], "abyss");
         assert_eq!(
             evidence["coverage"]["clips"][0]["unsampledUniqueFrames"],
@@ -11655,13 +11568,22 @@ mod tests {
         assert_eq!(seam["seamKind"], "loop");
         assert_eq!(seam["sourceId"], "camera:escort-cam:animated");
         assert_eq!(seam["boundaryOmitted"], true);
-        assert_eq!(seam["samples"]["boundary"]["sampleId"], "camera:escort-cam:animated@frame:48");
-        assert_eq!(seam["samples"]["lastDisplayed"]["sampleId"], "camera:escort-cam:animated@frame:36");
+        assert_eq!(
+            seam["samples"]["boundary"]["sampleId"],
+            "camera:escort-cam:animated@frame:48"
+        );
+        assert_eq!(
+            seam["samples"]["lastDisplayed"]["sampleId"],
+            "camera:escort-cam:animated@frame:36"
+        );
         assert_eq!(seam["issues"][0]["code"], "camera-position-jump");
         let summary = parse_summary(&result);
         assert_eq!(summary["frameEvidence"]["sampledFrames"], 2);
         assert_eq!(summary["frameEvidence"]["coverage"]["complete"], false);
-        assert_eq!(summary["frameEvidence"]["coverage"]["unsampledSampleCount"], 3);
+        assert_eq!(
+            summary["frameEvidence"]["coverage"]["unsampledSampleCount"],
+            3
+        );
         assert_eq!(
             summary["frameEvidence"]["categories"]["clipped"]["ids"][0],
             "camera:escort-cam:animated|clip:abyss|frame:12|target:bow"
@@ -11681,7 +11603,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn visibility_missing_masks_composition_and_clip_coverage_are_flagged_without_full_claims() {
+    async fn visibility_missing_masks_composition_and_clip_coverage_are_flagged_without_full_claims(
+    ) {
         let mut transport = MockTransport::with_script(base_script(
             "review-model-intersections-empty.json",
             "review-model-contact-correct.json",
@@ -11713,7 +11636,10 @@ mod tests {
         let check = &visibility["checks"][0];
         assert_eq!(check["maskEvidence"], "missing");
         assert_eq!(check["compositionAvailable"], false);
-        assert_eq!(check["targets"][0]["flags"], json!(["missing-masks", "missing-composition"]));
+        assert_eq!(
+            check["targets"][0]["flags"],
+            json!(["missing-masks", "missing-composition"])
+        );
         assert_eq!(check["targets"][0]["maskEvidence"], "missing");
         let evidence = &visibility["frameEvidence"];
         assert_eq!(evidence["measuredMarginCount"], 0);
@@ -11726,7 +11652,10 @@ mod tests {
         assert_eq!(evidence["categories"]["missing_composition"]["count"], 1);
         assert_eq!(evidence["coverage"]["complete"], false);
         assert_eq!(evidence["coverage"]["status"], "incomplete");
-        assert_eq!(evidence["coverage"]["reasons"], json!(["clip-schedule-unavailable"]));
+        assert_eq!(
+            evidence["coverage"]["reasons"],
+            json!(["clip-schedule-unavailable"])
+        );
         assert!(evidence["coverage"]["caveat"]
             .as_str()
             .unwrap()
@@ -11774,7 +11703,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn visibility_animated_camera_baseline_requires_matched_matrices_and_flags_crop_foreground_lighting() {
+    async fn visibility_animated_camera_baseline_requires_matched_matrices_and_flags_crop_foreground_lighting(
+    ) {
         let mut baseline_reply = with_composition(
             compare_capture_reply(),
             test_composition_target(
@@ -11820,7 +11750,12 @@ mod tests {
             .clone(),
         )
         .await;
-        assert_eq!(captured.is_error, Some(false), "{:?}", structured(&captured));
+        assert_eq!(
+            captured.is_error,
+            Some(false),
+            "{:?}",
+            structured(&captured)
+        );
         let captures = transport.renders.lock().unwrap();
         let capture_request = captures.last().unwrap().clone();
         assert_eq!(capture_request["animated"], true);
@@ -11847,13 +11782,26 @@ mod tests {
                 .clone(),
         )
         .await;
-        assert_eq!(compared.is_error, Some(false), "{:?}", structured(&compared));
+        assert_eq!(
+            compared.is_error,
+            Some(false),
+            "{:?}",
+            structured(&compared)
+        );
         let capture_renders = transport.renders.lock().unwrap();
         let compare_request = capture_renders.last().unwrap().clone();
         assert_eq!(compare_request["visiblePixelMasks"], true);
         assert!(compare_request["storedCamera"].get("cameraId").is_none());
-        assert!(compare_request["storedCamera"].get("expectedFixedCamera").is_none());
-        assert_eq!(compare_request["storedCamera"]["viewMatrix"].as_array().unwrap().len(), 16);
+        assert!(compare_request["storedCamera"]
+            .get("expectedFixedCamera")
+            .is_none());
+        assert_eq!(
+            compare_request["storedCamera"]["viewMatrix"]
+                .as_array()
+                .unwrap()
+                .len(),
+            16
+        );
         drop(capture_renders);
         let comparison = &structured(&compared)["baselineComparison"];
         assert_eq!(comparison["views"][0]["status"], "compared");
@@ -11883,9 +11831,8 @@ mod tests {
 
     #[tokio::test]
     async fn visibility_groups_once_per_distinct_view_pose_and_keeps_requests_pinned() {
-        let view_reply = |entries: &[(&str, u64, u64, Option<f64>, bool)]| {
-            visibility_reply(7, entries, &[])
-        };
+        let view_reply =
+            |entries: &[(&str, u64, u64, Option<f64>, bool)]| visibility_reply(7, entries, &[]);
         let mut transport = MockTransport::with_script(base_script(
             "review-model-intersections-empty.json",
             "review-model-contact-floating.json",
@@ -12152,8 +12099,16 @@ mod tests {
         for arguments in &cases {
             let result = review_model_value(&server, arguments.as_object().unwrap().clone()).await;
             assert_eq!(result.is_error, Some(true), "{arguments}");
-            assert_eq!(structured(&result)["code"], "invalid-arguments", "{arguments}");
-            assert_eq!(structured(&result)["details"]["path"], "visibilityChecks", "{arguments}");
+            assert_eq!(
+                structured(&result)["code"],
+                "invalid-arguments",
+                "{arguments}"
+            );
+            assert_eq!(
+                structured(&result)["details"]["path"],
+                "visibilityChecks",
+                "{arguments}"
+            );
         }
         assert!(transport.queries.lock().unwrap().is_empty());
         assert!(transport.renders.lock().unwrap().is_empty());
@@ -12174,11 +12129,8 @@ mod tests {
             0.0,
             0.05,
         ));
-        transport.render_replies = Mutex::new(VecDeque::from(vec![
-            reply.clone(),
-            reply.clone(),
-            reply,
-        ]));
+        transport.render_replies =
+            Mutex::new(VecDeque::from(vec![reply.clone(), reply.clone(), reply]));
         let (result, transport) = run_review(
             Arc::new(transport),
             json!({
@@ -12649,14 +12601,20 @@ mod tests {
         let missing = cache.lookup(generation, "bl-unknown").unwrap_err();
         assert_eq!(missing, BaselineLookupError::Unknown);
         assert_eq!(missing.code(), "unknown-baseline");
-        assert!(missing.message("bl-unknown").contains("Capture a fresh baseline"));
+        assert!(missing
+            .message("bl-unknown")
+            .contains("Capture a fresh baseline"));
 
         // 30-minute TTL expiry with the injected clock.
         *now.lock().unwrap() = BASELINE_TTL_MS;
         let expired = cache.lookup(generation, &ids[4]).unwrap_err();
         assert_eq!(expired, BaselineLookupError::Expired);
-        assert!(expired.message(&ids[4]).contains("expired after 30 minutes"));
-        assert!(expired.message(&ids[4]).contains("Capture a fresh baseline"));
+        assert!(expired
+            .message(&ids[4])
+            .contains("expired after 30 minutes"));
+        assert!(expired
+            .message(&ids[4])
+            .contains("Capture a fresh baseline"));
 
         // Project replacement retires handles by generation.
         let insert = cache
@@ -12664,7 +12622,9 @@ mod tests {
             .expect("capture fits");
         cache.observe_generation("project#2.1.session.1", 2);
         assert_eq!(
-            cache.lookup("project#2.1.session.1", &insert.id).unwrap_err(),
+            cache
+                .lookup("project#2.1.session.1", &insert.id)
+                .unwrap_err(),
             BaselineLookupError::Replaced
         );
         // Revocation expires remaining entries.
@@ -12673,7 +12633,9 @@ mod tests {
             .expect("capture fits");
         cache.invalidate_revoked();
         assert_eq!(
-            cache.lookup("project#2.1.session.1", &insert.id).unwrap_err(),
+            cache
+                .lookup("project#2.1.session.1", &insert.id)
+                .unwrap_err(),
             BaselineLookupError::Revoked
         );
 
@@ -12686,11 +12648,7 @@ mod tests {
         let medium = "x".repeat(3 * 1024 * 1024);
         for _ in 0..4 {
             cache
-                .capture(
-                    "project#3",
-                    json!({ "payload": medium }),
-                    5,
-                )
+                .capture("project#3", json!({ "payload": medium }), 5)
                 .expect("entry under 8 MiB");
         }
         let (count, bytes) = cache.stats(5);
@@ -12742,12 +12700,24 @@ mod tests {
         let baseline_id = baseline["baselineId"].as_str().unwrap().to_owned();
         assert!(baseline_id.starts_with("bl-"));
         assert_eq!(baseline["scope"]["targetIds"], json!(["window"]));
-        assert_eq!(baseline["targets"]["window"]["memberPartIds"], json!(["window"]));
+        assert_eq!(
+            baseline["targets"]["window"]["memberPartIds"],
+            json!(["window"])
+        );
         assert_eq!(baseline["scope"]["surface"]["mappedAreaFraction"], 0.25);
-        assert_eq!(baseline["scope"]["surface"]["normalMappedAreaFraction"], 0.125);
+        assert_eq!(
+            baseline["scope"]["surface"]["normalMappedAreaFraction"],
+            0.125
+        );
         assert_eq!(baseline["views"][0]["viewport"]["sampleWidth"], 128);
-        assert_eq!(baseline["views"][0]["cameraMatrices"]["viewMatrix"][14], 10.0);
-        assert_eq!(baseline["views"][0]["targets"]["window"]["status"], "occluded");
+        assert_eq!(
+            baseline["views"][0]["cameraMatrices"]["viewMatrix"][14],
+            10.0
+        );
+        assert_eq!(
+            baseline["views"][0]["targets"]["window"]["status"],
+            "occluded"
+        );
         assert_eq!(baseline["views"][0]["masksStored"], true);
         assert_eq!(baseline["cache"]["storedCount"], 1);
         let texts = text_blocks(&first);
@@ -12767,9 +12737,27 @@ mod tests {
         assert_eq!(snapshot["views"][0]["pose"]["clipId"], "idle");
         assert_eq!(snapshot["views"][0]["pose"]["frame"], 0);
         assert_eq!(snapshot["views"][0]["viewport"]["width"], 128);
-        assert_eq!(snapshot["views"][0]["cameraMatrices"]["projectionMatrix"].as_array().unwrap().len(), 16);
-        assert!(snapshot["views"][0]["masks"]["scene"].as_str().unwrap().len() == 2732);
-        assert_eq!(snapshot["views"][0]["targets"]["window"]["masks"]["visible"].as_str().unwrap().len(), 2732);
+        assert_eq!(
+            snapshot["views"][0]["cameraMatrices"]["projectionMatrix"]
+                .as_array()
+                .unwrap()
+                .len(),
+            16
+        );
+        assert!(
+            snapshot["views"][0]["masks"]["scene"]
+                .as_str()
+                .unwrap()
+                .len()
+                == 2732
+        );
+        assert_eq!(
+            snapshot["views"][0]["targets"]["window"]["masks"]["visible"]
+                .as_str()
+                .unwrap()
+                .len(),
+            2732
+        );
         assert_eq!(snapshot["views"][0]["thumbnail"]["included"], true);
         assert_eq!(snapshot["views"][0]["thumbnail"]["mimeType"], "image/png");
         let serialized = compact_json(&snapshot);
@@ -12922,8 +12910,7 @@ mod tests {
         assert_eq!(value["baseline"]["reason"], "unsupported-measurement");
         assert!(value["baseline"].get("baselineId").is_none());
         assert_eq!(server.baseline_cache.lock().unwrap().stats(0).0, 0);
-        let summary: Value =
-            serde_json::from_str(&text_blocks(&degraded)[0]).unwrap();
+        let summary: Value = serde_json::from_str(&text_blocks(&degraded)[0]).unwrap();
         assert_eq!(summary["baseline"]["captured"], false);
         assert_eq!(summary["baseline"]["reason"], "unsupported-measurement");
         assert!(text_blocks(&degraded)[0].len() <= MAX_REVIEW_TEXT_BYTES);
@@ -12979,7 +12966,9 @@ mod tests {
             .unwrap();
         cache.invalidate_revoked();
         assert_eq!(
-            cache.lookup("project#1.1.session.0", &insert.id).unwrap_err(),
+            cache
+                .lookup("project#1.1.session.0", &insert.id)
+                .unwrap_err(),
             BaselineLookupError::Revoked
         );
     }
@@ -13010,7 +12999,10 @@ mod tests {
         let mut geometry_query = Map::new();
         geometry_query.insert("kind".to_owned(), json!("geometry"));
         geometry_query.insert("surfaceNodeIds".to_owned(), json!(focus_ids));
-        if detail_pairs.as_array().is_some_and(|pairs| !pairs.is_empty()) {
+        if detail_pairs
+            .as_array()
+            .is_some_and(|pairs| !pairs.is_empty())
+        {
             geometry_query.insert("detailPairs".to_owned(), detail_pairs.clone());
         }
         script.push((Value::Object(geometry_query), geometry));
@@ -13026,14 +13018,12 @@ mod tests {
 
     #[tokio::test]
     async fn focus_detail_overhang_and_coplanar_candidate_are_bounded_non_defect_findings() {
-        let mut script = vec![
-            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
-        ];
+        let mut script = vec![(
+            json!({"kind":"summary"}),
+            fixture("review-model-summary.json"),
+        )];
         for id in ["part-post", "part-cap", "part-base"] {
-            script.push((
-                json!({"kind":"spatial","nodeId":id}),
-                spatial_fixture(id),
-            ));
+            script.push((json!({"kind":"spatial","nodeId":id}), spatial_fixture(id)));
         }
         script.push((
             json!({"kind":"intersections"}),
@@ -13083,8 +13073,7 @@ mod tests {
         assert_eq!(nodes[0]["contact"]["status"], "measured");
         assert_eq!(nodes[0]["geometry"]["status"], "measured");
         assert_eq!(
-            value["facts"]["geometry"]["surfaceEvidence"]["detailPairs"][0]
-                ["overhang"]["max"],
+            value["facts"]["geometry"]["surfaceEvidence"]["detailPairs"][0]["overhang"]["max"],
             0.25
         );
         let findings = value["facts"]["focus"]["candidates"].as_array().unwrap();
@@ -13151,14 +13140,12 @@ mod tests {
             "candidatesTruncated": false,
             "maxCandidates": 32
         });
-        let mut script = vec![
-            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
-        ];
+        let mut script = vec![(
+            json!({"kind":"summary"}),
+            fixture("review-model-summary.json"),
+        )];
         for id in ["part-post", "part-base"] {
-            script.push((
-                json!({"kind":"spatial","nodeId":id}),
-                spatial_fixture(id),
-            ));
+            script.push((json!({"kind":"spatial","nodeId":id}), spatial_fixture(id)));
         }
         script.push((
             json!({"kind":"intersections"}),
@@ -13219,8 +13206,7 @@ mod tests {
             "max": 0.0,
             "sides": {"uMin":0.0,"uMax":0.0,"vMin":0.0,"vMax":0.0}
         });
-        surface["detailPairs"][0]["detailPlaneDistance"] =
-            json!({"min":-0.05,"max":0.25});
+        surface["detailPairs"][0]["detailPlaneDistance"] = json!({"min":-0.05,"max":0.25});
         surface["coplanar"] = json!({
             "candidates": [],
             "totalCandidateCount": 0,
@@ -13234,14 +13220,12 @@ mod tests {
         let mut surface_fixture = surface;
         surface_fixture["detailPairs"][0]["supportId"] = json!("part-cap");
         // Keep the requested pair ordering: detail part-post, support part-cap.
-        let mut script = vec![
-            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
-        ];
+        let mut script = vec![(
+            json!({"kind":"summary"}),
+            fixture("review-model-summary.json"),
+        )];
         for id in ["part-post", "part-cap"] {
-            script.push((
-                json!({"kind":"spatial","nodeId":id}),
-                spatial_fixture(id),
-            ));
+            script.push((json!({"kind":"spatial","nodeId":id}), spatial_fixture(id)));
         }
         script.push((json!({"kind":"intersections"}), overlap.clone()));
         script.push((
@@ -13272,8 +13256,7 @@ mod tests {
         assert_eq!(result.is_error, Some(false));
         let value = structured(&result);
         assert_eq!(
-            value["facts"]["geometry"]["surfaceEvidence"]["detailPairs"][0]
-                ["withinSupport"],
+            value["facts"]["geometry"]["surfaceEvidence"]["detailPairs"][0]["withinSupport"],
             true
         );
         let summary: Value = serde_json::from_str(&text_blocks(&result)[0]).unwrap();
@@ -13390,10 +13373,7 @@ mod tests {
         // first 31 of 32 general ids are measured; part-031 is beyond budget.
         for index in 0..31 {
             let id = format!("part-{index:03}");
-            script.push((
-                json!({"kind":"spatial","nodeId":id}),
-                spatial_fixture(&id),
-            ));
+            script.push((json!({"kind":"spatial","nodeId":id}), spatial_fixture(&id)));
         }
         let transport = Arc::new(MockTransport::with_script(script));
         let (result, transport) = run_review(
@@ -13417,9 +13397,15 @@ mod tests {
             json!(["part-000"])
         );
         let reasons = focus_node["reasons"].as_array().unwrap();
-        assert!(reasons.iter().any(|reason| reason == "contact:contact-search-truncated:pair-budget"));
-        assert!(reasons.iter().any(|reason| reason == "geometry:geometry-search-truncated"));
-        assert!(reasons.iter().any(|reason| reason == "geometry:surface-search-truncated:face-pair-budget"));
+        assert!(reasons
+            .iter()
+            .any(|reason| reason == "contact:contact-search-truncated:pair-budget"));
+        assert!(reasons
+            .iter()
+            .any(|reason| reason == "geometry:geometry-search-truncated"));
+        assert!(reasons
+            .iter()
+            .any(|reason| reason == "geometry:surface-search-truncated:face-pair-budget"));
         assert_eq!(
             value["facts"]["focus"]["sampling"]["totalSampledPartCount"],
             32
@@ -13518,14 +13504,12 @@ mod tests {
             {"id": long_b},
             {"id": "part-extra"}
         ]);
-        let mut script = vec![
-            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
-        ];
+        let mut script = vec![(
+            json!({"kind":"summary"}),
+            fixture("review-model-summary.json"),
+        )];
         for id in [long_a.as_str(), long_b.as_str()] {
-            script.push((
-                json!({"kind":"spatial","nodeId":id}),
-                spatial_fixture(id),
-            ));
+            script.push((json!({"kind":"spatial","nodeId":id}), spatial_fixture(id)));
         }
         script.push((json!({"kind":"intersections"}), intersections));
         script.push((
@@ -13570,12 +13554,16 @@ mod tests {
             .iter()
             .any(|row| row["id"] == long_a));
         assert!(!summary["next"].as_array().unwrap().is_empty());
-        assert!(summary["findings"].as_array().unwrap().iter().all(|finding| {
-            finding["affectedIds"]
-                .as_array()
-                .map(|ids| ids.iter().all(Value::is_string))
-                .unwrap_or(true)
-        }));
+        assert!(summary["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| {
+                finding["affectedIds"]
+                    .as_array()
+                    .map(|ids| ids.iter().all(Value::is_string))
+                    .unwrap_or(true)
+            }));
         assert_eq!(result.content.len(), 1);
     }
 
@@ -13615,7 +13603,10 @@ mod tests {
         geometry["revision"] = json!(8);
         geometry["surfaceEvidence"] = fixture("review-model-surface-overhang.json");
         let script = vec![
-            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
+            (
+                json!({"kind":"summary"}),
+                fixture("review-model-summary.json"),
+            ),
             (
                 json!({"kind":"spatial","nodeId":"part-post"}),
                 spatial_fixture("part-post"),
@@ -13662,7 +13653,10 @@ mod tests {
         let mut group_spatial = spatial_fixture("group-root");
         group_spatial["nodeKind"] = json!("group");
         let transport = Arc::new(MockTransport::with_script(vec![
-            (json!({"kind":"summary"}), fixture("review-model-summary.json")),
+            (
+                json!({"kind":"summary"}),
+                fixture("review-model-summary.json"),
+            ),
             (
                 json!({"kind":"spatial","nodeId":"group-root"}),
                 group_spatial,
@@ -13684,11 +13678,8 @@ mod tests {
 
     #[tokio::test]
     async fn compare_identical_baseline_reports_no_change_and_reuses_fixed_matrices() {
-        let (result, transport) = capture_and_compare(
-            compare_capture_reply(),
-            vec![compare_capture_reply()],
-        )
-        .await;
+        let (result, transport) =
+            capture_and_compare(compare_capture_reply(), vec![compare_capture_reply()]).await;
         assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
         let value = structured(&result);
         let comparison = &value["baselineComparison"];
@@ -13716,7 +13707,10 @@ mod tests {
         assert_eq!(summary["comparison"]["status"], "complete");
         assert_eq!(summary["comparison"]["meanSilhouetteIoU"], 1.0);
         assert_eq!(summary["comparison"]["countsDelta"]["faceCount"], 0);
-        assert_eq!(summary["comparison"]["surfaceDelta"]["mappedAreaFraction"], 0.0);
+        assert_eq!(
+            summary["comparison"]["surfaceDelta"]["mappedAreaFraction"],
+            0.0
+        );
         assert!(!summary["next"].as_array().unwrap().is_empty());
         let renders = transport.renders.lock().unwrap();
         assert_eq!(renders.len(), 3);
@@ -13738,7 +13732,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compare_composition_evidence_reports_matched_frame_margins_contrast_flags_and_lighting_confounding() {
+    async fn compare_composition_evidence_reports_matched_frame_margins_contrast_flags_and_lighting_confounding(
+    ) {
         let baseline = with_composition(
             compare_capture_reply(),
             test_composition_target(0.25, Some(0.4), &[], "aaaaaaaaaaaaaaaa"),
@@ -13747,11 +13742,8 @@ mod tests {
             compare_capture_reply(),
             test_composition_target(0.10, Some(0.08), &["clipped"], "bbbbbbbbbbbbbbbb"),
         );
-        let (result, transport) = capture_and_compare(
-            baseline.clone(),
-            vec![adjusted.clone()],
-        )
-        .await;
+        let (result, transport) =
+            capture_and_compare(baseline.clone(), vec![adjusted.clone()]).await;
         assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
         let comparison = &structured(&result)["baselineComparison"];
         let target = &comparison["views"][0]["targets"]["window"];
@@ -13780,14 +13772,8 @@ mod tests {
             "camera:front-camera|clip:|frame:|target:window"
         );
         assert_eq!(worst["byWeakestMargin"][0]["minEdgeMargin"], 0.1);
-        assert_eq!(
-            worst["byWeakestContrast"][0]["meanAbsoluteDelta"],
-            0.08
-        );
-        assert_eq!(
-            worst["byWeakestContrast"][0]["digest"],
-            "bbbbbbbbbbbbbbbb"
-        );
+        assert_eq!(worst["byWeakestContrast"][0]["meanAbsoluteDelta"], 0.08);
+        assert_eq!(worst["byWeakestContrast"][0]["digest"], "bbbbbbbbbbbbbbbb");
         let summary = parse_summary(&result);
         assert_eq!(
             summary["comparison"]["frameComparison"]["byWeakestMargin"][0]["digest"],
@@ -13866,12 +13852,7 @@ mod tests {
         // Unknown background keeps contrast unmeasured and flags it separately.
         let unknown = with_composition(
             compare_capture_reply(),
-            test_composition_target(
-                0.1,
-                None,
-                &["unknown-background"],
-                "cccccccccccccccc",
-            ),
+            test_composition_target(0.1, None, &["unknown-background"], "cccccccccccccccc"),
         );
         let (result, _) = capture_and_compare(baseline, vec![unknown]).await;
         assert_eq!(result.is_error, Some(false));
@@ -13888,10 +13869,7 @@ mod tests {
             .unwrap()
             .iter()
             .any(|flag| flag == "composition-unknown-background"));
-        assert_eq!(
-            comparison["worstSampledFrames"]["measuredContrastCount"],
-            0
-        );
+        assert_eq!(comparison["worstSampledFrames"]["measuredContrastCount"], 0);
         let text = &text_blocks(&result)[0];
         assert!(text.len() <= MAX_REVIEW_TEXT_BYTES);
     }
@@ -13906,48 +13884,55 @@ mod tests {
         occluded["visiblePixels"]["counts"]["window"] = json!(0);
         occluded["visiblePixels"]["masks"]["visible"]["window"] = json!(compare_mask(0));
         occluded["appearance"]["targets"]["window"]["visiblePixels"] = json!(0);
-        let (result, _) = capture_and_compare(
-            compare_capture_reply(),
-            vec![occluded],
-        )
-        .await;
+        let (result, _) = capture_and_compare(compare_capture_reply(), vec![occluded]).await;
         assert_eq!(result.is_error, Some(false));
         let comparison = &structured(&result)["baselineComparison"];
         let target = &comparison["views"][0]["targets"]["window"];
         assert_eq!(target["visibility"]["change"], "loss");
         assert_eq!(target["visibility"]["delta"]["visiblePixels"], -100);
         assert_eq!(target["visibility"]["current"]["status"], "occluded");
-        assert!(comparison["findings"].as_array().unwrap().iter().any(|finding| {
-            finding["code"] == "compare-visibility-loss"
-                && finding["nodeId"] == "window"
-                && finding["delta"] == -100
-        }));
+        assert!(comparison["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["code"] == "compare-visibility-loss"
+                    && finding["nodeId"] == "window"
+                    && finding["delta"] == -100
+            }));
         let summary = parse_summary(&result);
         assert_eq!(summary["comparison"]["visibility"]["loss"], 1);
-        assert!(summary["findings"].as_array().unwrap().iter().any(|finding| {
-            finding["code"] == "compare-visibility-loss"
-        }));
+        assert!(summary["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| { finding["code"] == "compare-visibility-loss" }));
 
         // Repaint: fixed-view color changes at constant coverage.
         let mut repainted = compare_capture_reply();
         repainted["appearance"]["scene"]["meanRgb"] = json!([220.0, 80.0, 40.0]);
         repainted["appearance"]["targets"]["window"]["meanRgb"] = json!([220.0, 80.0, 40.0]);
-        let (result, _) = capture_and_compare(
-            compare_capture_reply(),
-            vec![repainted],
-        )
-        .await;
+        let (result, _) = capture_and_compare(compare_capture_reply(), vec![repainted]).await;
         let comparison = &structured(&result)["baselineComparison"];
         let target = &comparison["views"][0]["targets"]["window"];
         assert_eq!(target["appearance"]["status"], "changed");
         assert_eq!(target["appearance"]["deltaRgb"], json!([100.0, 0.0, 0.0]));
         assert_eq!(target["appearance"]["confounded"], false);
-        assert!(comparison["findings"].as_array().unwrap().iter().any(|finding| {
-            finding["code"] == "compare-appearance-change"
-                && finding["deltaRgb"] == json!([100.0, 0.0, 0.0])
-        }));
+        assert!(comparison["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["code"] == "compare-appearance-change"
+                    && finding["deltaRgb"] == json!([100.0, 0.0, 0.0])
+            }));
         let summary = parse_summary(&result);
-        assert!(summary["comparison"]["appearance"]["changed"].as_u64().unwrap() >= 1);
+        assert!(
+            summary["comparison"]["appearance"]["changed"]
+                .as_u64()
+                .unwrap()
+                >= 1
+        );
 
         // Corrected variant: visibility restored without claiming improvement.
         let mut corrected = compare_capture_reply();
@@ -13961,7 +13946,8 @@ mod tests {
         corrected["appearance"]["targets"]["window"]["visiblePixels"] = json!(120);
         let mut baseline_occluded = compare_capture_reply();
         baseline_occluded["visiblePixels"]["visibility"]["window"]["visiblePixels"] = json!(20);
-        baseline_occluded["visiblePixels"]["visibility"]["window"]["visibilityRatio"] = json!(0.166667);
+        baseline_occluded["visiblePixels"]["visibility"]["window"]["visibilityRatio"] =
+            json!(0.166667);
         baseline_occluded["visiblePixels"]["counts"]["window"] = json!(20);
         let (result, _) = capture_and_compare(baseline_occluded, vec![corrected]).await;
         let comparison = &structured(&result)["baselineComparison"];
@@ -13969,10 +13955,17 @@ mod tests {
         assert_eq!(target["visibility"]["change"], "gain");
         assert_eq!(target["visibility"]["delta"]["visiblePixels"], 100);
         assert_eq!(comparison["views"][0]["silhouetteIoU"]["iou"], 0.5);
-        assert!(comparison["findings"].as_array().unwrap().iter().any(|finding| {
-            finding["code"] == "compare-visibility-gain"
-                && finding["note"].as_str().unwrap().contains("never proves visual improvement")
-        }));
+        assert!(comparison["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["code"] == "compare-visibility-gain"
+                    && finding["note"]
+                        .as_str()
+                        .unwrap()
+                        .contains("never proves visual improvement")
+            }));
         let summary = parse_summary(&result);
         assert_eq!(summary["comparison"]["visibility"]["gain"], 1);
     }
@@ -14000,11 +13993,7 @@ mod tests {
             "unmeasuredReason": null,
         });
         assign_baseline_surface_slots(&mut lost_uv, &lost_uv_surface);
-        let (result, _) = capture_and_compare(
-            compare_capture_reply(),
-            vec![lost_uv],
-        )
-        .await;
+        let (result, _) = capture_and_compare(compare_capture_reply(), vec![lost_uv]).await;
         assert_eq!(result.is_error, Some(false));
         let comparison = &structured(&result)["baselineComparison"];
         let target = &comparison["views"][0]["targets"]["window"];
@@ -14034,8 +14023,7 @@ mod tests {
                 && finding["deltaNormalMappedAreaFraction"] == -0.125
         }));
         assert!(findings.iter().any(|finding| {
-            finding["code"] == "compare-count-change"
-                && finding["deltaFaceCount"] == 12
+            finding["code"] == "compare-count-change" && finding["deltaFaceCount"] == 12
         }));
         let summary = parse_summary(&result);
         assert_eq!(
@@ -14060,11 +14048,7 @@ mod tests {
                 container["normalMappedFaceCount"] = json!(0);
             }
         });
-        let (result, _) = capture_and_compare(
-            compare_capture_reply(),
-            vec![normal_lost],
-        )
-        .await;
+        let (result, _) = capture_and_compare(compare_capture_reply(), vec![normal_lost]).await;
         let target = &structured(&result)["baselineComparison"]["views"][0]["targets"]["window"];
         assert_eq!(target["surface"]["delta"]["mappedAreaFraction"], 0.0);
         assert_eq!(
@@ -14075,12 +14059,12 @@ mod tests {
             .as_array()
             .unwrap()
             .clone();
-        assert!(findings.iter().any(|finding| {
-            finding["code"] == "compare-normal-mapped-area-regression"
-        }));
-        assert!(!findings.iter().any(|finding| {
-            finding["code"] == "compare-mapped-area-regression"
-        }));
+        assert!(findings
+            .iter()
+            .any(|finding| { finding["code"] == "compare-normal-mapped-area-regression" }));
+        assert!(!findings
+            .iter()
+            .any(|finding| { finding["code"] == "compare-mapped-area-regression" }));
     }
 
     #[tokio::test]
@@ -14101,11 +14085,7 @@ mod tests {
             .unwrap()
             .remove("window");
         deleted["missingVisiblePixelTargets"] = json!(["window"]);
-        let (result, _) = capture_and_compare(
-            compare_capture_reply(),
-            vec![deleted],
-        )
-        .await;
+        let (result, _) = capture_and_compare(compare_capture_reply(), vec![deleted]).await;
         assert_eq!(result.is_error, Some(false));
         let comparison = &structured(&result)["baselineComparison"];
         assert_eq!(comparison["status"], "partial");
@@ -14115,26 +14095,25 @@ mod tests {
         assert_eq!(view["targets"]["window"]["reason"], "target-deleted");
         assert!(view["targets"]["window"].get("visibility").is_none());
         assert!(view["findings"].as_array().unwrap().iter().any(|finding| {
-            finding["code"] == "compare-target-deleted"
-                && finding["nodeId"] == "window"
+            finding["code"] == "compare-target-deleted" && finding["nodeId"] == "window"
         }));
-        assert!(comparison["skippedDeltas"].as_array().unwrap().iter().any(|entry| {
-            entry["reason"] == "target-deleted"
-        }));
+        assert!(comparison["skippedDeltas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["reason"] == "target-deleted" }));
         let summary = parse_summary(&result);
         assert_eq!(summary["coverage"]["comparison"], "partial");
-        assert!(summary["comparison"]["flags"].as_array().unwrap().iter().any(|flag| {
-            flag == "target-deleted"
-        }));
+        assert!(summary["comparison"]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| { flag == "target-deleted" }));
 
         let mut membership = compare_capture_reply();
         membership["baselineMetrics"]["targets"]["window"]["memberPartIds"] =
             json!(["window", "extra"]);
-        let (result, _) = capture_and_compare(
-            compare_capture_reply(),
-            vec![membership],
-        )
-        .await;
+        let (result, _) = capture_and_compare(compare_capture_reply(), vec![membership]).await;
         let comparison = &structured(&result)["baselineComparison"];
         let view = &comparison["views"][0];
         assert_eq!(view["targets"]["window"]["reason"], "membership-changed");
@@ -14149,7 +14128,11 @@ mod tests {
         for (code, expected_reason, expected_finding) in [
             ("camera-missing", "camera-missing", "compare-camera-missing"),
             ("camera-changed", "camera-changed", "compare-camera-changed"),
-            ("unknown-clip", "pose-incompatible", "compare-pose-incompatible"),
+            (
+                "unknown-clip",
+                "pose-incompatible",
+                "compare-pose-incompatible",
+            ),
         ] {
             let mut failed = compare_capture_reply();
             failed["ok"] = json!(false);
@@ -14158,39 +14141,36 @@ mod tests {
             if code == "unknown-clip" {
                 failed.as_object_mut().unwrap().remove("revision");
             }
-            let (result, _) = capture_and_compare(
-                compare_capture_reply(),
-                vec![failed],
-            )
-            .await;
+            let (result, _) = capture_and_compare(compare_capture_reply(), vec![failed]).await;
             assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
             let comparison = &structured(&result)["baselineComparison"];
             let view = &comparison["views"][0];
             assert_eq!(view["status"], "skipped");
             assert_eq!(view["reason"], expected_reason);
-            assert!(view["flags"].as_array().unwrap().iter().any(|flag| flag == expected_reason));
-            assert!(view["findings"].as_array().unwrap().iter().any(|finding| {
-                finding["code"] == expected_finding
-            }));
-            assert!(comparison["skippedDeltas"].as_array().unwrap().iter().any(|entry| {
-                entry["reason"] == expected_reason
-            }));
+            assert!(view["flags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|flag| flag == expected_reason));
+            assert!(view["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| { finding["code"] == expected_finding }));
+            assert!(comparison["skippedDeltas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| { entry["reason"] == expected_reason }));
             let summary = parse_summary(&result);
             assert_eq!(summary["coverage"]["comparison"], "partial");
-            assert_eq!(
-                summary["comparison"]["views"]["skipped"],
-                1
-            );
+            assert_eq!(summary["comparison"]["views"]["skipped"], 1);
         }
 
         // A render that fails to reuse stored camera matrices is not trusted.
         let mut mismatched = compare_capture_reply();
         mismatched["viewMatrix"][0] = json!(2.0);
-        let (result, _) = capture_and_compare(
-            compare_capture_reply(),
-            vec![mismatched],
-        )
-        .await;
+        let (result, _) = capture_and_compare(compare_capture_reply(), vec![mismatched]).await;
         let view = &structured(&result)["baselineComparison"]["views"][0];
         assert_eq!(view["status"], "skipped");
         assert_eq!(view["reason"], "camera-matrices-mismatch");
@@ -14242,19 +14222,20 @@ mod tests {
             "direction": {"x": 0.0, "y": -1.0, "z": 0.0}
         });
         relit["appearance"]["targets"]["window"]["meanRgb"] = json!([200.0, 180.0, 160.0]);
-        let (result, _) = capture_and_compare(
-            compare_capture_reply(),
-            vec![relit],
-        )
-        .await;
+        let (result, _) = capture_and_compare(compare_capture_reply(), vec![relit]).await;
         let comparison = &structured(&result)["baselineComparison"];
         let target = &comparison["views"][0]["targets"]["window"];
         assert_eq!(target["appearance"]["status"], "confounded");
         assert_eq!(target["appearance"]["confounded"], true);
-        assert_eq!(comparison["views"][0]["appearance"]["lighting"]["changed"], true);
-        assert!(comparison["findings"].as_array().unwrap().iter().any(|finding| {
-            finding["code"] == "compare-lighting-confounded"
-        }));
+        assert_eq!(
+            comparison["views"][0]["appearance"]["lighting"]["changed"],
+            true
+        );
+        assert!(comparison["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| { finding["code"] == "compare-lighting-confounded" }));
         let summary = parse_summary(&result);
         assert_eq!(
             summary["comparison"]["appearance"]["lightingConfounded"],
@@ -14359,13 +14340,9 @@ mod tests {
 
         // Expired handle via injected clock.
         let now = Arc::new(Mutex::new(0u64));
-        let (server, transport, handle) =
-            capture_baseline_for_test(Some(now.clone())).await;
+        let (server, transport, handle) = capture_baseline_for_test(Some(now.clone())).await;
         *now.lock().unwrap() = BASELINE_TTL_MS;
-        push_summary_reply(
-            &transport,
-            fixture("review-model-summary.json"),
-        );
+        push_summary_reply(&transport, fixture("review-model-summary.json"));
         let expired = review_model_value(
             &server,
             json!({"baseRevision": 7, "compareTo": handle})
@@ -14440,11 +14417,7 @@ mod tests {
         stale["ok"] = json!(false);
         stale["code"] = json!("stale-revision");
         stale["message"] = json!("Inspect the scene and retry with the current revision.");
-        let (result, transport) = capture_and_compare(
-            compare_capture_reply(),
-            vec![stale],
-        )
-        .await;
+        let (result, transport) = capture_and_compare(compare_capture_reply(), vec![stale]).await;
         assert_eq!(result.is_error, Some(true));
         assert_eq!(structured(&result)["code"], "stale-revision");
         assert!(structured(&result)["message"]
@@ -14535,7 +14508,12 @@ mod tests {
             .clone(),
         )
         .await;
-        assert_eq!(captured.is_error, Some(false), "{:?}", structured(&captured));
+        assert_eq!(
+            captured.is_error,
+            Some(false),
+            "{:?}",
+            structured(&captured)
+        );
         let handle = structured(&captured)["baseline"]["baselineId"]
             .as_str()
             .unwrap()
@@ -14649,11 +14627,20 @@ mod tests {
         let summary: Value = serde_json::from_str(&text_blocks(&result)[0]).unwrap();
         assert_eq!(summary["handoff"]["kind"], "review-handoff-summary");
         assert_eq!(summary["handoff"]["submittable"], false);
-        assert_eq!(summary["handoff"]["protectedIds"], json!(["part-cap", "part-post"]));
-        assert_eq!(summary["handoff"]["acceptedViews"], json!(["front", "side"]));
+        assert_eq!(
+            summary["handoff"]["protectedIds"],
+            json!(["part-cap", "part-post"])
+        );
+        assert_eq!(
+            summary["handoff"]["acceptedViews"],
+            json!(["front", "side"])
+        );
         assert_eq!(summary["handoff"]["reviewLimits"]["maxReviewRounds"], 2);
         assert_eq!(summary["scopedReview"]["trigger"], "structural-change");
-        assert_eq!(summary["scopedReview"]["neighborIds"], json!(["part-base", "part-cap"]));
+        assert_eq!(
+            summary["scopedReview"]["neighborIds"],
+            json!(["part-base", "part-cap"])
+        );
         assert!(text_blocks(&result)[0].len() <= MAX_REVIEW_TEXT_BYTES);
         assert_no_apply(&transport);
     }
@@ -14668,9 +14655,8 @@ mod tests {
             0.05,
         ));
         let mut first = fixture("render-preview-result.json");
-        first["previewDigest"] = json!(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        );
+        first["previewDigest"] =
+            json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         // Real contact-sheet responses omit appearance.lighting; the helper
         // probes each candidate through visiblePixelMasks with the same batch.
         let lighting = json!({
@@ -14694,15 +14680,10 @@ mod tests {
             "appearance": { "lighting": lighting }
         });
         let mut second = first.clone();
-        second["previewDigest"] = json!(
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        );
-        transport.render_replies = Mutex::new(VecDeque::from(vec![
-            first,
-            probe.clone(),
-            second,
-            probe,
-        ]));
+        second["previewDigest"] =
+            json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        transport.render_replies =
+            Mutex::new(VecDeque::from(vec![first, probe.clone(), second, probe]));
         let transport = Arc::new(transport);
         let (result, transport) = run_review(
             transport,
@@ -14750,7 +14731,10 @@ mod tests {
         assert_eq!(comparison["framingMatched"], true);
         assert_eq!(comparison["lightingConsistent"], true);
         assert_eq!(comparison["lightingStatus"], "matched");
-        assert_eq!(comparison["candidates"][0]["lightingSource"], "visiblePixelMasks-probe");
+        assert_eq!(
+            comparison["candidates"][0]["lightingSource"],
+            "visiblePixelMasks-probe"
+        );
         assert_eq!(comparison["selection"]["chosenCandidateId"], Value::Null);
         assert_eq!(comparison["candidates"].as_array().unwrap().len(), 2);
         assert_eq!(comparison["candidates"][0]["id"], "bow-a");
@@ -14843,10 +14827,7 @@ mod tests {
             ),
         ] {
             let transport = Arc::new(MockTransport::default());
-            let server = specialist_review_server(
-                transport.clone(),
-                "cinematographer",
-            );
+            let server = specialist_review_server(transport.clone(), "cinematographer");
             let denied = review_model_value(
                 &server,
                 json!({
@@ -14894,8 +14875,14 @@ mod tests {
             assert_eq!(value["path"], expected_path, "{label}");
             assert_eq!(value["role"], "cinematographer", "{label}");
             let rendered = format!("{value} {}", text_blocks(&denied).join(" "));
-            assert!(!rendered.contains(forbidden), "{label}: denial leaked caller id");
-            assert!(!rendered.contains("secret-"), "{label}: denial leaked caller id");
+            assert!(
+                !rendered.contains(forbidden),
+                "{label}: denial leaked caller id"
+            );
+            assert!(
+                !rendered.contains("secret-"),
+                "{label}: denial leaked caller id"
+            );
             assert!(
                 transport.queries.lock().unwrap().is_empty(),
                 "{label}: role denial must precede review reads"
@@ -14919,9 +14906,8 @@ mod tests {
         );
         let mut transport = MockTransport::with_script(script);
         let mut first = fixture("render-preview-result.json");
-        first["previewDigest"] = json!(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        );
+        first["previewDigest"] =
+            json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         let lighting = json!({
             "background": "transparent",
             "ditheredLighting": true,
@@ -14943,15 +14929,10 @@ mod tests {
             "appearance": { "lighting": lighting }
         });
         let mut second = first.clone();
-        second["previewDigest"] = json!(
-            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        );
-        transport.render_replies = Mutex::new(VecDeque::from(vec![
-            first,
-            probe.clone(),
-            second,
-            probe,
-        ]));
+        second["previewDigest"] =
+            json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        transport.render_replies =
+            Mutex::new(VecDeque::from(vec![first, probe.clone(), second, probe]));
         let transport = Arc::new(transport);
         let server = specialist_review_server(transport.clone(), "cinematographer");
         let result = review_model_value(
@@ -15003,7 +14984,10 @@ mod tests {
         assert_eq!(result.is_error, Some(false), "{:?}", structured(&result));
         let value = structured(&result);
         assert_eq!(value["readOnly"], true);
-        assert_eq!(value["candidateComparison"]["kind"], "render-preview-candidates");
+        assert_eq!(
+            value["candidateComparison"]["kind"],
+            "render-preview-candidates"
+        );
         assert_eq!(value["candidateComparison"]["status"], "compared");
         assert_eq!(value["candidateComparison"]["candidates"][0]["id"], "cam-a");
         assert_eq!(value["candidateComparison"]["candidates"][1]["id"], "cam-b");
@@ -15053,10 +15037,7 @@ mod tests {
                 json!({"baseRevision": 7, "reviewLimits": {}}),
                 "reviewLimits",
             ),
-            (
-                json!({"baseRevision": 7, "affectedIds": []}),
-                "affectedIds",
-            ),
+            (json!({"baseRevision": 7, "affectedIds": []}), "affectedIds"),
             (
                 json!({"baseRevision": 7, "candidates": [{
                     "id": "bow-a",
@@ -15126,12 +15107,18 @@ mod tests {
         assert_eq!(value["handoff"]["protectedIdsSource"], "none");
         assert_eq!(value["handoff"]["acceptedViews"], json!(["front"]));
         assert_eq!(value["handoff"]["acceptedViewsSource"], "visibilityChecks");
-        assert_eq!(value["handoff"]["reviewLimits"]["maxReviewRounds"], DEFAULT_MAX_REVIEW_ROUNDS);
+        assert_eq!(
+            value["handoff"]["reviewLimits"]["maxReviewRounds"],
+            DEFAULT_MAX_REVIEW_ROUNDS
+        );
         assert_eq!(
             value["handoff"]["reviewLimits"]["maxRetriesPerFinding"],
             DEFAULT_MAX_RETRIES_PER_FINDING
         );
-        assert_eq!(value["handoff"]["reviewLimits"]["maxFindings"], DEFAULT_MAX_REVIEW_FINDINGS);
+        assert_eq!(
+            value["handoff"]["reviewLimits"]["maxFindings"],
+            DEFAULT_MAX_REVIEW_FINDINGS
+        );
         assert_eq!(value["handoff"]["reviewLimits"]["source"], "defaults");
         assert_no_apply(&transport);
     }

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "kind": "procedural-authoring-case-manifest",
+  "cases": [
+    { "id": "crate", "scale": "small", "fixture": "crate", "reviewViews": ["front", "three-quarter", "top"] },
+    { "id": "miner", "scale": "procedural", "fixture": "miner", "reviewViews": ["front", "three-quarter", "top"] },
+    { "id": "articulated-vehicle", "scale": "articulated", "fixture": "articulated-vehicle", "reviewViews": ["front", "three-quarter", "top"] }
+  ],
+  "arms": ["compact-tools", "native-batches", "local-generation", "live-handoff"],
+  "phases": ["first-build", "revision"],
+  "temperature": ["cold", "warm"],
+  "warmRunsRequired": 5,
+  "metrics": ["inputTokens", "outputTokens", "sourceTokens", "repairTokens", "bytes", "calls", "timeToPreviewMs", "latencyMs", "uiStallMs", "peakMemoryBytes", "undoEntries"],
+  "note": "This manifest defines coverage only. It contains no observed measurements and no claim that a workflow was available or faster."
+}

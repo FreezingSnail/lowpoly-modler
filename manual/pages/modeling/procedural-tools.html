@@ -5,7 +5,7 @@ section: modeling
 order: 40
 -->
 <h1>Procedural tools</h1>
-<p class="lede">Procedural tools build editable geometry from parameters instead of hand-shaped faces. Some expose live panels in the editor sidebar; the rest are revision-pinned editor commands driven from the desktop MCP helper or the browser live editor API.</p>
+<p class="lede">Procedural tools build editable geometry from parameters instead of hand-shaped faces. Some expose live panels in the Inspector's Parts tab; the rest are revision-pinned editor commands driven from the desktop MCP helper or the browser live editor API.</p>
 
 <img src="assets/images/bvq2-procedural-map.svg" alt="Map of shipped procedural tools: UI panels for radial assembly, annular sector recipes, socket docking and linked copies; command workflows for arrays, profiles, parametric shapes, deformation and detail tools" width="960" height="520" loading="lazy" decoding="async">
 
@@ -16,7 +16,7 @@ order: 40
   </thead>
   <tbody>
     <tr>
-      <td><strong>Editor sidebar panels</strong></td>
+      <td><strong>Inspector Parts panels</strong></td>
       <td>Radial assembly recipe, annular sector recipe, socket docking and linked copies with live previews and undoable Apply/Cancel/Bake.</td>
       <td>Select a recipe-owning group or part, a socket assembly, or a group row in Parts. Recipe and socket records are authored through the command workflow first.</td>
     </tr>
@@ -44,7 +44,7 @@ order: 40
 <p>Both commands reject locked or keyed sources and plan all copies against the shared expansion budgets before creating anything. The MCP compact wrappers <code>repeat</code> and <code>build_assembly</code> compile to these same native commands.</p>
 
 <h3>Editing a radial assembly recipe</h3>
-<p>When a group owns a radial-assembly recipe its Parts row shows a <strong>Recipe</strong> badge. Click that group row; the Parts sidebar opens a panel titled <strong>Radial assembly</strong> with a <strong>RECIPE</strong> badge and these fields:</p>
+<p>When a group owns a radial-assembly recipe its Parts row shows a <strong>Recipe</strong> badge. Click that group row; the Inspector's Parts tab opens a panel titled <strong>Radial assembly</strong> with a <strong>RECIPE</strong> badge and these fields:</p>
 <table>
   <thead>
     <tr><th scope="col">Field / control</th><th scope="col">Meaning and limits</th></tr>
@@ -61,8 +61,8 @@ order: 40
 <p>Changing any field previews the regenerated geometry live and shows feedback such as <strong>Previewing · Apply to commit, Cancel to restore</strong> with an added/removed/retained slot estimate. Apply reports <strong>Updated name radial assembly · Cmd/Ctrl+Z to undo</strong>; Cancel reports <strong>Recipe preview cancelled · committed geometry restored</strong>; Bake reports <strong>Baked name to ordinary geometry · Cmd/Ctrl+Z to undo</strong>. Invalid values show a field message instead of applying (for example a district count outside 1–256, a radius of 0 or less, or a sweep outside −360..360). Regeneration preserves surviving slots' ids, overrides and keys, but rejects with a message if an edited, keyed or link-referenced slot cannot be regenerated; the committed scene stays intact. A stale revision can report <strong>Recipe changed since the preview · rebuild the preview and apply again</strong>.</p>
 
 <figure>
-  <img src="assets/images/bvq2-radial-recipe.webp" alt="Current build showing a radial assembly made of six panels around a pivot, with the Radial assembly recipe panel open in the Parts sidebar: District count 6, Radius 2, Phase 0, Sweep 360, Apply, Cancel and Bake to mesh buttons" width="1024" height="525" loading="lazy" decoding="async">
-  <figcaption>The <strong>Radial assembly</strong> panel for a group created by <code>radial-group-array</code> with <code>recipe: true</code>. Field edits preview immediately; Apply commits and Bake drops recipe ownership.</figcaption>
+  <img src="assets/images/bvq2-radial-recipe.webp" alt="Earlier-layout screenshot of a radial assembly made of six panels around a pivot, with the Radial assembly recipe panel open in the Parts panel: District count 6, Radius 2, Phase 0, Sweep 360, Apply, Cancel and Bake to mesh buttons; in the current shell the recipe panel opens in the Inspector's Parts tab" width="1024" height="525" loading="lazy" decoding="async">
+  <figcaption>The <strong>Radial assembly</strong> panel for a group created by <code>radial-group-array</code> with <code>recipe: true</code>, shown in an earlier layout; it now opens in the Inspector's Parts tab. Field edits preview immediately; Apply commits and Bake drops recipe ownership.</figcaption>
 </figure>
 
 <h3>Worked example: create a radial assembly and edit its recipe</h3>
@@ -102,7 +102,7 @@ api.execute({
   "segments": 8,
   "recipe": true
 }</code></pre>
-<p>A recipe-owning part row shows a <strong>Recipe</strong> badge. Select the part in Object mode and the Parts sidebar opens the <strong>Annular sector</strong> panel with a <strong>RECIPE</strong> badge:</p>
+<p>A recipe-owning part row shows a <strong>Recipe</strong> badge. Select the part in Model Object and the Inspector's Parts tab opens the <strong>Annular sector</strong> panel with a <strong>RECIPE</strong> badge:</p>
 <ul>
   <li><strong>Inner radius</strong>, <strong>Outer radius</strong>, <strong>Height</strong>, <strong>Segments</strong> (whole number 1–256) and <strong>Span°</strong> (greater than 0, up to 360). Inner/outer radii, height and span must be positive; the outer radius must stay larger than the inner.</li>
   <li><strong>Profile:</strong> defaults to a rectangular cross-section. Click <strong>Custom profile</strong> to switch to an editable contour list of normalized <strong>radial</strong> and <strong>axial</strong> inputs (0–1). Each point row has <strong>Remove</strong> (disabled at the three-point minimum); <strong>Add point</strong> grows the list up to 32 points. <strong>Rectangular section</strong> returns to the default profile when the recipe has no custom contour; otherwise the button is labelled <strong>Rectangle points</strong> and resets the points to the rectangle.</li>
@@ -206,9 +206,17 @@ api.execute({
   <li>Preview geometry visually with the viewport or MCP <code>render_preview</code>/<code>review_model</code>; deliver with <code>snapshot_project</code>, <code>save_project</code> or <code>export_scene</code> (<a href="import-export/">Import, export and formats</a>).</li>
 </ol>
 
+<h2>Local generated component quickstart</h2>
+<p>The desktop MCP helper offers an opt-in local authoring path for larger components. Source runs in the author's Node workspace; Modler receives validated native commands through a short receipt. The helper and authoring process must use the same private artifact directory:</p>
+<pre><code>mkdir -m 700 /private/tmp/modler-generated
+MODLER_GENERATED_ARTIFACT_DIR=/private/tmp/modler-generated node --import tsx scripts/headless/validate-procedural.ts --publish</code></pre>
+<p>In Codex or OpenCode, configure <code>MODLER_GENERATED_ARTIFACT_DIR</code> on the MCP helper and export that same value in the shell that runs the generator. Start with a scene summary and pinned revision, then call <code>apply_generated_component</code> in <code>preflight</code> mode and review the counts and diagnostics. Submit one explicit <code>apply</code> request, then inspect the stable root and descendants. Keep the directory outside the project and source control; receipts expire after 30 minutes. Details and regeneration capability requirements are in <a href="desktop-automation/">Desktop and automation</a>.</p>
+<p>For a second iteration, use the same model and instance keys with a fresh package and revision. Preview <code>operation: "regenerate"</code> against the inspected root id, review conflicts, then explicitly apply once. The planner keeps manual-only field edits and blocks divergent edits, painted color changes, referenced removals and unsupported topology changes. Undo rolls back one applied update; redo reapplies it. After a lost acknowledgement, inspect the root fingerprint before deciding what to do; never replay the old receipt.</p>
+<p>The benchmark runner <code>node --import tsx scripts/benchmark/procedural-editor-iterations.mjs /tmp/procedural-runs.json</code> exercises local editor transactions, not configured Codex/OpenCode desktop hosts. Provider tokens, UI stalls, memory and matched rendered previews remain unmeasured unless a host capture is attached.</p>
+
 <h2>Tips and pitfalls</h2>
 <aside class="callout">
-  <p><strong>UI panels edit existing recipes; the API creates them.</strong> There is no Add-menu button for radial assemblies, annular sectors or sockets. Create the recipe or socket group once with a command (using <code>recipe: true</code> for recipes), then use the sidebar panels to preview, tune, apply and bake.</p>
+  <p><strong>UI panels edit existing recipes; the API creates them.</strong> There is no Add-menu button for radial assemblies, annular sectors or sockets. Create the recipe or socket group once with a command (using <code>recipe: true</code> for recipes), then use the Inspector's Parts panels to preview, tune, apply and bake.</p>
 </aside>
 <aside class="callout callout--warn">
   <p><strong>Respect the budgets and locks.</strong> Two different batches can both fit individually yet exceed the per-batch generated limits together; over-budget requests fail atomically with <code>expansion-budget-exceeded</code>. Locked or hidden parts block editing commands just as they block the UI, and a stale revision rejects the batch unchanged. Exact field constraints live in the generated API reference linked from <a href="desktop-automation/">Desktop and automation</a> and <a href="reference/">Reference</a>.</p>
