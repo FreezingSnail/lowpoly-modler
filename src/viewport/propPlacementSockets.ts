@@ -39,6 +39,24 @@ function ancestorChain(document: ProjectDocument, id: string): Set<string> {
   return result
 }
 
+function descendantIds(document: ProjectDocument, rootId: string): Set<string> {
+  const ids = new Set<string>([rootId])
+  const queue = [rootId]
+  while (queue.length > 0) {
+    const parent = queue.shift()!
+    for (const group of document.groups) {
+      if (group.parentGroupId === parent && !ids.has(group.id)) {
+        ids.add(group.id)
+        queue.push(group.id)
+      }
+    }
+    for (const part of document.parts) {
+      if (part.parentGroupId === parent) ids.add(part.id)
+    }
+  }
+  return ids
+}
+
 /**
  * Find authored, compatible socket fits between an inserted prop and the
  * committed scene. The existing socket planner remains the authority for
@@ -68,7 +86,10 @@ export function findPropSocketAttachments(
         continue
       }
       const ancestors = ancestorChain(plan.base, target.id)
-      const locked = [...ancestors].find((id) => lockedNodeIds.has(id))
+      const targetRootId = [...ancestors].at(-1) ?? target.id
+      const targetAssembly = descendantIds(plan.base, targetRootId)
+      const locked = [...new Set([...ancestors, ...targetAssembly])]
+        .find((id) => lockedNodeIds.has(id))
       if (locked !== undefined) {
         unavailable.push({targetSocketId: target.id, name: targetName, message: 'Target assembly is locked.'})
         continue

@@ -37,7 +37,7 @@ describe('transient prop socket attachments', () => {
     expect(incompatible.unavailable.some((item) => item.message.includes('Does not match'))).toBe(true)
 
     const handle = buildProp('handle')
-    const targetId = handle.groups.find((group) => group.extras?.socket !== undefined)!.id
+    const targetId = handle.parts[0]!.id
     const locked = planPropInsert(handle, buildProp('right-grip-hand'), 'hand')
     const blocked = findPropSocketAttachments(locked, new Set([targetId]))
     expect(blocked.attachments).toEqual([])
