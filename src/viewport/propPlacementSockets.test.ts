@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { createProject } from '../editor/document'
 import { buildProp } from '../editor/propCatalog'
 import { planPropInsert } from '../editor/propInsert'
+import { commitPropInsert } from '../editor/propInsert'
+import { EditorSession } from '../editor/session'
 import { applyPropSocketAttachment, findPropSocketAttachments } from './propPlacementSockets'
 
 describe('transient prop socket attachments', () => {
@@ -18,6 +20,17 @@ describe('transient prop socket attachments', () => {
     expect(attached.base).toBe(base)
     expect(plan.document.groups.find((group) => group.id === plan.rootId)!.position)
       .not.toEqual(root.position)
+  })
+
+  it('commits an attached hand as one undoable prop insertion', () => {
+    const base = buildProp('handle')
+    const session = new EditorSession(base)
+    const plan = planPropInsert(base, buildProp('right-grip-hand'), 'hand')
+    const option = findPropSocketAttachments(plan).attachments[0]!
+    commitPropInsert(session, applyPropSocketAttachment(plan, option))
+    expect(session.document.parts).toHaveLength(base.parts.length + buildProp('right-grip-hand').parts.length)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toEqual(base)
   })
 
   it('offers multiple matching targets for an explicit choice', () => {
