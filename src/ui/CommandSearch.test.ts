@@ -1,6 +1,9 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import CommandSearch, { rankEditorCommands, type EditorCommand } from './CommandSearch'
 
 const commands: EditorCommand[] = [
@@ -21,5 +24,18 @@ describe('CommandSearch', () => {
     expect(markup).toContain('Find <kbd>Ctrl K</kbd>')
     expect(markup).toContain('aria-haspopup="dialog"')
     expect(markup).not.toContain('role="dialog"')
+  })
+
+  it('offers guarded beginner commands using existing preview and recipe controls', () => {
+    const app = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../App.tsx'), 'utf8')
+    for (const marker of [
+      "id: 'frame-selection', label: 'Center selection'",
+      "id: 'repeat-around', label: 'Adjust repeat around'",
+      "id: 'pull-face', label: 'Pull the selected face'",
+      "disabled: editorMode !== 'shape' || bevelEdgeControl.disabled || bevelPreview !== null",
+      "run: handleOpenBevelPreview",
+      "run: handleDropToGround",
+      "scrollIntoView({ block: 'center' })",
+    ]) expect(app).toContain(marker)
   })
 })
