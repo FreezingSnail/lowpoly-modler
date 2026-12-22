@@ -127,7 +127,7 @@ describe('workspace shell layout (vxdf.4)', () => {
     expect(app).toContain("Animate mode stays active")
     expect(app).toContain('resolveWorkspaceShortcut({')
     // Shortcut hints and titles remain reachable in the new bar.
-    expect(workspaceBar).toContain('Shape (4)')
+    expect(workspaceBar).toContain('Edit shape')
     expect(workspaceBar).toContain('Paint (5)')
     expect(workspaceBar).toContain('Animate (6)')
   })
@@ -245,7 +245,7 @@ describe('workspace shell layout (vxdf.4)', () => {
     const bakeWrapper = sliceBetween(
       app,
       'data-paint-bake-panel=""',
-      '<CheckpointPanel',
+      '!desktopRuntime && <BridgePanel',
     )
     expect(bakeWrapper).toContain('hidden={workspaceState.workspace !== \'paint\'}')
     expect(bakeWrapper).toContain('<NormalBakePanel')

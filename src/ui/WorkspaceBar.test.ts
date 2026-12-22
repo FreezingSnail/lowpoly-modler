@@ -56,6 +56,8 @@ describe('WorkspaceBar', () => {
     const shapeMarkup = renderBar({ workspace: shape.state })
     expect(tag(shapeMarkup, 'data-mode="shape"')).toContain('aria-pressed="true"')
     expect(tag(shapeMarkup, 'data-mode="object"')).toContain('aria-pressed="false"')
+    expect(shapeMarkup).toContain('Edit shape')
+    expect(shapeMarkup).toContain('data-shape-done=""')
 
     const paint = reduceWorkspace(shape.state, { type: 'toggle-paint' })
     if (!paint.ok) return
@@ -68,6 +70,13 @@ describe('WorkspaceBar', () => {
     expect(tag(renderBar({ workspace: animate.state }), 'data-mode="animate"')).toContain(
       'aria-pressed="true"',
     )
+  })
+
+  it('labels Object as Build and offers an explicit Done action only in Shape', () => {
+    const buildMarkup = renderBar()
+    expect(buildMarkup).toContain('>Build</button>')
+    expect(buildMarkup).not.toContain('data-shape-done=""')
+    expect(buildMarkup).toContain('>Edit shape</button>')
   })
 
   it('shows Render source, return destination and explicit exit control', () => {

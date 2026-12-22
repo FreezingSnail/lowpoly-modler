@@ -602,6 +602,7 @@ import {
   type SnapSettingKey,
 } from './viewport/snapSettings'
 import './App.css'
+import './InspectorSplit.css'
 
 const transformTools: ReadonlyArray<{
   id: TransformTool
@@ -2424,6 +2425,8 @@ export default function App() {
   >(() => {})
   const sidebarTabs = desktopRuntime ? SIDEBAR_TABS : WEB_SIDEBAR_TABS
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('parts')
+  const [inspectorSceneHeight, setInspectorSceneHeight] = useState(280)
+  const inspectorDividerDrag = useRef<{ startY: number; startHeight: number } | null>(null)
   const sidebarTabRefs = useRef<Record<SidebarTab, HTMLButtonElement | null>>({
     parts: null,
     agent: null,
@@ -12174,14 +12177,7 @@ export default function App() {
                 title={`Recovered unsaved work for ${recoveredBanner}`}
               >
                 <span>Recovered unsaved project</span>
-                <button
-                  type="button"
-                  data-unsaved-recovery-discard=""
-                  title="Discard the recovered unsaved project and start a new session"
-                  onClick={handleDiscardRecoveredProject}
-                >
-                  Discard recovery
-                </button>
+                <span>See File for recovery options</span>
               </span>
             )}
             {currentActiveOperation !== null && (
@@ -12536,6 +12532,17 @@ export default function App() {
                 </button>
               </>
             )}
+            {recoveredBanner !== null && projectIsDirty && (
+                <button
+                  type="button"
+                  data-unsaved-recovery-discard=""
+                  title="Discard the recovered unsaved project and start a new session"
+                  onClick={handleDiscardRecoveredProject}
+                >
+                  Discard recovery
+                </button>
+            )}
+            <CheckpointPanel session={session} />
             <input
               ref={projectFileInputRef}
               type="file"
@@ -13166,9 +13173,15 @@ export default function App() {
             hidden={sidebarTab !== 'parts'}
             inert={sidebarTab !== 'parts'}
           >
+          <section
+            className="inspector-scene-pane"
+            data-inspector-pane="scene"
+            aria-label="Scene"
+            style={{ height: inspectorSceneHeight }}
+          >
           <div className="panel-heading">
             <nav className="panel-jumps" aria-label="Jump to sidebar section">
-              <SidebarJump target="[data-parts-navigation]">Parts</SidebarJump>
+              <SidebarJump target="[data-parts-navigation]">Scene</SidebarJump>
               {selectedPartIds.length >= 2 && (
                 <SidebarJump target="[data-part-selection-actions]">Selection</SidebarJump>
               )}
@@ -13200,7 +13213,6 @@ export default function App() {
                   <SidebarJump target="[data-motion-review]">Motion</SidebarJump>
                 </>
               )}
-              <SidebarJump target="[data-session-checkpoints]">Checkpoints</SidebarJump>
             </nav>
             <div className="add-menu-wrap" ref={addMenuRef}>
               <button
@@ -13388,6 +13400,45 @@ export default function App() {
               {renderLevel(null, 0)}
             </ul>
           </div>
+          </section>
+
+          <div
+            className="inspector-pane-divider"
+            role="separator"
+            aria-label="Resize Scene and Properties panels"
+            aria-orientation="horizontal"
+            aria-valuenow={inspectorSceneHeight}
+            aria-valuemin={120}
+            aria-valuemax={Math.max(120, (sidebarRef.current?.clientHeight ?? 560) - 180)}
+            tabIndex={0}
+            data-inspector-divider=""
+            onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
+              inspectorDividerDrag.current = {
+                startY: event.clientY,
+                startHeight: inspectorSceneHeight,
+              }
+              event.currentTarget.setPointerCapture(event.pointerId)
+            }}
+            onPointerMove={(event: ReactPointerEvent<HTMLDivElement>) => {
+              const drag = inspectorDividerDrag.current
+              if (drag !== null && event.buttons !== 0) {
+                const max = Math.max(120, event.currentTarget.parentElement!.clientHeight - 180)
+                setInspectorSceneHeight(Math.min(max, Math.max(120, drag.startHeight + event.clientY - drag.startY)))
+              }
+            }}
+            onPointerUp={() => { inspectorDividerDrag.current = null }}
+            onPointerCancel={() => { inspectorDividerDrag.current = null }}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                event.preventDefault()
+                const max = Math.max(120, event.currentTarget.parentElement!.clientHeight - 180)
+                setInspectorSceneHeight(height => Math.min(max, Math.max(120, height + (event.key === 'ArrowUp' ? -16 : 16))))
+              }
+            }}
+          />
+
+          <section className="inspector-properties-pane" data-inspector-pane="properties" aria-label="Properties">
+          <h2 className="inspector-pane-heading">Properties</h2>
 
           {selectedPartIds.length >= 2 && (
             <div
@@ -14378,8 +14429,8 @@ export default function App() {
             </section>
           </div>
 
-          <CheckpointPanel session={session} />
           {!desktopRuntime && <BridgePanel api={liveApi} />}
+          </section>
           </div>
 
           {desktopRuntime && (

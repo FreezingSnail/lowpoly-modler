@@ -1,0 +1,67 @@
+/* Independently scrollable Scene tree and selection Properties panes. */
+.sidebar-tab-body[data-sidebar-panel='parts']:not([hidden]) {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.inspector-scene-pane,
+.inspector-properties-pane {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.inspector-scene-pane {
+  flex: 0 0 auto;
+  min-height: min(120px, 45%);
+  max-height: 75%;
+}
+
+.inspector-properties-pane {
+  flex: 1 1 auto;
+  padding: 0 8px 8px;
+}
+
+.inspector-pane-heading {
+  position: sticky;
+  z-index: 5;
+  top: 0;
+  margin: 0 -8px 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--putty-3);
+  background: var(--putty-1);
+  color: var(--ink);
+  font: 700 11px 'Lucida Console', 'Courier New', monospace;
+  text-transform: uppercase;
+}
+
+.inspector-pane-divider {
+  position: relative;
+  z-index: 6;
+  flex: 0 0 7px;
+  margin: 0;
+  border-block: 1px solid var(--putty-3);
+  background: linear-gradient(var(--putty-2), var(--putty-0));
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.inspector-pane-divider::after {
+  position: absolute;
+  inset: 2px calc(50% - 16px);
+  content: '';
+  border-block: 1px solid var(--putty-3);
+}
+
+.inspector-pane-divider:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px var(--amber);
+}
+
+.inspector-scene-pane .panel-heading { top: 0; }
+.inspector-scene-pane .parts-list-scroll { max-height: none; overflow: visible; }

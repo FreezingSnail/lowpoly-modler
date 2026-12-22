@@ -129,9 +129,6 @@ export default function WorkspaceBar({
           data-workspace-group="model"
           data-active={workspace.workspace === 'model' ? 'true' : 'false'}
         >
-          <span className="workspace-bar__label" aria-hidden="true">
-            Model
-          </span>
           <span className="mode-control">
             <button
               type="button"
@@ -143,7 +140,7 @@ export default function WorkspaceBar({
               title="Object mode · part actions and transform (Model)"
               onClick={onSelectModelObject}
             >
-              Object
+              Build
             </button>
           </span>
           <span className="mode-control">
@@ -158,12 +155,23 @@ export default function WorkspaceBar({
               title="Shape (4) · face, edge and shape actions (Model)"
               onClick={onSelectModelShape}
             >
-              Shape
+              Edit shape
             </button>
             <kbd className="mode-shortcut" aria-hidden="true">
               4
             </kbd>
           </span>
+          {shapeActive && (
+            <button
+              type="button"
+              className="workspace-bar__done"
+              data-shape-done=""
+              title="Done editing this shape and return to Build"
+              onClick={onSelectModelObject}
+            >
+              Done
+            </button>
+          )}
         </div>
 
         <span className="mode-control">
