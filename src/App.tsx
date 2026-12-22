@@ -56,7 +56,6 @@ import {
 } from './editor/editPolicy'
 import {
   DEFAULT_ROUND_PRIMITIVE_SEGMENTS,
-  ROUND_PRIMITIVE_SEGMENT_VALUES,
   createPrimitivePart,
   isRoundPrimitiveKind,
   type PrimitiveKind,
@@ -447,6 +446,7 @@ import WorkspaceBar, {
   renderReturnDestinationLabel,
   workspaceDestinationLabel,
 } from './ui/WorkspaceBar'
+import PropBrowser from './ui/PropBrowser'
 import WorkspaceToolRail from './ui/WorkspaceToolRail'
 import WorkspaceRenderBar from './ui/WorkspaceRenderBar'
 import WorkspaceStatusHints from './ui/WorkspaceStatusHints'
@@ -3300,6 +3300,7 @@ export default function App() {
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('pointerdown', onPointerDown)
+      window.document.querySelector<HTMLButtonElement>('[data-toolbar-add]')?.focus()
     }
   }, [addOpen])
 
@@ -4507,7 +4508,7 @@ export default function App() {
 
       setAddOpen(false)
       if (applied) {
-        setSelectedPartIds([partId])
+        selectOnly(partId)
         setStatus(
           paintReady
             ? `Added ${part.name} · paint-ready texture`
@@ -12253,14 +12254,28 @@ export default function App() {
             data-toolbar-add=""
             aria-label="Add"
             disabled={editorMode !== 'object' || workspaceState.workspace !== 'model'}
-            aria-haspopup="menu"
+            aria-haspopup="dialog"
             aria-expanded={addOpen}
-            title="Add a primitive to the scene"
+            title="Add a shape or prop"
             onClick={() => setAddOpen((open) => !open)}
           >
             + Add
           </button>
         </div>
+
+        {addOpen && (
+          <div ref={addMenuRef} className="add-drawer">
+            <PropBrowser
+              primitiveOptions={primitiveOptions}
+              addSegments={addSegments}
+              addSmoothShading={addSmoothShading}
+              setAddSegments={setAddSegments}
+              setAddSmoothShading={setAddSmoothShading}
+              handleAdd={handleAdd}
+              onClose={() => setAddOpen(false)}
+            />
+          </div>
+        )}
 
         <WorkspaceBar
           workspace={workspaceState}
@@ -13214,64 +13229,6 @@ export default function App() {
                 </>
               )}
             </nav>
-            <div className="add-menu-wrap" ref={addMenuRef}>
-              <button
-                type="button"
-                className="add-button"
-                aria-haspopup="menu"
-                aria-expanded={addOpen}
-                onClick={() => setAddOpen((open) => !open)}
-              >
-                Add
-              </button>
-              {addOpen && (
-                <div className="add-menu" role="menu" aria-label="Add primitive">
-                  <div className="add-menu-segments">
-                    <span className="add-menu-segments-label" id="add-segments-label">
-                      Round segments
-                    </span>
-                    <div
-                      className="add-menu-segment-options"
-                      role="group"
-                      aria-labelledby="add-segments-label"
-                    >
-                      {ROUND_PRIMITIVE_SEGMENT_VALUES.map((segments) => (
-                        <button
-                          key={segments}
-                          type="button"
-                          className="add-menu-segment"
-                          aria-pressed={addSegments === segments}
-                          onClick={() => setAddSegments(segments)}
-                        >
-                          {segments}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="add-menu-segments">
-                    <button
-                      type="button"
-                      className="add-menu-segment"
-                      aria-pressed={addSmoothShading}
-                      data-add-smooth-shading=""
-                      onClick={() => setAddSmoothShading((current) => !current)}
-                    >
-                      Smooth shading
-                    </button>
-                  </div>
-                  {primitiveOptions.map((option) => (
-                    <button
-                      key={option.kind}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleAdd(option.kind, option.label)}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
 
           <div className="parts-navigation" data-parts-navigation="">
@@ -13387,7 +13344,9 @@ export default function App() {
             <ul className="parts-list" aria-label="Parts and groups">
               {document.parts.length === 0 && document.groups.length === 0 && (
                 <li className="parts-empty">
-                  No parts yet. Use Add to create one.
+                  {workspaceState.workspace === 'model' && editorMode === 'object' ? (
+                    <button type="button" className="add-button" onClick={() => setAddOpen(true)}>Add your first object</button>
+                  ) : 'Choose Build to add an object.'}
                 </li>
               )}
               {partsSearchActive &&

@@ -1,0 +1,56 @@
+import { useMemo, useState } from 'react'
+import {
+  ROUND_PRIMITIVE_SEGMENT_VALUES,
+  isRoundPrimitiveKind,
+  type PrimitiveKind,
+  type RoundPrimitiveSegments,
+} from '../editor/primitives'
+import './PropBrowser.css'
+
+export interface PropBrowserEntry {
+  readonly id: string
+  readonly name: string
+  readonly category: string
+  readonly tags: readonly string[]
+  readonly thumbnail?: string
+}
+
+export interface PropBrowserProps {
+  readonly primitiveOptions: ReadonlyArray<{ readonly kind: PrimitiveKind; readonly label: string }>
+  readonly addSegments: RoundPrimitiveSegments
+  readonly addSmoothShading: boolean
+  readonly setAddSegments: (value: RoundPrimitiveSegments) => void
+  readonly setAddSmoothShading: (value: boolean) => void
+  readonly handleAdd: (kind: PrimitiveKind, label: string) => void
+  readonly onClose: () => void
+  readonly entries?: ReadonlyArray<PropBrowserEntry>
+  readonly onInsert?: (id: string) => void
+}
+
+export default function PropBrowser(props: PropBrowserProps) {
+  const [query, setQuery] = useState('')
+  const [category, setCategory] = useState('All')
+  const categories = useMemo(() => ['All', 'Basic shapes', ...new Set((props.entries ?? []).map((entry) => entry.category))], [props.entries])
+  const needle = query.trim().toLocaleLowerCase()
+  const entries = (props.entries ?? []).filter((entry) =>
+    (category === 'All' || entry.category === category) &&
+    (!needle || [entry.name, entry.category, ...entry.tags].join(' ').toLocaleLowerCase().includes(needle)),
+  )
+  const primitives = props.primitiveOptions.filter(({ kind, label }) =>
+    (!needle || `${label} ${kind}`.toLocaleLowerCase().includes(needle)) && (category === 'All' || category === 'Basic shapes'),
+  )
+  return <section className="prop-browser" role="dialog" aria-label="Add to scene" data-prop-browser="">
+    <header className="prop-browser__header"><h2>Add to scene</h2><button type="button" aria-label="Close Add browser" onClick={props.onClose}>Close</button></header>
+    <label className="prop-browser__search">Search<input type="search" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search shapes and props" /></label>
+    <div className="prop-browser__categories" aria-label="Categories">{categories.map((item) => <button key={item} type="button" aria-pressed={category === item} onClick={() => setCategory(item)}>{item}</button>)}</div>
+    {primitives.some(({ kind }) => isRoundPrimitiveKind(kind)) && <details className="prop-browser__options"><summary>Round shape options</summary>
+      <label>Sides<select aria-label="Round shape sides" value={props.addSegments} onChange={(event) => props.setAddSegments(Number(event.target.value) as RoundPrimitiveSegments)}>{ROUND_PRIMITIVE_SEGMENT_VALUES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+      <label><input type="checkbox" checked={props.addSmoothShading} onChange={(event) => props.setAddSmoothShading(event.target.checked)} /> Smooth shading</label>
+    </details>}
+    <div className="prop-browser__grid" aria-live="polite">
+      {primitives.map(({ kind, label }) => <button className="prop-browser__card" key={kind} type="button" onClick={() => props.handleAdd(kind, label)}><span className={`prop-browser__silhouette prop-browser__silhouette--${kind}`} aria-hidden="true" />{label}</button>)}
+      {entries.map((entry) => <button className="prop-browser__card" key={entry.id} type="button" onClick={() => props.onInsert?.(entry.id)}>{entry.thumbnail ? <img src={entry.thumbnail} alt="" /> : <span className="prop-browser__silhouette" aria-hidden="true" />}{entry.name}</button>)}
+      {!primitives.length && !entries.length && <p role="status">No shapes or props found. <button type="button" onClick={() => { setQuery(''); setCategory('All') }}>Clear filters</button></p>}
+    </div>
+  </section>
+}
