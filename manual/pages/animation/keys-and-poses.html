@@ -1,19 +1,23 @@
 <!--
 title: Keys, poses and Auto Key
-description: Key position, rotation and scale at 24 fps, understand staged poses versus Auto Key, and move or delete keys safely.
+description: Key position, rotation and scale at 24 fps in Pose mode, understand staged poses versus Auto Key, switch Pose and Rig safely, and move or delete keys.
 section: animation
 order: 20
 -->
 <h1>Keys, poses and Auto Key</h1>
-<p class="lede">A key is an absolute local pose for one part or pivot group at one integer frame. The Timeline gives you two ways to author one: stage a pose and press <strong>Add Keyframe</strong>, or arm <strong>Auto Key</strong> so a completed drag writes the key on release.</p>
+<p class="lede">A key is an absolute local pose for one part or pivot group at one integer frame. Keying is owned by the Animate <strong>Pose</strong> submode. Stage a drag and press <strong>Add Keyframe</strong>, or arm <strong>Auto Key</strong> so a completed drag writes the key on release.</p>
 
-<h2 id="transform-tools">Viewport transform tools and pose channels</h2>
-<p>In Animate mode the <strong>Move</strong>, <strong>Rotate</strong> and <strong>Resize</strong> toolbar buttons (or keys <kbd>1</kbd>, <kbd>2</kbd>, <kbd>3</kbd>) choose <strong>Animate Move</strong>, <strong>Animate Rotate</strong> and <strong>Animate Resize</strong>. The status line names the active tool and reminds you to drag its handle then use <strong>Add Keyframe</strong>.</p>
-<ul>
-  <li><strong>Animate Move</strong> translates the selected target on world axes relative to its parent frame.</li>
-  <li><strong>Animate Rotate</strong> rotates the target around its pivot on local axes.</li>
-  <li><strong>Animate Resize</strong> scales the target about its pivot on world axes.</li>
-</ul>
+<h2 id="transform-tools">Animate tools, Pose mode and pose channels</h2>
+<p>In Animate the left tool rail's <strong>Tools</strong> group holds <strong>Move</strong> <kbd>1</kbd>, <strong>Rotate</kbd> <kbd>2</kbd> and <strong>Resize</kbd> <kbd>3</kbd> (plus <strong>Snap</strong> and snap settings). In the <strong>Pose</strong> submode with an active clip these choose <strong>Animate Move</strong>, <strong>Animate Rotate</strong> and <strong>Animate Resize</strong>, and the status line names the tool and reminds you to drag its handle then use <strong>Add Keyframe</strong>.</p>
+<table>
+  <thead><tr><th scope="col">Tool</th><th scope="col">Transform</th><th scope="col">Requirements</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Animate Move</strong></td><td>Translates the selected target on world axes relative to its parent frame.</td><td rowspan="3">Animate must be in <strong>Pose</strong> submode, a clip must be active, and an unlocked, visible part or pivot group must be selected. In <strong>Rig</strong> submode, keys <kbd>1</kbd>–<kbd>3</kbd> and viewport posing report <code>Switch to Pose to transform animated targets.</code></td></tr>
+    <tr><td><strong>Animate Rotate</strong></td><td>Rotates the target around its pivot on local axes.</td></tr>
+    <tr><td><strong>Animate Resize</strong></td><td>Scales the target about its pivot on world axes.</td></tr>
+  </tbody>
+</table>
+<p>Use the <strong>Pose</strong> / <strong>Rig</strong> buttons in the Inspector's Rig and Pose panel to change submodes. Pose owns transforms, reusable poses, key actions and target bakes; Rig owns pivots, attachment and Shared Rig definition. Both sets stay visible with disabled states and reasons. Switching is blocked while a gesture, staged pose, staged IK preview or pending Set Pivot/Attach exists, or while Auto Key is armed when entering Rig; see <a href="animation/animate-mode-timeline/#pose-vs-rig">Pose versus Rig submodes</a> for exact messages. Auto Key can only be armed in Pose; it can be disarmed from either submode.</p>
 <p>Each key stores all three channels: position, rotation and optional scale. The Timeline <strong>Scale</strong> readout shows the current scale for the selected target and one of four states:</p>
 <table>
   <thead><tr><th>Scale state label</th><th>Meaning</th></tr></thead>
@@ -24,52 +28,59 @@ order: 20
     <tr><td><em>No target</em></td><td>No clip or target is active.</td></tr>
   </tbody>
 </table>
-<p>The collapsible <strong>Transform</strong> fields in the Parts panel belong to Object mode and edit the rest transform (position and XYZ Euler rotation in metres and degrees), not an Animate pose. To set exact key values in automation, use <code>set-key</code> with parent-local position, an XYZW quaternion and optional absolute scale.</p>
+<p>The collapsible <strong>Transform</strong> fields in the Inspector's Parts tab belong to Model Object mode and edit the rest transform (position and XYZ Euler rotation in metres and degrees), not an Animate pose. To set exact key values in automation, use <code>set-key</code> with parent-local position, an XYZW quaternion and optional absolute scale.</p>
 
 <h2 id="staged-pose">Staged pose versus Auto Key</h2>
-<p>Animate begins each entry with <strong>Auto Key off</strong>. Auto Key is a session-only switch and is preserved across clip switches in the same session, but resets when you leave Animate or start/open another project.</p>
+<p>Animate begins each entry and each project replacement in <strong>Pose</strong> with <strong>Auto Key off</strong>. Auto Key is a session-only switch; it stays set across clip switches in the same session, but resets when you leave Animate or start/open another project. Attempting to enable Auto Key in Rig reports <code>Switch to Pose to enable Auto Key.</code>; while Auto Key is armed, Rig edits report <code>Turn off Auto Key before editing the rig.</code></p>
 
 <h3 id="auto-key-off">Auto Key off: stage, then Add Keyframe</h3>
 <ol>
-  <li>Select one editable part or pivot group at the frame you want.</li>
+  <li>Select one editable part or pivot group at the frame you want, in Pose with an active clip.</li>
   <li>Drag the viewport gizmo handle with <strong>Animate Move</strong>, <strong>Animate Rotate</strong> or <strong>Animate Resize</strong>. While dragging, the status line begins <code>Staging pose in memory · release, then Add Keyframe to save</code>.</li>
   <li>Release. The new pose stays visible in memory with status <code>Pose staged · Add Keyframe saves one edit · scrubbing discards it</code>. No document revision changes yet.</li>
-  <li>Press <strong>Add Keyframe</strong> (enabled when a clip and editable, non-playing target are selected). One undoable edit writes the effective staged pose at the rounded current frame and reports <code>Key set for &lt;name&gt; at frame &lt;n&gt; · Cmd/Ctrl+Z to undo</code>.</li>
+  <li>Press <strong>Add Keyframe</strong> (or <strong>Add Keyframe</strong> again in the Inspector key actions). One undoable edit writes the effective staged pose at the rounded current frame and reports <code>Key set for &lt;name&gt; at frame &lt;n&gt; · Cmd/Ctrl+Z to undo</code>.</li>
 </ol>
-<p>Staging is discarded when you scrub, start playback, switch clips, leave Animate, commit another edit, cancel a drag with <kbd>Escape</kbd> or when a gesture is superseded. Pressing <strong>Add Keyframe</strong> at an occupied frame replaces that key's pose. If you stage a pose and then press Add Keyframe while the target is locked, hidden or no longer selected, the usual guard message explains why no key was written.</p>
+<p>While a pose is staged, the panel also enables <strong>Discard Staged Pose</strong> (status <code>Staged pose discarded · no key written</code>) and blocks switching between Rig and Pose or leaving Animate. Staging is also discarded when you scrub, start playback, switch clips, commit another edit, cancel a drag with <kbd>Escape</kbd> or supersede the gesture. Pressing <strong>Add Keyframe</strong> at an occupied frame replaces that key's pose. If the target is locked, hidden or no longer selected, the guard message explains why no key was written.</p>
 
 <h3 id="auto-key-on">Auto Key on: a completed drag writes the key</h3>
 <ol>
-  <li>Click <strong>Auto Key</strong> so it is pressed. Its tooltip reads <code>When armed, a completed Move, Rotate or Resize drag writes one key at the current frame</code>.</li>
-  <li>Start a drag on the selected editable target. The status line says <code>Auto Key armed · drag to pose · release writes one key</code>.</li>
+  <li>In Pose, click <strong>Auto Key</strong> in the Inspector Pose actions or the timeline transport so it is pressed. Its transport tooltip reads <code>When armed, a completed Move, Rotate or Resize drag writes one key at the current frame</code>.</li>
+  <li>Start a drag on the selected editable target in Pose. The status line says <code>Auto Key armed · drag to pose · release writes one key</code>.</li>
   <li>Release to commit the drag and write one key at the captured frame. Success reports <code>Auto Key set key for &lt;name&gt; at frame &lt;n&gt; · Cmd/Ctrl+Z to undo</code>.</li>
 </ol>
 <p>Auto Key is deliberately strict about context. If the drag ends with an unchanged pose, the status line says <code>Auto Key pose unchanged · no key written</code>. If the tool, selection, clip, frame, lock state or committed revision changes during the gesture, or playback starts, it reports <code>Auto Key gesture superseded · no key written</code> and writes nothing. Toggling Auto Key off mid-drag cancels the auto-key gesture but preserves the staged preview, matching Auto Key-off behaviour.</p>
 
-<h2 id="add-key-guards">Add Keyframe guards and feedback</h2>
-<p><strong>Add Keyframe</strong> is disabled when there is no active clip, no selected target, the target is not editable or playback is running. If an action is attempted through a shortcut or stale state, the status line uses these messages:</p>
+<h2 id="add-key-guards">Add Keyframe, Rig mode and target guards</h2>
+<p><strong>Add Keyframe</strong> is disabled when there is no active clip, no selected target, the target is not editable, playback is running, or Animate is in Rig. In Rig the timeline dock shows <code>Rig editing · Auto Key and animation key actions are unavailable. Switch to Pose to pose or key.</code> If an action is attempted through stale state or an automation path, the status line uses messages such as:</p>
 <table>
   <thead><tr><th>Status text</th><th>Cause and fix</th></tr></thead>
   <tbody>
-    <tr><td><code>Add or choose a clip before adding a keyframe</code></td><td>No active clip. Create or select one in the Timeline.</td></tr>
-    <tr><td><code>Select a part or pivot group to key</code></td><td>No target selected. Pick a row in Parts or the Timeline.</td></tr>
-    <tr><td><code>Group contains a locked part · unlock it before adding a keyframe</code></td><td>The selected group has a locked descendant. Unlock it in the Parts row first.</td></tr>
+    <tr><td><code>Add or choose a clip before adding a keyframe</code></td><td>No active clip. Create or select one in the lower timeline dock.</td></tr>
+    <tr><td><code>Select a part or pivot group to key</code></td><td>No target selected. Pick a row in Parts, the Rig hierarchy or the timeline, or click a viewport bone.</td></tr>
+    <tr><td><code>Switch to Pose to edit animation keys.</code> / <code>Switch to Pose to transform animated targets.</code></td><td>The Animate Rig submode is active. Switch to <strong>Pose</strong> (after turning off Auto Key if it is armed).</td></tr>
+    <tr><td><code>Select an animation clip before editing animation keys.</code> / <code>Select an animation clip before posing.</code></td><td>The action needs an active clip. Create or choose a clip first.</td></tr>
+    <tr><td><code>Group contains a locked part · unlock it before adding a keyframe</code></td><td>The selected group has a locked descendant in Parts. Unlock it in the Parts row or Rig hierarchy first.</td></tr>
+    <tr><td><code>Locked branch · unlock it before keying.</code> / <code>Hidden part · show it before editing its keys.</code></td><td>The target is protected by a Parts lock/hide or a Rig hierarchy Controls/Mesh lock or hide. Unlock/show it in the relevant surface.</td></tr>
     <tr><td><code>Selected target is locked or hidden · unlock or show it to add a keyframe</code></td><td>The selected part is protected by the session lock or hidden state.</td></tr>
     <tr><td><code>Pause playback before adding a keyframe</code></td><td>The playhead is moving. Press <strong>Pause</strong> first.</td></tr>
     <tr><td><code>Selected target is no longer available</code></td><td>The node was removed or replaced since selection. Reselect a current target.</td></tr>
+    <tr><td><code>Finish the active gesture or press Escape before editing animation.</code> / <code>Finish the active gesture or press Escape before editing the rig.</code></td><td>A drag or edit is still active. Release it or cancel with <kbd>Escape</kbd>.</td></tr>
   </tbody>
 </table>
-<p>Hidden parts remain saved and exported; hidden and locked state only protects editing in the current session. A locked part also blocks transforms with <code>Group contains a locked part · unlock it before moving</code> or the part-specific block reason.</p>
+<p>Hidden parts remain saved and exported; hidden and locked state only protects editing in the current session. A locked part also blocks transforms with <code>Group contains a locked part · unlock it before moving</code> or the part-specific block reason. Camera-key actions use their own camera guards (saved camera selected, camera unlocked, paused playback, active clip) and remain available in both Pose and Rig where not locked or playing.</p>
+
+<h2 id="reusable-poses">Reusable poses and target preview (Pose)</h2>
+<p>The <strong>Reusable poses</strong> section appears in Pose actions. Enter a <strong>Name</strong>, optionally restrict bindings (placeholder <code>left_arm, right_arm</code>; empty means all), and click <strong>Capture current pose</strong>. Capturing and previewing reusable poses requires a declared Shared Rig; <strong>Preview</strong> and <strong>Apply</strong> also require an active clip. Choose a <strong>Saved pose</strong>, enter mirror pairs (<code>left_arm:right_arm</code> syntax), then click <strong>Preview</strong>, <strong>Apply</strong>, <strong>Remove pose</strong> or <strong>Mirror preview</strong>. In Rig these actions stay visible but disabled with <code>Switch to Pose to preview reusable poses.</code> or the matching apply/capture/remove reason. The collapsible <strong>IK and target constraints</strong> preview also runs only in Pose: choose a range (<strong>Use playhead</strong>, <strong>Start frame</strong>, <strong>End frame</strong>), <strong>Preview range</strong>, then <strong>Commit keys</strong> or <strong>Cancel</strong>; a staged IK preview blocks Rig edits, Pose library actions, key edits, submodes and leaving Animate until resolved.</p>
 
 <h2 id="move-and-delete-keys">Move and delete keys</h2>
-<p>Select a key by clicking its diamond in a Timeline row. The key enters the <strong>Move to</strong> field and the row's frame is selected.</p>
+<p>Select a key by clicking its diamond in a timeline row. The key enters the Inspector's <strong>Move to</strong> field and the row's frame is selected. Key move/delete controls follow Pose/Rig permissions for the key's own row; camera keys use the camera policy.</p>
 <ul>
-  <li><strong>Drag:</strong> drag a key horizontally along its row; the drag snaps to whole frames and commits one edit on release.</li>
+  <li><strong>Drag:</strong> drag a key horizontally along its row; the drag snaps to whole frames and commits one edit on release. A key drag is ignored during playback.</li>
   <li><strong>Frame field:</strong> type a frame into <strong>Move to</strong> and press <kbd>Enter</kbd> or click <strong>Move Key</strong>. Success reports <code>Moved key for &lt;name&gt; &lt;from&gt; → &lt;to&gt; · Cmd/Ctrl+Z to undo</code>.</li>
   <li><strong>Keyboard:</strong> focus a key and press <kbd>ArrowLeft</kbd> or <kbd>ArrowRight</kbd> to move it by one frame. These keys are ignored while playback is running.</li>
-  <li><strong>Delete:</strong> click <strong>Delete Key</strong>, or focus a key and press <kbd>Delete</kbd> or <kbd>Backspace</kbd>. Status: <code>Deleted key for &lt;name&gt; at frame &lt;n&gt; · Cmd/Ctrl+Z to undo</code>. Deleting a track's last key removes the track but keeps the clip.</li>
+  <li><strong>Delete:</strong> select the key and click <strong>Delete Key</strong>, or focus a key and press <kbd>Delete</kbd> or <kbd>Backspace</kbd>. Status: <code>Deleted key for &lt;name&gt; at frame &lt;n&gt; · Cmd/Ctrl+Z to undo</code>. Deleting a track's last key removes the track but keeps the clip.</li>
 </ul>
-<p>Moves never overwrite another key and never change the key's pose. Rejected moves keep both keys where they are and show an alert below the Timeline:</p>
+<p>In Rig submode, node key move/delete is blocked with <code>Switch to Pose to edit animation keys.</code> A hidden or locked rig branch blocks that row with its hidden/locked reason. Moves never overwrite another key and never change the key's pose. Rejected moves keep both keys where they are and show an alert in the Inspector:</p>
 <table>
   <thead><tr><th>Alert text</th><th>Reason</th></tr></thead>
   <tbody>
@@ -77,12 +88,12 @@ order: 20
     <tr><td><code>Frame 12 already has a key for Beacon — key kept at frame 0</code></td><td>Another key on that row already occupies the destination. Move or delete the existing key first.</td></tr>
   </tbody>
 </table>
-<p>Every clip create/rename/length/loop edit, key set/move/delete and Close Loop is one undo step. <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Z</kbd> reverses the last edit and <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> restores it.</p>
+<p>Every clip create/rename/length/loop edit, key set/move/delete and Close Loop is one undo step. <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Z</kbd> reverses the last edit and <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> restores it. Workspace, panel, display and rig-visibility changes are not edit steps.</p>
 
 <h2 id="related">Related chapters</h2>
 <ul>
-  <li><a href="animation/animate-mode-timeline/">Animate mode, clips and the timeline</a></li>
+  <li><a href="animation/animate-mode-timeline/">Animate workspace, rig hierarchy and timeline</a></li>
   <li><a href="animation/shared-rigs/">Rig pivots and Shared Rigs</a></li>
-  <li><a href="animation/worked-animation-example/">Worked example: Beacon spin</a></li>
+  <li><a href="animation/worked-animation-example/">Worked example: select, pose, key, preview and export</a></li>
   <li><a href="normal-relief/">Normal maps and relief</a> — lit preview, height fields and normal baking for surface detail on animated parts.</li>
 </ul>

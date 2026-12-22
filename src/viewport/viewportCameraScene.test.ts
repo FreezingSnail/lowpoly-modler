@@ -506,8 +506,12 @@ describe('Viewport grain-frame wiring (D03)', () => {
     expect(resizeCall).toBeLessThan(resizeEnd)
     const animateAt = source.indexOf('const animate = ')
     const animateCall = source.indexOf('syncLightingFrame()', animateAt)
-    const renderAt = source.indexOf('renderer.render(scene, cameraRig.camera)', animateAt)
+    const renderAt = source.indexOf(
+      'renderViewportDisplayFrame({',
+      animateAt,
+    )
     expect(animateCall).toBeGreaterThan(animateAt)
+    expect(renderAt).toBeGreaterThan(animateAt)
     expect(animateCall).toBeLessThan(renderAt)
   })
 
@@ -882,7 +886,7 @@ describe('Viewport camera helper layer and output monitor (FL8.6)', () => {
     // part/socket selection; normal part clicks never see helper geometry.
     const pickAt = viewportSource.indexOf('pickCameraHelperAt(event.clientX')
     const partPickAt = viewportSource.indexOf(
-      'const partId = pickPartAt(event.clientX, event.clientY)',
+      'pickPartAt(event.clientX, event.clientY)',
       pickAt,
     )
     expect(pickAt).toBeGreaterThan(0)
@@ -905,10 +909,10 @@ describe('Viewport camera helper layer and output monitor (FL8.6)', () => {
     expect(viewportSource).toContain('translateCameraTargetDrag(')
     expect(viewportSource).not.toContain('documentScene.root.add(cameraHelperGroup)')
     for (const required of [
-      'onApplyCameraFollow={handleAnimationApplyCameraFollow}',
-      'onApplyCameraFlythrough={handleAnimationApplyCameraFlythrough}',
-      'cameraPathPoints={flythroughPoints}',
-      'cameraPathClosed={flythroughClosed}',
+      'onApplyCameraFollow: handleAnimationApplyCameraFollow',
+      'onApplyCameraFlythrough: handleAnimationApplyCameraFlythrough',
+      'cameraPathPoints: flythroughPoints',
+      'cameraPathClosed: flythroughClosed',
       'handleCameraPathMovePoint',
       'planCameraFollowPreset',
       'planCameraSplineFlythrough',

@@ -7,7 +7,6 @@ import {
   useState,
   useSyncExternalStore,
   type ChangeEvent,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -244,7 +243,6 @@ import {
   type AsepriteStatus,
   type AsepriteUpdate,
 } from './desktop/asepriteClient'
-import AsepritePanel from './ui/ExternalTexturePanel'
 import {
   createAsepriteLinkTarget,
   type AsepriteLinkTarget,
@@ -367,6 +365,7 @@ import {
   type OutputMonitorStats,
 } from './viewport/editorRenderer'
 import Viewport, {
+  createDefaultViewportDisplayState,
   type EditorMode,
   type PaintTool,
   type ShapeAxis,
@@ -409,6 +408,7 @@ import { openGifCaptureSession } from './export/gifRenderer'
 import type { ShotCameraPose } from './export/shotResolution'
 import type { AnimationClip } from './editor/animationTypes'
 import {
+  SIDEBAR_TAB_LABELS,
   agentAttentionLabel,
   resolveSidebarTabKey,
   SIDEBAR_TABS,
@@ -416,19 +416,56 @@ import {
   type SidebarTab,
 } from './ui/sidebarTabs'
 import {
+  createInitialWorkspaceState,
+  reduceWorkspace,
+  resolveWorkspaceShortcut,
+  workspaceEditorMode,
+  workspaceShowsAnimation,
+  type WorkspaceAction,
+  type WorkspaceState,
+  type WorkspaceTransitionResult,
+} from './ui/workspaceState'
+import {
+  effectiveViewportDisplay,
+  reduceViewportDisplay,
+  type ViewportDisplayAction,
+} from './ui/viewportDisplay'
+import {
+  DEFAULT_RIG_VIEWPORT_PREFERENCES,
+  mergeRigViewportPreferences,
+  resolveRigViewportMasks,
+  type RigViewportPreferences,
+  type RigViewportPreferencesPatch,
+} from './viewport/rigViewport'
+import { buildRigDisplay } from './viewport/rigDisplayModel'
+import ViewportDisplayStrip from './ui/ViewportDisplayStrip'
+import WorkspaceShell, {
+  type WorkspaceShellHandle,
+} from './ui/WorkspaceShell'
+import WorkspaceBar, {
+  EDITOR_WORKSPACE_SHELL_LABELS,
+  renderReturnDestinationLabel,
+  workspaceDestinationLabel,
+} from './ui/WorkspaceBar'
+import WorkspaceToolRail from './ui/WorkspaceToolRail'
+import WorkspaceRenderBar from './ui/WorkspaceRenderBar'
+import WorkspaceStatusHints from './ui/WorkspaceStatusHints'
+import {
+  DOCK_DEFAULT_HEIGHT,
+  INSPECTOR_DEFAULT_WIDTH,
+  createWorkspacePanelState,
+  togglePanelCollapsed,
+  type WorkspacePanelChange,
+  type WorkspacePanelId,
+  type WorkspacePanelState,
+} from './ui/workspaceLayout'
+import {
   activeOperationLabel,
   describeJoinWeldPanel,
   describeProjectChrome,
   operationFeedback,
   type OperationTone,
 } from './ui/operationStatus'
-import {
-  SIDEBAR_DEFAULT_WIDTH,
-  SIDEBAR_KEYBOARD_STEP,
-  clampSidebarWidth,
-  sidebarWidthBounds,
-  sidebarWidthForKey,
-} from './ui/sidebarLayout'
 import {
   anyPartsVisibilityFilterActive,
   expandAncestorsForNodeIds,
@@ -476,7 +513,6 @@ import {
   planBackgroundSelect,
   resolveBackgroundControlView,
 } from './ui/backgroundControls'
-import LightingPanel from './ui/LightingPanel'
 import SunControl from './ui/SunControl'
 import {
   LightGestureController,
@@ -487,11 +523,54 @@ import {
   isOperationCurrent,
   isProjectGenerationCurrent,
 } from './desktop/projectGeneration'
-import AnimationRigPanel from './ui/AnimationRigPanel'
+import RigTree from './ui/RigTree'
+import {
+  buildRigTreeView,
+  createRigTreeState,
+  reconcileRigTreeState,
+  reduceRigTreeState,
+  type RigTreeAction,
+  type RigTreeSelection,
+  type RigTreeState,
+} from './ui/rigTreeModel'
+import {
+  isRigNodeControlLocked,
+  isRigNodeHiddenByMasks,
+  nodeSelectionFromRigTreeSelection,
+  revealRigTreeSelectionAncestors,
+  revealTimelineRowForNode,
+  rigTargetEditBlockReason,
+  rigTreeSelectionFromNodeSelection,
+  withRigTreeSelection,
+} from './ui/animationTimelineRows'
+import {
+  evaluateAnimationEditPolicy,
+  createAnimationEditModeState,
+  reduceAnimationEditMode,
+  type AnimationEditIntent,
+  type AnimationEditModeContext,
+  type AnimationEditModeState,
+  type AnimationEditPolicyContext,
+  type AnimationEditSubmode,
+  type AnimationEditTargetState,
+} from './ui/animationEditPolicy'
+import AnimationRigPanel, {
+  animationAnimateExitBlockReason,
+  animationRigPanelActionReasons,
+  type AnimationRigPanelActionReasons,
+} from './ui/AnimationRigPanel'
 import TwoBoneTargetPreview, { type ChainPreview } from './ui/TwoBoneTargetPreview'
 import GeometryReview from './ui/GeometryReview'
-import AnimationTimeline from './ui/AnimationTimeline'
-import SnapSettingsPanel from './ui/SnapSettingsPanel'
+import {
+  AnimationTimelineDock,
+  AnimationTimelineEditGuard,
+  AnimationTimelineInspector,
+  createAnimationTimelineKeyActionReasonResolver,
+  useAnimationTimelineController,
+  type AnimationTimelineEditReasons,
+  type AnimationTimelineKeyTarget,
+  type AnimationTimelineProps,
+} from './ui/AnimationTimeline'
 import RadialAssemblyPanel from './ui/RadialAssemblyPanel'
 import LinkedPaintPanel, {
   type PaintLinkedFeedback,
@@ -552,6 +631,17 @@ const primitiveOptions: ReadonlyArray<{
 ]
 
 const mirrorAxes: ReadonlyArray<MirrorAxis> = ['x', 'y', 'z']
+
+// vxdf.3/.7: X-Ray, grid, edge style, overlay preferences, reversible Clean
+// View and the editor-only bone rig overlay are connected.
+export const VIEWPORT_DISPLAY_CAPABILITIES = {
+  xray: true,
+  grid: true,
+  edges: true,
+  bones: true,
+  overlays: true,
+  cleanView: true,
+} as const
 
 let idSequence = 0
 
@@ -704,6 +794,7 @@ interface CameraPilotEditorSnapshot {
   animateTool: AnimateTool
   setPivotEnabled: boolean
   attachPending: boolean
+  animationEditSubmode: AnimationEditSubmode
   shapePointEditing: boolean
   autoJoinOnPull: boolean
   selectedPartIds: string[]
@@ -1127,6 +1218,670 @@ function OutputMonitorPanel(props: OutputMonitorPanelProps) {
   )
 }
 
+interface WorkspaceCameraManagerProps {
+  readonly selectedNamedCamera: NamedCameraRecord | undefined
+  readonly selectedNamedCameraId: string | null
+  readonly selectedOutputCameraId: string | null
+  readonly startupCameraId: string | null
+  readonly namedCameraName: string
+  readonly onNamedCameraNameChange: (value: string) => void
+  readonly onCaptureNamedCamera: (replace: boolean) => void
+  readonly onRemoveNamedCamera: () => void
+  readonly onToggleStartupCamera: () => void
+  readonly onToggleOutputCamera: () => void
+  readonly onToggleCameraLock: () => void
+  readonly cameraHelpersMode: boolean
+  readonly onToggleCameraHelpers: () => void
+
+  readonly pilotName: string | null
+  readonly onStartCameraPilot: () => void
+  readonly onApplyCameraPilot: () => void
+  readonly onCancelCameraPilot: () => void
+  readonly canFocusSelection: boolean
+  readonly onFocusSelectionFromCamera: () => void
+  readonly onBeginOrbitPivotPick: () => void
+  readonly orbitPivotPicked: boolean
+  readonly onClearOrbitPivot: () => void
+  readonly cameraMoveSpeed: number
+  readonly onAdjustCameraSpeed: (direction: -1 | 1) => void
+
+  readonly cameraInspectorDraft: CameraInspectorDraft | null
+  readonly onUpdateCameraInspectorDraft: (
+    patch: Partial<CameraInspectorDraft>,
+  ) => void
+  readonly cameraInspectorOrientation: CameraOrientationReadout | null
+  readonly cameraInspectorFocalMm: number | null
+  readonly sessionIsEditing: boolean
+  readonly onApplyCameraBinding: () => void
+  readonly onDetachCameraBinding: () => void
+  readonly onApplyCameraInspector: () => void
+}
+
+function WorkspaceCameraManager({
+  selectedNamedCamera,
+  selectedNamedCameraId,
+  selectedOutputCameraId,
+  startupCameraId,
+  namedCameraName,
+  onNamedCameraNameChange,
+  onCaptureNamedCamera,
+  onRemoveNamedCamera,
+  onToggleStartupCamera,
+  onToggleOutputCamera,
+  onToggleCameraLock,
+  cameraHelpersMode,
+  onToggleCameraHelpers,
+  pilotName,
+  onStartCameraPilot,
+  onApplyCameraPilot,
+  onCancelCameraPilot,
+  canFocusSelection,
+  onFocusSelectionFromCamera,
+  onBeginOrbitPivotPick,
+  orbitPivotPicked,
+  onClearOrbitPivot,
+  cameraMoveSpeed,
+  onAdjustCameraSpeed,
+  cameraInspectorDraft,
+  onUpdateCameraInspectorDraft,
+  cameraInspectorOrientation,
+  cameraInspectorFocalMm,
+  sessionIsEditing,
+  onApplyCameraBinding,
+  onDetachCameraBinding,
+  onApplyCameraInspector,
+}: WorkspaceCameraManagerProps) {
+  const locked = selectedNamedCamera?.locked === true
+  return (
+    <details
+      className="toolbar-disclosure toolbar-disclosure--camera"
+      data-camera-manage=""
+    >
+      <summary
+        className="toolbar-disclosure-summary"
+        data-camera-manage-toggle=""
+        aria-label="Manage saved cameras"
+        title="Manage saved cameras"
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            const details = event.currentTarget.closest('details')
+            if (details !== null) {
+              details.open = !details.open
+            }
+          }
+        }}
+      >
+        Manage
+      </summary>
+      <div
+        className="toolbar-disclosure-panel toolbar-disclosure-panel--right"
+        role="group"
+        aria-label="Saved camera management"
+      >
+        <section
+          className="camera-section"
+          data-cameras-section=""
+          aria-label="Cameras"
+        >
+          <span className="camera-section-title">Cameras</span>
+          <input
+            className="named-camera-name"
+            aria-label="Named camera name"
+            placeholder="Camera name"
+            value={namedCameraName}
+            onChange={(event) =>
+              onNamedCameraNameChange(event.target.value)
+            }
+          />
+          <button
+            type="button"
+            data-named-camera-capture=""
+            onClick={() => onCaptureNamedCamera(false)}
+          >
+            Capture
+          </button>
+          <button
+            type="button"
+            data-named-camera-replace=""
+            disabled={selectedNamedCamera === undefined || locked}
+            title={
+              locked ? 'Unlock the camera before replacing it' : undefined
+            }
+            onClick={() => onCaptureNamedCamera(true)}
+          >
+            Replace
+          </button>
+          <button
+            type="button"
+            data-named-camera-remove=""
+            disabled={selectedNamedCamera === undefined || locked}
+            title={
+              locked ? 'Unlock the camera before removing it' : undefined
+            }
+            onClick={onRemoveNamedCamera}
+          >
+            Remove
+          </button>
+          <button
+            type="button"
+            data-named-camera-startup=""
+            aria-pressed={
+              selectedNamedCameraId !== null &&
+              startupCameraId === selectedNamedCameraId
+            }
+            disabled={selectedNamedCamera === undefined}
+            onClick={onToggleStartupCamera}
+          >
+            Startup
+          </button>
+          <button
+            type="button"
+            data-named-camera-output=""
+            aria-pressed={
+              selectedNamedCameraId !== null &&
+              selectedOutputCameraId === selectedNamedCameraId
+            }
+            disabled={selectedNamedCamera === undefined}
+            title="Use this saved camera as the explicit output camera, independent of startup"
+            onClick={onToggleOutputCamera}
+          >
+            Output
+          </button>
+          <button
+            type="button"
+            data-named-camera-lock=""
+            aria-pressed={locked}
+            disabled={selectedNamedCamera === undefined}
+            title={
+              locked
+                ? 'Unlock this camera to edit, replace or remove it'
+                : 'Lock this camera against edits, replacement and removal'
+            }
+            onClick={onToggleCameraLock}
+          >
+            Lock
+          </button>
+          <button
+            type="button"
+            data-camera-helpers-toggle=""
+            aria-pressed={cameraHelpersMode}
+            title="Show selectable camera frusta and editable target handles in the viewport"
+            onClick={onToggleCameraHelpers}
+          >
+            Helpers
+          </button>
+        </section>
+        <section
+          className="camera-pilot-section"
+          data-camera-pilot-panel=""
+          aria-label="Camera pilot"
+        >
+          <span className="camera-section-title">Pilot</span>
+          {pilotName === null ? (
+            <button
+              type="button"
+              data-camera-pilot=""
+              disabled={
+                selectedNamedCamera === undefined ||
+                locked ||
+                sessionIsEditing
+              }
+              title={
+                locked
+                  ? 'Unlock the camera before piloting it'
+                  : selectedNamedCamera === undefined
+                    ? 'Select a saved camera to pilot'
+                    : 'Pilot this saved camera as a draft, then Apply or Cancel'
+              }
+              onClick={onStartCameraPilot}
+            >
+              Pilot
+            </button>
+          ) : (
+            <>
+              <span
+                className="camera-pilot-draft"
+                data-camera-pilot-draft=""
+              >
+                Draft · {pilotName}
+              </span>
+              <button
+                type="button"
+                data-camera-pilot-apply=""
+                disabled={sessionIsEditing}
+                title="Apply the pilot draft as one undoable camera edit"
+                onClick={onApplyCameraPilot}
+              >
+                Apply
+              </button>
+              <button
+                type="button"
+                data-camera-pilot-cancel=""
+                title="Cancel and restore the exact pre-pilot view (Esc)"
+                onClick={onCancelCameraPilot}
+              >
+                Cancel
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            data-camera-pilot-focus=""
+            disabled={!canFocusSelection}
+            title="Focus the selected part or group and make its centre the orbit pivot"
+            onClick={onFocusSelectionFromCamera}
+          >
+            Focus
+          </button>
+          <button
+            type="button"
+            data-camera-pilot-pick-pivot=""
+            title="Pick a surface point for the orbit pivot; Esc cancels"
+            onClick={onBeginOrbitPivotPick}
+          >
+            Pick Pivot
+          </button>
+          {orbitPivotPicked && (
+            <button
+              type="button"
+              data-camera-pilot-clear-pivot=""
+              title="Return the orbit pivot to the look target"
+              onClick={onClearOrbitPivot}
+            >
+              Clear Pivot
+            </button>
+          )}
+          <button
+            type="button"
+            data-camera-speed-down=""
+            title="Decrease fly speed ([)"
+            onClick={() => onAdjustCameraSpeed(-1)}
+          >
+            Speed −
+          </button>
+          <span
+            className="camera-speed-value"
+            data-camera-speed-value=""
+          >
+            {cameraMoveSpeed.toFixed(2)}×
+          </span>
+          <button
+            type="button"
+            data-camera-speed-up=""
+            title="Increase fly speed (])"
+            onClick={() => onAdjustCameraSpeed(1)}
+          >
+            Speed +
+          </button>
+        </section>
+        <section
+          className="camera-inspector"
+          data-camera-inspector=""
+          aria-label="Camera inspector"
+        >
+          <span className="camera-section-title">Inspector</span>
+          {selectedNamedCamera === undefined ||
+          cameraInspectorDraft === null ? (
+            <span
+              className="panel-hint"
+              data-camera-inspector-empty=""
+            >
+              Select a saved camera to inspect.
+            </span>
+          ) : (
+            <>
+              <div className="camera-inspector-group">
+                {(
+                  [
+                    ['Name', 'name'],
+                    ['Position X', 'positionX'],
+                    ['Position Y', 'positionY'],
+                    ['Position Z', 'positionZ'],
+                    ['Target X', 'targetX'],
+                    ['Target Y', 'targetY'],
+                    ['Target Z', 'targetZ'],
+                    ['Up X', 'upX'],
+                    ['Up Y', 'upY'],
+                    ['Up Z', 'upZ'],
+                  ] as const
+                ).map(([label, field]) => (
+                  <label key={field} className="camera-inspector-field">
+                    <span>{label}</span>
+                    <input
+                      className="camera-inspector-input"
+                      data-camera-inspector-field={field}
+                      aria-label={`Camera ${label}`}
+                      disabled={locked}
+                      value={cameraInspectorDraft[field]}
+                      onChange={(event) =>
+                        onUpdateCameraInspectorDraft({
+                          [field]: event.target.value,
+                        } as Partial<CameraInspectorDraft>)
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+              <div className="camera-inspector-group">
+                <label className="camera-inspector-field">
+                  <span>Projection</span>
+                  <select
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="projection"
+                    aria-label="Camera projection"
+                    disabled={locked}
+                    value={cameraInspectorDraft.projection}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        projection:
+                          event.target.value === 'orthographic'
+                            ? 'orthographic'
+                            : 'perspective',
+                      })
+                    }
+                  >
+                    <option value="perspective">Perspective</option>
+                    <option value="orthographic">Orthographic</option>
+                  </select>
+                </label>
+                <label className="camera-inspector-field">
+                  <span>Vertical FOV°</span>
+                  <input
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="fovDegrees"
+                    aria-label="Camera vertical FOV"
+                    disabled={
+                      locked ||
+                      cameraInspectorDraft.projection !== 'perspective'
+                    }
+                    value={cameraInspectorDraft.fovDegrees}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        fovDegrees: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label className="camera-inspector-field">
+                  <span>Ortho height</span>
+                  <input
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="orthoHeight"
+                    aria-label="Camera ortho height"
+                    disabled={
+                      locked ||
+                      cameraInspectorDraft.projection !== 'orthographic'
+                    }
+                    value={cameraInspectorDraft.orthoHeight}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        orthoHeight: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label className="camera-inspector-field">
+                  <span>Shift X</span>
+                  <input
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="shiftX"
+                    aria-label="Camera shift X"
+                    disabled={locked}
+                    value={cameraInspectorDraft.shiftX}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        shiftX: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label className="camera-inspector-field">
+                  <span>Shift Y</span>
+                  <input
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="shiftY"
+                    aria-label="Camera shift Y"
+                    disabled={locked}
+                    value={cameraInspectorDraft.shiftY}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        shiftY: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label className="camera-inspector-field">
+                  <span>Near</span>
+                  <input
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="near"
+                    aria-label="Camera near plane"
+                    disabled={locked}
+                    value={cameraInspectorDraft.near}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        near: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label className="camera-inspector-field">
+                  <span>Far</span>
+                  <input
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="far"
+                    aria-label="Camera far plane"
+                    disabled={locked}
+                    value={cameraInspectorDraft.far}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        far: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+              </div>
+              <div className="camera-inspector-group">
+                <label className="camera-inspector-field">
+                  <span>Ride node</span>
+                  <input
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="attachmentNodeId"
+                    aria-label="Camera ride node"
+                    placeholder="Part or group id (blank to clear)"
+                    disabled={locked}
+                    value={cameraInspectorDraft.attachmentNodeId}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        attachmentNodeId: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                {(
+                  [
+                    ['Ride offset X', 'attachmentOffsetX'],
+                    ['Ride offset Y', 'attachmentOffsetY'],
+                    ['Ride offset Z', 'attachmentOffsetZ'],
+                  ] as const
+                ).map(([label, field]) => (
+                  <label key={field} className="camera-inspector-field">
+                    <span>{label}</span>
+                    <input
+                      className="camera-inspector-input"
+                      data-camera-inspector-field={field}
+                      aria-label={`Camera ${label}`}
+                      placeholder="blank preserves pose"
+                      disabled={locked}
+                      value={cameraInspectorDraft[field]}
+                      onChange={(event) =>
+                        onUpdateCameraInspectorDraft({
+                          [field]: event.target.value,
+                        } as Partial<CameraInspectorDraft>)
+                      }
+                    />
+                  </label>
+                ))}
+                <label className="camera-inspector-field">
+                  <span>Ride space</span>
+                  <select
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="attachmentSpace"
+                    aria-label="Camera ride offset space"
+                    disabled={locked}
+                    value={cameraInspectorDraft.attachmentSpace}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        attachmentSpace:
+                          event.target.value === 'world' ? 'world' : 'local',
+                      })
+                    }
+                  >
+                    <option value="local">Local</option>
+                    <option value="world">World</option>
+                  </select>
+                </label>
+                <label className="camera-inspector-field">
+                  <span>Aim node</span>
+                  <input
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="aimNodeId"
+                    aria-label="Camera aim node"
+                    placeholder="Part or group id (blank to clear)"
+                    disabled={locked}
+                    value={cameraInspectorDraft.aimNodeId}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        aimNodeId: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                {(
+                  [
+                    ['Aim offset X', 'aimOffsetX'],
+                    ['Aim offset Y', 'aimOffsetY'],
+                    ['Aim offset Z', 'aimOffsetZ'],
+                  ] as const
+                ).map(([label, field]) => (
+                  <label key={field} className="camera-inspector-field">
+                    <span>{label}</span>
+                    <input
+                      className="camera-inspector-input"
+                      data-camera-inspector-field={field}
+                      aria-label={`Camera ${label}`}
+                      placeholder="blank preserves pose"
+                      disabled={locked}
+                      value={cameraInspectorDraft[field]}
+                      onChange={(event) =>
+                        onUpdateCameraInspectorDraft({
+                          [field]: event.target.value,
+                        } as Partial<CameraInspectorDraft>)
+                      }
+                    />
+                  </label>
+                ))}
+                <label className="camera-inspector-field">
+                  <span>Aim space</span>
+                  <select
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="aimSpace"
+                    aria-label="Camera aim offset space"
+                    disabled={locked}
+                    value={cameraInspectorDraft.aimSpace}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        aimSpace:
+                          event.target.value === 'world' ? 'world' : 'local',
+                      })
+                    }
+                  >
+                    <option value="local">Local</option>
+                    <option value="world">World</option>
+                  </select>
+                </label>
+                <label className="camera-inspector-field">
+                  <span>Aim roll°</span>
+                  <input
+                    className="camera-inspector-input"
+                    data-camera-inspector-field="aimRollDegrees"
+                    aria-label="Camera aim roll"
+                    placeholder="blank preserves pose"
+                    disabled={locked}
+                    value={cameraInspectorDraft.aimRollDegrees}
+                    onChange={(event) =>
+                      onUpdateCameraInspectorDraft({
+                        aimRollDegrees: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <button
+                  type="button"
+                  data-camera-inspector-bind=""
+                  disabled={locked || sessionIsEditing}
+                  title="Bind or update ride/aim offsets as one undoable edit; blank offsets preserve the current world pose"
+                  onClick={onApplyCameraBinding}
+                >
+                  Apply binding
+                </button>
+                <button
+                  type="button"
+                  data-camera-inspector-detach=""
+                  disabled={
+                    locked ||
+                    selectedNamedCamera.binding === undefined ||
+                    sessionIsEditing
+                  }
+                  title="Detach at the current frame without a jump and bake world-space keys"
+                  onClick={onDetachCameraBinding}
+                >
+                  Detach binding
+                </button>
+              </div>
+              <div className="camera-inspector-readouts">
+                <span data-camera-inspector-rotation="">
+                  Rotation{' '}
+                  {cameraInspectorOrientation === null
+                    ? '—'
+                    : `${cameraInspectorOrientation.rotationDegrees.x.toFixed(1)}, ${cameraInspectorOrientation.rotationDegrees.y.toFixed(1)}, ${cameraInspectorOrientation.rotationDegrees.z.toFixed(1)}°`}
+                </span>
+                <span data-camera-inspector-roll="">
+                  Roll{' '}
+                  {cameraInspectorOrientation === null
+                    ? '—'
+                    : `${cameraInspectorOrientation.rollDegrees.toFixed(1)}°`}
+                </span>
+                <span data-camera-inspector-focal="">
+                  Focal{' '}
+                  {cameraInspectorFocalMm === null
+                    ? '—'
+                    : `${cameraInspectorFocalMm.toFixed(1)} mm`}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-camera-inspector-apply=""
+                disabled={locked || sessionIsEditing}
+                title={
+                  locked
+                    ? 'Unlock the camera before editing its shot'
+                    : 'Apply the inspector values as one undoable edit'
+                }
+                onClick={onApplyCameraInspector}
+              >
+                Apply camera
+              </button>
+            </>
+          )}
+        </section>
+      </div>
+    </details>
+  )
+}
+
+
 export default function App() {
   const desktopRuntime = isDesktopRuntime()
   const [recoveryCache] = useState(() => new UnsavedRecoveryArchiveCache())
@@ -1238,6 +1993,11 @@ export default function App() {
   const [lockedPartIds, setLockedPartIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   )
+  // vxdf.8: session-only rig hierarchy search/collapse/mask/collection state.
+  // Selection is derived from the existing selected-node state below.
+  const [rigTreeState, setRigTreeState] = useState<RigTreeState>(() =>
+    createRigTreeState(),
+  )
   /**
    * Session-only memory of the last multi-part hidden subset. Restore puts
    * exactly these parts back without touching the project, export or other
@@ -1282,6 +2042,49 @@ export default function App() {
   const [transformTool, setTransformTool] = useState<TransformTool>('move')
   const [animateTool, setAnimateTool] = useState<AnimateTool>('move')
   const [editorMode, setEditorMode] = useState<EditorMode>('object')
+  // vxdf.1: session-only workspace navigation and viewport display. Neither
+  // is written into the project, exports or undo history.
+  const [workspaceState, setWorkspaceState] = useState<WorkspaceState>(() =>
+    createInitialWorkspaceState(),
+  )
+  const workspaceStateRef = useRef(workspaceState)
+  workspaceStateRef.current = workspaceState
+  const [viewportDisplay, setViewportDisplay] = useState(() =>
+    createDefaultViewportDisplayState(),
+  )
+  const viewportDisplayEffective = useMemo(
+    () => effectiveViewportDisplay(viewportDisplay),
+    [viewportDisplay],
+  )
+  const applyViewportDisplayAction = useCallback(
+    (action: ViewportDisplayAction) => {
+      setViewportDisplay((current) => reduceViewportDisplay(current, action))
+    },
+    [],
+  )
+  // vxdf.7: session-only rig overlay style/X-Ray/toggle preferences. Never
+  // persisted; the Bones on/off switch stays in viewportDisplay above.
+  const [rigViewportPreferences, setRigViewportPreferences] =
+    useState<RigViewportPreferences>(() => ({
+      ...DEFAULT_RIG_VIEWPORT_PREFERENCES,
+    }))
+  const applyRigViewportPreferences = useCallback(
+    (patch: RigViewportPreferencesPatch) => {
+      setRigViewportPreferences((current) =>
+        mergeRigViewportPreferences(current, patch),
+      )
+    },
+    [],
+  )
+  const workspaceAnimationActive = workspaceShowsAnimation(workspaceState)
+  // vxdf.9: session-only Rig/Pose editing submode. Entering Animate and project
+  // replacement default to Pose through the shared .18 reducer; pending work
+  // blocks switching instead of baking or discarding implicitly.
+  const [animationEditMode, setAnimationEditMode] =
+    useState<AnimationEditModeState>(() => createAnimationEditModeState())
+  const animationEditModeRef = useRef(animationEditMode)
+  animationEditModeRef.current = animationEditMode
+  const animationEditSubmode = animationEditMode.submode
   const [setPivotEnabled, setSetPivotEnabled] = useState(false)
   const [attachPending, setAttachPending] = useState(false)
   /** Rig opt-in: convert keyed motion across a static reparent frame change. */
@@ -1326,6 +2129,10 @@ export default function App() {
   // Session-only lighting-helper visibility (L03): drives the panel
   // Helpers toggle and the viewport sun overlay; never persisted.
   const [helpersVisible, setHelpersVisible] = useState(true)
+  // vxdf.3: the Viewport overlays Helpers preference and Clean View both mask
+  // light/camera helpers without forgetting the session toggle above.
+  const effectiveViewportHelpersVisible =
+    helpersVisible && viewportDisplayEffective.overlays.helpers
   // Session-only selected point light (L04): drives the panel Select
   // toggles and the viewport gizmo; separate from part selection.
   const [selectedPointLightId, setSelectedPointLightId] = useState<string | null>(null)
@@ -1603,42 +2410,67 @@ export default function App() {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('parts')
   const sidebarTabRefs = useRef<Record<SidebarTab, HTMLButtonElement | null>>({
     parts: null,
-    animation: null,
     agent: null,
   })
   const sidebarRef = useRef<HTMLElement | null>(null)
-  const sidebarScroll = useRef<Record<SidebarTab, number>>({ parts: 0, animation: 0, agent: 0 })
-
-  useLayoutEffect(() => {
-    if (editorMode !== 'animate') {
-      sidebarScroll.current.animation = 0
-      if (sidebarTab === 'animation') setSidebarTab('parts')
-    }
-  }, [editorMode, sidebarTab])
+  const sidebarScroll = useRef<Record<SidebarTab, number>>({ parts: 0, agent: 0 })
 
   useLayoutEffect(() => {
     if (sidebarRef.current) sidebarRef.current.scrollTop = sidebarScroll.current[sidebarTab]
   }, [sidebarTab])
 
-  /** Requested width survives a temporary window shrink; live width is clamped. */
-  const [requestedSidebarWidth, setRequestedSidebarWidth] = useState(
-    SIDEBAR_DEFAULT_WIDTH,
-  )
-  const [workspaceWidth, setWorkspaceWidth] = useState(0)
-  const [sidebarResizing, setSidebarResizing] = useState(false)
-  const workspaceRef = useRef<HTMLElement | null>(null)
-  const sidebarDragRef = useRef<{
-    pointerId: number
-    startX: number
-    startWidth: number
+  // Keep sticky inspector controls offset below the actual wrapped heading
+  // height so Animate jump buttons and pinned key actions never overlap.
+  useLayoutEffect(() => {
+    const sidebar = sidebarRef.current
+    if (sidebar === null) return
+    const heading = sidebar.querySelector<HTMLElement>('.panel-heading')
+    if (heading === null) return
+    const syncHeadingHeight = (): void => {
+      const height = heading.getBoundingClientRect().height
+      if (height > 0) {
+        sidebar.style.setProperty(
+          '--panel-heading-height',
+          `${Math.ceil(height)}px`,
+        )
+      }
+    }
+    syncHeadingHeight()
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(syncHeadingHeight)
+      observer.observe(heading)
+      return () => {
+        observer.disconnect()
+        sidebar.style.removeProperty('--panel-heading-height')
+      }
+    }
+    window.addEventListener('resize', syncHeadingHeight)
+    return () => {
+      window.removeEventListener('resize', syncHeadingHeight)
+      sidebar.style.removeProperty('--panel-heading-height')
+    }
+  }, [])
+
+  /**
+   * vxdf.4/.5: shared workspace shell owns left tool rail, inspector and dock
+   * sizing. The lower dock is the Animate timeline; its requested height and
+   * collapse preference survive workspace switches while non-Animate
+   * workspaces mask it collapsed so the viewport keeps its space.
+   */
+  const [workspacePanelState, setWorkspacePanelState] =
+    useState<WorkspacePanelState>(() =>
+      createWorkspacePanelState({
+        leftTools: 176,
+        inspector: INSPECTOR_DEFAULT_WIDTH,
+        dock: DOCK_DEFAULT_HEIGHT,
+      }),
+    )
+  const workspaceShellRef = useRef<WorkspaceShellHandle | null>(null)
+  const shellResizeDragRef = useRef<{
+    panel: WorkspacePanelId
   } | null>(null)
-  const sidebarBounds = sidebarWidthBounds(
-    workspaceWidth > 0 ? workspaceWidth : Number.POSITIVE_INFINITY,
-  )
-  const sidebarWidth =
-    workspaceWidth > 0
-      ? clampSidebarWidth(requestedSidebarWidth, workspaceWidth)
-      : requestedSidebarWidth
+  /** Kept as the drag guard name used by existing keyboard/gesture checks. */
+  const sidebarDragRef = shellResizeDragRef
   const [acpPermissionPending, setAcpAttention] = useState(false)
   const agentPendingCount = acpPermissionPending ? 1 : 0
   const [partsSearch, setPartsSearch] = useState('')
@@ -1680,8 +2512,10 @@ export default function App() {
   // 7t3.2 lit comparison: preview-only rig pushing. Enabling/move previews
   // the comparison sun; disabling (or any committed change while off)
   // restores the committed presentation rig. Never writes the document.
+  // vxdf.3: Clean View masks editor shading overrides until restored, so a
+  // masked preview pushes the committed rig instead of the comparison sun.
   useEffect(() => {
-    if (!normalLitPreview) {
+    if (!normalLitPreview || !viewportDisplayEffective.editorOverrides) {
       viewportRef.current?.previewLighting(document.presentation)
       return
     }
@@ -1701,7 +2535,12 @@ export default function App() {
         direction,
       },
     })
-  }, [normalLitPreview, normalLitLight, document.presentation])
+  }, [
+    normalLitPreview,
+    viewportDisplayEffective.editorOverrides,
+    normalLitLight,
+    document.presentation,
+  ])
   // w7v: exiting the temporary lit comparison only flips session-only
   // preview state; the effect above then restores the committed rig
   // through the uniform-only preview path. Never touches the document,
@@ -2118,8 +2957,8 @@ export default function App() {
   }, [document, glbExportSnapshot, closeGlbExportDialog])
 
   useEffect(() => {
-    animationWorkspace.setActive(editorMode === 'animate')
-  }, [animationWorkspace, editorMode])
+    animationWorkspace.setActive(workspaceAnimationActive)
+  }, [animationWorkspace, workspaceAnimationActive])
 
   useEffect(() => {
     // The modal runs its own preview clock. Suspend the editor clock without
@@ -2503,7 +3342,6 @@ export default function App() {
       ? null
       : editableBlockReason(primaryPartId, partViewState)
   const currentTextureSize = projectTextureSize(document)
-  const sceneHasVisibleGeometry = hasVisibleGeometry(document, hiddenPartIds)
   const restorableHiddenCount = restorableSubsetCount(
     hiddenPartIds,
     restoreHiddenSubset,
@@ -2529,9 +3367,143 @@ export default function App() {
       : document.parts.find((part) => part.id === selectedNodeId) ??
         document.groups.find((group) => group.id === selectedNodeId) ??
         null
+  // vxdf.8: derive the rig display projection and session tree view from
+  // the live document. Selection stays owned by selectedGroupId/selectedPartIds.
+  const rigDisplayModel = useMemo(
+    () => buildRigDisplay(document),
+    [document],
+  )
+  const rigSelection = useMemo(
+    () => rigTreeSelectionFromNodeSelection(selectedGroupId, selectedPartIds),
+    [selectedGroupId, selectedPartIds],
+  )
+  const rigTreeDisplayState = useMemo(
+    () => withRigTreeSelection(rigTreeState, rigSelection),
+    [rigTreeState, rigSelection],
+  )
+  const rigTreeView = useMemo(
+    () =>
+      buildRigTreeView(rigDisplayModel, rigTreeDisplayState, { document }),
+    [rigDisplayModel, rigTreeDisplayState, document],
+  )
+  const rigControlsMask = rigTreeView.masks.controls
+  const rigMeshMask = rigTreeView.masks.mesh
+  const rigControlTargetLocked = useCallback(
+    (nodeId: string | null): boolean =>
+      nodeId !== null &&
+      isRigNodeControlLocked(rigDisplayModel, rigControlsMask.lockedIds, nodeId),
+    [rigDisplayModel, rigControlsMask.lockedIds],
+  )
+  // A branch lock in either visible tree mask protects its targets from drag
+  // and key edits; masks stay independent (controls locks never leak to mesh
+  // resolution and vice versa).
+  const rigTargetLocked = useCallback(
+    (nodeId: string | null): boolean =>
+      nodeId !== null &&
+      (rigControlTargetLocked(nodeId) || rigMeshMask.lockedIds.has(nodeId)),
+    [rigControlTargetLocked, rigMeshMask.lockedIds],
+  )
+  const rigTargetHidden = useCallback(
+    (nodeId: string | null): boolean =>
+      nodeId !== null &&
+      isRigNodeHiddenByMasks(rigControlsMask, rigMeshMask, nodeId),
+    [rigControlsMask, rigMeshMask],
+  )
+  const rigProjectGenerationRef = useRef(projectLifecycle.generation)
+  useEffect(() => {
+    const generation = projectLifecycle.generation
+    const replaced = generation !== rigProjectGenerationRef.current
+    rigProjectGenerationRef.current = generation
+    setRigTreeState((current) => {
+      const reset = replaced
+        ? reduceRigTreeState(current, { type: 'project-replaced' })
+        : current
+      return reconcileRigTreeState(rigDisplayModel, reset, { document })
+    })
+  }, [projectLifecycle.generation, rigDisplayModel, document])
+  const rigSelectionRevealKey =
+    rigSelection.selectedIds.join('\u0000') +
+    '|' +
+    (rigSelection.primaryTargetId ?? '')
+  useEffect(() => {
+    setRigTreeState((current) => {
+      const selected = withRigTreeSelection(current, rigSelection)
+      return revealRigTreeSelectionAncestors(
+        rigDisplayModel,
+        selected,
+        rigSelection.selectedIds,
+        { document },
+      )
+    })
+    // Selection changes reveal the ancestor path without touching search,
+    // collapse choices of unrelated branches, frame or timeline drafts.
+    // Re-running only on the selection key keeps a manual collapse intact
+    // across unrelated document edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rigSelectionRevealKey])
+  const rigIsolationAllowlistHasExtras =
+    rigControlsMask.isolatedIds !== null &&
+    [...rigControlsMask.visibleIds].some(
+      (id) => !rigControlsMask.isolatedIds!.has(id),
+    )
+  const rigViewportMasks = useMemo(
+    () =>
+      resolveRigViewportMasks({
+        document,
+        model: rigDisplayModel,
+        hiddenPartIds,
+        lockedPartIds,
+        hiddenJointIds: rigControlsMask.hiddenIds,
+        ...(rigIsolationAllowlistHasExtras
+          ? { visibleJointIds: rigControlsMask.visibleIds }
+          : { isolatedJointId: rigControlsMask.isolationRootId }),
+        lockedJointIds: rigControlsMask.lockedIds,
+      }),
+    [
+      document,
+      rigDisplayModel,
+      hiddenPartIds,
+      lockedPartIds,
+      rigControlsMask,
+      rigIsolationAllowlistHasExtras,
+    ],
+  )
+  const rigViewportIsolatedJointId = rigIsolationAllowlistHasExtras
+    ? null
+    : rigControlsMask.isolationRootId
+  const effectiveHiddenPartIds = useMemo(() => {
+    const meshHidden = rigMeshMask.hiddenIds
+    let next: Set<string> | null = null
+    for (const part of document.parts) {
+      if (meshHidden.has(part.id) && !hiddenPartIds.has(part.id)) {
+        next ??= new Set(hiddenPartIds)
+        next.add(part.id)
+      }
+    }
+    return next ?? hiddenPartIds
+  }, [document.parts, hiddenPartIds, rigMeshMask.hiddenIds])
+  const sceneHasVisibleGeometry = hasVisibleGeometry(document, effectiveHiddenPartIds)
+  const selectedNodeRigLocked = rigTargetLocked(selectedNodeId)
+  const selectedNodeRigHidden = rigTargetHidden(selectedNodeId)
+  const selectedNodeRigReason = selectedNodeRigLocked
+    ? 'Locked branch · unlock it before transforming or keying.'
+    : selectedNodeRigHidden
+      ? 'Hidden target · show it before transforming or keying.'
+      : null
   const selectedNodeTransformable =
     selectedNodeId !== null &&
-    canTransformNode(document, selectedNodeId, partViewState)
+    canTransformNode(document, selectedNodeId, partViewState) &&
+    !selectedNodeRigLocked &&
+    !selectedNodeRigHidden
+  const selectedNodeBlockReason =
+    selectedNodeId === null
+      ? null
+      : selectedNodeRigReason ??
+        (selectedGroupId !== null
+          ? groupHasLockedPart(document, selectedGroupId, partViewState)
+            ? 'Group contains a locked part · unlock it before moving'
+            : null
+          : primaryPartBlockReason)
   const activeClip =
     animation.activeClipId === null
       ? null
@@ -2547,10 +3519,10 @@ export default function App() {
     }
   }, [motionReviewEnabled, editorMode, activeClip, selectedNodeId, document, animation.frame, motionReviewCount, motionReviewOffset])
   const renderedDocument = useMemo(
-    () => editorMode === 'animate'
+    () => workspaceAnimationActive
       ? evaluateTextureKeys(transformPosePreview?.baseline ?? document, activeClip, animation.frame)
       : (transformPosePreview?.baseline ?? document),
-    [editorMode, transformPosePreview?.baseline, document, activeClip, animation.frame],
+    [workspaceAnimationActive, transformPosePreview?.baseline, document, activeClip, animation.frame],
   )
   const selectedAnimationScale =
     editorMode === 'animate' && activeClip !== null && selectedNodeId !== null
@@ -2563,6 +3535,11 @@ export default function App() {
   const currentPlan = canSolve && chainPlan && chainPlan.clipId === activeClip?.id &&
     chainPlan.baseRevision === session.revision ? chainPlan : null
   useEffect(() => { setChainPlan(null) }, [projectLifecycle.generation, activeClip?.id, session.revision, canSolve])
+  // vxdf.7: joints driven by the staged IK preview use the distinct IK state.
+  const rigIkJointIds = useMemo(
+    () => (currentPlan === null ? undefined : currentPlan.affectedNodeIds),
+    [currentPlan],
+  )
   const previewOverrides = useMemo(() => {
     if (!currentPlan) return animation.poseOverrides
     const poses = new Map(animation.poseOverrides)
@@ -2571,8 +3548,212 @@ export default function App() {
     }
     return poses
   }, [currentPlan, animation.poseOverrides, animation.frame])
+  // vxdf.8: one .18 policy evaluation over the shared selection state so
+  // rig-tree branch locks and hidden selections block drag/key paths with a
+  // consistent user-facing reason.
+  const animationEditTargetForNode = useCallback(
+    (nodeId: string | null): AnimationEditTargetState => {
+      if (nodeId === null) {
+        return { kind: 'none' }
+      }
+      const group = document.groups.find((candidate) => candidate.id === nodeId)
+      const part =
+        group === undefined
+          ? document.parts.find((candidate) => candidate.id === nodeId)
+          : undefined
+      if (group === undefined && part === undefined) {
+        return { kind: 'none' }
+      }
+      const lockedByParts =
+        group !== undefined
+          ? groupHasLockedPart(document, group.id, partViewState)
+          : part !== undefined && isPartLocked(part.id, partViewState)
+      const hiddenByParts =
+        part !== undefined && isPartHidden(part.id, partViewState)
+      const node = group ?? part
+      return {
+        kind: 'node',
+        id: nodeId,
+        locked: lockedByParts || rigTargetLocked(nodeId),
+        hidden: hiddenByParts || rigTargetHidden(nodeId),
+        hasAuthoredKeys: nodeHasAuthoredKeys(document, nodeId),
+        atRoot: node !== undefined && node.parentGroupId === null,
+        isTopLevelGroup: group !== undefined && group.parentGroupId === null,
+      }
+    },
+    [document, partViewState, rigTargetLocked, rigTargetHidden],
+  )
+  const animationPolicyContextBase = useMemo<
+    Omit<AnimationEditPolicyContext, 'intent' | 'target'>
+  >(
+    () => ({
+      submode: animationEditSubmode,
+      activeClip: activeClip !== null,
+      playing: animation.playing,
+      activeGesture: session.isEditing,
+      stagedPose: animationStaged,
+      stagedPreview: currentPlan !== null,
+      pivotEnabled: setPivotEnabled,
+      attachPending,
+      autoKey: animation.autoKey,
+      sharedRig: document.sharedRig !== undefined,
+    }),
+    [
+      activeClip,
+      animation.autoKey,
+      animation.playing,
+      animationEditSubmode,
+      animationStaged,
+      attachPending,
+      currentPlan,
+      document.sharedRig,
+      session.isEditing,
+      setPivotEnabled,
+    ],
+  )
+  const animationEditModeContext = useMemo<AnimationEditModeContext>(
+    () => ({
+      activeGesture:
+        session.isEditing ||
+        fastTransformPoseGestureRef.current !== null ||
+        autoKeyGestureRef.current !== null,
+      activeEdit: session.isEditing,
+      stagedPose: animationStaged,
+      stagedPreview: currentPlan !== null,
+      pivotEnabled: setPivotEnabled,
+      attachPending,
+      autoKey: animation.autoKey,
+    }),
+    [
+      animation.autoKey,
+      animationStaged,
+      attachPending,
+      currentPlan,
+      session.isEditing,
+      setPivotEnabled,
+    ],
+  )
+  const animationEditModeContextRef = useRef(animationEditModeContext)
+  animationEditModeContextRef.current = animationEditModeContext
+  const applyAnimationEditMode = useCallback(
+    (next: AnimationEditModeState) => {
+      animationEditModeRef.current = next
+      setAnimationEditMode(next)
+    },
+    [],
+  )
+  const animationEditSwitchReason = useMemo(() => {
+    const nextSubmode: AnimationEditSubmode =
+      animationEditSubmode === 'pose' ? 'rig' : 'pose'
+    const result = reduceAnimationEditMode(
+      animationEditMode,
+      { type: 'select-submode', submode: nextSubmode },
+      animationEditModeContext,
+    )
+    return result.ok ? null : result.reason
+  }, [animationEditMode, animationEditModeContext, animationEditSubmode])
+  const selectAnimationEditSubmode = useCallback(
+    (submode: AnimationEditSubmode): void => {
+      const liveAnimation = animationWorkspace.getSnapshot()
+      const liveContext: AnimationEditModeContext = {
+        ...animationEditModeContextRef.current,
+        activeGesture:
+          session.isEditing ||
+          animationEditModeContextRef.current.activeGesture === true,
+        stagedPose: liveAnimation.stagedNodeIds.length > 0,
+        autoKey: liveAnimation.autoKey,
+      }
+      const result = reduceAnimationEditMode(
+        animationEditModeRef.current,
+        { type: 'select-submode', submode },
+        liveContext,
+      )
+      if (!result.ok) {
+        setStatus(result.reason)
+        return
+      }
+      if (!result.changed) {
+        return
+      }
+      applyAnimationEditMode(result.state)
+      setStatus(
+        result.state.submode === 'rig'
+          ? 'Rig editing · pivots, attachment and shared rig edits'
+          : 'Pose editing · transform, reusable poses and keyframes',
+      )
+    },
+    [animationWorkspace, applyAnimationEditMode, session.isEditing],
+  )
+  const evaluateAnimationPolicy = useCallback(
+    (
+      intent: AnimationEditIntent,
+      target: AnimationEditTargetState,
+      overrides: Partial<AnimationEditPolicyContext> = {},
+    ) =>
+      evaluateAnimationEditPolicy({
+        ...animationPolicyContextBase,
+        ...overrides,
+        intent,
+        target,
+      }),
+    [animationPolicyContextBase],
+  )
+  const rigEditBlockReason = useCallback(
+    (intent: AnimationEditIntent, nodeIds: readonly string[]) =>
+      rigTargetEditBlockReason(
+        intent,
+        nodeIds,
+        animationEditTargetForNode,
+        animationPolicyContextBase,
+      ),
+    [animationEditTargetForNode, animationPolicyContextBase],
+  )
+  const animationActionBlockReason = useCallback(
+    (intent: AnimationEditIntent): string | null => {
+      const decision = evaluateAnimationPolicy(
+        intent,
+        animationEditTargetForNode(selectedNodeId),
+      )
+      return decision.allowed ? null : decision.reason
+    },
+    [animationEditTargetForNode, evaluateAnimationPolicy, selectedNodeId],
+  )
+  const animationPanelActionReasons = useMemo<
+    AnimationRigPanelActionReasons
+  >(
+    () =>
+      animationRigPanelActionReasons(
+        animationPolicyContextBase,
+        animationEditTargetForNode(selectedNodeId),
+      ),
+    [
+      animationEditTargetForNode,
+      animationPolicyContextBase,
+      selectedNodeId,
+    ],
+  )
+  const timelineRevealNodeId = selectedNodeId
+  useEffect(() => {
+    if (editorMode !== 'animate' || timelineRevealNodeId === null) {
+      return
+    }
+    // Selection from the RigTree, viewport or timeline reveals the matching
+    // timeline row without changing the frame, keys or clip.
+    revealTimelineRowForNode(window.document, timelineRevealNodeId)
+  }, [activeClip?.id, editorMode, timelineRevealNodeId])
   const vertexSnapActive =
     vertexSnapEnabled && editorMode === 'animate' && activeClip !== null
+  // vxdf.3: temporary editor shading overrides (normal-lit comparison and
+  // Vertex Snap) are desired preferences that Clean View masks while active.
+  useEffect(() => {
+    const overridesActive = normalLitPreview || vertexSnapActive
+    setViewportDisplay((current) =>
+      reduceViewportDisplay(current, {
+        type: 'set-editor-overrides',
+        enabled: overridesActive,
+      }),
+    )
+  }, [normalLitPreview, vertexSnapActive])
   const effectiveFaceIds =
     primaryPart === null
       ? []
@@ -2782,8 +3963,8 @@ export default function App() {
     editorMode === 'object' && selectedGroupId === null && alignAnchor !== null
   const toolLabel =
     editorMode === 'animate'
-      ? setPivotEnabled
-        ? 'Pivot'
+      ? animationEditSubmode === 'rig' || setPivotEnabled
+        ? 'Rig'
         : activeClip === null
           ? 'Rig'
           : animateToolLabel(animateTool)
@@ -3061,6 +4242,127 @@ export default function App() {
     [lightGesture],
   )
 
+  /**
+   * vxdf.1: single guarded entry point for workspace navigation. The pure
+   * reducer owns the workspace/Model-submode/Render-return state and refuses
+   * unsafe switches with an actionable reason. App applies only transient
+   * effects (pausing playback at the current frame); nothing here touches the
+   * document, staged pose, selection history or project dirty state.
+   */
+  const applyWorkspaceAction = useCallback(
+    (action: WorkspaceAction): WorkspaceTransitionResult => {
+      const dialog =
+        turntableOpen
+          ? 'turntable export dialog'
+          : gifOpen
+            ? 'GIF export dialog'
+            : glbExportSnapshot !== null
+              ? 'GLB export dialog'
+              : dirtyReplacement !== null
+                ? 'unsaved changes dialog'
+                : addOpen
+                  ? 'Add menu'
+                  : null
+      const animationSnapshot = animationWorkspace.getSnapshot()
+      const activeGesture =
+        session.isEditing ||
+        paintStrokeRef.current !== null ||
+        lightGesture.activeOwner !== null ||
+        sidebarDragRef.current !== null ||
+        cameraPilot !== null ||
+        viewportRef.current?.isCameraInteractionActive() === true
+      const result = reduceWorkspace(workspaceStateRef.current, action, {
+        activeGesture,
+        stagedPose: animationSnapshot.stagedNodeIds.length > 0,
+        playing: animationSnapshot.playing,
+        modalDialog: dialog,
+        projectDirty: projectLifecycle.isDirty,
+      })
+      if (!result.ok) {
+        setStatus(result.reason)
+        return result
+      }
+      const leavingAnimate =
+        workspaceStateRef.current.workspace === 'animate' &&
+        result.changed &&
+        result.state.workspace !== 'animate'
+      if (
+        leavingAnimate &&
+        action.type !== 'restore-editor-mode' &&
+        action.type !== 'project-replaced'
+      ) {
+        const exitBlock = animationAnimateExitBlockReason({
+          ...animationEditModeContextRef.current,
+          activeGesture:
+            activeGesture ||
+            animationEditModeContextRef.current.activeGesture === true,
+          stagedPose: animationSnapshot.stagedNodeIds.length > 0,
+          stagedPreview: currentPlan !== null,
+          pivotEnabled: setPivotEnabled,
+          attachPending,
+          autoKey: animationSnapshot.autoKey,
+        })
+        if (exitBlock !== null) {
+          setStatus(exitBlock.reason)
+          return {
+            ok: false,
+            changed: false,
+            state: workspaceStateRef.current,
+            effects: [],
+            reason: exitBlock.reason,
+          }
+        }
+      }
+      if (result.effects.includes('pause-playback')) {
+        animationWorkspace.pause()
+      }
+      if (action.type === 'project-replaced') {
+        const reset = reduceAnimationEditMode(
+          animationEditModeRef.current,
+          { type: 'project-replaced' },
+        )
+        if (reset.changed) {
+          applyAnimationEditMode(reset.state)
+        }
+      }
+      if (result.changed) {
+        const previousWorkspace = workspaceStateRef.current.workspace
+        workspaceStateRef.current = result.state
+        setWorkspaceState(result.state)
+        setEditorMode(workspaceEditorMode(result.state))
+        if (
+          previousWorkspace !== 'animate' &&
+          result.state.workspace === 'animate'
+        ) {
+          const entered = reduceAnimationEditMode(
+            animationEditModeRef.current,
+            { type: 'enter-animate' },
+          )
+          if (entered.changed) {
+            applyAnimationEditMode(entered.state)
+          }
+        }
+      }
+      return result
+    },
+    [
+      addOpen,
+      animationWorkspace,
+      applyAnimationEditMode,
+      attachPending,
+      cameraPilot,
+      currentPlan,
+      dirtyReplacement,
+      gifOpen,
+      glbExportSnapshot,
+      lightGesture,
+      projectLifecycle,
+      session,
+      setPivotEnabled,
+      turntableOpen,
+    ],
+  )
+
   // w7v: Escape exits the temporary lighting preview only when no more
   // specific editor action owns Escape: an open dialog/menu, an in-flight
   // session or paint gesture, an active light-gesture drag, a text-like
@@ -3209,6 +4511,14 @@ export default function App() {
       setStatus('Attach target is no longer available')
       return
     }
+    const decision = evaluateAnimationPolicy(
+      'rig-attach',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
 
     applyAction(() => {
       const applied = session.apply(
@@ -3242,6 +4552,137 @@ export default function App() {
         ? null
         : `${group.name} selected · Move moves every part inside`,
     )
+  }
+
+  const revealNodeInPartsTree = (
+    kind: 'part' | 'group',
+    id: string,
+  ): void => {
+    if (sidebarTab !== 'parts') return
+    setCollapsedGroupIds((current) =>
+      expandAncestorsForNodeIds(current, document, [id]),
+    )
+    pendingRevealRef.current = { kind, id }
+    setRevealRequest((current) => current + 1)
+  }
+
+  /**
+   * vxdf.8: route rig-tree selection through the existing selected node state.
+   * Multi-part selections keep order with the primary target last; a group
+   * stays single-select and no frame/clip/key is touched.
+   */
+  const applyRigTreeSelectionToEditor = (selection: RigTreeSelection): void => {
+    const next = nodeSelectionFromRigTreeSelection(document, selection)
+    setSelectedGroupId(next.selectedGroupId)
+    setSelectedPartIds([...next.selectedPartIds])
+    setSelectedFaceIds([])
+    setSelectedCornerIds([])
+    setHoveredFace(null)
+    const primary =
+      next.selectedGroupId ??
+      next.selectedPartIds[next.selectedPartIds.length - 1] ??
+      null
+    if (primary === null) {
+      setStatus('Primary target cleared · select a part or pivot to key')
+      return
+    }
+    const group = document.groups.find((candidate) => candidate.id === primary)
+    const part = document.parts.find((candidate) => candidate.id === primary)
+    revealNodeInPartsTree(group !== undefined ? 'group' : 'part', primary)
+    const count =
+      next.selectedGroupId !== null ? 1 : next.selectedPartIds.length
+    setStatus(
+      count > 1
+        ? `${count} targets selected · primary ${part?.name ?? group?.name ?? primary}`
+        : `${part?.name ?? group?.name ?? primary} selected · key target ready`,
+    )
+  }
+
+  const handleClearRigPrimaryTarget = (): void => {
+    setSelectedGroupId(null)
+    setSelectedPartIds([])
+    setSelectedFaceIds([])
+    setSelectedCornerIds([])
+    setHoveredFace(null)
+    setStatus('Primary target cleared · select a part or pivot to key')
+  }
+
+  const rigNodeName = (nodeId: string): string =>
+    document.groups.find((group) => group.id === nodeId)?.name ??
+    document.parts.find((part) => part.id === nodeId)?.name ??
+    nodeId
+
+  const handleRigTreeAction = (action: RigTreeAction): void => {
+    if (action.type === 'set-selection') {
+      applyRigTreeSelectionToEditor({
+        selectedIds: action.selectedIds,
+        primaryTargetId: action.primaryTargetId,
+      })
+      return
+    }
+    if (action.type === 'select-node') {
+      applyRigTreeSelectionToEditor({
+        selectedIds: [action.nodeId],
+        primaryTargetId: action.nodeId,
+      })
+      return
+    }
+    if (action.type === 'clear-selection') {
+      handleClearRigPrimaryTarget()
+      return
+    }
+    setRigTreeState((current) => reduceRigTreeState(current, action))
+    switch (action.type) {
+      case 'hide-node':
+      case 'hide-branch':
+        setStatus(`${rigNodeName(action.nodeId)} hidden · still saved and exported`)
+        break
+      case 'show-node':
+      case 'show-branch':
+        setStatus(`${rigNodeName(action.nodeId)} visible`)
+        break
+      case 'toggle-hide-node':
+      case 'toggle-branch-hide':
+        setStatus(
+          rigTreeDisplayState.masks[action.mask].hiddenIds.has(action.nodeId)
+            ? `${rigNodeName(action.nodeId)} visible`
+            : `${rigNodeName(action.nodeId)} hidden · still saved and exported`,
+        )
+        break
+      case 'set-locked':
+      case 'toggle-lock': {
+        const nextLocked =
+          action.type === 'set-locked'
+            ? action.locked
+            : !rigTreeDisplayState.masks[action.mask].lockedIds.has(action.nodeId)
+        setStatus(
+          nextLocked
+            ? `${rigNodeName(action.nodeId)} locked · cannot be manipulated or keyed`
+            : `${rigNodeName(action.nodeId)} unlocked`,
+        )
+        break
+      }
+      case 'isolate':
+        setStatus(
+          `${rigNodeName(action.nodeId)} isolated · restore brings back previous visibility`,
+        )
+        break
+      case 'restore-isolation':
+        setStatus('Isolation restored · previous visibility preserved')
+        break
+      case 'create-collection':
+        setStatus(`Created visibility collection ${action.name.trim() || 'Collection'}`)
+        break
+      case 'delete-collection':
+        setStatus('Deleted visibility collection')
+        break
+      case 'toggle-collection':
+      case 'set-collection-enabled':
+        setStatus('Updated visibility collection')
+        break
+      default:
+        break
+    }
   }
 
   const handleToggleHidden = (partId: string): void => {
@@ -3572,7 +5013,10 @@ export default function App() {
   }
 
   const timelinePoseMode =
-    editorMode === 'animate' && activeClip !== null && !setPivotEnabled
+    editorMode === 'animate' &&
+    activeClip !== null &&
+    !setPivotEnabled &&
+    animationEditSubmode === 'pose'
 
   /** Ordered ids of the temporary selection eligible for one shared transform. */
   const sharedMovePartIds = [...new Set(selectedPartIds)]
@@ -3718,15 +5162,17 @@ export default function App() {
   }
 
   const handleTransformStart = (): void => {
-    if (timelinePoseMode) {
-      if (!selectedNodeTransformable) {
-        setStatus(
-          selectedGroupId !== null
-            ? 'Group contains a locked part · unlock it before moving'
-            : primaryPartBlockReason ?? 'Select an editable part to transform',
-        )
+    if (editorMode === 'animate') {
+      const decision = evaluateAnimationPolicy(
+        'transform',
+        animationEditTargetForNode(selectedNodeId),
+      )
+      if (!decision.allowed) {
+        setStatus(decision.reason)
         return
       }
+    }
+    if (timelinePoseMode) {
       animationWorkspace.pause()
       // Capture before clearing staging: the starting pose is the effective
       // pose the gizmo drags from, including any earlier staged preview.
@@ -3746,6 +5192,17 @@ export default function App() {
       return
     }
     if (sharedTransformContext) {
+      const rigBlockedPartId = sharedMovePartIds.find(
+        (partId) => rigTargetLocked(partId) || rigTargetHidden(partId),
+      )
+      if (rigBlockedPartId !== undefined) {
+        setStatus(
+          rigTargetLocked(rigBlockedPartId)
+            ? 'Locked branch · unlock it before moving'
+            : 'Hidden target · show it before moving',
+        )
+        return
+      }
       const blockReason = multiPartTransformBlockReason(
         document,
         sharedMovePartIds,
@@ -3772,9 +5229,8 @@ export default function App() {
     }
     if (!selectedNodeTransformable) {
       setStatus(
-        selectedGroupId !== null
-          ? 'Group contains a locked part · unlock it before moving'
-          : primaryPartBlockReason ?? 'Select an editable part to transform',
+        selectedNodeBlockReason ??
+          'Select an editable part to transform',
       )
       return
     }
@@ -3790,8 +5246,15 @@ export default function App() {
     nodeId: string,
     transform: NodeLocalTransform,
   ): void => {
+    if (editorMode === 'animate' && !timelinePoseMode) {
+      return
+    }
     if (timelinePoseMode) {
-      if (!canTransformNode(document, nodeId, partViewState)) {
+      if (
+        !canTransformNode(document, nodeId, partViewState) ||
+        rigTargetLocked(nodeId) ||
+        rigTargetHidden(nodeId)
+      ) {
         return
       }
       animationWorkspace.stageTransform(nodeId, transform)
@@ -3803,7 +5266,11 @@ export default function App() {
     if (multiMoveGestureRef.current !== null) {
       return
     }
-    if (!canTransformNode(session.document, nodeId, partViewState)) {
+    if (
+      !canTransformNode(session.document, nodeId, partViewState) ||
+      rigTargetLocked(nodeId) ||
+      rigTargetHidden(nodeId)
+    ) {
       return
     }
     const fastGesture = fastTransformPoseGestureRef.current
@@ -3839,7 +5306,7 @@ export default function App() {
   const handleTransformMultiPreview = (
     transforms: ReadonlyMap<string, NodeLocalTransform>,
   ): void => {
-    if (timelinePoseMode) {
+    if (editorMode === 'animate' || timelinePoseMode) {
       return
     }
     const gesture = multiMoveGestureRef.current
@@ -3852,7 +5319,9 @@ export default function App() {
       gesture.partIds.every(
         (partId) =>
           transforms.has(partId) &&
-          canTransformNode(session.document, partId, partViewState),
+          canTransformNode(session.document, partId, partViewState) &&
+          !rigTargetLocked(partId) &&
+          !rigTargetHidden(partId),
       )
     if (!idsMatch) {
       const verb = sharedGestureVerb(gesture.tool)
@@ -3943,6 +5412,7 @@ export default function App() {
         // so a superseded release here still commits zero changes.
         const contextApplies =
           editorMode === 'animate' &&
+          animationEditModeRef.current.submode === 'pose' &&
           !setPivotEnabled &&
           animation.autoKey &&
           selectedNodeId === outcome.nodeId &&
@@ -4039,8 +5509,11 @@ export default function App() {
       transformTool === gesture.tool &&
       selectedGroupId === null &&
       idsMatch &&
-      gesture.partIds.every((partId) =>
-        canTransformNode(document, partId, partViewState),
+      gesture.partIds.every(
+        (partId) =>
+          canTransformNode(document, partId, partViewState) &&
+          !rigTargetLocked(partId) &&
+          !rigTargetHidden(partId),
       )
     if (stillEligible) {
       return
@@ -4058,6 +5531,8 @@ export default function App() {
     selectedPartIds,
     session,
     partViewState,
+    rigTargetHidden,
+    rigTargetLocked,
     transformTool,
   ])
 
@@ -4088,8 +5563,11 @@ export default function App() {
       !animation.active &&
       !animation.playing &&
       animation.poseOverrides.size === 0 &&
-      gesture.nodeIds.every((nodeId) =>
-        canTransformNode(gesture.baseline, nodeId, partViewState),
+      gesture.nodeIds.every(
+        (nodeId) =>
+          canTransformNode(gesture.baseline, nodeId, partViewState) &&
+          !rigTargetLocked(nodeId) &&
+          !rigTargetHidden(nodeId),
       )
     if (stillEligible) {
       return
@@ -4118,6 +5596,8 @@ export default function App() {
     partViewState,
     primaryPartId,
     projectLifecycle.generation,
+    rigTargetHidden,
+    rigTargetLocked,
     selectedGroupId,
     selectedPartIds,
     session,
@@ -4161,6 +5641,7 @@ export default function App() {
     const gesture = captured.gesture
     const stillApplies =
       editorMode === 'animate' &&
+      animationEditSubmode === 'pose' &&
       !setPivotEnabled &&
       selectedNodeId === gesture.nodeId &&
       animateTool === captured.tool &&
@@ -4181,6 +5662,7 @@ export default function App() {
     animation.frame,
     animation.playing,
     animationWorkspace,
+    animationEditSubmode,
     document,
     editorMode,
     selectedNodeId,
@@ -4190,14 +5672,25 @@ export default function App() {
   ])
 
   const handlePivotStart = (): void => {
+    if (editorMode === 'animate' || setPivotEnabled) {
+      const decision = evaluateAnimationPolicy(
+        'rig-move-pivot',
+        animationEditTargetForNode(selectedNodeId),
+      )
+      if (!decision.allowed) {
+        setStatus(decision.reason)
+        return
+      }
+    }
     if (session.isEditing) {
       return
     }
     if (selectedNodeId === null || !selectedNodeTransformable) {
       setStatus(
-        selectedGroupId !== null
-          ? 'Group contains a locked part · unlock it before moving the pivot'
-          : primaryPartBlockReason ?? 'Select an editable part or group',
+        selectedNodeBlockReason ??
+          (selectedGroupId !== null
+            ? 'Group contains a locked part · unlock it before moving the pivot'
+            : 'Select an editable part or group'),
       )
       return
     }
@@ -4212,6 +5705,15 @@ export default function App() {
     // Re-run the shared lock policy against the live document: a part
     // locked after the gesture started discards the preview instead
     // of committing a pivot move under the lock.
+    if (rigTargetLocked(nodeId) || rigTargetHidden(nodeId)) {
+      session.cancel()
+      setStatus(
+        rigTargetLocked(nodeId)
+          ? 'Locked branch · unlock it to move the pivot'
+          : 'Hidden target · show it to move the pivot',
+      )
+      return
+    }
     const block = nodeLockedBlock(session.document, nodeId, partViewState)
     if (block !== null) {
       session.cancel()
@@ -4245,6 +5747,14 @@ export default function App() {
   }
 
   const handleAddPivot = (): void => {
+    const decision = evaluateAnimationPolicy(
+      'rig-add-pivot',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
     applyAction(() => {
       const name = nextGroupName(document.groups)
       const groupId = createNodeId('group')
@@ -4268,6 +5778,14 @@ export default function App() {
   }
 
   const toggleSetPivot = (): void => {
+    const decision = evaluateAnimationPolicy(
+      'rig-set-pivot',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
     if (setPivotEnabled) {
       setSetPivotEnabled(false)
       setStatus('Set Pivot off · rig marker stays visible')
@@ -4299,6 +5817,14 @@ export default function App() {
   }
 
   const handleBeginAttach = (): void => {
+    const decision = evaluateAnimationPolicy(
+      'rig-begin-attach',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
     if (selectedNodeId === null) {
       setStatus('Select a part or pivot group to attach')
       return
@@ -4320,6 +5846,14 @@ export default function App() {
       setStatus('Select a part or pivot group to detach')
       return
     }
+    const decision = evaluateAnimationPolicy(
+      'rig-detach',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
     applyAction(() => {
       const applied = session.apply(
         detachNodeEdit(selectedNodeId, {
@@ -4336,6 +5870,14 @@ export default function App() {
 
   const handleCreateSharedRig = (): void => {
     const root = document.groups.find((group) => group.id === selectedNodeId)
+    const decision = evaluateAnimationPolicy(
+      'rig-create-shared-rig',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
     if (root === undefined || root.parentGroupId !== null) {
       setStatus('Select a top-level pivot group to create a shared rig')
       return
@@ -4364,6 +5906,14 @@ export default function App() {
 
   const handleReviseSharedRig = (): void => {
     const rig = document.sharedRig
+    const decision = evaluateAnimationPolicy(
+      'rig-revise-shared-rig',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
     if (rig === undefined) {
       return
     }
@@ -4399,6 +5949,14 @@ export default function App() {
   }
 
   const handleClearSharedRig = (): void => {
+    const decision = evaluateAnimationPolicy(
+      'rig-clear-shared-rig',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
     applyAction(() => {
       const applied = session.apply(clearSharedRigEdit())
       setStatus(
@@ -4410,6 +5968,11 @@ export default function App() {
   }
 
   const handleCaptureReusablePose = (name: string, subset: string): void => {
+    const blockReason = animationActionBlockReason('pose-capture')
+    if (blockReason !== null) {
+      setStatus(blockReason)
+      return
+    }
     try {
       const local = new Map<string, { position: Vec3; rotation: Quaternion; scale: Vec3 }>()
       for (const control of document.sharedRig?.controls ?? []) {
@@ -4439,19 +6002,40 @@ export default function App() {
   useEffect(() => {
     reusablePosePreviewRef.current = null
   }, [projectLifecycle.generation, activeClip?.id, session.revision, animation.frame, editorMode])
-  const previewReusablePose = (pose: ReturnType<typeof savedPoses>[number]): void => {
+  const previewReusablePose = (
+    pose: ReturnType<typeof savedPoses>[number],
+    intent: 'pose-preview' | 'pose-mirror-preview',
+  ): boolean => {
     if (!activeClip) throw new Error('Select an animation clip before previewing a pose')
-    for (const [groupId, item] of resolvePoseBindings(document, pose)) {
+    const decision = evaluateAnimationPolicy(
+      intent,
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return false
+    }
+    const updates = resolvePoseBindings(document, pose)
+    const blockReason = rigEditBlockReason(intent, [...updates.keys()])
+    if (blockReason !== null) {
+      setStatus(blockReason)
+      return false
+    }
+    for (const [groupId, item] of updates) {
       animationWorkspace.stagePose(groupId, item)
     }
     setStatus(`Previewing pose "${pose.name}" at frame ${animation.frame}`)
+    return true
   }
   const handlePreviewReusablePose = (id: string): void => {
     const pose = resolveReusablePose(id)
     if (pose === undefined) return
     try {
-      reusablePosePreviewRef.current = { sourceId: id, pose }
-      previewReusablePose(pose)
+      if (previewReusablePose(pose, 'pose-preview')) {
+        reusablePosePreviewRef.current = { sourceId: id, pose }
+      } else {
+        reusablePosePreviewRef.current = null
+      }
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not preview pose') }
   }
   const handleApplyReusablePose = (id: string): void => {
@@ -4464,7 +6048,20 @@ export default function App() {
       return
     }
     try {
+      const decision = evaluateAnimationPolicy(
+        'pose-apply',
+        animationEditTargetForNode(selectedNodeId),
+      )
+      if (!decision.allowed) {
+        setStatus(decision.reason)
+        return
+      }
       const updates = resolvePoseBindings(document, pose)
+      const blockReason = rigEditBlockReason('pose-apply', [...updates.keys()])
+      if (blockReason !== null) {
+        setStatus(blockReason)
+        return
+      }
       const changed = session.apply((current) => Array.from(updates).reduce((next, [nodeId, item]) => {
         return setKeyEdit(activeClip.id, nodeId, { frame: Math.round(animation.frame), position: item.position, rotation: item.rotation, scale: item.scale })(next)
       }, current))
@@ -4486,9 +6083,38 @@ export default function App() {
       }
       const mirrored = mirrorPose(pose, mapping)
       if (mirrored.poses.length === 0) throw new Error('Add at least one complete counterpart pair before mirroring.')
-      reusablePosePreviewRef.current = { sourceId: id, pose: mirrored }
-      previewReusablePose(mirrored)
+      if (previewReusablePose(mirrored, 'pose-mirror-preview')) {
+        reusablePosePreviewRef.current = { sourceId: id, pose: mirrored }
+      } else {
+        reusablePosePreviewRef.current = null
+      }
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not mirror pose') }
+  }
+  const handleRemoveReusablePose = (id: string): void => {
+    const blockReason = animationActionBlockReason('pose-remove')
+    if (blockReason !== null) {
+      setStatus(blockReason)
+      return
+    }
+    applyAction(() => {
+      const applied = session.apply((current) => removeSavedPose(current, id))
+      setStatus(
+        applied
+          ? 'Removed reusable pose · Cmd/Ctrl+Z to undo'
+          : 'Reusable pose not found',
+      )
+    })
+  }
+  const handleDiscardStagedPose = (): void => {
+    if (animationWorkspace.getSnapshot().stagedNodeIds.length === 0) {
+      setStatus('No staged pose to discard')
+      return
+    }
+    animationWorkspace.cancelAutoKeyGesture()
+    animationWorkspace.clearStaging()
+    reusablePosePreviewRef.current = null
+    autoKeyGestureRef.current = null
+    setStatus('Staged pose discarded · no key written')
   }
 
   const clearAnimateState = (): void => {
@@ -4498,21 +6124,24 @@ export default function App() {
 
   const toggleAnimateMode = (): void => {
     if (editorMode === 'animate') {
+      const result = applyWorkspaceAction({ type: 'toggle-animate' })
+      if (!result.ok) {
+        return
+      }
       if (session.isEditing) {
         session.cancel()
       }
       clearAnimateState()
-      animationWorkspace.setActive(false)
-      setEditorMode('object')
       setStatus('Object mode · rest pose restored')
       return
     }
 
+    const result = applyWorkspaceAction({ type: 'toggle-animate' })
+    if (!result.ok) {
+      return
+    }
     clearAnimateState()
-    animationWorkspace.setActive(true)
     setAnimateTool(transformTool)
-    setEditorMode('animate')
-    setSidebarTab('animation')
     setSelectedFaceIds([])
     setSelectedCornerIds([])
     setShapePointEditing(false)
@@ -5741,13 +7370,19 @@ export default function App() {
 
   const togglePaintMode = (): void => {
     if (editorMode === 'paint') {
-      setEditorMode('object')
+      const result = applyWorkspaceAction({ type: 'toggle-paint' })
+      if (!result.ok) {
+        return
+      }
       setStatus('Object mode')
       return
     }
 
+    const result = applyWorkspaceAction({ type: 'toggle-paint' })
+    if (!result.ok) {
+      return
+    }
     clearAnimateState()
-    setEditorMode('paint')
     setSelectedCornerIds([])
     setShapePointEditing(false)
     setStatus('Paint mode · drag on the model or 2D canvas to paint')
@@ -5755,7 +7390,10 @@ export default function App() {
 
   const toggleShapeMode = (): void => {
     if (editorMode === 'shape') {
-      setEditorMode('object')
+      const result = applyWorkspaceAction({ type: 'toggle-shape' })
+      if (!result.ok) {
+        return
+      }
       setSelectedFaceIds([])
       setSelectedCornerIds([])
       setShapePointEditing(false)
@@ -5763,8 +7401,11 @@ export default function App() {
       return
     }
 
+    const result = applyWorkspaceAction({ type: 'toggle-shape' })
+    if (!result.ok) {
+      return
+    }
     clearAnimateState()
-    setEditorMode('shape')
     setSelectedCornerIds([])
     setShapePointEditing(false)
     setStatus(
@@ -5793,6 +7434,14 @@ export default function App() {
 
   const chooseTransformTool = (tool: TransformTool): void => {
     if (editorMode === 'animate') {
+      const decision = evaluateAnimationPolicy(
+        'transform',
+        animationEditTargetForNode(selectedNodeId),
+      )
+      if (!decision.allowed) {
+        setStatus(decision.reason)
+        return
+      }
       setAnimateTool(tool)
       setStatus(
         tool === 'rotate'
@@ -5809,9 +7458,15 @@ export default function App() {
       return
     }
 
+    const result = applyWorkspaceAction({
+      type: 'select-model-submode',
+      submode: 'object',
+    })
+    if (!result.ok) {
+      return
+    }
     setTransformTool(tool)
     clearAnimateState()
-    setEditorMode('object')
     setSelectedFaceIds([])
     setSelectedCornerIds([])
     setShapePointEditing(false)
@@ -5819,37 +7474,38 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (
-        turntableOpen ||
-        event.defaultPrevented ||
-        event.repeat ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        isShortcutTarget(event.target) ||
-        session.isEditing ||
-        paintStrokeRef.current !== null
-      ) {
-        return
-      }
-
-      const digit = /^Digit([1-6])$/.exec(event.code)
-      if (digit === null) {
+      const shortcut = resolveWorkspaceShortcut({
+        code: event.code,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        repeat: event.repeat,
+        defaultPrevented: event.defaultPrevented,
+        textFocused: isShortcutTarget(event.target),
+        dialogOpen:
+          turntableOpen ||
+          gifOpen ||
+          glbExportSnapshot !== null ||
+          dirtyReplacement !== null ||
+          addOpen ||
+          cameraPilot !== null,
+        editing:
+          session.isEditing ||
+          paintStrokeRef.current !== null ||
+          lightGesture.activeOwner !== null ||
+          sidebarDragRef.current !== null,
+      })
+      if (shortcut === null) {
         return
       }
 
       event.preventDefault()
-      switch (digit[1]) {
-        case '1':
-          chooseTransformTool('move')
-          break
-        case '2':
-          chooseTransformTool('rotate')
-          break
-        case '3':
-          chooseTransformTool('resize')
-          break
+      if (shortcut.kind === 'tool') {
+        chooseTransformTool(shortcut.tool)
+        return
+      }
+      switch (shortcut.digit) {
         case '4':
           if (editorMode === 'shape') {
             setStatus('Shape mode stays active · click Shape again to return to Object')
@@ -5866,7 +7522,6 @@ export default function App() {
           break
         case '6':
           if (editorMode === 'animate') {
-            setSidebarTab('animation')
             setStatus('Animate mode stays active · click Animate again to return to Object')
           } else {
             toggleAnimateMode()
@@ -5879,12 +7534,24 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [session, editorMode, transformTool, primaryPart, turntableOpen])
+  }, [
+    addOpen,
+    cameraPilot,
+    dirtyReplacement,
+    editorMode,
+    gifOpen,
+    glbExportSnapshot,
+    lightGesture,
+    primaryPart,
+    session,
+    transformTool,
+    turntableOpen,
+  ])
 
   const handleSidebarTabKeyDown = (
     event: ReactKeyboardEvent<HTMLButtonElement>,
   ): void => {
-    // Moving focus past Animation to Agent must not change the editing mode.
+    // Moving focus between Parts and Agent must not change the editing mode.
     const current = sidebarTabs.find((tab) => sidebarTabRefs.current[tab] === event.currentTarget)
     if (!current) return
     const next = resolveSidebarTabKey(event.key, current, sidebarTabs)
@@ -5895,119 +7562,64 @@ export default function App() {
     sidebarTabRefs.current[next]?.focus()
   }
 
-  // Measure the workspace for width clamping. The viewport owns its own
-  // ResizeObserver, so resizing the sidebar naturally re-sizes the renderer
-  // and camera through the existing viewport host observer.
-  useEffect(() => {
-    const node = workspaceRef.current
-    if (node === null) {
-      return
-    }
-    const measure = (): void => {
-      setWorkspaceWidth(node.clientWidth)
-    }
-    measure()
-    if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', measure)
-      return () => window.removeEventListener('resize', measure)
-    }
-    const observer = new ResizeObserver(measure)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
+  const toggleWorkspacePanel = (panel: WorkspacePanelId): void => {
+    setWorkspacePanelState((current) => togglePanelCollapsed(current, panel))
+  }
 
-  const finishSidebarDrag = (
-    event: ReactPointerEvent<HTMLDivElement>,
-    releaseCapture: boolean,
+  /**
+   * The lower dock is masked collapsed outside Animate (so the viewport keeps
+   * its space) without discarding the user's requested height or collapse
+   * preference. Non-dock panel edits merge back onto the stored dock state.
+   */
+  const handleWorkspacePanelStateChange = (
+    nextState: WorkspacePanelState,
+    change: WorkspacePanelChange,
   ): void => {
-    const drag = sidebarDragRef.current
-    if (drag === null || drag.pointerId !== event.pointerId) {
+    const dockActive = workspaceStateRef.current.workspace === 'animate'
+    setWorkspacePanelState((current) => {
+      if (dockActive) {
+        return nextState
+      }
+      if (change.panel === 'dock') {
+        return current
+      }
+      return {
+        ...nextState,
+        dock: current.dock,
+      }
+    })
+  }
+
+  // vxdf.4: WorkspaceShell owns the resize separators/pointer capture. Track
+  // an active separator drag (for gesture/workspace guards) from the capture
+  // phase without duplicating sizing math.
+  const handleWorkspaceShellPointerDownCapture = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ): void => {
+    const target = event.target
+    if (!(target instanceof HTMLElement)) {
+      sidebarDragRef.current = null
       return
     }
-    if (releaseCapture && event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
+    const separator = target.closest<HTMLElement>('[data-workspace-separator]')
+    const panel = separator?.dataset.workspaceSeparator
+    if (panel !== 'leftTools' && panel !== 'inspector' && panel !== 'dock') {
+      sidebarDragRef.current = null
+      return
     }
+    sidebarDragRef.current = { panel }
+  }
+
+  const clearWorkspaceShellResize = (): void => {
     sidebarDragRef.current = null
-    setSidebarResizing(false)
   }
 
-  const handleSidebarSeparatorPointerDown = (
-    event: ReactPointerEvent<HTMLDivElement>,
-  ): void => {
-    if (event.pointerType === 'mouse' && event.button !== 0) {
-      return
-    }
-    event.preventDefault()
-    event.stopPropagation()
-    event.currentTarget.setPointerCapture(event.pointerId)
-    sidebarDragRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startWidth: sidebarWidth,
-    }
-    setSidebarResizing(true)
-  }
-
-  const handleSidebarSeparatorPointerMove = (
-    event: ReactPointerEvent<HTMLDivElement>,
-  ): void => {
-    const drag = sidebarDragRef.current
-    if (drag === null || drag.pointerId !== event.pointerId) {
-      return
-    }
-    event.preventDefault()
-    const next = clampSidebarWidth(
-      drag.startWidth + (drag.startX - event.clientX),
-      workspaceWidth > 0 ? workspaceWidth : Number.POSITIVE_INFINITY,
-    )
-    setRequestedSidebarWidth(next)
-  }
-
-  const handleSidebarSeparatorPointerUp = (
-    event: ReactPointerEvent<HTMLDivElement>,
-  ): void => {
-    finishSidebarDrag(event, true)
-  }
-
-  const handleSidebarSeparatorPointerCancel = (
-    event: ReactPointerEvent<HTMLDivElement>,
-  ): void => {
-    const drag = sidebarDragRef.current
-    if (drag !== null && drag.pointerId === event.pointerId) {
-      // A cancelled drag keeps the width it reached, matching the pointer-up
-      // path; the important part is releasing capture and ending the session.
-      finishSidebarDrag(event, true)
-    }
-  }
-
-  const handleSidebarSeparatorLostPointerCapture = (
-    event: ReactPointerEvent<HTMLDivElement>,
-  ): void => {
-    finishSidebarDrag(event, false)
-  }
-
-  const handleSidebarSeparatorKeyDown = (
+  const handleWorkspaceShellKeyDownCapture = (
     event: ReactKeyboardEvent<HTMLDivElement>,
   ): void => {
     if (event.key === 'Escape' && sidebarDragRef.current !== null) {
-      event.preventDefault()
-      setRequestedSidebarWidth(sidebarDragRef.current.startWidth)
       sidebarDragRef.current = null
-      setSidebarResizing(false)
-      return
     }
-    const next = sidebarWidthForKey(
-      event.key,
-      sidebarWidth,
-      workspaceWidth > 0 ? workspaceWidth : Number.POSITIVE_INFINITY,
-      event.shiftKey ? SIDEBAR_KEYBOARD_STEP * 4 : SIDEBAR_KEYBOARD_STEP,
-    )
-    if (next === null) {
-      return
-    }
-    event.preventDefault()
-    event.stopPropagation()
-    setRequestedSidebarWidth(next)
   }
 
   // Opening Agent for a pending request brings the card into view without
@@ -6407,6 +8019,35 @@ export default function App() {
     )
   }
 
+  const handleDetachCameraBinding = (): void => {
+    if (selectedNamedCamera === undefined) return
+    if (session.isEditing) {
+      setStatus('Finish the active edit before detaching the camera binding')
+      return
+    }
+    const frame =
+      activeClip === null
+        ? 0
+        : Math.min(
+            Math.max(
+              Math.round(animationWorkspace.getSnapshot().frame),
+              0,
+            ),
+            activeClip.endFrame,
+          )
+    const applied = session.apply(
+      detachCameraBindingEdit(selectedNamedCamera.id, {
+        ...(activeClip === null ? {} : { clipId: activeClip.id }),
+        frame,
+      }),
+    )
+    setStatus(
+      applied
+        ? `Detached camera ${selectedNamedCamera.name} at frame ${frame}`
+        : 'Camera binding unchanged',
+    )
+  }
+
   /**
    * FL8.11: apply the ride (attachment) and/or aim binding from the inspector
    * as one undoable edit. Offsets are derived in their declared spaces when
@@ -6519,7 +8160,7 @@ export default function App() {
     )
     const block = cameraTargetEditBlock({
       cameraMode: cameraHelpersMode && editorMode === 'object',
-      helpersVisible,
+      helpersVisible: effectiveViewportHelpersVisible,
       record,
       sessionIsEditing: session.isEditing || paintStrokeRef.current !== null,
       baselineRevision: drag.baselineRevision,
@@ -6586,7 +8227,7 @@ export default function App() {
       cameraMode:
         cameraHelpersMode &&
         editorMode === 'object' &&
-        helpersVisible,
+        effectiveViewportHelpersVisible,
       onSelectCamera: (cameraId) => handleSelectHelperCamera(cameraId),
       onTargetDragEnd: (drag) => handleCameraTargetDragEnd(drag),
       ...(editorMode === 'animate' &&
@@ -6613,7 +8254,7 @@ export default function App() {
       selectedOutputCameraId,
       cameraHelpersMode,
       editorMode,
-      helpersVisible,
+      effectiveViewportHelpersVisible,
       session.revision,
       projectLifecycle.generation,
       flythroughEditing,
@@ -6656,6 +8297,7 @@ export default function App() {
       animateTool,
       setPivotEnabled,
       attachPending,
+      animationEditSubmode,
       shapePointEditing,
       autoJoinOnPull,
       selectedPartIds: [...selectedPartIds],
@@ -6738,11 +8380,13 @@ export default function App() {
     )
     setInteractionMode(s.interactionMode)
     setCameraView(s.cameraView)
-    setEditorMode(s.editorMode)
+    applyWorkspaceAction({ type: 'restore-editor-mode', editorMode: s.editorMode })
     setTransformTool(s.transformTool)
     setAnimateTool(s.animateTool)
     setSetPivotEnabled(s.setPivotEnabled)
     setAttachPending(s.attachPending)
+    animationEditModeRef.current = { submode: s.animationEditSubmode }
+    setAnimationEditMode({ submode: s.animationEditSubmode })
     setShapePointEditing(s.shapePointEditing)
     setAutoJoinOnPull(s.autoJoinOnPull)
     setSelectedPartIds([...s.selectedPartIds])
@@ -7060,7 +8704,8 @@ export default function App() {
     setCollapsedGroupIds(new Set<string>())
     pendingRevealRef.current = null
     importFrameRef.current = null
-    setEditorMode('object')
+    clearAnimateState()
+    applyWorkspaceAction({ type: 'project-replaced' })
     // w7v: project replacement ends any temporary lighting preview; the
     // new project's saved rig applies instead.
     setNormalLitPreview(false)
@@ -7392,7 +9037,7 @@ export default function App() {
     setSelectedFaceIds([])
     setSelectedCornerIds([])
     setHoveredFace(null)
-    setEditorMode('object')
+    applyWorkspaceAction({ type: 'restore-editor-mode', editorMode: 'object' })
     setAddOpen(false)
     setRenamingId(null)
     setRenameValue('')
@@ -8218,9 +9863,46 @@ export default function App() {
       setSelectedFaceIds([])
       setSelectedCornerIds([])
       setHoveredFace(null)
+      revealNodeInPartsTree('group', nodeId)
       return
     }
     selectOnly(nodeId)
+    if (document.parts.some((part) => part.id === nodeId)) {
+      revealNodeInPartsTree('part', nodeId)
+    }
+  }
+
+  /**
+   * vxdf.7: a picked viewport bone forwards its stable joint id (live group
+   * pivot or part id) to existing node selection. Never touches the playhead,
+   * active clip or workspace, so Animate stays at the current frame.
+   */
+  const handleSelectRigJoint = (
+    jointId: string,
+    additive: boolean,
+  ): void => {
+    const group = document.groups.find(
+      (candidate) => candidate.id === jointId,
+    )
+    if (group !== undefined) {
+      setSelectedGroupId(group.id)
+      setSelectedPartIds([])
+      setSelectedFaceIds([])
+      setSelectedCornerIds([])
+      setHoveredFace(null)
+      revealNodeInPartsTree('group', group.id)
+      return
+    }
+    const part = document.parts.find((candidate) => candidate.id === jointId)
+    if (part === undefined) {
+      return
+    }
+    if (additive) {
+      toggleSelected(part.id)
+    } else {
+      selectOnly(part.id)
+    }
+    revealNodeInPartsTree('part', part.id)
   }
 
   const handleRenameAnimationClip = (name: string): void => {
@@ -8252,6 +9934,18 @@ export default function App() {
     })
   }
 
+  const handleAnimationToggleAutoKey = (enabled: boolean): void => {
+    const decision = evaluateAnimationPolicy(
+      enabled ? 'auto-key-enable' : 'auto-key-disable',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
+    animationWorkspace.setAutoKey(enabled)
+  }
+
   const handleAnimationSetKey = (): void => {
     applyAction(() => {
       if (activeClip === null) {
@@ -8262,16 +9956,16 @@ export default function App() {
         setStatus('Select a part or pivot group to key')
         return
       }
-      if (!selectedNodeTransformable) {
-        setStatus(
-          selectedGroupId !== null
-            ? 'Group contains a locked part · unlock it before adding a keyframe'
-            : 'Selected target is locked or hidden · unlock or show it to add a keyframe',
-        )
-        return
-      }
       if (animation.playing) {
         setStatus('Pause playback before adding a keyframe')
+        return
+      }
+      const decision = evaluateAnimationPolicy(
+        'key-set',
+        animationEditTargetForNode(selectedNodeId),
+      )
+      if (!decision.allowed) {
+        setStatus(decision.reason)
         return
       }
 
@@ -8310,6 +10004,14 @@ export default function App() {
         setStatus('Select a keyed target first')
         return
       }
+      const decision = evaluateAnimationPolicy(
+        'key-move',
+        animationEditTargetForNode(nodeId),
+      )
+      if (!decision.allowed) {
+        setStatus(decision.reason)
+        return
+      }
       const applied = session.apply(
         moveKeyEdit(activeClip.id, nodeId, fromFrame, toFrame),
       )
@@ -8325,6 +10027,14 @@ export default function App() {
     applyAction(() => {
       if (activeClip === null) {
         setStatus('Select a keyed target first')
+        return
+      }
+      const decision = evaluateAnimationPolicy(
+        'key-delete',
+        animationEditTargetForNode(nodeId),
+      )
+      if (!decision.allowed) {
+        setStatus(decision.reason)
         return
       }
       const applied = session.apply(
@@ -9632,17 +11342,9 @@ export default function App() {
     } else {
       selectOnly(partId)
     }
-    if (sidebarTab !== 'parts') {
-      return
-    }
-    if (partsSearchActive) {
-      applyPartsSearch('')
-    }
-    setCollapsedGroupIds((current) =>
-      expandAncestorsForNodeIds(current, document, [partId]),
-    )
-    pendingRevealRef.current = { kind: 'part', id: partId }
-    setRevealRequest((current) => current + 1)
+    // Reveal the picked row without clearing an active search/filter (the
+    // temporary override mirrors other reveal paths and preserves scroll).
+    revealNodeInPartsTree('part', partId)
   }
 
   const { groupsByParent, partsByParent, descendantPartCounts } =
@@ -10037,6 +11739,288 @@ export default function App() {
     return nodes
   }
 
+  // vxdf.4: top workspace bar entry points reuse the existing toggle/status
+  // semantics and the guarded WorkspaceAction reducer. Navigation mutates no
+  // document state; only transient navigation/status/playback-pause state.
+  const selectModelObjectFromBar = (): void => {
+    if (workspaceStateRef.current.workspace === 'render') {
+      const result = applyWorkspaceAction({
+        type: 'select-model-submode',
+        submode: 'object',
+      })
+      if (result.ok) setStatus('Object mode')
+      return
+    }
+    if (editorMode === 'shape') {
+      toggleShapeMode()
+    } else if (editorMode === 'paint') {
+      togglePaintMode()
+    } else if (editorMode === 'animate') {
+      toggleAnimateMode()
+    } else if (
+      workspaceStateRef.current.workspace !== 'model' ||
+      workspaceStateRef.current.modelSubmode !== 'object'
+    ) {
+      const result = applyWorkspaceAction({
+        type: 'select-model-submode',
+        submode: 'object',
+      })
+      if (result.ok) setStatus('Object mode')
+    }
+  }
+
+  const selectRenderWorkspace = (): void => {
+    if (workspaceStateRef.current.workspace === 'render') {
+      return
+    }
+    const result = applyWorkspaceAction({
+      type: 'select-workspace',
+      workspace: 'render',
+    })
+    if (!result.ok) {
+      return
+    }
+    // Render is a non-editing presentation view: pending Animate attachment
+    // and pivot toggles are transient and cannot run there. Staged poses are
+    // refused by the reducer before we reach this point.
+    clearAnimateState()
+    setStatus(
+      `Render · presentation view · returns to ${renderReturnDestinationLabel(result.state)}`,
+    )
+  }
+
+  const returnFromRender = (): void => {
+    const result = applyWorkspaceAction({ type: 'return-from-render' })
+    if (!result.ok || !result.changed) {
+      return
+    }
+    setStatus(`Returned to ${workspaceDestinationLabel(result.state)}`)
+  }
+
+  const handlePresentationBackgroundSelect = (value: string): void => {
+    const plan = planBackgroundSelect(value)
+    setCustomBackgroundPending(plan.pendingCustomPicker)
+    if (plan.patch !== null) {
+      patchPresentation(plan.patch)
+    }
+  }
+
+  const handlePresentationBackgroundColor = (value: string): void => {
+    const patch = backgroundColorPatch(value, presentationBackground)
+    if (patch !== null) {
+      setCustomBackgroundPending(false)
+      patchPresentation(patch)
+    }
+  }
+
+  const handleSurfaceChannelSelect = (channel: PaintSurfaceChannel): void => {
+    setSurfaceChannel(channel)
+    setStatus(
+      channel === 'height'
+        ? 'Height channel · tools paint elevation only'
+        : 'Color channel',
+    )
+  }
+
+  const lightingPanelProps = {
+    values: lightingValues,
+    ditheredLighting,
+    grain: presentation?.grain ?? null,
+    disabled: session.isEditing,
+    onPatch: patchPresentation,
+    lightGesture,
+    helpersVisible,
+    onHelpersVisibleChange: setHelpersVisible,
+    selectedPointLightId,
+    onSelectedPointLightChange: setSelectedPointLightId,
+    getPointLightPlacementContext: () =>
+      viewportRef.current?.getPointLightPlacementContext() ?? null,
+    directionSpace: presentation?.directionSpace ?? ('world' as const),
+  }
+
+  const cameraManagerProps = {
+    selectedNamedCamera,
+    selectedNamedCameraId,
+    selectedOutputCameraId,
+    startupCameraId: document.presentation?.defaultCameraId ?? null,
+    namedCameraName,
+    onNamedCameraNameChange: setNamedCameraName,
+    onCaptureNamedCamera: handleCaptureNamedCamera,
+    onRemoveNamedCamera: handleRemoveNamedCamera,
+    onToggleStartupCamera: handleToggleStartupCamera,
+    onToggleOutputCamera: handleToggleOutputCamera,
+    onToggleCameraLock: handleToggleCameraLock,
+    cameraHelpersMode,
+    onToggleCameraHelpers: () => setCameraHelpersMode((value) => !value),
+    pilotName: cameraPilot?.cameraName ?? null,
+    onStartCameraPilot: handleStartCameraPilot,
+    onApplyCameraPilot: handleApplyCameraPilot,
+    onCancelCameraPilot: handleCancelCameraPilot,
+    canFocusSelection: primaryPartId !== null || selectedGroupId !== null,
+    onFocusSelectionFromCamera: handleFocusSelectionFromCamera,
+    onBeginOrbitPivotPick: handleBeginOrbitPivotPick,
+    orbitPivotPicked,
+    onClearOrbitPivot: handleClearOrbitPivot,
+    cameraMoveSpeed,
+    onAdjustCameraSpeed: handleAdjustCameraSpeed,
+    cameraInspectorDraft,
+    onUpdateCameraInspectorDraft: updateCameraInspectorDraft,
+    cameraInspectorOrientation,
+    cameraInspectorFocalMm,
+    sessionIsEditing: session.isEditing,
+    onApplyCameraBinding: handleApplyCameraBinding,
+    onDetachCameraBinding: handleDetachCameraBinding,
+    onApplyCameraInspector: handleApplyCameraInspector,
+  }
+
+  // vxdf.5: one timeline controller owned by the stable Animate shell. The
+  // dock transports/tracks and the inspector surfaces all read this instance,
+  // so resizing, collapsing, switching sidebar tabs or selecting parts keeps
+  // clip/frame selection and in-progress drafts intact.
+  const animationTimelineKeyActionReason = useMemo(
+    () =>
+      createAnimationTimelineKeyActionReasonResolver({
+        evaluate: (intent, target) => evaluateAnimationPolicy(intent, target),
+        targetForNode: animationEditTargetForNode,
+        isCameraLocked: (cameraId) =>
+          namedCameras(document).find((camera) => camera.id === cameraId)
+            ?.locked === true,
+      }),
+    [animationEditTargetForNode, document, evaluateAnimationPolicy],
+  )
+  const animationTimelineEditReasons: AnimationTimelineEditReasons = {
+    autoKey: animationPanelActionReasons.autoKey,
+    setKey: animationPanelActionReasons.setKey,
+    deleteKey: null,
+    moveKey: null,
+  }
+  const animationTimelineBlockNotice =
+    editorMode === 'animate' && animationEditSubmode === 'rig'
+      ? 'Rig editing · Auto Key and animation key actions are unavailable. Switch to Pose to pose or key.'
+      : null
+  const bakePreviewBlockReason = animationActionBlockReason('bake-preview')
+  const bakeCommitBlockReason = animationActionBlockReason('bake-commit')
+  const twoBoneDisabledReason =
+    bakePreviewBlockReason ??
+    (!canSolve
+      ? 'Finish the current edit or resolve staged work before previewing a bake.'
+      : null)
+  const twoBoneCommitDisabledReason =
+    bakeCommitBlockReason ??
+    (!canSolve
+      ? 'Finish the current edit or resolve staged work before committing a bake.'
+      : null)
+  const animationTimelineProps: AnimationTimelineProps = {
+    document,
+    activeClip,
+    selectedNodeId,
+    selectedNodeName: selectedNode?.name ?? null,
+    selectedNodeEditable: selectedNodeTransformable,
+    selectedScale: selectedAnimationScale,
+    frame: animation.frame,
+    playing: animation.playing,
+    staged: animationStaged,
+    autoKey: animation.autoKey,
+    onToggleAutoKey: handleAnimationToggleAutoKey,
+    onCreateClip: handleCreateAnimationClip,
+    applyTextureEdit: (edit) => applyAction(() => {
+      session.apply(edit)
+      setStatus('Updated texture animation')
+    }),
+    geometryReview: activeClip && <GeometryReview
+      key={JSON.stringify([projectLifecycle.generation, session.revision, activeClip.id])}
+      clip={activeClip} parts={document.parts} selected={selectedPartIds}
+      disabled={animation.playing || animationStaged || session.isEditing}
+      inspect={(query) => liveApi.inspectDetails(query)}
+      inspectAsync={liveApi.inspectDetailsAsync}
+      renderSheet={liveApi.renderScene}
+      jump={(ids, frame) => {
+        animationWorkspace.setFrame(frame)
+        setSelectedGroupId(null)
+        setSelectedPartIds([...ids])
+        setSelectedFaceIds([])
+        setSelectedCornerIds([])
+      }}
+    />,
+    onEditMarker: (id, name, frame) => applyAction(() => {
+      if (!activeClip) return
+      session.apply(editMarker(activeClip.id, id ?? createNodeId('marker'), name === null ? null : { name, frame }))
+      setStatus(name === null ? 'Removed marker' : 'Saved marker')
+    }),
+    onRenameClip: handleRenameAnimationClip,
+    onDeleteClip: handleDeleteAnimationClip,
+    onSelectNode: handleSelectAnimationNode,
+    onSelectClip: (clipId) =>
+      animationWorkspace.setActiveClip(clipId),
+    onScrub: (nextFrame) =>
+      animationWorkspace.setFrame(nextFrame),
+    onTogglePlay: () => animationWorkspace.togglePlay(),
+    onToggleLoop: handleAnimationToggleLoop,
+    onCloseLoop: handleAnimationCloseLoop,
+    vertexSnapEnabled: vertexSnapEnabled,
+    onToggleVertexSnap: handleToggleVertexSnap,
+    onSetLength: handleAnimationSetLength,
+    onSetKey: handleAnimationSetKey,
+    onMoveKey: handleAnimationMoveKey,
+    onDeleteKey: handleAnimationDeleteKey,
+    selectedCameraId: selectedNamedCameraId,
+    selectedCameraName:
+      selectedNamedCamera === undefined
+        ? null
+        : selectedNamedCamera.name,
+    selectedCameraLocked:
+      selectedNamedCamera?.locked === true,
+    onSelectCamera: (cameraId) => {
+      setSelectedNamedCameraId(cameraId)
+    },
+    onSetCameraKey: handleAnimationSetCameraKey,
+    onMoveCameraKey: handleAnimationMoveCameraKey,
+    onDeleteCameraKey: handleAnimationDeleteCameraKey,
+    onInsertCameraCut: handleAnimationInsertCameraCut,
+    onRetimeCameraCut: handleAnimationRetimeCameraCut,
+    onRemoveCameraCut: handleAnimationRemoveCameraCut,
+    onApplyCameraPreset: handleAnimationApplyCameraPreset,
+    onApplyCameraFollow: handleAnimationApplyCameraFollow,
+    onApplyCameraFlythrough: handleAnimationApplyCameraFlythrough,
+    cameraPathEditing: flythroughEditing,
+    cameraPathPoints: flythroughPoints,
+    cameraPathClosed: flythroughClosed,
+    cameraPathSelectedIndex: flythroughSelectedPoint,
+    onToggleCameraPathEditing: handleToggleCameraPathEditing,
+    onCameraPathClosedChange: setFlythroughClosed,
+    onCameraPathSelectPoint: setFlythroughSelectedPoint,
+    onCameraPathAddPoint: handleCameraPathAddPoint,
+    onCameraPathRemovePoint: handleCameraPathRemovePoint,
+    onCameraPathReset: handleCameraPathReset,
+  }
+  const animationTimelineController =
+    useAnimationTimelineController(animationTimelineProps)
+  const animationTimelineSelectedKeyTarget: AnimationTimelineKeyTarget | null =
+    animationTimelineController.selectedKey === null
+      ? null
+      : {
+          kind: animationTimelineController.selectedKey.targetKind,
+          id: animationTimelineController.selectedKey.nodeId,
+        }
+  const animationDockActive = workspaceState.workspace === 'animate'
+  const effectiveWorkspacePanelState = useMemo<WorkspacePanelState>(
+    () =>
+      animationDockActive || workspacePanelState.dock.collapsed
+        ? workspacePanelState
+        : {
+            ...workspacePanelState,
+            dock: { ...workspacePanelState.dock, collapsed: true },
+          },
+    [animationDockActive, workspacePanelState],
+  )
+
+  const selectionLabel =
+    selectedGroupId !== null
+      ? 'group selected'
+      : selectedPartIds.length === 0
+        ? 'no selection'
+        : `${selectedPartIds.length} selected`
+
   return (
     <div
       ref={appRootRef}
@@ -10047,7 +12031,33 @@ export default function App() {
       data-hidden-part-count={hiddenPartIds.size}
       data-locked-part-count={lockedPartIds.size}
       data-selected-group-id={selectedGroupId ?? ''}
+      data-rig-primary-target={rigTreeView.primaryTargetId ?? ''}
+      data-rig-hidden-selection={
+        rigTreeView.primaryTargetHidden || rigTreeView.hiddenSelectionIds.length > 0
+          ? 'true'
+          : 'false'
+      }
+      data-rig-control-lock-count={rigControlsMask.lockedIds.size}
+      data-rig-mesh-hidden-count={rigMeshMask.hiddenIds.size}
       data-editor-mode={editorMode}
+      data-workspace={workspaceState.workspace}
+      data-model-submode={workspaceState.modelSubmode}
+      data-render-return={workspaceState.renderReturn ?? ''}
+      data-animation-edit-submode={animationEditSubmode}
+      data-animation-edit-switch-blocked={
+        animationEditSwitchReason !== null ? 'true' : 'false'
+      }
+      data-display-mesh-mode={viewportDisplayEffective.meshMode}
+      data-display-wire-mode={viewportDisplay.lastWireMode}
+      data-display-grid={viewportDisplayEffective.grid ? 'true' : 'false'}
+      data-display-xray={viewportDisplayEffective.xray ? 'true' : 'false'}
+      data-display-bones={viewportDisplayEffective.bones ? 'true' : 'false'}
+      data-rig-bone-style={rigViewportPreferences.style}
+      data-rig-bone-xray={rigViewportPreferences.boneXray ? 'true' : 'false'}
+      data-display-editor-overrides={
+        viewportDisplayEffective.editorOverrides ? 'true' : 'false'
+      }
+      data-display-clean-view={viewportDisplayEffective.cleanView ? 'true' : 'false'}
       data-set-pivot={setPivotEnabled ? 'true' : 'false'}
       data-attach-pending={attachPending ? 'true' : 'false'}
       data-shape-point-editing={shapePointEditing ? 'true' : 'false'}
@@ -10068,7 +12078,11 @@ export default function App() {
       data-animation-frame={Math.round(animation.frame)}
       data-animation-playing={animation.playing ? 'true' : 'false'}
       data-animation-staged={animationStaged ? 'true' : 'false'}
-      data-animation-tool={editorMode === 'animate' ? animateTool : ''}
+      data-animation-tool={
+        editorMode === 'animate' && animationEditSubmode === 'pose'
+          ? animateTool
+          : ''
+      }
       data-animation-target-scale={
         selectedAnimationScale === null
           ? ''
@@ -10083,8 +12097,24 @@ export default function App() {
       data-focused-intersection-pair={focusedIntersectionPair?.pairId ?? ''}
       data-unsaved-recovered={recoveredBanner !== null ? 'true' : 'false'}
     >
-      <header className="toolbar" aria-label="Toolbar">
-        <div className="titlebar">
+      <div
+        className="app-workspace-shell"
+        data-app-workspace-shell=""
+        onPointerDownCapture={handleWorkspaceShellPointerDownCapture}
+        onPointerUpCapture={clearWorkspaceShellResize}
+        onPointerCancelCapture={clearWorkspaceShellResize}
+        onKeyDownCapture={handleWorkspaceShellKeyDownCapture}
+      >
+        <WorkspaceShell
+          ref={workspaceShellRef}
+          className="workspace-shell--editor"
+          labels={EDITOR_WORKSPACE_SHELL_LABELS}
+          stageElementId="workspace-viewport"
+          panelState={effectiveWorkspacePanelState}
+          onPanelStateChange={handleWorkspacePanelStateChange}
+          header={
+            <div className="toolbar" aria-label="Toolbar">
+              <div className="titlebar">
           <span className="brand">
             <span className="brand-mark" aria-hidden="true" />
             {APP_NAME}
@@ -10165,6 +12195,62 @@ export default function App() {
             {desktopRuntime ? 'Desktop' : 'WebGL'}
           </span>
         </div>
+
+        <WorkspaceBar
+          workspace={workspaceState}
+          panelState={workspacePanelState}
+          onSelectModelObject={selectModelObjectFromBar}
+          onSelectModelShape={toggleShapeMode}
+          onTogglePaint={togglePaintMode}
+          onToggleAnimate={toggleAnimateMode}
+          onSelectRender={selectRenderWorkspace}
+          onReturnFromRender={returnFromRender}
+          onTogglePanel={toggleWorkspacePanel}
+        />
+
+        {animationDockActive && (
+          <div
+            className="workspace-dock-toggle"
+            role="group"
+            aria-label="Animation timeline dock"
+            data-workspace-dock-toggle-group=""
+          >
+            <button
+              type="button"
+              data-workspace-panel-toggle="dock"
+              aria-expanded={!workspacePanelState.dock.collapsed}
+              aria-label={
+                workspacePanelState.dock.collapsed
+                  ? 'Show timeline dock'
+                  : 'Hide timeline dock'
+              }
+              title={
+                workspacePanelState.dock.collapsed
+                  ? 'Show timeline dock (keeps its height)'
+                  : 'Hide timeline dock (double-click or Enter on its separator also toggles)'
+              }
+              onClick={() => toggleWorkspacePanel('dock')}
+            >
+              {workspacePanelState.dock.collapsed
+                ? 'Show Timeline'
+                : 'Timeline'}
+            </button>
+          </div>
+        )}
+
+        <WorkspaceRenderBar
+          active={workspaceState.workspace === 'render'}
+          lightingPanelProps={lightingPanelProps}
+          cameraControls={<WorkspaceCameraManager {...cameraManagerProps} />}
+          exporting={exporting}
+          exportError={exportError}
+          exportGlbButtonRef={exportGlbButtonRef}
+          exportSpriteButtonRef={exportSpriteButtonRef}
+          exportGifButtonRef={exportGifButtonRef}
+          onOpenGlbExport={handleOpenGlbExport}
+          onOpenTurntable={handleOpenTurntable}
+          onOpenGifExport={handleOpenGifExport}
+        />
 
         <div className="toolbar-controls">
           <div
@@ -10249,65 +12335,6 @@ export default function App() {
                 {fileError}
               </span>
             )}
-            <details
-              className="toolbar-disclosure toolbar-disclosure--export"
-              data-export-menu=""
-            >
-              <summary
-                className="toolbar-disclosure-summary"
-                data-export-menu-toggle=""
-                aria-label="Export formats"
-                title="Export formats"
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    const details = event.currentTarget.closest('details')
-                    if (details !== null) {
-                      details.open = !details.open
-                    }
-                  }
-                }}
-              >
-                Export
-              </summary>
-              <div
-                className="toolbar-disclosure-panel toolbar-disclosure-panel--left"
-                role="group"
-                aria-label="Export formats"
-              >
-                <button
-                  ref={exportGlbButtonRef}
-                  type="button"
-                  data-project-export=""
-                  aria-haspopup="dialog"
-                  title="Choose Model + Animations, Model Only, or an Animation Library"
-                  onClick={handleOpenGlbExport}
-                  disabled={exporting}
-                >
-                  Export GLB
-                </button>
-                <button
-                  ref={exportSpriteButtonRef}
-                  type="button"
-                  data-project-export-sprites=""
-                  aria-haspopup="dialog"
-                  title="Render a transparent turntable sprite sheet"
-                  onClick={handleOpenTurntable}
-                >
-                  Export Sprite Sheet
-                </button>
-                <button
-                  ref={exportGifButtonRef}
-                  type="button"
-                  data-project-export-gif=""
-                  aria-haspopup="dialog"
-                  title="Export the active animation clip as an animated GIF"
-                  onClick={handleOpenGifExport}
-                >
-                  Export GIF
-                </button>
-              </div>
-            </details>
             <button
               type="button"
               data-simplify-model=""
@@ -10318,17 +12345,6 @@ export default function App() {
             >
               Simplify Model
             </button>
-            {/* 15i: export failures stay beside Export, even with the
-                Export disclosure closed. */}
-            {exportError !== null && (
-              <span
-                className="toolbar-operation-error"
-                role="alert"
-                data-export-error-inline=""
-              >
-                {exportError}
-              </span>
-            )}
             {simplifyPreview !== null && (
               <div
                 className="simplify-preview"
@@ -10515,200 +12531,6 @@ export default function App() {
           </div>
 
           <div
-            className="toolbar-group toolbar-group--modes"
-            aria-label="Edit modes"
-          >
-            <span className="mode-control">
-              <button
-                type="button"
-                aria-pressed={editorMode === 'object'}
-                title="Object mode"
-                data-tool="object"
-                data-mode="object"
-                onClick={() => {
-                  if (editorMode === 'shape') {
-                    toggleShapeMode()
-                  } else if (editorMode === 'paint') {
-                    togglePaintMode()
-                  } else if (editorMode === 'animate') {
-                    toggleAnimateMode()
-                  }
-                }}
-              >
-                Object
-              </button>
-            </span>
-            <span className="mode-control">
-              <button
-                type="button"
-                aria-pressed={editorMode === 'shape'}
-                aria-keyshortcuts="4"
-                title="Shape (4)"
-                data-tool="shape"
-                data-mode="shape"
-                onClick={toggleShapeMode}
-              >
-                Shape
-              </button>
-              <kbd className="mode-shortcut" aria-hidden="true">
-                4
-              </kbd>
-            </span>
-            <span className="mode-control">
-              <button
-                type="button"
-                aria-pressed={editorMode === 'paint'}
-                aria-keyshortcuts="5"
-                title="Paint (5)"
-                data-tool="paint"
-                data-mode="paint"
-                onClick={togglePaintMode}
-              >
-                Paint
-              </button>
-              <kbd className="mode-shortcut" aria-hidden="true">
-                5
-              </kbd>
-            </span>
-            <span className="mode-control">
-              <button
-                type="button"
-                aria-pressed={editorMode === 'animate'}
-                aria-keyshortcuts="6"
-                title="Animate (6)"
-                data-tool="animate"
-                data-mode="animate"
-                onClick={toggleAnimateMode}
-              >
-                Animate
-              </button>
-              <kbd className="mode-shortcut" aria-hidden="true">
-                6
-              </kbd>
-            </span>
-          </div>
-
-          <div
-            className="toolbar-group toolbar-group--transform"
-            aria-label="Transform and Snap"
-          >
-            {transformTools.map((tool) => (
-              <button
-                key={tool.id}
-                type="button"
-                aria-pressed={
-                  editorMode === 'animate'
-                    ? animateTool === tool.id
-                    : editorMode === 'object' && transformTool === tool.id
-                }
-                aria-keyshortcuts={
-                  tool.id === 'move' ? '1' : tool.id === 'rotate' ? '2' : '3'
-                }
-                title={`${tool.label} (${
-                  tool.id === 'move' ? 1 : tool.id === 'rotate' ? 2 : 3
-                })`}
-                onClick={() => chooseTransformTool(tool.id)}
-              >
-                {tool.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              aria-pressed={snapEnabled}
-              title="Toggle snapping for transform and shape drags"
-              onClick={() => setSnapEnabled((enabled) => !enabled)}
-            >
-              Snap
-            </button>
-            <SnapSettingsPanel
-              settings={snapSettings}
-              onCommit={handleSnapSettingCommit}
-              onRestoreDefaults={handleRestoreSnapDefaults}
-            />
-          </div>
-
-          <div className="toolbar-group toolbar-display" role="group" aria-label="Display">
-            <button
-              type="button"
-              aria-pressed={presentationAntialias}
-              data-antialias-toggle=""
-              disabled={session.isEditing}
-              onClick={() =>
-                patchPresentation({ antialias: !presentationAntialias })
-              }
-            >
-              Antialias
-            </button>
-            <button
-              type="button"
-              aria-pressed={presentationOutlines}
-              data-outlines-toggle=""
-              disabled={session.isEditing}
-              onClick={() =>
-                patchPresentation({ outlines: !presentationOutlines })
-              }
-            >
-              Outlines
-            </button>
-            <label>
-              Background{' '}
-              <select
-                aria-label="Project background"
-                data-background-select=""
-                disabled={session.isEditing}
-                value={backgroundControl.selectValue}
-                onChange={(event) => {
-                  const plan = planBackgroundSelect(event.target.value)
-                  setCustomBackgroundPending(plan.pendingCustomPicker)
-                  if (plan.patch !== null) {
-                    patchPresentation(plan.patch)
-                  }
-                }}
-              >
-                <option value="transparent">Transparent</option>
-                <option value="black">Black</option>
-                <option value="white">White</option>
-                <option value="custom">Custom</option>
-              </select>
-              {backgroundControl.showCustomPicker && (
-                <input
-                  type="color"
-                  aria-label="Custom background color"
-                  data-background-color=""
-                  disabled={session.isEditing}
-                  value={backgroundControl.customHex}
-                  onChange={(event) => {
-                    const patch = backgroundColorPatch(
-                      event.target.value,
-                      presentationBackground,
-                    )
-                    if (patch !== null) {
-                      setCustomBackgroundPending(false)
-                      patchPresentation(patch)
-                    }
-                  }}
-                />
-              )}
-            </label>
-            <LightingPanel
-              values={lightingValues}
-              ditheredLighting={ditheredLighting}
-              grain={presentation?.grain ?? null}
-              disabled={session.isEditing}
-              onPatch={patchPresentation}
-              lightGesture={lightGesture}
-              helpersVisible={helpersVisible}
-              onHelpersVisibleChange={setHelpersVisible}
-              selectedPointLightId={selectedPointLightId}
-              onSelectedPointLightChange={setSelectedPointLightId}
-              getPointLightPlacementContext={() =>
-                viewportRef.current?.getPointLightPlacementContext() ?? null
-              }
-              directionSpace={presentation?.directionSpace ?? 'world'}
-            />
-          </div>
-
-          <div
             className="toolbar-group toolbar-group--view"
             aria-label="View and history"
           >
@@ -10792,639 +12614,6 @@ export default function App() {
                   </option>
                 ))}
               </select>
-              <details
-                className="toolbar-disclosure toolbar-disclosure--camera"
-                data-camera-manage=""
-              >
-                <summary
-                  className="toolbar-disclosure-summary"
-                  data-camera-manage-toggle=""
-                  aria-label="Manage saved cameras"
-                  title="Manage saved cameras"
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault()
-                      const details = event.currentTarget.closest('details')
-                      if (details !== null) {
-                        details.open = !details.open
-                      }
-                    }
-                  }}
-                >
-                  Manage
-                </summary>
-                <div
-                  className="toolbar-disclosure-panel toolbar-disclosure-panel--right"
-                  role="group"
-                  aria-label="Saved camera management"
-                >
-                  <section
-                    className="camera-section"
-                    data-cameras-section=""
-                    aria-label="Cameras"
-                  >
-                    <span className="camera-section-title">Cameras</span>
-                    <input
-                      className="named-camera-name"
-                      aria-label="Named camera name"
-                      placeholder="Camera name"
-                      value={namedCameraName}
-                      onChange={(event) =>
-                        setNamedCameraName(event.target.value)
-                      }
-                    />
-                    <button
-                      type="button"
-                      data-named-camera-capture=""
-                      onClick={() => handleCaptureNamedCamera(false)}
-                    >
-                      Capture
-                    </button>
-                    <button
-                      type="button"
-                      data-named-camera-replace=""
-                      disabled={
-                        selectedNamedCamera === undefined ||
-                        selectedNamedCamera.locked === true
-                      }
-                      title={
-                        selectedNamedCamera?.locked === true
-                          ? 'Unlock the camera before replacing it'
-                          : undefined
-                      }
-                      onClick={() => handleCaptureNamedCamera(true)}
-                    >
-                      Replace
-                    </button>
-                    <button
-                      type="button"
-                      data-named-camera-remove=""
-                      disabled={
-                        selectedNamedCamera === undefined ||
-                        selectedNamedCamera.locked === true
-                      }
-                      title={
-                        selectedNamedCamera?.locked === true
-                          ? 'Unlock the camera before removing it'
-                          : undefined
-                      }
-                      onClick={handleRemoveNamedCamera}
-                    >
-                      Remove
-                    </button>
-                    <button
-                      type="button"
-                      data-named-camera-startup=""
-                      aria-pressed={
-                        selectedNamedCameraId !== null &&
-                        document.presentation?.defaultCameraId ===
-                          selectedNamedCameraId
-                      }
-                      disabled={selectedNamedCamera === undefined}
-                      onClick={handleToggleStartupCamera}
-                    >
-                      Startup
-                    </button>
-                    <button
-                      type="button"
-                      data-named-camera-output=""
-                      aria-pressed={
-                        selectedNamedCameraId !== null &&
-                        selectedOutputCameraId === selectedNamedCameraId
-                      }
-                      disabled={selectedNamedCamera === undefined}
-                      title="Use this saved camera as the explicit output camera, independent of startup"
-                      onClick={handleToggleOutputCamera}
-                    >
-                      Output
-                    </button>
-                    <button
-                      type="button"
-                      data-named-camera-lock=""
-                      aria-pressed={selectedNamedCamera?.locked === true}
-                      disabled={selectedNamedCamera === undefined}
-                      title={
-                        selectedNamedCamera?.locked === true
-                          ? 'Unlock this camera to edit, replace or remove it'
-                          : 'Lock this camera against edits, replacement and removal'
-                      }
-                      onClick={handleToggleCameraLock}
-                    >
-                      Lock
-                    </button>
-                    <button
-                      type="button"
-                      data-camera-helpers-toggle=""
-                      aria-pressed={cameraHelpersMode}
-                      title="Show selectable camera frusta and editable target handles in the viewport"
-                      onClick={() => setCameraHelpersMode((v) => !v)}
-                    >
-                      Helpers
-                    </button>
-                  </section>
-                  <section
-                    className="camera-pilot-section"
-                    data-camera-pilot-panel=""
-                    aria-label="Camera pilot"
-                  >
-                    <span className="camera-section-title">Pilot</span>
-                    {cameraPilot === null ? (
-                      <button
-                        type="button"
-                        data-camera-pilot=""
-                        disabled={
-                          selectedNamedCamera === undefined ||
-                          selectedNamedCamera.locked === true ||
-                          session.isEditing
-                        }
-                        title={
-                          selectedNamedCamera?.locked === true
-                            ? 'Unlock the camera before piloting it'
-                            : selectedNamedCamera === undefined
-                              ? 'Select a saved camera to pilot'
-                              : 'Pilot this saved camera as a draft, then Apply or Cancel'
-                        }
-                        onClick={handleStartCameraPilot}
-                      >
-                        Pilot
-                      </button>
-                    ) : (
-                      <>
-                        <span
-                          className="camera-pilot-draft"
-                          data-camera-pilot-draft=""
-                        >
-                          Draft · {cameraPilot.cameraName}
-                        </span>
-                        <button
-                          type="button"
-                          data-camera-pilot-apply=""
-                          disabled={session.isEditing}
-                          title="Apply the pilot draft as one undoable camera edit"
-                          onClick={handleApplyCameraPilot}
-                        >
-                          Apply
-                        </button>
-                        <button
-                          type="button"
-                          data-camera-pilot-cancel=""
-                          title="Cancel and restore the exact pre-pilot view (Esc)"
-                          onClick={handleCancelCameraPilot}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    )}
-                    <button
-                      type="button"
-                      data-camera-pilot-focus=""
-                      disabled={
-                        primaryPartId === null && selectedGroupId === null
-                      }
-                      title="Focus the selected part or group and make its centre the orbit pivot"
-                      onClick={handleFocusSelectionFromCamera}
-                    >
-                      Focus
-                    </button>
-                    <button
-                      type="button"
-                      data-camera-pilot-pick-pivot=""
-                      title="Pick a surface point for the orbit pivot; Esc cancels"
-                      onClick={handleBeginOrbitPivotPick}
-                    >
-                      Pick Pivot
-                    </button>
-                    {orbitPivotPicked && (
-                      <button
-                        type="button"
-                        data-camera-pilot-clear-pivot=""
-                        title="Return the orbit pivot to the look target"
-                        onClick={handleClearOrbitPivot}
-                      >
-                        Clear Pivot
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      data-camera-speed-down=""
-                      title="Decrease fly speed ([)"
-                      onClick={() => handleAdjustCameraSpeed(-1)}
-                    >
-                      Speed −
-                    </button>
-                    <span
-                      className="camera-speed-value"
-                      data-camera-speed-value=""
-                    >
-                      {cameraMoveSpeed.toFixed(2)}×
-                    </span>
-                    <button
-                      type="button"
-                      data-camera-speed-up=""
-                      title="Increase fly speed (])"
-                      onClick={() => handleAdjustCameraSpeed(1)}
-                    >
-                      Speed +
-                    </button>
-                  </section>
-                  <section
-                    className="camera-inspector"
-                    data-camera-inspector=""
-                    aria-label="Camera inspector"
-                  >
-                    <span className="camera-section-title">Inspector</span>
-                    {selectedNamedCamera === undefined ||
-                    cameraInspectorDraft === null ? (
-                      <span className="panel-hint" data-camera-inspector-empty="">
-                        Select a saved camera to inspect.
-                      </span>
-                    ) : (
-                      <>
-                        <div className="camera-inspector-group">
-                          {((
-                            [
-                              ['Name', 'name'],
-                              ['Position X', 'positionX'],
-                              ['Position Y', 'positionY'],
-                              ['Position Z', 'positionZ'],
-                              ['Target X', 'targetX'],
-                              ['Target Y', 'targetY'],
-                              ['Target Z', 'targetZ'],
-                              ['Up X', 'upX'],
-                              ['Up Y', 'upY'],
-                              ['Up Z', 'upZ'],
-                            ] as const
-                          )).map(([label, field]) => (
-                            <label key={field} className="camera-inspector-field">
-                              <span>{label}</span>
-                              <input
-                                className="camera-inspector-input"
-                                data-camera-inspector-field={field}
-                                aria-label={`Camera ${label}`}
-                                disabled={selectedNamedCamera.locked === true}
-                                value={cameraInspectorDraft[field]}
-                                onChange={(event) =>
-                                  updateCameraInspectorDraft({
-                                    [field]: event.target.value,
-                                  } as Partial<CameraInspectorDraft>)
-                                }
-                              />
-                            </label>
-                          ))}
-                        </div>
-                        <div className="camera-inspector-group">
-                          <label className="camera-inspector-field">
-                            <span>Projection</span>
-                            <select
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="projection"
-                              aria-label="Camera projection"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.projection}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  projection:
-                                    event.target.value === 'orthographic'
-                                      ? 'orthographic'
-                                      : 'perspective',
-                                })
-                              }
-                            >
-                              <option value="perspective">Perspective</option>
-                              <option value="orthographic">Orthographic</option>
-                            </select>
-                          </label>
-                          <label className="camera-inspector-field">
-                            <span>Vertical FOV°</span>
-                            <input
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="fovDegrees"
-                              aria-label="Camera vertical FOV"
-                              disabled={
-                                selectedNamedCamera.locked === true ||
-                                cameraInspectorDraft.projection !== 'perspective'
-                              }
-                              value={cameraInspectorDraft.fovDegrees}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  fovDegrees: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                          <label className="camera-inspector-field">
-                            <span>Ortho height</span>
-                            <input
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="orthoHeight"
-                              aria-label="Camera ortho height"
-                              disabled={
-                                selectedNamedCamera.locked === true ||
-                                cameraInspectorDraft.projection !== 'orthographic'
-                              }
-                              value={cameraInspectorDraft.orthoHeight}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  orthoHeight: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                          <label className="camera-inspector-field">
-                            <span>Shift X</span>
-                            <input
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="shiftX"
-                              aria-label="Camera shift X"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.shiftX}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  shiftX: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                          <label className="camera-inspector-field">
-                            <span>Shift Y</span>
-                            <input
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="shiftY"
-                              aria-label="Camera shift Y"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.shiftY}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  shiftY: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                          <label className="camera-inspector-field">
-                            <span>Near</span>
-                            <input
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="near"
-                              aria-label="Camera near plane"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.near}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  near: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                          <label className="camera-inspector-field">
-                            <span>Far</span>
-                            <input
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="far"
-                              aria-label="Camera far plane"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.far}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  far: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                        </div>
-                        <div className="camera-inspector-group">
-                          <label className="camera-inspector-field">
-                            <span>Ride node</span>
-                            <input
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="attachmentNodeId"
-                              aria-label="Camera ride node"
-                              placeholder="Part or group id (blank to clear)"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.attachmentNodeId}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  attachmentNodeId: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                          {(
-                            [
-                              ['Ride offset X', 'attachmentOffsetX'],
-                              ['Ride offset Y', 'attachmentOffsetY'],
-                              ['Ride offset Z', 'attachmentOffsetZ'],
-                            ] as const
-                          ).map(([label, field]) => (
-                            <label key={field} className="camera-inspector-field">
-                              <span>{label}</span>
-                              <input
-                                className="camera-inspector-input"
-                                data-camera-inspector-field={field}
-                                aria-label={`Camera ${label}`}
-                                placeholder="blank preserves pose"
-                                disabled={selectedNamedCamera.locked === true}
-                                value={cameraInspectorDraft[field]}
-                                onChange={(event) =>
-                                  updateCameraInspectorDraft({
-                                    [field]: event.target.value,
-                                  } as Partial<CameraInspectorDraft>)
-                                }
-                              />
-                            </label>
-                          ))}
-                          <label className="camera-inspector-field">
-                            <span>Ride space</span>
-                            <select
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="attachmentSpace"
-                              aria-label="Camera ride offset space"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.attachmentSpace}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  attachmentSpace:
-                                    event.target.value === 'world'
-                                      ? 'world'
-                                      : 'local',
-                                })
-                              }
-                            >
-                              <option value="local">Local</option>
-                              <option value="world">World</option>
-                            </select>
-                          </label>
-                          <label className="camera-inspector-field">
-                            <span>Aim node</span>
-                            <input
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="aimNodeId"
-                              aria-label="Camera aim node"
-                              placeholder="Part or group id (blank to clear)"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.aimNodeId}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  aimNodeId: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                          {(
-                            [
-                              ['Aim offset X', 'aimOffsetX'],
-                              ['Aim offset Y', 'aimOffsetY'],
-                              ['Aim offset Z', 'aimOffsetZ'],
-                            ] as const
-                          ).map(([label, field]) => (
-                            <label key={field} className="camera-inspector-field">
-                              <span>{label}</span>
-                              <input
-                                className="camera-inspector-input"
-                                data-camera-inspector-field={field}
-                                aria-label={`Camera ${label}`}
-                                placeholder="blank preserves pose"
-                                disabled={selectedNamedCamera.locked === true}
-                                value={cameraInspectorDraft[field]}
-                                onChange={(event) =>
-                                  updateCameraInspectorDraft({
-                                    [field]: event.target.value,
-                                  } as Partial<CameraInspectorDraft>)
-                                }
-                              />
-                            </label>
-                          ))}
-                          <label className="camera-inspector-field">
-                            <span>Aim space</span>
-                            <select
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="aimSpace"
-                              aria-label="Camera aim offset space"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.aimSpace}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  aimSpace:
-                                    event.target.value === 'world'
-                                      ? 'world'
-                                      : 'local',
-                                })
-                              }
-                            >
-                              <option value="local">Local</option>
-                              <option value="world">World</option>
-                            </select>
-                          </label>
-                          <label className="camera-inspector-field">
-                            <span>Aim roll°</span>
-                            <input
-                              className="camera-inspector-input"
-                              data-camera-inspector-field="aimRollDegrees"
-                              aria-label="Camera aim roll"
-                              placeholder="blank preserves pose"
-                              disabled={selectedNamedCamera.locked === true}
-                              value={cameraInspectorDraft.aimRollDegrees}
-                              onChange={(event) =>
-                                updateCameraInspectorDraft({
-                                  aimRollDegrees: event.target.value,
-                                })
-                              }
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            data-camera-inspector-bind=""
-                            disabled={
-                              selectedNamedCamera.locked === true ||
-                              session.isEditing
-                            }
-                            title="Bind or update ride/aim offsets as one undoable edit; blank offsets preserve the current world pose"
-                            onClick={handleApplyCameraBinding}
-                          >
-                            Apply binding
-                          </button>
-                          <button
-                            type="button"
-                            data-camera-inspector-detach=""
-                            disabled={
-                              selectedNamedCamera.locked === true ||
-                              selectedNamedCamera.binding === undefined ||
-                              session.isEditing
-                            }
-                            title="Detach at the current frame without a jump and bake world-space keys"
-                            onClick={() => {
-                              if (selectedNamedCamera === undefined) return
-                              if (session.isEditing) {
-                                setStatus('Finish the active edit before detaching the camera binding')
-                                return
-                              }
-                              const frame = activeClip === null
-                                ? 0
-                                : Math.min(
-                                    Math.max(
-                                      Math.round(animationWorkspace.getSnapshot().frame),
-                                      0,
-                                    ),
-                                    activeClip.endFrame,
-                                  )
-                              const applied = session.apply(
-                                detachCameraBindingEdit(selectedNamedCamera.id, {
-                                  ...(activeClip === null
-                                    ? {}
-                                    : { clipId: activeClip.id }),
-                                  frame,
-                                }),
-                              )
-                              setStatus(
-                                applied
-                                  ? `Detached camera ${selectedNamedCamera.name} at frame ${frame}`
-                                  : 'Camera binding unchanged',
-                              )
-                            }}
-                          >
-                            Detach binding
-                          </button>
-                        </div>
-                        <div className="camera-inspector-readouts">
-                          <span data-camera-inspector-rotation="">
-                            Rotation{' '}
-                            {cameraInspectorOrientation === null
-                              ? '—'
-                              : `${cameraInspectorOrientation.rotationDegrees.x.toFixed(1)}, ${cameraInspectorOrientation.rotationDegrees.y.toFixed(1)}, ${cameraInspectorOrientation.rotationDegrees.z.toFixed(1)}°`}
-                          </span>
-                          <span data-camera-inspector-roll="">
-                            Roll{' '}
-                            {cameraInspectorOrientation === null
-                              ? '—'
-                              : `${cameraInspectorOrientation.rollDegrees.toFixed(1)}°`}
-                          </span>
-                          <span data-camera-inspector-focal="">
-                            Focal{' '}
-                            {cameraInspectorFocalMm === null
-                              ? '—'
-                              : `${cameraInspectorFocalMm.toFixed(1)} mm`}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          data-camera-inspector-apply=""
-                          disabled={
-                            selectedNamedCamera.locked === true ||
-                            session.isEditing
-                          }
-                          title={
-                            selectedNamedCamera.locked === true
-                              ? 'Unlock the camera before editing its shot'
-                              : 'Apply the inspector values as one undoable edit'
-                          }
-                          onClick={handleApplyCameraInspector}
-                        >
-                          Apply camera
-                        </button>
-                      </>
-                    )}
-                  </section>
-                </div>
-              </details>
             </div>
             <div className="toolbar-group camera-navigation" role="group" aria-label="Camera navigation">
               <button
@@ -11479,191 +12668,49 @@ export default function App() {
             </div>
           </div>
 
-          {editorMode === 'paint' && (
-            <div
-              className="toolbar-group toolbar-group--paint paint-controls"
-              role="group"
-              aria-label="Paint tools"
-            >
-              <span
-                className="paint-channel-toggle"
-                role="group"
-                aria-label="Paint channel"
-                data-paint-channel-toggle=""
-              >
-                <button
-                  type="button"
-                  aria-pressed={surfaceChannel === 'color'}
-                  data-toolbar-channel="color"
-                  onClick={() => {
-                    setSurfaceChannel('color')
-                    setStatus('Color channel')
-                  }}
-                >
-                  Color
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={surfaceChannel === 'height'}
-                  data-toolbar-channel="height"
-                  onClick={() => {
-                    setSurfaceChannel('height')
-                    setStatus('Height channel · tools paint elevation only')
-                  }}
-                >
-                  Height
-                </button>
-              </span>
-              {surfaceChannel === 'color' ? (
-                <input
-                  type="color"
-                  aria-label="Paint color"
-                  value={paintColor}
-                  onChange={(event) => setPaintColor(event.target.value)}
-                />
-              ) : (
-                <span className="paint-height-widget" data-paint-height-widget="">
-                  <input
-                    type="range"
-                    min={0}
-                    max={255}
-                    step={1}
-                    value={heightValue}
-                    aria-label="Paint height value"
-                    data-toolbar-height-value=""
-                    onChange={(event) => {
-                      const value = Math.round(Number(event.target.value))
-                      if (Number.isFinite(value)) {
-                        setHeightValue(Math.max(0, Math.min(255, value)))
-                      }
-                    }}
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    max={255}
-                    step={1}
-                    value={heightValue}
-                    aria-label="Paint height value number"
-                    data-toolbar-height-value-input=""
-                    onChange={(event) => {
-                      const value = Math.round(Number(event.target.value))
-                      if (
-                        Number.isFinite(value) &&
-                        value >= 0 &&
-                        value <= 255
-                      ) {
-                        setHeightValue(value)
-                      }
-                    }}
-                  />
-                </span>
-              )}
-              <button
-                type="button"
-                aria-pressed={paintTool === 'pencil'}
-                data-paint-tool="pencil"
-                onClick={() => setPaintTool('pencil')}
-              >
-                Pencil
-              </button>
-              <button
-                type="button"
-                aria-pressed={paintTool === 'eraser'}
-                data-paint-tool="eraser"
-                onClick={() => setPaintTool('eraser')}
-              >
-                Eraser
-              </button>
-              <button
-                type="button"
-                data-make-paintable=""
-                aria-label="Make selected solid faces paintable"
-                title="Allocate a project-atlas paint region for the selected solid faces"
-                disabled={!canMakePaintable}
-                onClick={handleMakePaintable}
-              >
-                {MAKE_PAINTABLE_LABEL}
-              </button>
-              <button
-                type="button"
-                aria-pressed={paintTool === 'fill'}
-                data-paint-tool="fill"
-                onClick={() => setPaintTool('fill')}
-              >
-                Fill Face
-              </button>
-              <button
-                type="button"
-                aria-pressed={paintTool === 'line'}
-                data-paint-tool="line"
-                onClick={() => setPaintTool('line')}
-              >
-                Line
-              </button>
-              <button
-                type="button"
-                aria-pressed={paintTool === 'rectangle'}
-                data-paint-tool="rectangle"
-                onClick={() => setPaintTool('rectangle')}
-              >
-                Rectangle
-              </button>
-              <button
-                type="button"
-                aria-pressed={paintTool === 'eyedropper'}
-                data-paint-tool="eyedropper"
-                onClick={() => setPaintTool('eyedropper')}
-              >
-                Eyedropper
-              </button>
-              <label className="paint-brush-size">
-                <span>Brush</span>
-                <input
-                  type="number"
-                  aria-label="Brush size"
-                  min={1}
-                  max={MAX_BRUSH_SIZE}
-                  step={1}
-                  value={paintBrushSize}
-                  onChange={(event) => {
-                    const value = Number(event.target.value)
-                    if (!Number.isFinite(value)) {
-                      return
-                    }
-                    setPaintBrushSize(
-                      Math.min(
-                        MAX_BRUSH_SIZE,
-                        Math.max(1, Math.round(value)),
-                      ),
-                    )
-                  }}
-                />
-              </label>
-              <label className="paint-brush-size">
-                <span>Texture size</span>
-                <select
-                  aria-label="Project texture size"
-                  data-texture-size-select=""
-                  value={`${currentTextureSize.width}x${currentTextureSize.height}`}
-                  disabled={session.isEditing || exporting}
-                  onChange={handleTextureSizeChange}
-                >
-                  {TEXTURE_SIZE_PRESETS.map((preset) => (
-                    <option
-                      key={preset.id}
-                      value={`${preset.width}x${preset.height}`}
-                    >
-                      {preset.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <AsepritePanel
-                status={asepriteStatus}
-                pairing={asepritePairing}
-                targetLabel={asepritePinnedTarget?.textureId ?? asepriteTexture?.id ?? null}
-                targetSize={
+        </div>
+            </div>
+          }
+          leftTools={
+            <WorkspaceToolRail
+              workspace={workspaceState}
+              transformTool={transformTool}
+              animateTool={animateTool}
+              transformTools={transformTools}
+              snapEnabled={snapEnabled}
+              snapSettings={snapSettings}
+              onChooseTransformTool={chooseTransformTool}
+              onToggleSnap={() => setSnapEnabled((enabled) => !enabled)}
+              onCommitSnapSetting={handleSnapSettingCommit}
+              onRestoreSnapDefaults={handleRestoreSnapDefaults}
+              surfaceChannel={surfaceChannel}
+              paintColor={paintColor}
+              heightValue={heightValue}
+              paintTool={paintTool}
+              paintBrushSize={paintBrushSize}
+              maxBrushSize={MAX_BRUSH_SIZE}
+              currentTextureSize={currentTextureSize}
+              textureSizePresets={TEXTURE_SIZE_PRESETS}
+              textureSizeDisabled={session.isEditing || exporting}
+              canMakePaintable={canMakePaintable}
+              makePaintableLabel={MAKE_PAINTABLE_LABEL}
+              onSurfaceChannelChange={handleSurfaceChannelSelect}
+              onPaintColorChange={setPaintColor}
+              onHeightValueChange={setHeightValue}
+              onPaintToolChange={setPaintTool}
+              onPaintBrushSizeChange={(size) =>
+                setPaintBrushSize(
+                  Math.min(MAX_BRUSH_SIZE, Math.max(1, Math.round(size))),
+                )
+              }
+              onMakePaintable={handleMakePaintable}
+              onTextureSizeChange={handleTextureSizeChange}
+              externalTexturePanelProps={{
+                status: asepriteStatus,
+                pairing: asepritePairing,
+                targetLabel:
+                  asepritePinnedTarget?.textureId ?? asepriteTexture?.id ?? null,
+                targetSize:
                   asepritePinnedTarget !== null
                     ? {
                         width: asepritePinnedTarget.width,
@@ -11674,41 +12721,52 @@ export default function App() {
                       : {
                           width: asepriteTexture.width,
                           height: asepriteTexture.height,
-                        }
-                }
-                sharedParts={
+                        },
+                sharedParts:
                   asepritePinnedTarget?.referencingPartIds.length ??
                   asepriteTargetPreview?.referencingPartIds.length ??
-                  0
-                }
-                lastApply={asepriteLastApply}
-                busy={asepriteBusy}
-                onStart={() => {
+                  0,
+                lastApply: asepriteLastApply,
+                busy: asepriteBusy,
+                onStart: () => {
                   void handleStartAseprite()
-                }}
-                onCopyCode={handleCopyAsepriteCode}
-                onDisconnect={handleDisconnectAseprite}
-              />
-            </div>
-          )}
-        </div>
-      </header>
-
-      <main
-        className="workspace"
-        ref={workspaceRef}
-        style={{ '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}
-        data-sidebar-width={sidebarWidth}
-        data-sidebar-requested-width={requestedSidebarWidth}
-        data-sidebar-min={sidebarBounds.min}
-        data-sidebar-max={sidebarBounds.max}
-        data-sidebar-resizing={sidebarResizing ? 'true' : undefined}
-      >
-        <section className="viewport" id="workspace-viewport" aria-label="3D viewport">
+                },
+                onCopyCode: handleCopyAsepriteCode,
+                onDisconnect: handleDisconnectAseprite,
+              }}
+              presentationAntialias={presentationAntialias}
+              presentationOutlines={presentationOutlines}
+              presentationDisabled={session.isEditing}
+              backgroundControl={{
+                selectValue: backgroundControl.selectValue,
+                showCustomPicker: backgroundControl.showCustomPicker,
+                customHex: backgroundControl.customHex,
+              }}
+              onToggleAntialias={() =>
+                patchPresentation({ antialias: !presentationAntialias })
+              }
+              onToggleOutlines={() =>
+                patchPresentation({ outlines: !presentationOutlines })
+              }
+              onBackgroundSelectChange={handlePresentationBackgroundSelect}
+              onBackgroundColorChange={handlePresentationBackgroundColor}
+            />
+          }
+          viewportStrip={
+            <ViewportDisplayStrip
+              state={viewportDisplay}
+              onAction={applyViewportDisplayAction}
+              capabilities={VIEWPORT_DISPLAY_CAPABILITIES}
+              rigPreferences={rigViewportPreferences}
+              onRigPreferencesChange={applyRigViewportPreferences}
+            />
+          }
+          stage={
+            <>
           <Viewport
             ref={viewportRef}
             document={renderedDocument}
-            hiddenPartIds={hiddenPartIds}
+            hiddenPartIds={effectiveHiddenPartIds}
             lockedPartIds={lockedPartIds}
             selectedPartId={primaryPartId}
             selectedPartIds={selectedPartIds}
@@ -11717,6 +12775,7 @@ export default function App() {
             transformTool={transformTool}
             animateTool={
               editorMode === 'animate' &&
+              animationEditSubmode === 'pose' &&
               animation.activeClipId !== null &&
               !setPivotEnabled
                 ? animateTool
@@ -11727,8 +12786,20 @@ export default function App() {
             transformPosePreview={transformPosePreview}
             snapEnabled={snapEnabled}
             snapSettings={snapSettings}
-            vertexSnap={vertexSnapActive}
+            vertexSnap={
+              vertexSnapActive && viewportDisplayEffective.editorOverrides
+            }
             previewOverrides={sheetPreviewOverrides}
+            viewportDisplay={viewportDisplayEffective}
+            rigPreferences={rigViewportPreferences}
+            rigIkJointIds={rigIkJointIds}
+            rigHiddenJointIds={rigViewportMasks.hiddenJointIds}
+            rigHiddenSegmentIds={rigViewportMasks.hiddenSegmentIds}
+            rigVisibleJointIds={rigViewportMasks.visibleJointIds}
+            rigIsolatedJointId={rigViewportIsolatedJointId}
+            rigLockedJointIds={rigViewportMasks.lockedJointIds}
+            rigLockedSegmentIds={rigViewportMasks.lockedSegmentIds}
+            onSelectRigJoint={handleSelectRigJoint}
             mode={editorMode}
             selectedFaceId={effectiveFaceId}
             selectedFaceIds={effectiveFaceIds}
@@ -11799,8 +12870,12 @@ export default function App() {
               renamingId === null
             }
             ditheredLighting={ditheredLighting}
-            continuousLighting={normalLitPreview}
-            lightingPreviewActive={normalLitPreview}
+            continuousLighting={
+              normalLitPreview && viewportDisplayEffective.editorOverrides
+            }
+            lightingPreviewActive={
+              normalLitPreview && viewportDisplayEffective.editorOverrides
+            }
             onExitLightingPreview={exitLightingPreview}
             background={presentationBackground}
             antialias={presentationAntialias}
@@ -11824,20 +12899,22 @@ export default function App() {
             onLightingPatch={patchPresentation}
             pointLightGizmoDisabled={session.isEditing}
             sunOverlay={
-              <SunControl
-                variant="overlay"
-                direction={lightingValues.directional.direction}
-                color={lightingValues.directional.color}
-                intensity={lightingValues.directional.intensity}
-                customized={lightingValues.directional.customized}
-                disabled={session.isEditing}
-                helpersVisible={helpersVisible}
-                lightGesture={lightGesture}
-                onPatch={patchPresentation}
-                onReset={() =>
-                  patchPresentation({ directional: null, directionSpace: null })
-                }
-              />
+              effectiveViewportHelpersVisible ? (
+                <SunControl
+                  variant="overlay"
+                  direction={lightingValues.directional.direction}
+                  color={lightingValues.directional.color}
+                  intensity={lightingValues.directional.intensity}
+                  customized={lightingValues.directional.customized}
+                  disabled={session.isEditing}
+                  helpersVisible={effectiveViewportHelpersVisible}
+                  lightGesture={lightGesture}
+                  onPatch={patchPresentation}
+                  onReset={() =>
+                    patchPresentation({ directional: null, directionSpace: null })
+                  }
+                />
+              ) : null
             }
           />
           <OutputMonitorPanel
@@ -11908,7 +12985,11 @@ export default function App() {
               </button>
             </div>
           )}
-          {editorMode === 'paint' && (
+          <div
+            className="paint-workspace-layer"
+            hidden={editorMode !== 'paint'}
+            data-paint-workspace-layer=""
+          >
             <TextureCanvas
               document={document}
               partId={primaryPartId}
@@ -11986,29 +13067,10 @@ export default function App() {
                 setSheetPreviewOverrides(next)
               }}
             />
-          )}
-        </section>
-
-        <div
-          className="sidebar-separator"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize sidebar"
-          aria-controls="workspace-viewport workspace-sidebar"
-          aria-valuemin={sidebarBounds.min}
-          aria-valuemax={sidebarBounds.max}
-          aria-valuenow={sidebarWidth}
-          aria-valuetext={`${sidebarWidth} pixels`}
-          tabIndex={0}
-          data-sidebar-separator=""
-          onPointerDown={handleSidebarSeparatorPointerDown}
-          onPointerMove={handleSidebarSeparatorPointerMove}
-          onPointerUp={handleSidebarSeparatorPointerUp}
-          onPointerCancel={handleSidebarSeparatorPointerCancel}
-          onLostPointerCapture={handleSidebarSeparatorLostPointerCapture}
-          onKeyDown={handleSidebarSeparatorKeyDown}
-        />
-
+          </div>
+            </>
+          }
+          inspector={
         <aside
           className="parts-panel"
           id="workspace-sidebar"
@@ -12036,13 +13098,10 @@ export default function App() {
                 ref={(node) => {
                   sidebarTabRefs.current[tab] = node
                 }}
-                onClick={() => {
-                  if (tab === 'animation' && editorMode !== 'animate') toggleAnimateMode()
-                  else setSidebarTab(tab)
-                }}
+                onClick={() => setSidebarTab(tab)}
                 onKeyDown={handleSidebarTabKeyDown}
               >
-                {tab === 'parts' ? 'Parts' : tab === 'animation' ? 'Animation' : 'Agent'}
+                {SIDEBAR_TAB_LABELS[tab]}
                 {tab === 'agent' && agentPendingCount > 0 && (
                   <span
                     className="sidebar-tab-badge"
@@ -12085,7 +13144,20 @@ export default function App() {
               {editorMode === 'object' && socketDockPanelMounted && (
                 <SidebarJump target="[data-socket-dock-panel]">Dock</SidebarJump>
               )}
-              <SidebarJump target="[data-normal-bake-panel]">Bake</SidebarJump>
+              {workspaceState.workspace === 'paint' && (
+                <SidebarJump target="[data-paint-bake-panel]">Bake</SidebarJump>
+              )}
+              {editorMode === 'animate' && (
+                <>
+                  <SidebarJump target=".timeline-key-actions">Keys</SidebarJump>
+                  {activeClip && (
+                    <SidebarJump target="[data-animation-cut-lane]">Cameras</SidebarJump>
+                  )}
+                  <SidebarJump target="[data-rig-tree]">Rig tree</SidebarJump>
+                  <SidebarJump target="[data-rig-panel]">Rig</SidebarJump>
+                  <SidebarJump target="[data-motion-review]">Motion</SidebarJump>
+                </>
+              )}
               <SidebarJump target="[data-session-checkpoints]">Checkpoints</SidebarJump>
             </nav>
             <div className="add-menu-wrap" ref={addMenuRef}>
@@ -12490,21 +13562,27 @@ export default function App() {
             />
           )}
 
-          {editorMode === 'paint' && paintLinkedModel.kind !== 'none' && (
-            <LinkedPaintPanel
-              key={
-                paintLinkedModel.kind === 'copy'
-                  ? `copy:${paintLinkedModel.copy.copyRootId}`
-                  : `source:${paintLinkedModel.sourceGroupId}`
-              }
-              model={paintLinkedModel}
-              onProtectFaces={handleProtectPaintFaces}
-              onResetFaces={handleResetPaintFaces}
-              onRefresh={handleRefreshPaintLink}
-              onDetach={handleDetachPaintLink}
-              onSelectSource={handleGoToInstanceSource}
-              onSelectCopy={handleSelectPaintLinkCopy}
-            />
+          {paintLinkedModel.kind !== 'none' && (
+            <div
+              className="paint-linked-workspace-layer"
+              data-paint-linked-workspace-layer=""
+              hidden={editorMode !== 'paint'}
+            >
+              <LinkedPaintPanel
+                key={
+                  paintLinkedModel.kind === 'copy'
+                    ? `copy:${paintLinkedModel.copy.copyRootId}`
+                    : `source:${paintLinkedModel.sourceGroupId}`
+                }
+                model={paintLinkedModel}
+                onProtectFaces={handleProtectPaintFaces}
+                onResetFaces={handleResetPaintFaces}
+                onRefresh={handleRefreshPaintLink}
+                onDetach={handleDetachPaintLink}
+                onSelectSource={handleGoToInstanceSource}
+                onSelectCopy={handleSelectPaintLinkCopy}
+              />
+            </div>
           )}
 
           {editorMode === 'shape' && (
@@ -12891,18 +13969,23 @@ export default function App() {
             </section>
           )}
 
-          {editorMode === 'object' &&
-            selectedGroupId === null &&
+          {selectedGroupId === null &&
             primaryPart !== null &&
             selectedPartIds.length === 1 && (
-              <TransformFields
-                key={primaryPart.id}
-                part={primaryPart}
-                parentGroup={primaryPartParentGroup}
-                disabled={!primaryPartEditable}
-                onCommit={handleTransformFieldCommit}
-                onInvalid={handleTransformFieldInvalid}
-              />
+              <div
+                className="transform-workspace-layer"
+                data-transform-workspace-layer=""
+                hidden={editorMode !== 'object'}
+              >
+                <TransformFields
+                  key={primaryPart.id}
+                  part={primaryPart}
+                  parentGroup={primaryPartParentGroup}
+                  disabled={!primaryPartEditable}
+                  onCommit={handleTransformFieldCommit}
+                  onInvalid={handleTransformFieldInvalid}
+                />
+              </div>
             )}
 
           <div className="panel-section" data-part-tools="">
@@ -13106,198 +14189,155 @@ export default function App() {
             )}
           </div>
 
-          <NormalBakePanel
-            api={liveApi}
-            revision={session.revision}
-            parts={document.parts}
-            selectedPartIds={selectedPartIds}
-            onStatus={setStatus}
-          />
-
-          <CheckpointPanel session={session} />
-          {!desktopRuntime && <BridgePanel api={liveApi} />}
+          <div
+            className="paint-bake-panel"
+            data-paint-bake-panel=""
+            hidden={workspaceState.workspace !== 'paint'}
+          >
+            <NormalBakePanel
+              api={liveApi}
+              revision={session.revision}
+              parts={document.parts}
+              selectedPartIds={selectedPartIds}
+              onStatus={setStatus}
+            />
           </div>
 
           <div
-            id="sidebar-panel-animation"
-            className="sidebar-tab-body"
-            role="tabpanel"
-            aria-labelledby="sidebar-tab-animation"
-            data-sidebar-panel="animation"
-            hidden={sidebarTab !== 'animation'}
-            inert={sidebarTab !== 'animation'}
+            className="animation-workspace-body"
+            data-animation-workspace-body=""
+            data-animation-inspector-slot=""
+            hidden={editorMode !== 'animate'}
           >
-            {editorMode === 'animate' && (
-              <>
-                <div className="panel-heading">
-                  <nav className="panel-jumps" aria-label="Jump to animation section">
-                    <SidebarJump target="[data-animation-timeline]">Timeline</SidebarJump>
-                    <SidebarJump target=".timeline-key-actions">Keys</SidebarJump>
-                    {activeClip && <SidebarJump target="[data-animation-cut-lane]">Cameras</SidebarJump>}
-                    <SidebarJump target="[data-rig-panel]">Rig</SidebarJump>
-                    <SidebarJump target="[data-motion-review]">Motion</SidebarJump>
-                  </nav>
-                </div>
-                <AnimationTimeline
-                  document={document}
-                  activeClip={activeClip}
-                  selectedNodeId={selectedNodeId}
-                  selectedNodeName={selectedNode?.name ?? null}
-                  selectedNodeEditable={selectedNodeTransformable}
-                  selectedScale={selectedAnimationScale}
-                  frame={animation.frame}
-                  playing={animation.playing}
-                  staged={animationStaged}
-                  autoKey={animation.autoKey}
-                  onToggleAutoKey={(enabled) =>
-                    animationWorkspace.setAutoKey(enabled)
+            <RigTree
+              model={rigDisplayModel}
+              state={rigTreeDisplayState}
+              document={document}
+              onAction={handleRigTreeAction}
+              onClearPrimaryTarget={handleClearRigPrimaryTarget}
+              primaryTargetReason={selectedNodeRigReason}
+            />
+            <AnimationRigPanel
+              document={document}
+              selectedNodeId={selectedNodeId}
+              setPivotEnabled={setPivotEnabled}
+              attachPending={attachPending}
+              preserveMotionOnReparent={preserveMotionOnReparent}
+              onPreserveMotionOnReparentChange={setPreserveMotionOnReparent}
+              onToggleSetPivot={toggleSetPivot}
+              onAddPivot={handleAddPivot}
+              onBeginAttach={handleBeginAttach}
+              onCancelAttach={handleCancelAttach}
+              onDetach={handleDetach}
+              sharedRigNamespace={sharedRigNamespace}
+              onSharedRigNamespaceChange={setSharedRigNamespace}
+              onCreateSharedRig={handleCreateSharedRig}
+              onReviseSharedRig={handleReviseSharedRig}
+              onClearSharedRig={handleClearSharedRig}
+              reusablePoseNames={savedPoses(document).map(({ id, name }) => ({ id, name }))}
+              onCapturePose={handleCaptureReusablePose}
+              onRemovePose={handleRemoveReusablePose}
+              onPreviewPose={handlePreviewReusablePose}
+              onApplyPose={handleApplyReusablePose}
+              onMirrorPose={handleMirrorReusablePose}
+              editSubmode={animationEditSubmode}
+              switchBlockReason={animationEditSwitchReason}
+              onSelectEditSubmode={selectAnimationEditSubmode}
+              actionReasons={animationPanelActionReasons}
+              autoKey={animation.autoKey}
+              onToggleAutoKey={handleAnimationToggleAutoKey}
+              onSetKey={handleAnimationSetKey}
+              stagedPose={animationStaged}
+              onDiscardStagedPose={handleDiscardStagedPose}
+              targetPreview={<TwoBoneTargetPreview
+                key={JSON.stringify([projectLifecycle.generation, activeClip?.id])}
+                document={document} clip={activeClip} frame={animation.frame}
+                selectedNodeId={selectedNodeId} revision={session.revision}
+                disabled={!canSolve || bakePreviewBlockReason !== null}
+                disabledReason={twoBoneDisabledReason}
+                commitDisabledReason={twoBoneCommitDisabledReason}
+                preview={currentPlan}
+                onPreview={(plan) => {
+                  if (!plan) {
+                    setChainPlan(null)
+                    setStatus('IK preview cancelled · no keys written')
+                    return
                   }
-                  onCreateClip={handleCreateAnimationClip}
-                  applyTextureEdit={(edit) => applyAction(() => {
-                    session.apply(edit)
-                    setStatus('Updated texture animation')
-                  })}
-                  geometryReview={activeClip && <GeometryReview
-                    key={JSON.stringify([projectLifecycle.generation, session.revision, activeClip.id])}
-                    clip={activeClip} parts={document.parts} selected={selectedPartIds}
-                    disabled={animation.playing || animationStaged || session.isEditing}
-                    inspect={(query) => liveApi.inspectDetails(query)}
-                    inspectAsync={liveApi.inspectDetailsAsync}
-                    renderSheet={liveApi.renderScene}
-                    jump={(ids, frame) => {
-                      animationWorkspace.setFrame(frame)
-                      setSelectedGroupId(null)
-                      setSelectedPartIds([...ids])
-                      setSelectedFaceIds([])
-                      setSelectedCornerIds([])
-                    }}
-                  />}
-                  onEditMarker={(id, name, frame) => applyAction(() => {
-                    if (!activeClip) return
-                    session.apply(editMarker(activeClip.id, id ?? createNodeId('marker'), name === null ? null : { name, frame }))
-                    setStatus(name === null ? 'Removed marker' : 'Saved marker')
-                  })}
-                  onRenameClip={handleRenameAnimationClip}
-                  onDeleteClip={handleDeleteAnimationClip}
-                  onSelectNode={handleSelectAnimationNode}
-                  onSelectClip={(clipId) =>
-                    animationWorkspace.setActiveClip(clipId)
+                  const blockReason = rigEditBlockReason(
+                    'bake-preview',
+                    plan.affectedNodeIds,
+                  )
+                  if (blockReason !== null) {
+                    setStatus(blockReason)
+                    throw new Error(blockReason)
                   }
-                  onScrub={(nextFrame) =>
-                    animationWorkspace.setFrame(nextFrame)
-                  }
-                  onTogglePlay={() => animationWorkspace.togglePlay()}
-                  onToggleLoop={handleAnimationToggleLoop}
-                  onCloseLoop={handleAnimationCloseLoop}
-                  vertexSnapEnabled={vertexSnapEnabled}
-                  onToggleVertexSnap={handleToggleVertexSnap}
-                  onSetLength={handleAnimationSetLength}
-                  onSetKey={handleAnimationSetKey}
-                  onMoveKey={handleAnimationMoveKey}
-                  onDeleteKey={handleAnimationDeleteKey}
-                  selectedCameraId={selectedNamedCameraId}
-                  selectedCameraName={
-                    selectedNamedCamera === undefined
-                      ? null
-                      : selectedNamedCamera.name
-                  }
-                  selectedCameraLocked={
-                    selectedNamedCamera?.locked === true
-                  }
-                  onSelectCamera={(cameraId) => {
-                    setSelectedNamedCameraId(cameraId)
-                  }}
-                  onSetCameraKey={handleAnimationSetCameraKey}
-                  onMoveCameraKey={handleAnimationMoveCameraKey}
-                  onDeleteCameraKey={handleAnimationDeleteCameraKey}
-                  onInsertCameraCut={handleAnimationInsertCameraCut}
-                  onRetimeCameraCut={handleAnimationRetimeCameraCut}
-                  onRemoveCameraCut={handleAnimationRemoveCameraCut}
-                  onApplyCameraPreset={handleAnimationApplyCameraPreset}
-                  onApplyCameraFollow={handleAnimationApplyCameraFollow}
-                  onApplyCameraFlythrough={handleAnimationApplyCameraFlythrough}
-                  cameraPathEditing={flythroughEditing}
-                  cameraPathPoints={flythroughPoints}
-                  cameraPathClosed={flythroughClosed}
-                  cameraPathSelectedIndex={flythroughSelectedPoint}
-                  onToggleCameraPathEditing={handleToggleCameraPathEditing}
-                  onCameraPathClosedChange={setFlythroughClosed}
-                  onCameraPathSelectPoint={setFlythroughSelectedPoint}
-                  onCameraPathAddPoint={handleCameraPathAddPoint}
-                  onCameraPathRemovePoint={handleCameraPathRemovePoint}
-                  onCameraPathReset={handleCameraPathReset}
+                  setChainPlan(plan)
+                  animationWorkspace.setFrame(plan.keys[0].key.frame)
+                }}
+                onCommit={(plan) => applyAction(() => {
+                  if (plan !== currentPlan || !canSolve) throw new Error('Preview the range again')
+                  const blockReason = rigEditBlockReason(
+                    'bake-commit',
+                    plan.affectedNodeIds,
+                  )
+                  if (blockReason !== null) throw new Error(blockReason)
+                  const applied = session.apply(bakeTargetKeysEdit(plan, session.revision))
+                  setChainPlan(null)
+                  setStatus(
+                    applied
+                      ? `Committed ${plan.keys.length} pose keys · Cmd/Ctrl+Z to undo`
+                      : 'Bake unchanged · no keys written',
+                  )
+                })}
+              />}
+            />
+            <div
+              className="animation-inspector-panel"
+              data-animation-inspector=""
+            >
+              <AnimationTimelineEditGuard
+                reasons={animationTimelineEditReasons}
+                keyActionReason={animationTimelineKeyActionReason}
+                selectedKeyTarget={animationTimelineSelectedKeyTarget}
+                showNotice={false}
+                onBlockedAction={setStatus}
+              >
+                <AnimationTimelineInspector
+                  controller={animationTimelineController}
                 />
-                <AnimationRigPanel
-                  document={document}
-                  selectedNodeId={selectedNodeId}
-                  setPivotEnabled={setPivotEnabled}
-                  attachPending={attachPending}
-                  preserveMotionOnReparent={preserveMotionOnReparent}
-                  onPreserveMotionOnReparentChange={setPreserveMotionOnReparent}
-                  onToggleSetPivot={toggleSetPivot}
-                  onAddPivot={handleAddPivot}
-                  onBeginAttach={handleBeginAttach}
-                  onCancelAttach={handleCancelAttach}
-                  onDetach={handleDetach}
-                  sharedRigNamespace={sharedRigNamespace}
-                  onSharedRigNamespaceChange={setSharedRigNamespace}
-                  onCreateSharedRig={handleCreateSharedRig}
-                  onReviseSharedRig={handleReviseSharedRig}
-                  onClearSharedRig={handleClearSharedRig}
-                  reusablePoseNames={savedPoses(document).map(({ id, name }) => ({ id, name }))}
-                  onCapturePose={handleCaptureReusablePose}
-                  onRemovePose={(id) => applyAction(() => {
-                    session.apply((current) => removeSavedPose(current, id))
-                  })}
-                  onPreviewPose={handlePreviewReusablePose}
-                  onApplyPose={handleApplyReusablePose}
-                  onMirrorPose={handleMirrorReusablePose}
-                  targetPreview={<TwoBoneTargetPreview
-                    key={JSON.stringify([projectLifecycle.generation, activeClip?.id])}
-                    document={document} clip={activeClip} frame={animation.frame}
-                    selectedNodeId={selectedNodeId} revision={session.revision} disabled={!canSolve}
-                    preview={currentPlan}
-                    onPreview={(plan) => {
-                      setChainPlan(plan)
-                      if (plan) animationWorkspace.setFrame(plan.keys[0].key.frame)
-                    }}
-                    onCommit={(plan) => applyAction(() => {
-                      if (plan !== currentPlan || !canSolve) throw new Error('Preview the range again')
-                      session.apply(bakeTargetKeysEdit(plan, session.revision))
-                      setChainPlan(null)
-                      setStatus(`Committed ${plan.keys.length} pose keys · Cmd/Ctrl+Z to undo`)
-                    })}
-                  />}
-                />
-                <section className="panel-section" aria-label="Motion Review" data-motion-review="">
-                  <h3>Motion review</h3>
-                  <label>
-                    <input type="checkbox" checked={motionReviewEnabled}
-                      onChange={(event) => setMotionReviewEnabled(event.target.checked)} />
-                    Show motion trail and onion poses
+              </AnimationTimelineEditGuard>
+            </div>
+            <section className="panel-section" aria-label="Motion Review" data-motion-review="">
+              <h3>Motion review</h3>
+              <label>
+                <input type="checkbox" checked={motionReviewEnabled}
+                  onChange={(event) => setMotionReviewEnabled(event.target.checked)} />
+                Show motion trail and onion poses
+              </label>
+              <label>
+                Neighbor frames
+                <input type="number" min="0" max="12" step="1" value={motionReviewCount}
+                  onChange={(event) => setMotionReviewCount(Math.max(0, Math.min(12, Number(event.target.value) || 0)))} />
+              </label>
+              <fieldset>
+                <legend>Local offset</legend>
+                {(['x', 'y', 'z'] as const).map((axis) => (
+                  <label key={axis}>
+                    {axis.toUpperCase()}
+                    <input type="number" step="0.1" aria-label={`Local Offset ${axis.toUpperCase()}`}
+                      value={motionReviewOffset[axis]}
+                      onChange={(event) => {
+                        const value = Number(event.target.value) || 0
+                        setMotionReviewOffset((current) => ({ ...current, [axis]: value }))
+                      }} />
                   </label>
-                  <label>
-                    Neighbor frames
-                    <input type="number" min="0" max="12" step="1" value={motionReviewCount}
-                      onChange={(event) => setMotionReviewCount(Math.max(0, Math.min(12, Number(event.target.value) || 0)))} />
-                  </label>
-                  <fieldset>
-                    <legend>Local offset</legend>
-                    {(['x', 'y', 'z'] as const).map((axis) => (
-                      <label key={axis}>
-                        {axis.toUpperCase()}
-                        <input type="number" step="0.1" aria-label={`Local Offset ${axis.toUpperCase()}`}
-                          value={motionReviewOffset[axis]}
-                          onChange={(event) => {
-                            const value = Number(event.target.value) || 0
-                            setMotionReviewOffset((current) => ({ ...current, [axis]: value }))
-                          }} />
-                      </label>
-                    ))}
-                  </fieldset>
-                </section>
-              </>
-            )}
+                ))}
+              </fieldset>
+            </section>
+          </div>
+
+          <CheckpointPanel session={session} />
+          {!desktopRuntime && <BridgePanel api={liveApi} />}
           </div>
 
           {desktopRuntime && (
@@ -13430,7 +14470,49 @@ export default function App() {
             </span>
           </div>
         </aside>
-      </main>
+          }
+          dock={
+            <>
+              {!animationDockActive && (
+                <div
+                  className="workspace-dock-placeholder"
+                  data-workspace-dock-placeholder=""
+                >
+                  <p>
+                    Animate playback and tracks live in the lower timeline
+                    dock. Select Animate (6) to open it.
+                  </p>
+                </div>
+              )}
+              <div
+                className="animation-timeline-dock"
+                data-animation-dock=""
+                hidden={!animationDockActive}
+              >
+                <AnimationTimelineEditGuard
+                  reasons={animationTimelineEditReasons}
+                  keyActionReason={animationTimelineKeyActionReason}
+                  selectedKeyTarget={animationTimelineSelectedKeyTarget}
+                  notice={animationTimelineBlockNotice}
+                  onBlockedAction={setStatus}
+                >
+                  <AnimationTimelineDock
+                    controller={animationTimelineController}
+                  />
+                </AnimationTimelineEditGuard>
+              </div>
+            </>
+          }
+          status={
+            <WorkspaceStatusHints
+              workspace={workspaceState}
+              toolLabel={toolLabel}
+              selectionLabel={selectionLabel}
+              statusMessage={currentOperation.message}
+            />
+          }
+        />
+      </div>
 
       {dirtyReplacement !== null && (
         <DirtyProjectDialog

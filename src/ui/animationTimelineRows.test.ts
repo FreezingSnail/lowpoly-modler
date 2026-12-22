@@ -10,6 +10,7 @@ import {
   buildTimelineRows,
   frameAtPointer,
   keyMoveError,
+  revealTimelineRowForNode,
   rulerTicks,
   snapFrame,
 } from './animationTimelineRows'
@@ -279,5 +280,40 @@ describe('camera lane rows (FL8.10)', () => {
         }),
       ]),
     )
+  })
+})
+
+
+describe('timeline row reveal for shared selection (vxdf.8)', () => {
+  it('scrolls only the matching rendered row into view without touching frame', () => {
+    const makeRow = (
+      nodeId: string,
+      bucket: Array<{ block?: 'nearest' } | undefined>,
+    ) => ({
+      getAttribute(name: string): string | null {
+        return name === 'data-animation-row-node-id' ? nodeId : null
+      },
+      scrollIntoView(options?: { block?: 'nearest' }): void {
+        bucket.push(options)
+      },
+    })
+    const bodyBucket: Array<{ block?: 'nearest' } | undefined> = []
+    const selectedBucket: Array<{ block?: 'nearest' } | undefined> = []
+    const root = {
+      querySelectorAll(selector: string) {
+        expect(selector).toBe('.timeline-row[data-animation-row-node-id]')
+        return [
+          makeRow('group-body', bodyBucket),
+          makeRow('part-shin', selectedBucket),
+        ]
+      },
+    }
+    expect(revealTimelineRowForNode(root, 'part-shin')).toBe(true)
+    expect(selectedBucket).toEqual([{ block: 'nearest' }])
+    expect(bodyBucket).toEqual([])
+    expect(revealTimelineRowForNode(root, 'missing')).toBe(false)
+    expect(revealTimelineRowForNode(root, null)).toBe(false)
+    expect(revealTimelineRowForNode(null, 'part-shin')).toBe(false)
+    expect(selectedBucket).toEqual([{ block: 'nearest' }])
   })
 })

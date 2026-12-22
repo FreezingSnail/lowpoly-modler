@@ -5,7 +5,7 @@ section: lighting-cameras
 order: 20
 -->
 <h1>Lighting preview and temporary lit view</h1>
-<p class="lede">The Paint view's <strong>Lit view</strong> is a temporary, unbanded comparison preview for normal-mapped relief. It never edits the project and always restores the saved lighting when you leave it.</p>
+<p class="lede">The Paint workspace's <strong>Lit view</strong> is a temporary, unbanded comparison preview for normal-mapped relief. It never edits the project and always restores the saved lighting when you leave it.</p>
 
 <h2 id="start-lit-view">Start Lit view</h2>
 <ol>
@@ -31,11 +31,12 @@ order: 20
     <tr><td>Click <strong>Exit lighting preview</strong> in the viewport banner</td><td>Exits immediately and restores saved lighting.</td></tr>
     <tr><td>Click <strong>Flat view</strong> in the Paint texture panel</td><td>Toggles the temporary comparison off; the button reads <strong>Lit view</strong> again.</td></tr>
     <tr><td>Press <kbd>Escape</kbd></td><td>Exits the preview when no more specific editor action owns Escape. See the precedence below.</td></tr>
-    <tr><td>Leave Paint mode by any path</td><td>Clicking <strong>Object</strong>, choosing a transform tool, pressing a mode shortcut, importing or replacing the project restores the saved lighting and clears the preview automatically.</td></tr>
+    <tr><td>Leave Paint mode by any path</td><td>Clicking <strong>Object</strong>, <strong>Shape</strong>, <strong>Animate</strong> or <strong>Render</strong> in the workspace bar, choosing a transform tool, pressing a mode shortcut, importing or replacing the project restores the saved lighting and clears the preview automatically.</td></tr>
     <tr><td>Open/New/replace the project</td><td>Project scoped reset clears the preview; the replacement activates its own saved lighting.</td></tr>
   </tbody>
 </table>
-<p>Escape exits the lighting preview only when it is not claimed by a higher-priority surface: an open dialog or menu (Add menu, export dialogs, unsaved-changes confirmation, sprite sheet/GIF dialog), an in-flight edit/session or paint gesture, an active light-gesture drag, a text-like input (text fields, number drafts, textareas, selects, contenteditable), the open Lighting panel itself, a staged 2D shape preview, or a pointer drag on the sidebar separator. Range sliders, checkboxes, radio buttons and ordinary buttons do not own Escape, so pressing Escape while one of those is focused exits the preview. If the Lighting panel is open, the first Escape closes the panel and a subsequent Escape exits the preview.</p>
+<p>Escape exits the lighting preview only when it is not claimed by a higher-priority surface: an open dialog or menu (Add menu, export dialogs, unsaved-changes confirmation, sprite sheet/GIF dialog), an in-flight edit/session or paint gesture, an active light-gesture drag, a text-like input (text fields, number drafts, textareas, selects, contenteditable), the open Lighting panel itself, a staged 2D shape preview, or a pointer drag on a workspace panel separator (tool rail, Inspector or timeline dock). Range sliders, checkboxes, radio buttons and ordinary buttons do not own Escape, so pressing Escape while one of those is focused exits the preview. If the Lighting panel is open, the first Escape closes the panel and a subsequent Escape exits the preview.</p>
+<p>The viewport display strip's <strong>Clean View</strong> masks this temporary editor shading override while Clean View is active, without turning Lit view off or overwriting its settings; <strong>Exit Clean View</strong> restores the preview shading if Paint is still active. The Lit view toggle itself remains session-only and is never saved or exported. The Render workspace's saved lighting controls are in the Render bar's Lighting group; see <a href="lighting-cameras/lighting-and-background/#saved-versus-session">Saved project settings versus display helpers</a>.</p>
 
 <h2 id="related">Related chapters</h2>
 <ul>

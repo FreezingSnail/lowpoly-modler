@@ -7,6 +7,13 @@
  * pointer and keyboard input, and checks that a temporary window shrink keeps
  * the requested width.
  *
+ * Extended for lowpoly-modler-vxdf.22: real CDP pointer/keyboard input on all
+ * three WorkspaceShell separators (vertical tool rail and inspector, horizontal
+ * timeline dock), Escape-cancel during a live drag, the 280 px minimum
+ * inspector at 1024x700 / 1280x800 / 1440x900, visible focus on separators,
+ * and web Bridge versus desktop Agent availability. Failures are collected in
+ * evidence JSON so a layout regression cannot hide later checks.
+ *
  * The desktop Agent tab is exercised by setting the same `isTauri` flag Tauri
  * injects before app load. The live ACP session itself is covered by the
  * packaged desktop e2e suite; this probe adds long transcript content to the
@@ -411,7 +418,7 @@ async function addParts(count) {
       let item = null
       for (let attempt = 0; attempt < 40 && item === null; attempt += 1) {
         await sleep(10)
-        item = document.querySelector('.add-menu button')
+        item = document.querySelector('.add-menu [role="menuitem"]')
       }
       if (!(item instanceof HTMLElement)) return { ok: false, at: index }
       item.click()
@@ -430,7 +437,7 @@ async function addParts(count) {
 
 async function renameFirstPart(name) {
   await evaluate(
-    `document.querySelector('[data-part-id]')?.click()`,
+    `document.querySelector('button[data-part-id]')?.click()`,
   )
   await waitFor(
     `[...document.querySelectorAll('button')].some((button) => button.textContent?.trim() === 'Rename' && !button.disabled)`,
@@ -465,28 +472,105 @@ async function renameFirstPart(name) {
   )
 }
 
-async function pressSeparatorKey(key, options = {}) {
-  const dispatched = await evaluate(`(() => {
-    const separator = document.querySelector('[data-sidebar-separator]')
-    if (!(separator instanceof HTMLElement)) return false
-    separator.focus()
-    separator.dispatchEvent(new KeyboardEvent('keydown', {
-      key: ${JSON.stringify(key)},
-      shiftKey: ${options.shiftKey === true},
-      bubbles: true,
-      cancelable: true,
-    }))
-    return document.activeElement === separator
-  })()`)
-  assert(dispatched, `separator focused for ${key}`)
-  await sleep(80)
+const KEY_CODES = {
+  ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
+  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
+  Home: { key: 'Home', code: 'Home', vk: 36 },
+  End: { key: 'End', code: 'End', vk: 35 },
+  PageUp: { key: 'PageUp', code: 'PageUp', vk: 33 },
+  PageDown: { key: 'PageDown', code: 'PageDown', vk: 34 },
+  Escape: { key: 'Escape', code: 'Escape', vk: 27 },
+  Enter: { key: 'Enter', code: 'Enter', vk: 13 },
+  Space: { key: ' ', code: 'Space', vk: 32 },
 }
 
-async function separatorRect() {
+async function pressCdpKey(key, options = {}) {
+  const entry = KEY_CODES[key]
+  assert(entry !== undefined, `known key ${key}`)
+  const modifiers = options.shiftKey === true ? 8 : 0
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: entry.key,
+    code: entry.code,
+    windowsVirtualKeyCode: entry.vk,
+    nativeVirtualKeyCode: entry.vk,
+    modifiers,
+    ...(entry.key === ' ' ? { text: ' ' } : {}),
+  })
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: entry.key,
+    code: entry.code,
+    windowsVirtualKeyCode: entry.vk,
+    nativeVirtualKeyCode: entry.vk,
+    modifiers,
+  })
+  await sleep(options.wait ?? 90)
+}
+
+async function pressSeparatorKey(key, options = {}) {
+  const selector = options.selector ?? '[data-sidebar-separator]'
+  const focused = await evaluate(`(() => {
+    const separator = document.querySelector(${JSON.stringify(selector)})
+    if (!(separator instanceof HTMLElement)) return false
+    separator.focus()
+    return document.activeElement === separator
+  })()`)
+  assert(focused, `separator ${selector} focused for ${key}`)
+  await pressCdpKey(key, options)
+}
+
+async function pointerFocusSeparator(selector) {
+  const center = await separatorRect(selector)
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: center.x, y: center.y, button: 'none', buttons: 0 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: center.x, y: center.y, button: 'left', buttons: 1, clickCount: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: center.x, y: center.y, button: 'left', buttons: 0, clickCount: 1 })
+  await sleep(80)
+  const focused = await evaluate(`document.activeElement === document.querySelector(${JSON.stringify(selector)})`)
+  assert(focused, `pointer focuses separator ${selector}`)
+  return center
+}
+
+async function pointerClickSelector(selector) {
+  const center = await separatorRect(selector)
+  assert(center !== null, `pointer click target ${selector}`)
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: center.x, y: center.y, button: 'none', buttons: 0 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: center.x, y: center.y, button: 'left', buttons: 1, clickCount: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: center.x, y: center.y, button: 'left', buttons: 0, clickCount: 1 })
+  await sleep(160)
+}
+
+async function separatorRect(selector = '[data-sidebar-separator]') {
   return evaluate(`(() => {
-    const separator = document.querySelector('[data-sidebar-separator]')
+    const separator = document.querySelector(${JSON.stringify(selector)})
+    if (!(separator instanceof HTMLElement)) return null
     const box = separator.getBoundingClientRect()
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2, left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height }
+  })()`)
+}
+
+async function separatorState(selector) {
+  return evaluate(`(() => {
+    const separator = document.querySelector(${JSON.stringify(selector)})
+    const shell = document.querySelector('[data-workspace-shell]')
+    if (!(separator instanceof HTMLElement) || !(shell instanceof HTMLElement)) return null
+    const box = separator.getBoundingClientRect()
+    return {
+      orientation: separator.getAttribute('aria-orientation'),
+      now: Number(separator.getAttribute('aria-valuenow')),
+      min: Number(separator.getAttribute('aria-valuemin')),
+      max: Number(separator.getAttribute('aria-valuemax')),
+      collapsed: separator.getAttribute('data-collapsed'),
+      resizing: shell.getAttribute('data-workspace-resizing'),
+      active: document.activeElement === separator,
+      rect: { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height },
+      leftToolsWidth: Number(shell.getAttribute('data-left-tools-width')),
+      inspectorWidth: Number(shell.getAttribute('data-inspector-width')),
+      dockHeight: Number(shell.getAttribute('data-dock-height')),
+      workspace: document.querySelector('.app')?.dataset.workspace ?? '',
+    }
   })()`)
 }
 
@@ -559,8 +643,11 @@ async function main() {
     sizes: [],
     separator: {},
     windowResize: {},
+    minInspector: [],
+    bridge: {},
     parts: {},
     agent: {},
+    failures: [],
     screenshots: [],
     limits: [],
   }
@@ -579,6 +666,31 @@ async function main() {
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${PORT}/` })
     await waitFor(`document.querySelector('.workspace') !== null`, 'app load')
     await sleep(600)
+
+    // --- web Bridge availability (no desktop runtime) ------------------------
+    const webBridge = await evaluate(`(() => {
+      const panel = document.querySelector('[data-bridge-status]')
+      const agentTab = document.querySelector('[data-sidebar-tab="agent"]')
+      const agentPanel = document.querySelector('[data-sidebar-panel="agent"]')
+      if (!(panel instanceof HTMLElement)) return { present: false, agentTab: agentTab !== null, agentPanel: agentPanel !== null }
+      panel.scrollIntoView({ block: 'center' })
+      const rect = panel.getBoundingClientRect()
+      return {
+        present: true,
+        status: panel.getAttribute('data-bridge-status'),
+        text: panel.textContent?.trim().slice(0, 180) ?? '',
+        visible: panel.getClientRects().length > 0,
+        rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height },
+        innerWidth: window.innerWidth,
+        agentTab: agentTab !== null,
+        agentPanel: agentPanel !== null,
+      }
+    })()`)
+    assert(webBridge.present && webBridge.visible, `web runtime exposes Bridge panel ${JSON.stringify(webBridge)}`)
+    assert(webBridge.text.includes('Agent bridge') && webBridge.text.includes('Connect'), `web Bridge panel shows endpoint and connect controls ${JSON.stringify(webBridge)}`)
+    assert(webBridge.agentTab === false && webBridge.agentPanel === false, `web runtime hides desktop Agent tab/panel ${JSON.stringify(webBridge)}`)
+    assert(webBridge.rect.width > 0 && webBridge.rect.left >= -1 && webBridge.rect.right <= webBridge.innerWidth + 1, `web Bridge panel fits viewport ${JSON.stringify(webBridge.rect)}`)
+    evidence.bridge.web = webBridge
 
     // --- separator keyboard -------------------------------------------------
     const keyboardStart = await evaluate(layoutExpression)
@@ -727,6 +839,31 @@ async function main() {
       cancelledTo: afterCancel.sidebarWidth,
     }
 
+    // --- inspector drag cancelled by real Escape key ------------------------
+    const escapeStart = await evaluate(layoutExpression)
+    const escapeCenter = await separatorRect()
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: escapeCenter.x, y: escapeCenter.y, button: 'none', buttons: 0 })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: escapeCenter.x, y: escapeCenter.y, button: 'left', buttons: 1, clickCount: 1 })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: escapeCenter.x - 64, y: escapeCenter.y, button: 'left', buttons: 1 })
+    await sleep(80)
+    const duringEscape = await evaluate(layoutExpression)
+    assert(duringEscape.sidebarWidth === escapeStart.sidebarWidth + 64, `inspector drag widens before Escape (${escapeStart.sidebarWidth} -> ${duringEscape.sidebarWidth})`)
+    await pressCdpKey('Escape')
+    const afterEscape = await evaluate(layoutExpression)
+    assert(afterEscape.sidebarWidth === escapeStart.sidebarWidth, `Escape cancels inspector drag and restores width (${afterEscape.sidebarWidth} === ${escapeStart.sidebarWidth})`)
+    assert(afterEscape.resizing === null, 'Escape cancel clears inspector resizing state')
+    assert(await evaluate(`document.activeElement === document.querySelector('[data-sidebar-separator]')`), 'Escape cancel returns focus to inspector separator')
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: escapeCenter.x - 64, y: escapeCenter.y, button: 'left', buttons: 0, clickCount: 1 })
+    await sleep(80)
+    const afterEscapeRelease = await evaluate(layoutExpression)
+    assert(afterEscapeRelease.sidebarWidth === escapeStart.sidebarWidth, 'inspector stays restored after releasing cancelled pointer')
+    evidence.separator.escapeCancel = {
+      from: escapeStart.sidebarWidth,
+      during: duringEscape.sidebarWidth,
+      restored: afterEscape.sidebarWidth,
+      afterRelease: afterEscapeRelease.sidebarWidth,
+    }
+
     // --- temporary window shrink keeps the requested width ------------------
     await pressSeparatorKey('End')
     const requested = await evaluate(layoutExpression)
@@ -735,8 +872,10 @@ async function main() {
     })
     await setViewport(1024, 700)
     const shrunk = await evaluate(layoutExpression)
+    // Shell layout reserves the 176 px tool rail + its 7 px separator, the
+    // 7 px inspector separator, and the 480 px viewport + 4 px chrome.
     assertLayout(shrunk, 'shrunk window', {
-      sidebarWidth: 1024 - 7 - 480 - 4,
+      sidebarWidth: 1024 - 176 - 7 - 7 - 480 - 4,
       viewportMin: 480,
     })
     assert(
@@ -755,15 +894,183 @@ async function main() {
       restored: grown.sidebarWidth,
     }
 
+    // --- left tool rail separator: vertical pointer + real keyboard ----------
+    const LT = '[data-workspace-separator="leftTools"]'
+    const ltStart = await separatorState(LT)
+    assert(ltStart !== null && ltStart.orientation === 'vertical', `left tool separator is vertical ${JSON.stringify(ltStart)}`)
+    assert(ltStart.now === ltStart.leftToolsWidth, 'left tool separator aria-valuenow matches rail width')
+    await pointerFocusSeparator(LT)
+    await pressSeparatorKey('ArrowRight', { selector: LT })
+    const ltGrown = await separatorState(LT)
+    assert(ltGrown.leftToolsWidth === ltStart.leftToolsWidth + 16 && ltGrown.now === ltGrown.leftToolsWidth, `left rail ArrowRight grows width (${ltStart.leftToolsWidth} -> ${ltGrown.leftToolsWidth})`)
+    await pressSeparatorKey('ArrowLeft', { selector: LT })
+    const ltRestored = await separatorState(LT)
+    assert(ltRestored.leftToolsWidth === ltStart.leftToolsWidth, `left rail ArrowLeft restores width (${ltRestored.leftToolsWidth})`)
+    await pressSeparatorKey('End', { selector: LT })
+    const ltEnd = await separatorState(LT)
+    assert(ltEnd.leftToolsWidth === ltEnd.max && ltEnd.now === ltEnd.max, `left rail End reaches max (${ltEnd.leftToolsWidth}/${ltEnd.max})`)
+    await pressSeparatorKey('Home', { selector: LT })
+    const ltHome = await separatorState(LT)
+    assert(ltHome.leftToolsWidth === ltHome.min && ltHome.min === 56, `left rail Home reaches 56px min (${ltHome.leftToolsWidth}/${ltHome.min})`)
+    await pressSeparatorKey('PageUp', { selector: LT })
+    const ltPageUp = await separatorState(LT)
+    assert(ltPageUp.leftToolsWidth > ltHome.leftToolsWidth, 'left rail PageUp widens from min')
+    for (let index = 0; index < 2; index += 1) {
+      await pressSeparatorKey('ArrowRight', { selector: LT })
+    }
+    const ltDragStart = await separatorState(LT)
+    const ltCenter = await separatorRect(LT)
+    await pointerDrag({
+      startX: ltCenter.x,
+      startY: ltCenter.y,
+      moves: [
+        { x: ltCenter.x + 20, y: ltCenter.y },
+        { x: ltCenter.x + 40, y: ltCenter.y },
+      ],
+    })
+    const ltDragged = await separatorState(LT)
+    assert(ltDragged.leftToolsWidth === ltDragStart.leftToolsWidth + 40, `left rail pointer drag widens by 40 (${ltDragStart.leftToolsWidth} -> ${ltDragged.leftToolsWidth})`)
+    assert(ltDragged.resizing === null, 'left rail pointer drag clears resizing state')
+    const ltCancelStart = await separatorState(LT)
+    const ltCancelCenter = await separatorRect(LT)
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: ltCancelCenter.x, y: ltCancelCenter.y, button: 'left', buttons: 1, clickCount: 1 })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: ltCancelCenter.x + 20, y: ltCancelCenter.y, button: 'left', buttons: 1 })
+    await sleep(70)
+    const ltDuringCancel = await separatorState(LT)
+    assert(ltDuringCancel.leftToolsWidth === ltCancelStart.leftToolsWidth + 20, 'left rail drag previews width before Escape')
+    await pressCdpKey('Escape')
+    const ltAfterCancel = await separatorState(LT)
+    assert(ltAfterCancel.leftToolsWidth === ltCancelStart.leftToolsWidth && ltAfterCancel.resizing === null && ltAfterCancel.active, `Escape cancels left rail drag and keeps focus ${JSON.stringify(ltAfterCancel)}`)
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: ltCancelCenter.x + 20, y: ltCancelCenter.y, button: 'left', buttons: 0, clickCount: 1 })
+    await sleep(70)
+    assert((await separatorState(LT)).leftToolsWidth === ltCancelStart.leftToolsWidth, 'left rail width stays restored after release')
+    evidence.separator.leftTools = {
+      start: ltStart.leftToolsWidth,
+      arrowRight: ltGrown.leftToolsWidth,
+      arrowLeft: ltRestored.leftToolsWidth,
+      end: ltEnd.leftToolsWidth,
+      home: ltHome.leftToolsWidth,
+      pageUp: ltPageUp.leftToolsWidth,
+      dragged: ltDragged.leftToolsWidth,
+      escapeFrom: ltCancelStart.leftToolsWidth,
+      escapeRestored: ltAfterCancel.leftToolsWidth,
+    }
+
+    // --- timeline dock separator: horizontal pointer + real keyboard --------
+    await pointerClickSelector('[data-mode="animate"]')
+    await waitFor(`document.querySelector('.app')?.dataset.workspace === 'animate'`, 'animate workspace for dock separator')
+    await sleep(220)
+    const DOCK = '[data-workspace-separator="dock"]'
+    const dockStart = await separatorState(DOCK)
+    assert(dockStart !== null && dockStart.orientation === 'horizontal' && dockStart.workspace === 'animate', `dock separator is horizontal in Animate ${JSON.stringify(dockStart)}`)
+    assert(dockStart.now === dockStart.dockHeight && dockStart.dockHeight >= 96, 'dock separator aria-valuenow matches dock height')
+    await pointerFocusSeparator(DOCK)
+    await pressSeparatorKey('ArrowUp', { selector: DOCK })
+    const dockGrown = await separatorState(DOCK)
+    assert(dockGrown.dockHeight === dockStart.dockHeight + 16 && dockGrown.now === dockGrown.dockHeight, `dock ArrowUp grows height (${dockStart.dockHeight} -> ${dockGrown.dockHeight})`)
+    await pressSeparatorKey('ArrowDown', { selector: DOCK })
+    const dockRestored = await separatorState(DOCK)
+    assert(dockRestored.dockHeight === dockStart.dockHeight, `dock ArrowDown restores height (${dockRestored.dockHeight})`)
+    await pressSeparatorKey('End', { selector: DOCK })
+    const dockEnd = await separatorState(DOCK)
+    assert(dockEnd.dockHeight === dockEnd.max && dockEnd.now === dockEnd.max, `dock End reaches max (${dockEnd.dockHeight}/${dockEnd.max})`)
+    await pressSeparatorKey('Home', { selector: DOCK })
+    const dockHome = await separatorState(DOCK)
+    assert(dockHome.dockHeight === dockHome.min && dockHome.min === 96, `dock Home reaches 96px min (${dockHome.dockHeight}/${dockHome.min})`)
+    await pressSeparatorKey('PageUp', { selector: DOCK })
+    const dockPageUp = await separatorState(DOCK)
+    assert(dockPageUp.dockHeight > dockHome.dockHeight, 'dock PageUp grows from min')
+    const dockDragStart = await separatorState(DOCK)
+    const dockCenter = await separatorRect(DOCK)
+    await pointerDrag({
+      startX: dockCenter.x,
+      startY: dockCenter.y,
+      moves: [
+        { x: dockCenter.x, y: dockCenter.y - 25 },
+        { x: dockCenter.x, y: dockCenter.y - 60 },
+      ],
+    })
+    const dockDragged = await separatorState(DOCK)
+    assert(dockDragged.dockHeight === dockDragStart.dockHeight + 60, `dock pointer drag grows height by 60 (${dockDragStart.dockHeight} -> ${dockDragged.dockHeight})`)
+    assert(dockDragged.resizing === null, 'dock pointer drag clears resizing state')
+    const dockCancelStart = await separatorState(DOCK)
+    const dockCancelCenter = await separatorRect(DOCK)
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dockCancelCenter.x, y: dockCancelCenter.y, button: 'left', buttons: 1, clickCount: 1 })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dockCancelCenter.x, y: dockCancelCenter.y - 40, button: 'left', buttons: 1 })
+    await sleep(70)
+    const dockDuringCancel = await separatorState(DOCK)
+    assert(dockDuringCancel.dockHeight === dockCancelStart.dockHeight + 40, 'dock drag previews height before Escape')
+    await pressCdpKey('Escape')
+    const dockAfterCancel = await separatorState(DOCK)
+    assert(dockAfterCancel.dockHeight === dockCancelStart.dockHeight && dockAfterCancel.resizing === null && dockAfterCancel.active, `Escape cancels dock drag and keeps focus ${JSON.stringify(dockAfterCancel)}`)
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dockCancelCenter.x, y: dockCancelCenter.y - 40, button: 'left', buttons: 0, clickCount: 1 })
+    await sleep(70)
+    assert((await separatorState(DOCK)).dockHeight === dockCancelStart.dockHeight, 'dock height stays restored after release')
+    evidence.separator.dock = {
+      start: dockStart.dockHeight,
+      arrowUp: dockGrown.dockHeight,
+      arrowDown: dockRestored.dockHeight,
+      end: dockEnd.dockHeight,
+      home: dockHome.dockHeight,
+      pageUp: dockPageUp.dockHeight,
+      dragged: dockDragged.dockHeight,
+      escapeFrom: dockCancelStart.dockHeight,
+      escapeRestored: dockAfterCancel.dockHeight,
+    }
+    await pointerClickSelector('[data-mode="object"]')
+    await waitFor(`document.querySelector('.app')?.dataset.editorMode === 'object'`, 'return to object after dock separator')
+    await sleep(180)
+
     // --- fresh app for the layout audit -------------------------------------
     await cdp.send('Page.reload', { ignoreCache: false })
     await waitFor(`document.querySelector('.workspace') !== null`, 'reload')
     await sleep(600)
+
+    // --- 280 px minimum inspector at all three target window sizes -----------
+    for (const [width, height] of [[1440, 900], [1280, 800], [1024, 700]]) {
+      await setViewport(width, height)
+      await setMode('object')
+      await pressSeparatorKey('Home')
+      await sleep(100)
+      const measure = await evaluate(layoutExpression)
+      const label = `${width}x${height} inspector min`
+      assertLayout(measure, label, {
+        sidebarWidth: 280,
+        min: 280,
+        viewportMin: 480,
+      })
+      const sep = await separatorState('[data-sidebar-separator]')
+      assert(sep.now === 280 && sep.orientation === 'vertical' && sep.active, `${label}: separator reports 280px and keeps focus ${JSON.stringify(sep)}`)
+      evidence.minInspector.push({
+        label,
+        sidebarWidth: measure.sidebarWidth,
+        viewportWidth: measure.viewport.width,
+        panelClientWidth: measure.panelClientWidth,
+        panelScrollWidth: measure.panelScrollWidth,
+        separator: { now: sep.now, min: sep.min, max: sep.max, orientation: sep.orientation, active: sep.active, rect: sep.rect },
+      })
+      const shot = `${width}x${height}-inspector-min.png`
+      await screenshot(shot)
+      evidence.screenshots.push(shot)
+    }
+    await setViewport(1440, 900)
+    const resetCenter = await separatorRect()
+    await pointerDrag({
+      startX: resetCenter.x,
+      startY: resetCenter.y,
+      moves: [
+        { x: resetCenter.x - 60, y: resetCenter.y },
+        { x: resetCenter.x - 120, y: resetCenter.y },
+      ],
+    })
+    const resetMeasure = await evaluate(layoutExpression)
+    assert(resetMeasure.sidebarWidth === 400, `inspector pointer drag restores default 400px before layout audit (${resetMeasure.sidebarWidth})`)
+    evidence.minInspectorReset = { sidebarWidth: resetMeasure.sidebarWidth }
     await addParts(24)
     await renameFirstPart(
       'VeryLongPartNameWithoutSpacesThatMustEllipsizeInsideThePartsRowWithoutScrollingTheWholePanel',
     )
-    await click('[data-part-id]')
+    await click('button[data-part-id]')
     await sleep(80)
     evidence.parts = {
       count: await evaluate(`document.querySelectorAll('[data-part-row]').length`),
@@ -783,11 +1090,7 @@ async function main() {
         await setMode(mode)
         const measure = await evaluate(layoutExpression)
         const label = `${size.width}x${size.height} ${mode}`
-        assertLayout(measure, label, {
-          min: measure.sidebarMin,
-          max: measure.sidebarMax,
-        })
-        evidence.sizes.push({
+        const entry = {
           label,
           mode,
           sidebarWidth: measure.sidebarWidth,
@@ -799,7 +1102,29 @@ async function main() {
           partsScrollHeight: measure.partsScrollHeight,
           partsClientHeight: measure.partsClientHeight,
           canvas: measure.canvas,
-        })
+        }
+        try {
+          assertLayout(measure, label, {
+            min: measure.sidebarMin,
+            max: measure.sidebarMax,
+          })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          entry.failure = message
+          evidence.failures.push({
+            label,
+            message,
+            overflowElements: measure.overflowElements,
+            containerOverflow: measure.containerOverflow,
+            controlOverflow: measure.controlOverflow,
+            panelScrollWidth: measure.panelScrollWidth,
+            panelClientWidth: measure.panelClientWidth,
+            evidence: 'RigTree status readouts (.rig-tree__status spans in src/ui/RigTree.css) include long unbroken part/geometry names and have no min-width:0 / overflow-wrap constraint, so the inspector scrolls horizontally in Animate.',
+            suggestedFix: 'Constrain .rig-tree__status spans (min-width:0, overflow-wrap:anywhere or text-overflow ellipsis) so long names wrap/ellipsize inside the inspector.',
+          })
+          console.error(`LAYOUT FAILURE ${label}: ${message}`)
+        }
+        evidence.sizes.push(entry)
         if (size.width === 1280 && mode === 'object') {
           await screenshot('1280x800-object.png')
           evidence.screenshots.push('1280x800-object.png')
@@ -932,6 +1257,14 @@ async function main() {
       'desktop Agent tab',
     )
     await sleep(600)
+    const desktopAvailability = await evaluate(`({
+      agentTab: document.querySelector('[data-sidebar-tab="agent"]') !== null,
+      agentPanel: document.querySelector('[data-sidebar-panel="agent"]') !== null,
+      bridgePresent: document.querySelector('[data-bridge-status]') !== null,
+    })`)
+    assert(desktopAvailability.agentTab && desktopAvailability.agentPanel, `desktop runtime exposes Agent tab/panel ${JSON.stringify(desktopAvailability)}`)
+    assert(desktopAvailability.bridgePresent === false, `desktop runtime removes browser Bridge panel ${JSON.stringify(desktopAvailability)}`)
+    evidence.bridge.desktop = desktopAvailability
     await click('[data-sidebar-tab="agent"]')
     await waitFor(
       `document.querySelector('[data-sidebar-panel="agent"]')?.hidden === false`,
@@ -1040,12 +1373,16 @@ async function main() {
     evidence.parts.preserved = preserved
 
     evidence.finishedAt = new Date().toISOString()
-    evidence.ok = true
+    evidence.ok = evidence.failures.length === 0
     writeFileSync(
       path.join(OUT, 'sidebar-resize-layout.json'),
       JSON.stringify(evidence, null, 2),
     )
-    console.log(JSON.stringify(evidence, null, 2))
+    if (evidence.failures.length > 0) {
+      console.error(JSON.stringify({ ok: false, failures: evidence.failures.map((entry) => ({ label: entry.label, message: entry.message })) }, null, 2))
+      process.exitCode = 1
+    }
+    console.log(JSON.stringify({ ...evidence, failures: evidence.failures.map((entry) => ({ label: entry.label, message: entry.message })) }, null, 2))
   } finally {
     try {
       cdp?.close()

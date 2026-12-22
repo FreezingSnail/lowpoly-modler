@@ -1,0 +1,225 @@
+import type { ReactElement } from 'react'
+import {
+  formatScale,
+  mismatchSummary,
+  scaleKeyStateLabel,
+  type AnimationTimelineController,
+} from './animationTimelineController'
+
+export interface AnimationTimelineTransportProps {
+  readonly controller: AnimationTimelineController
+}
+
+/**
+ * Persistent clip and playback controls. Holds no local state: clip-name and
+ * length drafts live on the shared controller so moving the transport between
+ * sidebar and dock never loses an edit.
+ */
+export default function AnimationTimelineTransport({
+  controller,
+}: AnimationTimelineTransportProps): ReactElement {
+  const props = controller.timelineProps
+  const activeClip = props.activeClip
+  const endFrame = controller.endFrame
+  const scaleState = controller.scaleState
+  const loopClosure = controller.loopClosure
+  const loopOpen = controller.loopOpen
+  const playing = props.playing
+
+  return (
+    <>
+      <div className="panel-section-heading">
+        <h3>Timeline</h3>
+        <span className="tool-readout" data-animation-target="">
+          {props.selectedNodeName === null ? 'No target' : props.selectedNodeName}
+        </span>
+      </div>
+
+      <div className="timeline-clip-row">
+        <label className="timeline-field">
+          <span>Clip</span>
+          <select
+            value={activeClip?.id ?? ''}
+            data-animation-clip-picker=""
+            onChange={(event) => controller.selectClip(event.target.value)}
+          >
+            <option value="">
+              {props.document.clips.length === 0 ? 'No clips' : 'Choose a clip'}
+            </option>
+            {props.document.clips.map((clip) => (
+              <option key={clip.id} value={clip.id}>
+                {clip.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <input
+          className="timeline-new-clip"
+          aria-label="New clip name"
+          placeholder="New clip"
+          value={controller.newClipName}
+          data-animation-new-clip-name=""
+          onChange={(event) =>
+            controller.setDraft('newClipName', event.target.value)
+          }
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              controller.createClip()
+            }
+          }}
+        />
+        <button
+          type="button"
+          data-animation-create-clip=""
+          onClick={() => controller.createClip()}
+        >
+          Add Clip
+        </button>
+      </div>
+
+      <div className="timeline-clip-row timeline-clip-manage-row">
+        <input
+          className="timeline-clip-name-input"
+          aria-label="Active clip name"
+          value={controller.clipNameDraft}
+          data-animation-clip-name-input=""
+          disabled={activeClip === null}
+          onChange={(event) =>
+            controller.setDraft('clipNameDraft', event.target.value)
+          }
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              controller.renameClip()
+            }
+          }}
+        />
+        <button
+          type="button"
+          data-animation-rename-clip=""
+          disabled={!controller.canRename}
+          onClick={() => controller.renameClip()}
+        >
+          Rename Clip
+        </button>
+        <button
+          type="button"
+          data-animation-delete-clip=""
+          disabled={activeClip === null}
+          onClick={() => controller.deleteClip()}
+        >
+          Delete Clip
+        </button>
+      </div>
+
+      <div className="timeline-transport" role="group" aria-label="Playback">
+        <button
+          type="button"
+          data-animation-play=""
+          aria-pressed={playing}
+          disabled={activeClip === null}
+          onClick={() => controller.togglePlay()}
+        >
+          {playing ? 'Pause' : 'Play'}
+        </button>
+        <button
+          type="button"
+          data-animation-loop=""
+          aria-pressed={activeClip?.loop ?? false}
+          disabled={activeClip === null}
+          onClick={() => controller.toggleLoop()}
+        >
+          Loop
+        </button>
+        <button
+          type="button"
+          data-animation-auto-key=""
+          aria-pressed={props.autoKey}
+          title="When armed, a completed Move, Rotate or Resize drag writes one key at the current frame"
+          onClick={() => controller.toggleAutoKey()}
+        >
+          Auto Key
+        </button>
+        <button
+          type="button"
+          data-animation-vertex-snap=""
+          aria-pressed={props.vertexSnapEnabled}
+          title="Round animated model vertices to a PS1-style screen grid while previewing the selected clip"
+          onClick={() => controller.toggleVertexSnap()}
+        >
+          Vertex Snap
+        </button>
+        <label className="timeline-field">
+          <span>Frame</span>
+          <input
+            type="number"
+            min={0}
+            max={endFrame}
+            step={1}
+            aria-label="Current frame"
+            data-animation-frame-input=""
+            value={String(Math.round(props.frame))}
+            disabled={activeClip === null}
+            onChange={(event) => controller.scrubFromInput(event.target.value)}
+          />
+        </label>
+        <label className="timeline-field">
+          <span>Length</span>
+          <input
+            type="number"
+            min={1}
+            step={1}
+            aria-label="Clip length"
+            data-animation-length-input=""
+            value={controller.lengthDraft}
+            disabled={activeClip === null}
+            onChange={(event) =>
+              controller.setDraft('lengthDraft', event.target.value)
+            }
+            onBlur={() => controller.commitLength()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                controller.commitLength()
+              }
+            }}
+          />
+        </label>
+      </div>
+
+      <div className="timeline-scale-row">
+        <span className="timeline-scale-label">Scale</span>
+        <span className="timeline-scale-value" data-animation-scale-value="">
+          {props.selectedScale === null ? '—' : formatScale(props.selectedScale)}
+        </span>
+        <span
+          className="timeline-scale-state"
+          data-animation-scale-state-label=""
+        >
+          {scaleKeyStateLabel(scaleState)}
+        </span>
+      </div>
+
+      {loopOpen && loopClosure !== null && (
+        <div
+          className="timeline-loop-warning"
+          role="status"
+          aria-live="polite"
+          data-animation-loop-warning=""
+        >
+          <span data-animation-loop-mismatches="">
+            Loop seam open · {mismatchSummary(loopClosure.mismatches)}
+          </span>
+          <button
+            type="button"
+            data-animation-close-loop=""
+            onClick={() => controller.closeLoop()}
+          >
+            Close Loop
+          </button>
+        </div>
+      )}
+    </>
+  )
+}

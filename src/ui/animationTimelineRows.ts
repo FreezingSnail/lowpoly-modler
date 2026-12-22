@@ -11,7 +11,20 @@
 
 import type { AnimationClip } from '../editor/animationTypes'
 import type { ProjectDocument } from '../editor/document'
+import type { RigDisplayModel } from '../viewport/rigDisplayModel'
 import { indexPartsTree } from './partsTree'
+import {
+  evaluateAnimationEditPolicy,
+  type AnimationEditIntent,
+  type AnimationEditPolicyContext,
+  type AnimationEditTargetState,
+} from './animationEditPolicy'
+import {
+  expandRigTreeAncestors,
+  type RigMaskResolution,
+  type RigTreeSelection,
+  type RigTreeState,
+} from './rigTreeModel'
 
 export interface TimelineRow {
   readonly nodeId: string
@@ -264,4 +277,296 @@ export function buildTimelineRows(
   }
 
   return rows
+}
+
+// ---------------------------------------------------------------------------
+// Rig hierarchy <-> existing node-selection synchronization (vxdf.8)
+//
+// The rig tree is a projection of the live document, not a second selection
+// owner. These pure helpers map between the existing selected group/parts
+// state and the tree's selected/primary ids so the tree, viewport bone picks
+// and timeline target rows all read and write the same stable node ids.
+// ---------------------------------------------------------------------------
+
+function uniqueIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const id of ids) {
+    if (id.length === 0 || seen.has(id)) continue
+    seen.add(id)
+    result.push(id)
+  }
+  return result
+}
+
+/** Derive the rig-tree selection from the editor's single selection state. */
+export function rigTreeSelectionFromNodeSelection(
+  selectedGroupId: string | null,
+  selectedPartIds: readonly string[],
+): RigTreeSelection {
+  if (selectedGroupId !== null) {
+    return { primaryTargetId: selectedGroupId, selectedIds: [selectedGroupId] }
+  }
+  const selectedIds = uniqueIds(selectedPartIds)
+  if (selectedIds.length === 0) {
+    return { primaryTargetId: null, selectedIds: [] }
+  }
+  return {
+    primaryTargetId: selectedIds[selectedIds.length - 1] ?? null,
+    selectedIds,
+  }
+}
+
+export interface RigNodeSelection {
+  readonly selectedGroupId: string | null
+  readonly selectedPartIds: readonly string[]
+}
+
+/**
+ * Map a rig-tree selection onto the existing group/parts selection state.
+ * Groups stay single-select (existing Parts semantics); multi-selection is
+ * preserved for parts with the primary target ordered last so `primaryPartId`
+ * remains the same stable node. Unknown/stale ids are ignored.
+ */
+export function nodeSelectionFromRigTreeSelection(
+  document: ProjectDocument,
+  selection: RigTreeSelection,
+): RigNodeSelection {
+  const groupIds = new Set(document.groups.map((group) => group.id))
+  const partIds = new Set(document.parts.map((part) => part.id))
+  const ordered = uniqueIds(selection.selectedIds).filter(
+    (id) => groupIds.has(id) || partIds.has(id),
+  )
+  const requestedPrimary =
+    selection.primaryTargetId !== null &&
+    (groupIds.has(selection.primaryTargetId) ||
+      partIds.has(selection.primaryTargetId)) &&
+    ordered.includes(selection.primaryTargetId)
+      ? selection.primaryTargetId
+      : (ordered[ordered.length - 1] ?? null)
+  if (requestedPrimary !== null && groupIds.has(requestedPrimary)) {
+    return { selectedGroupId: requestedPrimary, selectedPartIds: [] }
+  }
+  const selectedParts = ordered.filter((id) => partIds.has(id))
+  if (requestedPrimary !== null && partIds.has(requestedPrimary)) {
+    const withoutPrimary = selectedParts.filter((id) => id !== requestedPrimary)
+    return {
+      selectedGroupId: null,
+      selectedPartIds: [...withoutPrimary, requestedPrimary],
+    }
+  }
+  return { selectedGroupId: null, selectedPartIds: selectedParts }
+}
+
+/** Overlay the shared node selection onto session-only rig tree state. */
+export function withRigTreeSelection(
+  state: RigTreeState,
+  selection: RigTreeSelection,
+): RigTreeState {
+  const selectedIds = uniqueIds(selection.selectedIds)
+  const primaryTargetId =
+    selection.primaryTargetId !== null &&
+    selectedIds.includes(selection.primaryTargetId)
+      ? selection.primaryTargetId
+      : (selectedIds[selectedIds.length - 1] ?? null)
+  const sameSelection =
+    primaryTargetId === state.primaryTargetId &&
+    selectedIds.length === state.selectedIds.length &&
+    selectedIds.every((id, index) => state.selectedIds[index] === id)
+  if (sameSelection) {
+    return state
+  }
+  return {
+    ...state,
+    selectedIds,
+    primaryTargetId,
+    selectionAnchorId: primaryTargetId,
+  }
+}
+
+/**
+ * Reveal the primary/path ancestors for every selected target by clearing
+ * those ancestors from `collapsedIds`; the target's own disclosure state and
+ * search term are preserved.
+ */
+export function revealRigTreeSelectionAncestors(
+  model: RigDisplayModel,
+  state: RigTreeState,
+  selectedIds: readonly string[] = state.selectedIds,
+  options: { readonly document?: ProjectDocument } = {},
+): RigTreeState {
+  let collapsedIds = state.collapsedIds
+  for (const id of uniqueIds(selectedIds)) {
+    collapsedIds = expandRigTreeAncestors(model, collapsedIds, id, options)
+  }
+  if (collapsedIds === state.collapsedIds) {
+    return state
+  }
+  return { ...state, collapsedIds }
+}
+
+/** Find the non-camera timeline row for a stable node id, if present. */
+export function timelineRowForNode(
+  rows: readonly TimelineRow[],
+  nodeId: string | null,
+): TimelineRow | undefined {
+  if (nodeId === null) {
+    return undefined
+  }
+  return rows.find((row) => row.kind !== 'camera' && row.nodeId === nodeId)
+}
+
+/** Minimal element shape for scrolling a rendered timeline row into view. */
+export interface TimelineRowRevealElement {
+  getAttribute(name: string): string | null
+  scrollIntoView(options?: { block?: 'nearest' }): void
+}
+
+/** Minimal document shape used by the timeline row reveal helper. */
+export interface TimelineRowRevealRoot {
+  querySelectorAll(selector: string): Iterable<TimelineRowRevealElement>
+}
+
+/**
+ * Scroll the rendered timeline row for a stable node id into view without
+ * touching the frame, keys or selection. Camera rows expose an empty node id
+ * attribute, so only non-camera rows match.
+ */
+export function revealTimelineRowForNode(
+  root: TimelineRowRevealRoot | null,
+  nodeId: string | null,
+): boolean {
+  if (root === null || nodeId === null || nodeId.length === 0) {
+    return false
+  }
+  for (const row of root.querySelectorAll(
+    '.timeline-row[data-animation-row-node-id]',
+  )) {
+    if (row.getAttribute('data-animation-row-node-id') === nodeId) {
+      row.scrollIntoView({ block: 'nearest' })
+      return true
+    }
+  }
+  return false
+}
+
+function hiddenTargetReason(intent: AnimationEditIntent): string {
+  switch (intent) {
+    case 'pose-preview':
+    case 'pose-mirror-preview':
+      return 'Hidden target · show it before previewing reusable poses.'
+    case 'pose-apply':
+      return 'Hidden target · show it before applying reusable poses.'
+    case 'bake-preview':
+      return 'Hidden target · show it before previewing a bake.'
+    case 'bake-commit':
+      return 'Hidden target · show it before committing a bake.'
+    default:
+      return 'Hidden target · show it before editing.'
+  }
+}
+
+/**
+ * Evaluate one Rig/Pose edit intent against every affected node before staging
+ * or writing. Uses the .18 policy per node and additionally rejects hidden
+ * pose/bake targets, whose policy branches only inspect branch locks.
+ */
+export function rigTargetEditBlockReason(
+  intent: AnimationEditIntent,
+  nodeIds: readonly string[],
+  targetForNode: (nodeId: string) => AnimationEditTargetState,
+  context: Omit<AnimationEditPolicyContext, 'intent' | 'target'>,
+): string | null {
+  for (const nodeId of uniqueIds(nodeIds)) {
+    const target = targetForNode(nodeId)
+    const decision = evaluateAnimationEditPolicy({ ...context, intent, target })
+    if (!decision.allowed) {
+      return decision.reason
+    }
+    if (target.hidden === true) {
+      return hiddenTargetReason(intent)
+    }
+  }
+  return null
+}
+
+/**
+ * Owner joint id for a live node id in the rig display model. Geometry parts
+ * resolve to the joint that directly owns them; joints (including explicitly
+ * animated parts) resolve to themselves.
+ */
+export function rigControlOwnerJointId(
+  model: RigDisplayModel,
+  nodeId: string,
+): string | null {
+  if (model.jointIds.includes(nodeId)) {
+    return nodeId
+  }
+  for (const joint of model.joints) {
+    if (joint.geometryIds.includes(nodeId)) {
+      return joint.id
+    }
+  }
+  return null
+}
+
+/**
+ * Whether a live node id sits inside a locked control branch. Control mask
+ * resolution already propagates ancestor group locks to descendant joints;
+ * geometry attached to a locked/descendant joint is locked with it.
+ */
+export function isRigNodeControlLocked(
+  model: RigDisplayModel,
+  lockedJointIds: ReadonlySet<string> | readonly string[],
+  nodeId: string,
+): boolean {
+  const locked =
+    lockedJointIds instanceof Set
+      ? lockedJointIds
+      : new Set(lockedJointIds as readonly string[])
+  if (locked.size === 0) {
+    return false
+  }
+  const owner = rigControlOwnerJointId(model, nodeId)
+  return owner !== null && locked.has(owner)
+}
+
+/** Whether a node id is hidden by either session mask resolution. */
+export function isRigNodeHiddenByMasks(
+  controls: Pick<RigMaskResolution, 'hiddenIds'>,
+  mesh: Pick<RigMaskResolution, 'hiddenIds'>,
+  nodeId: string,
+): boolean {
+  return controls.hiddenIds.has(nodeId) || mesh.hiddenIds.has(nodeId)
+}
+
+export interface RigTargetGeometry {
+  readonly id: string
+  readonly name: string
+}
+
+/** Geometry attached to a joint target, or the target itself for mesh rows. */
+export function rigTargetAssociatedGeometry(
+  model: RigDisplayModel,
+  document: ProjectDocument,
+  nodeId: string | null,
+): RigTargetGeometry[] {
+  if (nodeId === null) {
+    return []
+  }
+  const partNames = new Map(
+    document.parts.map((part) => [part.id, part.name] as const),
+  )
+  const direct = model.joints.find((joint) => joint.id === nodeId)
+  const ids =
+    direct !== undefined
+      ? [...direct.geometryIds]
+      : model.unassociatedGeometryIds.includes(nodeId) ||
+          model.joints.some((joint) => joint.geometryIds.includes(nodeId))
+        ? [nodeId]
+        : []
+  return uniqueIds(ids).map((id) => ({
+    id,
+    name: partNames.get(id) ?? id,
+  }))
 }

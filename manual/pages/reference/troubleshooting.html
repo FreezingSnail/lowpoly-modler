@@ -5,17 +5,19 @@ section: reference
 order: 40
 -->
 <h1>Troubleshooting and status messages</h1>
-<p class="lede">Most failures are explained in place without losing work. Read the titlebar, toolbar inline error, sidebar status block and modal message before retrying.</p>
+<p class="lede">Most failures are explained in place without losing work. Read the titlebar, status-hints footer, contextual inline error, Inspector status block and modal message before retrying.</p>
 
 <h2 id="where-messages-appear">Where status and errors appear</h2>
 <table>
   <thead><tr><th>Location</th><th>Shows</th></tr></thead>
   <tbody>
     <tr><td>Titlebar project chrome</td><td>Project name, save state (<strong>Saved</strong>, <strong>● Unsaved</strong>, <strong>Saving…</strong>), active operation message or <strong>Error</strong>/<strong>Cancelled</strong>, recovered-project banner, host badge.</td></tr>
-    <tr><td>Toolbar inline errors</td><td>Open/save failures beside Save/Open, <code>data-import-error-inline</code> beside Import Model, <code>data-export-error-inline</code> beside Export.</td></tr>
-    <tr><td>Sidebar status block</td><td>Latest status message plus project/file/import/export errors; the sticky footer duplicates the latest status classification and project save state.</td></tr>
+    <tr><td>Top toolbar inline errors</td><td>Open/save failures beside Save/Open and import failures beside Import Model.</td></tr>
+    <tr><td>Render bar inline errors</td><td>Export failures appear beside the Export disclosure in the Render workspace even while the disclosure is closed.</td></tr>
+    <tr><td>Status-hints footer</td><td>Current workspace destination, context hint, tool/selection meta, shortcut legend and latest status message; visible even with panels collapsed.</td></tr>
+    <tr><td>Inspector status block and panel footer</td><td>Latest operation/refusal plus project/file/import/export errors; the sticky footer repeats operation classification, part count, selection and save state.</td></tr>
     <tr><td>Dialog inline messages</td><td>Export GLB/GIF/Sprite Sheet errors, save cancelled messages, dirty-project save/confirm messages, agent session errors, Aseprite pairing errors.</td></tr>
-    <tr><td>Viewport and panel regions</td><td>Lighting preview banner, viewport help panel, sun helper, Shape dock hints, timeline key alert.</td></tr>
+    <tr><td>Viewport and panel regions</td><td>Lighting preview banner, viewport help panel, sun helper, Shape tools dock hints, timeline key alert, Rig hierarchy diagnostics and Rig/Pose disabled reasons, viewport display validation.</td></tr>
   </tbody>
 </table>
 
@@ -35,21 +37,42 @@ order: 40
   </tbody>
 </table>
 
+<h2 id="workspace-display-problems">Workspace, display and Rig hierarchy problems</h2>
+<table>
+  <thead><tr><th>Message / symptom</th><th>Meaning and fix</th></tr></thead>
+  <tbody>
+    <tr><td><code>Close the &lt;dialog&gt; before switching workspaces.</code></td><td>A modal dialog or Add menu is open. Close or cancel it, then switch.</td></tr>
+    <tr><td><code>Finish the active gesture or press Escape before switching workspaces.</code></td><td>A drag, paint stroke, camera interaction, piloting or separator drag is active. Release or cancel it first.</td></tr>
+    <tr><td><code>Add Keyframe to save or discard the staged pose before leaving Animate.</code> / <code>Commit or cancel the IK preview before leaving Animate.</code> / <code>Cancel Set Pivot or Attach before leaving Animate.</code></td><td>Pending Animate work blocks leaving, entering Render, or switching submodes. Commit or discard the pose, commit/cancel the preview, cancel the Rig tool, or finish the gesture.</td></tr>
+    <tr><td>Render has no number shortcut</td><td>Expected: click <strong>Render</strong> in the workspace bar. Use <strong>Exit Render → &lt;source&gt;</strong> to return; direct workspace choices clear the return path.</td></tr>
+    <tr><td>Clean View hides my grid/overlays/bones/X-Ray</td><td>Expected: <strong>Clean View</strong> masks those controls (and Lit view/Vertex Snap) while preserving your desired settings; wireframe mode and edge style stay active. Click <strong>Exit Clean View</strong> to restore them.</td></tr>
+    <tr><td>Bone overlay missing or bones cannot be clicked</td><td>Turn on <strong>Bones</strong> and <strong>Overlays → Rig</strong> in display Options, exit Clean View, and enter Animate (bones draw outside Animate but are pickable only there). Hidden, isolated, locked branches or the Controls/Mesh mask state suppress or protect bones.</td></tr>
+    <tr><td>Rig hierarchy row hidden/locked unexpectedly</td><td>Controls and Mesh masks are independent; an ancestor's branch hide inherits unless a self-lock protects it, and a branch lock protects descendants. Use the matching mask tab, <strong>Show</strong>/<strong>Unlock</strong> or <strong>Restore isolation</strong>. Session state resets only on project replacement; node deletion prunes missing ids.</td></tr>
+    <tr><td>Rig hierarchy says <code>Primary target: … (hidden selection)</code> or <code>Locked branch · unlock it before dragging or keying.</code></td><td>Show/unlock the target branch in Controls or Mesh, or click <strong>Clear target</strong> and select a visible unlocked target.</td></tr>
+    <tr><td>Display changes seem to have vanished after reload</td><td>Expected: workspace, panel size, display preferences, bone prefs, Clean View and Rig hierarchy masks/collections/isolation are session-only and are not saved in the project. They also never change save state, undo history or exported content.</td></tr>
+  </tbody>
+</table>
+
 <h2 id="animation-problems">Animation and rig problems</h2>
 <table>
   <thead><tr><th>Message / symptom</th><th>Meaning and fix</th></tr></thead>
   <tbody>
-    <tr><td><code>Add or choose a clip before adding a keyframe</code></td><td>No active clip. Create a clip with <strong>Add Clip</strong> or select one in the Clip picker.</td></tr>
-    <tr><td><code>Select a part or pivot group to key</code></td><td>Select a target in Parts or the Timeline first.</td></tr>
+    <tr><td><code>Rig editing · Auto Key and animation key actions are unavailable. Switch to Pose to pose or key.</code></td><td>Animate is in Rig submode. Click <strong>Pose</strong>; if Auto Key is armed, turn it off before switching to Rig next time.</td></tr>
+    <tr><td><code>Switch to Pose to edit animation keys.</code> / <code>Switch to Pose to transform animated targets.</code> / <code>Switch to Pose to enable Auto Key.</code></td><td>The action belongs to Pose. Switch Animate to <strong>Pose</strong> after resolving pending work.</td></tr>
+    <tr><td><code>Turn off Auto Key before switching to Rig.</code> / <code>Turn off Auto Key before editing the rig.</code></td><td>Disarm Auto Key (or switch to Pose to disarm it) before any Rig edit.</td></tr>
+    <tr><td>Pose/Rig switch blocked by staged pose, preview, pending tool or gesture</td><td>Use <strong>Add Keyframe</strong> or <strong>Discard Staged Pose</strong>, commit/cancel the IK preview, cancel Set Pivot/Attach, or finish the gesture; the status names the exact action.</td></tr>
+    <tr><td><code>Cannot move this pivot while it has animation keys · remove the keys first</code> / <code>Cannot move the pivot of a keyed node · remove its animation keys first.</code></td><td>Set Pivot is blocked on keyed targets. Delete the keys in all clips before moving the hinge.</td></tr>
+    <tr><td><code>Locked branch · unlock it before keying.</code> / <code>Hidden part · show it before editing its keys.</code></td><td>A Rig hierarchy branch lock/hide (or Parts lock/hide) protects the target. Unlock/show it in the active mask or Parts.</td></tr>
+    <tr><td><code>Add or choose a clip before adding a keyframe</code></td><td>No active clip. Create a clip with <strong>Add Clip</strong> in the lower dock or select one in the Clip picker.</td></tr>
+    <tr><td><code>Select a part or pivot group to key</code></td><td>Select a target in Parts, Rig hierarchy, the Timeline or by clicking a viewport bone first.</td></tr>
     <tr><td><code>Pause playback before adding a keyframe</code></td><td>Press <strong>Pause</strong>; keys only write at whole paused frames.</td></tr>
     <tr><td><code>Group contains a locked part · unlock it before adding a keyframe</code> / <code>Selected target is locked or hidden · unlock or show it to add a keyframe</code></td><td>Unlock or reveal the part in Parts. Hidden/locked state is session-only; hidden parts still export.</td></tr>
-    <tr><td>Pose staged but no key appears</td><td>With Auto Key off, staged poses stay in memory until <strong>Add Keyframe</strong>. Scrubbing, playback, clip switching or leaving Animate discards staging. With Auto Key on, only a completed changed drag writes a key; unchanged or superseded gestures report <code>no key written</code>.</td></tr>
+    <tr><td>Pose staged but no key appears</td><td>With Auto Key off, staged poses stay in memory until <strong>Add Keyframe</strong>. Scrubbing, playback or clip switching discards staging; leaving Animate is blocked until you press <strong>Add Keyframe</strong> or <strong>Discard Staged Pose</strong>. With Auto Key on, only a completed changed drag writes a key; unchanged or superseded gestures report <code>no key written</code>.</td></tr>
     <tr><td><code>Auto Key gesture superseded · no key written</code></td><td>Tool, selection, clip, frame, lock state or revision changed mid-drag, or playback started. Redo the drag.</td></tr>
     <tr><td><code>Frame N already has a key for Beacon — key kept at frame M</code></td><td>Move destination occupied. Move/delete the existing key or choose another frame.</td></tr>
     <tr><td><code>Frame N is outside the clip (0–M)</code> or <code>Missing key</code></td><td>Move target is outside the clip or source key no longer exists. Lengthen the clip or reselect the key.</td></tr>
     <tr><td>Cannot shorten clip</td><td>A key lies past the new end frame (<code>Cannot shorten clip "…" to frame N: node "…" has a key at frame M</code>). Move/delete keys first.</td></tr>
     <tr><td>Loop seam warning</td><td>A looping clip's frame-0 and end poses differ. Use <strong>Close Loop</strong> or edit keys; the warning lists differing channels and can be dismissed by fixing the seam.</td></tr>
-    <tr><td><code>Cannot move this pivot while it has animation keys · remove the keys first</code></td><td>Set Pivot is blocked on keyed targets. Delete the keys in all clips before moving the hinge.</td></tr>
     <tr><td>Shared rig shows <code>changed</code> diagnostics</td><td>The recorded controls were removed, reparented or their rest transforms/pivots changed. Repair the hierarchy or revise the Shared Rig with a distinct namespace. Animation-library export stays blocked until compatible.</td></tr>
     <tr><td>Clip absent from animation library checklist</td><td>It is empty, targets a non-control node, or the rig is missing/changed. See <a href="animation/shared-rigs/">Shared Rigs</a>.</td></tr>
   </tbody>
@@ -61,7 +84,8 @@ order: 40
   <tbody>
     <tr><td>Lighting preview banner does not exit with Escape</td><td>A higher-priority surface owns Escape (Light panel open, dialog/menu, text field, active gesture, staged shape preview). Click <strong>Exit lighting preview</strong> or leave Paint mode. If Light panel is open, Escape first closes it.</td></tr>
     <tr><td>Sun doesn't move or seems wrong after orbit</td><td>If <strong>Sun locked to camera</strong> is active, the light basis follows the camera; click <strong>Lock sun to camera</strong> to return to world space, or use <strong>Reset dir</strong>/<strong>Reset sun</strong>.</td></tr>
-    <tr><td>No sun handle visible</td><td>Toggle <strong>Helpers</strong> in Light panel (session-only) or ensure Light panel Helpers is on; the handle is viewport-only and never exported.</td></tr>
+    <tr><td>No sun handle visible</td><td>Open Render → Light and ensure Helpers is on, plus viewport display Options → Overlays → Helpers is on and Clean View is off. These are session-only and the handle is viewport-only and never exported.</td></tr>
+    <tr><td>Light or presentation controls missing</td><td>They live in the Render workspace: Render bar for Lighting and Saved cameras, left tool rail for Presentation Antialias/Outlines/Background. Enter Render from the workspace bar.</td></tr>
     <tr><td><code>No viewport camera to capture</code></td><td>The viewport was not mounted yet. Wait for the scene to finish loading and click Capture again.</td></tr>
     <tr><td><code>Choose a saved camera to replace</code> / <code>Camera remove failed</code> / <code>Startup camera failed</code></td><td>Select a valid existing saved camera in the picker before Replace/Remove/Startup; failed edits preserve the project.</td></tr>
     <tr><td>Startup camera not applied on open</td><td>The startup id may be missing/dangling (removed camera), which falls back to the default view. Select the intended camera and press Startup again.</td></tr>
@@ -77,9 +101,11 @@ order: 40
     <tr><td><code>Import failed · current project preserved</code></td><td>Validation/conversion failed (skins, morph targets, compressed textures, oversized file, malformed glTF, missing resource). Read the error text; project/history untouched.</td></tr>
     <tr><td><code>Import paused · simplify sheet overflow · choose a retry</code></td><td>Simplify on Import could not pack. Press <strong>Retry import 16 px</strong>, <strong>Retry import 8 px</strong> or <strong>Import without Simplify</strong>. Nothing was committed.</td></tr>
     <tr><td>Import has warnings</td><td>Counted in the success status. Warnings describe simplified/omitted source features such as animation clips omitted (rest pose used), extra scenes, PBR maps, cameras/lights. Review source expectations.</td></tr>
-    <tr><td>Export GLB button disabled</td><td>Animation Library mode needs at least one eligible selected clip and a compatible Shared Rig; alerts name rig problems. Finish active edits first.</td></tr>
+    <tr><td>Cannot find Export controls</td><td>Enter <strong>Render</strong> from the workspace bar; <strong>Export</strong> and its GLB/GIF/Sprite Sheet actions are in the Render bar. Staged Animate work blocks entering Render until resolved.</td></tr>
+    <tr><td>Export differs after display/visibility changes</td><td>Verify the committed document, not editor display: workspace, Wireframe/mesh mode, X-Ray, Grid, Bones, edge style, overlays, Clean View, bone preferences and Rig hierarchy hide/lock/isolation/collections are session-only and never edit saved or exported data. A staged pose is not exported; commit keys with Add Keyframe. Reopen/export the same committed snapshot to confirm identical content.</td></tr>
+    <tr><td>Export GLB button disabled</td><td>Render → Export → Export GLB: Animation Library mode needs at least one eligible selected clip and a compatible Shared Rig; alerts name rig problems. Finish active edits first.</td></tr>
     <tr><td><code>Save cancelled · no file was written.</code></td><td>Desktop save dialog was dismissed. The GLB dialog stays open; retry or Cancel. Failed exports report <code>Export failed · project preserved</code>.</td></tr>
-    <tr><td><code>This project has no animation clips. Create a clip, then export a GIF.</code></td><td>GIF export needs at least one committed clip. Go to Animate and create/key a clip.</td></tr>
+    <tr><td><code>This project has no animation clips. Create a clip, then export a GIF.</code></td><td>GIF export needs at least one committed clip. Go to Animate, create a clip in the lower dock and key it, then return to Render to export.</td></tr>
     <tr><td><code>This project has no visible parts to export. Show a part, then retry.</code></td><td>GIF/sprite render had no visible geometry. Show a part in Parts (hidden parts are session-only).</td></tr>
     <tr><td><code>This project has no parts. Add a part before exporting a sprite sheet.</code> / <code>All parts are hidden. Show at least one part, then export again.</code></td><td>Sprite-sheet dialog empty state. Close the dialog, add or show a part, then reopen.</td></tr>
     <tr><td>GIF/sprite preview disappeared after changing a setting</td><td>Expected: settings changes invalidate the old preview/run. Press <strong>Capture &amp; Encode</strong> again or wait for recapture. Invalid settings show the planner error and disable export.</td></tr>

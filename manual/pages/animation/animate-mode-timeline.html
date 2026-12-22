@@ -1,25 +1,83 @@
 <!--
-title: Animate mode, clips and the timeline
-description: Enter Animate mode, create and manage clips, and use the 24 fps timeline, playback and loop controls.
+title: Animate workspace, rig hierarchy and timeline
+description: Enter the Animate workspace, use Pose versus Rig submodes, search and mask the Rig hierarchy, pick viewport bones, and use the lower 24 fps timeline dock with clips, playback and loops.
 section: animation
 order: 10
 -->
-<h1>Animate mode, clips and the timeline</h1>
-<p class="lede">Animate mode adds a Rig panel and a shared 24 fps Timeline to the Parts sidebar. Key rigid motion on parts and pivot groups, preview it in the viewport and export it as animation.</p>
+<h1>Animate workspace, rig hierarchy and timeline</h1>
+<p class="lede">The Animate workspace keeps the 3D viewport central and puts a resizable 24 fps timeline dock below it. Beside the viewport, the Inspector's Parts tab adds the <strong>Rig hierarchy</strong>, the <strong>Pose</strong>/<strong>Rig</strong> editing panel, key actions and Motion review. There is no Animation sidebar tab.</p>
 
-<h2 id="enter-animate">Entering and leaving Animate mode</h2>
-<p>Click <strong>Animate</strong> in the mode group or press <kbd>6</kbd>. The viewport starts showing the active clip's sampled pose at frame 0, and the sidebar replaces the Object tools with the <strong>Rig</strong> and <strong>Timeline</strong> panes under the Parts tree.</p>
+<h2 id="enter-animate">Entering and leaving Animate</h2>
+<p>Click <strong>Animate</strong> in the workspace bar or press <kbd>6</kbd>. Animate opens in the <strong>Pose</strong> submode with the lower timeline dock expanded, showing the active clip's sampled pose at frame 0. The left tool rail switches to Animate tools (Move <kbd>1</kbd>, Rotate <kbd>2</kbd>, Resize <kbd>3</kbd>, Snap and settings), and the Inspector's Parts tab is replaced by the Parts tree plus the Animate panels.</p>
 <ul>
-  <li>If a part or pivot group is already selected, Animate keeps that target. If nothing is selected, the status line prompts <code>Animate · select a part or pivot group in Parts</code>.</li>
-  <li>Clicking the active <strong>Animate</strong> button again returns to Object mode. Pressing <kbd>6</kbd> while already in Animate does not leave the mode; the status line says <code>Animate mode stays active · click Animate again to return to Object</code>. Press <strong>Object</strong> or choose <strong>Move</strong>, <strong>Rotate</strong> or <strong>Resize</strong> to return to Object mode.</li>
-  <li>Leaving Animate clears any staged pose, pauses playback and restores the rest pose with status <code>Object mode · rest pose restored</code>.</li>
+  <li>If a part or pivot group is already selected, Animate keeps that target; clicking a viewport bone, Rig hierarchy row, Parts row or timeline row synchronizes the same selection. With nothing selected the status asks you to select a part or pivot group.</li>
+  <li>Clicking the active <strong>Animate</strong> button again returns to Model Object and restores the rest pose with status <code>Object mode · rest pose restored</code>. Pressing <kbd>6</kbd> while already in Animate does not leave; the status says <code>Animate mode stays active · click Animate again to return to Object</code>. Choosing <strong>Object</strong>, <strong>Shape</strong>, <strong>Paint</strong> or <strong>Render</strong> also leaves Animate.</li>
+  <li>Leaving Animate clears transient Animate tool state and pauses playback. Pending work is never silently discarded: an active gesture reports <code>Finish the active gesture or press Escape before leaving Animate.</code>; a staged pose reports <code>Add Keyframe to save or discard the staged pose before leaving Animate.</code>; a staged IK preview reports <code>Commit or cancel the IK preview before leaving Animate.</code>; Set Pivot/Attach reports <code>Cancel Set Pivot or Attach before leaving Animate.</code> Open dialogs also block workspace switches.</li>
+  <li>The Animate workspace keeps the viewport, selection, controller, history, clip drafts and mounted timeline when you collapse/resize the dock, switch Inspector tabs or visit another workspace and return.</li>
 </ul>
-<p>Select targets in the Parts tree as usual: click a part or pivot group, <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>-click to add or remove parts, or Shift-click a row for a range. Selecting a timeline row selects the same node in Parts and the viewport.</p>
 
-<figure>
-  <img src="assets/images/bvq-animate-workspace.png" alt="Lowpoly Modler in Animate mode showing the Beacon box raised and rotated in the viewport, the Rig panel and the Timeline with the Beacon spin clip selected at frame 12" width="1440" height="1100" loading="lazy" decoding="async">
-  <figcaption>The Animate workspace with one clip and three keys. The Parts tree stays visible above Rig and Timeline; the Timeline lists keyed targets in scene-tree order.</figcaption>
-</figure>
+<h2 id="animate-workspace">Animate shell and lower timeline dock</h2>
+<ul>
+  <li><strong>Lower dock:</strong> the workspace bar shows a <strong>Timeline</strong>/<strong>Show Timeline</strong> toggle while Animate is active, and the horizontal separator above the dock resizes or collapses it. Collapsing keeps the remembered height and the clip/transport state. Other workspaces show the placeholder <em>Animate playback and tracks live in the lower timeline dock. Select Animate (6) to open it.</em></li>
+  <li><strong>Pinned transport and scrolling tracks:</strong> the clip picker, name/length fields and playback controls stay pinned above a scrollable ruler/key area, so long clips scroll without hiding transport.</li>
+  <li><strong>Inspector beside the viewport:</strong> the Parts tab holds the Parts tree, section jumps (<strong>Keys</strong>, <strong>Cameras</strong>, <strong>Rig tree</strong>, <strong>Rig</strong>, <strong>Motion</strong>) and the Animate panels. In the desktop shell, the <strong>Agent</strong> tab remains available and switching to it does not leave Animate or lose clip drafts; the browser keeps the Parts tab and its Agent bridge panel.</li>
+  <li><strong>Selection:</strong> select targets in Parts, the Rig hierarchy, a viewport bone or the timeline. Parts/rig-tree/timeline selections reveal matching rows without changing the frame, clip or keys. See <a href="animation/animate-mode-timeline/#rig-tree">Rig hierarchy</a> and <a href="animation/animate-mode-timeline/#rig-bones">Rig bone overlay selection</a>.</li>
+</ul>
+
+<h2 id="pose-vs-rig">Pose versus Rig submodes</h2>
+<p>Animate has two explicit editing submodes, chosen by the <strong>Pose</strong> and <strong>Rig</strong> buttons in the <strong>Rig and Pose controls</strong> panel. Entry and project replacement always default to <strong>Pose</strong>. Both sets of controls stay visible; inactive actions are disabled and expose the reason in their status text, so nothing is hidden or silently invoked.</p>
+<table>
+  <thead><tr><th scope="col">Submode</th><th scope="col">Owns</th><th scope="col">Available actions</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>Pose</strong></td>
+      <td>Animation transforms, reusable poses, keying and target bakes on an active clip.</td>
+      <td><strong>Auto Key</strong>, <strong>Add Keyframe</strong>, <strong>Discard Staged Pose</strong>, <strong>Reusable poses</strong> (<strong>Capture current pose</strong>, <strong>Preview</strong>, <strong>Apply</strong>, <strong>Remove pose</strong>, <strong>Mirror preview</strong>), the <strong>IK and target constraints</strong> preview/commit/cancel controls, and Animate Move/Rotate/Resize for the selected target.</td>
+    </tr>
+    <tr>
+      <td><strong>Rig</strong></td>
+      <td>Rest hierarchy, pivots, attachment and Shared Rig definition.</td>
+      <td><strong>Add Pivot</strong>, <strong>Set Pivot</strong>, <strong>Attach to Pivot</strong>/<strong>Cancel Attach</strong>, <strong>Detach</strong>, <strong>Preserve motion on attach/detach</strong>, and <strong>Create Shared Rig</strong>/<strong>Revise Shared Rig</strong>/<strong>Remove Shared Rig</strong>. The <strong>Pivot</strong> and <strong>Shared Rig</strong> readouts stay visible.</td>
+    </tr>
+  </tbody>
+</table>
+<p>Navigation, selection, scrubbing, Play/Pause, clip creation/renaming/length/loop/delete, and camera-lane keys, cuts, presets and path edits stay available in both submodes. The timeline dock displays the notice <code>Rig editing · Auto Key and animation key actions are unavailable. Switch to Pose to pose or key.</code> while Rig is active.</p>
+<ul>
+  <li><strong>Switching submodes:</strong> clicking the other submode reports <code>Rig editing · pivots, attachment and shared rig edits</code> or <code>Pose editing · transform, reusable poses and keyframes</code>. Switching never bakes or discards work. It is blocked with a status reason when any gesture or edit is active (<code>Finish the active gesture or press Escape before switching between Rig and Pose.</code>), a pose is staged (<code>Add Keyframe to save or discard the staged pose before switching between Rig and Pose.</code>), an IK preview is pending (<code>Commit or cancel the IK preview before switching between Rig and Pose.</code>), Set Pivot or Attach is pending (<code>Cancel Set Pivot or Attach before switching between Rig and Pose.</code>), or Auto Key is armed when switching to Rig (<code>Turn off Auto Key before switching to Rig.</code>).</li>
+  <li><strong>Pose permissions:</strong> transforms and key edits require a clip, a selected part or pivot group, no pending Rig tool/preview, and an unlocked/visible part or pivot group; keying is also blocked during playback. Camera targets do not satisfy node pose/key intents — camera keys use saved-camera selection. Arm Auto Key only from Pose; it can be disarmed from either submode.</li>
+  <li><strong>Rig permissions:</strong> Rig actions require the Rig submode and are blocked while Auto Key is armed, playback is running, a gesture/edit is active, or a pose/IK preview is pending. Set Pivot refuses a keyed node (on enable: <code>Cannot move this pivot while it has animation keys · remove the keys first</code>; if a keyed target reaches the drag policy: <code>Cannot move the pivot of a keyed node · remove its animation keys first.</code>), a hidden/locked branch, or a camera target. Attach, Detach and Shared Rig actions report their specific selection/lock/parent requirement in place.</li>
+  <li><strong>Pending tools:</strong> while <strong>Set Pivot</strong> or <strong>Attach to Pivot</strong> is active, other Rig/Pose edits are blocked with <code>Finish or cancel Set Pivot before another rig edit.</code> or <code>Finish or cancel Attach before another rig edit.</code> Use the same button again to cancel. Shared Rig creation/editing is covered in <a href="animation/shared-rigs/">Rig pivots and Shared Rigs</a>.</li>
+</ul>
+
+<h2 id="rig-tree">Rig hierarchy</h2>
+<p>The Inspector's <strong>Rig hierarchy</strong> panel is a session-only view derived from the live document. Joints come from non-socket pivot groups, Shared Rig controls, nodes targeted by any animation clip and the ancestor pivots needed to connect them. Parts attached to a pivot appear as mesh children; unassociated parts appear as mesh roots. An unrigged document has no fabricated controls — its rows are simply geometry rows, and the Controls mask is empty. A <strong>!</strong> badge and the diagnostics list flag issues such as a missing Shared Rig control, reparented or changed rest transform, missing parent/cycle, coincident pivots or ambiguous node ids.</p>
+
+<h3 id="rig-tree-masks">Controls and Mesh masks</h3>
+<p>The two mask tabs are independent: <strong>Controls</strong> contains joint rows for rig controls, while <strong>Mesh</strong> contains joint branches plus attached geometry and loose mesh rows. Visibility, lock, isolation and collections applied in one mask never leak into the other. Both masks are session-only: changing them never edits the project, undo history, save state or exports.</p>
+<ul>
+  <li><strong>Search:</strong> type in <strong>Search</strong> (placeholder <strong>Filter nodes</strong>) to filter rows by case-insensitive name substring. Matching rows and their ancestor paths stay visible; non-matching rows are hidden until the search is cleared. With no matches the panel says <code>No rig nodes match the current search.</code></li>
+  <li><strong>Primary target:</strong> the status line reads <code>Primary target: &lt;name&gt;</code>, adds the path and any associated geometry (for example <code>Geometry: Left Shoulder Pad</code>), and flags <code>(hidden selection)</code> or <code>Locked branch · unlock it before dragging or keying.</code>. <strong>Clear target</strong> clears the active target with status <code>Primary target cleared · select a part or pivot to key</code> so keying has no target.</li>
+  <li><strong>Show/hide:</strong> every row has a <strong>Visible</strong>/<strong>Hidden</strong> button (accessible name <strong>Hide &lt;label&gt;</strong> or <strong>Show &lt;label&gt;</strong>). On a branch it hides or shows that branch, including descendants; on a leaf it toggles that node. Hidden rows are dimmed/struck through and suppress their rig overlay geometry/hit targets. Status: <code>&lt;name&gt; hidden · still saved and exported</code> or <code>&lt;name&gt; visible</code>. Hidden geometry is not deleted, not removed from the document, and still exports.</li>
+  <li><strong>Lock:</strong> <strong>Locked</strong>/<strong>Unlocked</strong> toggles a session lock on the node (and its branch for editing). Locking protects visibility state and blocks dragging, pivot changes and keying on that branch, reporting <code>&lt;name&gt; locked · cannot be manipulated or keyed</code>; unlocking reports <code>&lt;name&gt; unlocked</code>. Locked branches are not pickable in the viewport.</li>
+  <li><strong>Isolate and restore:</strong> <strong>Isolate</strong> restricts the current mask to that branch and shows a banner <code>Isolated branch: &lt;id&gt;</code> with <strong>Restore isolation</strong>. Isolation is a nested stack: isolating another branch pushes it, and each <strong>Restore isolation</strong> pops one level with status <code>Isolation restored · previous visibility preserved</code>. Your prior hide, lock and collection settings remain intact. Isolating reports <code>&lt;name&gt; isolated · restore brings back previous visibility</code>.</li>
+  <li><strong>Session collections:</strong> under <strong>Session collections</strong>, type a name into <strong>Collection name</strong> (blank creates <code>Collection N</code>) and click <strong>New collection</strong> to create a named session collection with the currently selected nodes; status reports <code>Created visibility collection &lt;name&gt;</code>. Each entry has an enable checkbox (<strong>Enable collection &lt;name&gt;</strong>), an <strong>Add selected</strong> button (adds the current selection; disabled with no selection), and <strong>Delete</strong>. Enabled collections cover their members and descendant branches and can keep them visible alongside an isolated branch; disabling a collection reapplies its coverage. Rows show a count badge when they belong to one or more collections. Collection changes report <code>Updated visibility collection</code> or <code>Deleted visibility collection</code>.</li>
+  <li><strong>Project changes:</strong> renaming or moving nodes preserves session state; deleting nodes or undoing them prunes missing ids while keeping surviving masks, collections and isolation. Replacing the project resets search, collapse, selection, masks, collections and isolation.</li>
+</ul>
+
+<h3 id="rig-tree-selection">Selecting and navigating rows</h3>
+<ul>
+  <li>Click a row to select it as the primary target; <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>-click toggles additive selection; <kbd>Shift</kbd>-click selects the visible row range from the anchor. Selection routes through the same editor selection as Parts, viewport and timeline, reveals ancestors and scrolls Parts/timeline to the matching row without changing the frame, clip or keys. The row reports <code>&lt;name&gt; selected · key target ready</code> (or a multi-target status naming the primary).</li>
+  <li>Keyboard on a focused row: <kbd>↑</kbd>/<kbd>↓</kbd> move through rendered rows, <kbd>Home</kbd>/<kbd>End</kbd> jump to first/last, <kbd>→</kbd> expands or enters the first child, <kbd>←</kbd> collapses or jumps to the parent, and <kbd>Enter</kbd>/<kbd>Space</kbd> selects. Disclosure and row action buttons keep their own native activation. Clicking the disclosure arrow expands/collapses a branch; selection from elsewhere reveals ancestors automatically.</li>
+</ul>
+
+<h2 id="rig-bones">Rig bone overlay selection</h2>
+<p>Rig bones are editor-only overlay geometry drawn from the same rig display, never raycast into the mesh and never exported. To show and use them:</p>
+<ol>
+  <li>Open the viewport display strip's <strong>Options</strong> dialog and turn on <strong>Bones</strong> and <strong>Overlays → Rig</strong>. Choose <strong>Bone style</strong> <strong>Stick</strong>, <strong>Octahedral</strong> (default) or <strong>Wire</strong>, and optionally <strong>Bone X-Ray</strong>, <strong>Joints</strong>, <strong>Names</strong> and <strong>Axes</strong> in <strong>Rig display</strong>. Bone X-Ray is independent of the global X-Ray.</li>
+  <li>Bones appear in any workspace, but are pickable only inside Animate. <strong>Clean View</strong>, removing <strong>Bones</strong>, turning off <strong>Overlays → Rig</strong>, hiding/isolating a branch or a session lock suppresses drawing or picking. Hidden and locked branches never intercept picks.</li>
+  <li>In Animate, click a visible unlocked joint marker or bone segment. The hit selects its stable joint id, which is the pivot group or part owned by that node; the selection is highlighted in the viewport, Parts and timeline, and the Rig hierarchy shows it as primary. <kbd>Shift</kbd>+click toggles a part into the selection; a group remains single-select. Picking a bone never changes the playhead, active clip or workspace.</li>
+  <li>Use <strong>Clear target</strong> in the Rig hierarchy to clear the active target. Purely decorative mesh children are not promoted to bones unless they are explicit animation targets; loose or unrigged parts remain ordinary mesh selections.</li>
+</ol>
 
 <h2 id="frames-and-clips">The 24 fps frame model</h2>
 <p>Every clip shares one time base: <strong>24 frames per second</strong>. Frame <code>0</code> is always the clip start. <strong>Length</strong> is the positive integer <code>endFrame</code>, and authored keys live on integer frames from <code>0</code> through <code>endFrame</code> inclusive. While paused, the playhead snaps to whole frames; only active playback is fractional.</p>
@@ -27,7 +85,7 @@ order: 10
 
 <h3 id="create-a-clip">Create and select a clip</h3>
 <ol>
-  <li>In the Timeline <strong>Clip</strong> row, type a name into the <strong>New clip</strong> field or leave it blank to use <code>Clip N</code>.</li>
+  <li>In the lower dock's <strong>Clip</strong> row, type a name into the <strong>New clip</strong> field or leave it blank to use <code>Clip N</code>.</li>
   <li>Click <strong>Add Clip</strong> (or press <kbd>Enter</kbd> in the name field). A clip is created at 24 frames with loop off, becomes active, and the status line reports <code>Added clip &lt;name&gt; · 24 frames · loop off</code>.</li>
   <li>Use the <strong>Clip</strong> picker to switch clips. Its placeholder reads <code>No clips</code> or <code>Choose a clip</code>. Switching clips resets the playhead to frame 0 and discards unkeyed staging.</li>
 </ol>
@@ -44,26 +102,29 @@ order: 10
 </table>
 
 <h3 id="loop-seam">Loop seam warning and Close Loop</h3>
-<p>When a clip has loop enabled, the Timeline compares each track's frame-0 pose with its end-frame pose. If they differ, a warning appears:</p>
+<p>When a clip has loop enabled, the timeline compares each track's frame-0 pose with its end-frame pose. If they differ, a warning appears in the dock:</p>
 <blockquote><p><code>Loop seam open · &lt;node name&gt; (&lt;node id&gt;): position, rotation, scale</code> (only the differing channels are listed, and multiple tracks are separated by <code>·</code>).</p></blockquote>
 <p>Click <strong>Close Loop</strong> to copy every open track's resolved frame-zero pose to the end frame, or run <code>close-loop</code> through the edit DSL. Success reports <code>Closed loop on N track(s) · Cmd/Ctrl+Z to undo</code>; a clip whose seam is already closed reports that the loop is already closed. Keys are never rewritten automatically on load, playback or export.</p>
 
 <h2 id="playback-and-scrubbing">Playback, scrubbing and Vertex Snap</h2>
 <ul>
-  <li><strong>Play</strong> starts playback and changes to <strong>Pause</strong>. Starting from the end wraps to frame 0 when playing; a looping clip repeats at the end, and a non-looping clip stops on the end frame.</li>
-  <li><strong>Frame</strong> is a whole-number input. The range slider under the transport scrubs the same playhead. Scrubbing pauses playback and discards any unkeyed staged pose.</li>
-  <li><strong>Vertex Snap</strong> is a session-only preview toggle. While on, model vertices round to a PS1-style screen grid during playback and paused preview of the selected clip. Status: <code>Vertex Snap preview on · applies while a selected clip is playing or paused</code>, and <code>Vertex Snap preview off · smooth preview restored</code> when turned off. It never changes the document.</li>
+  <li><strong>Play</strong> starts playback and changes to <strong>Pause</strong>. Starting from the end wraps to frame 0 when playing; a looping clip repeats at the end, and a non-looping clip stops on the end frame. Entering Render or leaving Animate pauses playback at the current frame.</li>
+  <li><strong>Frame</strong> is a whole-number input and the range slider under the transport scrubs the same playhead. Scrubbing pauses playback and discards any unkeyed staged pose. Playback, scrubbing and clip selection remain available in both Pose and Rig submodes.</li>
+  <li><strong>Vertex Snap</strong> is a session-only preview toggle. While on, model vertices round to a PS1-style screen grid during playback and paused preview of the selected clip. Status: <code>Vertex Snap preview on · applies while a selected clip is playing or paused</code>, and <code>Vertex Snap preview off · smooth preview restored</code> when turned off. It never changes the document, and Clean View masks the editor override while preserving the toggle.</li>
 </ul>
 
-<h2 id="rows-and-keys">Timeline rows and keys</h2>
-<p>The ruler shows frame ticks from 0 to the clip length. Rows contain every keyed target in scene-tree order, plus the currently selected editable target when it has no keys yet. If the active clip has no rows, the pane says <code>No keyed targets · select a part or pivot, then Add Keyframe</code>.</p>
-<p>Clicking a key selects its node and moves the playhead to that key's frame. The selected-key line reads <code>Key for &lt;name&gt; at frame &lt;n&gt;</code> and adds <code>· N keys</code> when the row has more than one. Continue with <a href="animation/keys-and-poses/">Keys, poses and Auto Key</a> to author and move keys.</p>
+<h2 id="rows-and-keys">Timeline rows, keys and key actions</h2>
+<p>The scrollable ruler shows frame ticks from 0 to the clip length. Rows contain every keyed target in scene-tree order, plus the currently selected editable target when it has no keys yet; camera rows follow node rows when a clip has camera keys. If the active clip has no rows, the dock says <code>No keyed targets · select a part or pivot, then Add Keyframe</code>.</p>
+<p>Clicking a key selects its node and moves the playhead to that key's frame. The selected-key line reads <code>Key for &lt;name&gt; at frame &lt;n&gt;</code> and adds <code>· N keys</code> when the row has more than one. In the Inspector beside the viewport, the key-action row holds <strong>Add Keyframe</strong>, <strong>Add Camera Key</strong>, <strong>Delete Key</strong>, <strong>Move to</strong> and <strong>Move Key</strong>; Collapsible <strong>Markers</strong>, <strong>Camera Cuts</strong>, <strong>Camera Move</strong>, <strong>Camera Follow</strong> and <strong>Flythrough Path</strong> panels follow. <strong>Add Keyframe</strong> and node key edit/move/delete controls require Pose; camera key/cut/path actions stay available in both submodes unless the camera is locked or playback is running. Continue with <a href="animation/keys-and-poses/">Keys, poses and Auto Key</a>.</p>
+
+<h2 id="isolation">Display, rig visibility and export isolation</h2>
+<p>Workspace, panel, viewport-display and Rig hierarchy changes are session-only. Wireframe/mesh mode, X-Ray, Grid, Bones, edge style, overlays, Clean View, bone display preferences, Rig hierarchy search/collapse/selection, Controls/Mesh visibility, locks, isolation stacks and session collections never change the project document, revision, undo history, dirty state, saved <code>.lowpoly</code> archive or export bytes. Rig hierarchy hiding hides only rig overlay/hit targets and guards editing; geometry remains in the document and GLB output. Exported GLB/GIF/sprite snapshots reflect committed document data and keys only, never a staged viewport pose. See <a href="reference/faq-glossary/#faq-display-isolation">Do display changes affect saves or exports?</a></p>
 
 <h2 id="related">Related chapters</h2>
 <ul>
   <li><a href="animation/keys-and-poses/">Keys, poses and Auto Key</a> — position, rotation and scale keys, staged poses, Auto Key, moving and deleting keys.</li>
   <li><a href="animation/shared-rigs/">Rig pivots and Shared Rigs</a> — Set Pivot, Attach to Pivot and the reusable rig declaration.</li>
-  <li><a href="animation/worked-animation-example/">Worked example: Beacon spin</a> — build and verify a looping clip at frames 0, 12 and 24.</li>
-  <li><a href="lighting-cameras/cameras-and-presentation/">Cameras and presentation settings</a> — saved cameras for consistent framing of your animation.</li>
+  <li><a href="animation/worked-animation-example/">Worked example: select, pose, key, preview and export</a> — build a looping clip and deliver it from Render.</li>
+  <li><a href="lighting-cameras/cameras-and-presentation/">Cameras and presentation settings</a> — saved cameras, Render workspace and preview.</li>
   <li><a href="import-export/glb-export/">GLB export modes</a> and <a href="import-export/gif-and-sprite-export/">Animated GIF and sprite sheets</a> — deliver the motion you authored.</li>
 </ul>

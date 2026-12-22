@@ -93,6 +93,32 @@ import {
 import type { NodeLocalTransform } from '../scene/sceneMath'
 import type { MotionReviewSample } from '../editor/animationMotionReview'
 import { DocumentScene } from './sceneObjects'
+import {
+  DEFAULT_EFFECTIVE_VIEWPORT_DISPLAY,
+  ModelDisplayController,
+  renderModelDisplayFrame,
+  type RenderModelDisplayFrameOptions,
+  type RenderModelDisplayFrameResult,
+} from './modelDisplay'
+import type { ModelEdgeMode } from './modelEdges'
+import { RigOverlay } from './rigOverlay'
+import { buildRigDisplay } from './rigDisplayModel'
+import type { RigPickResult } from './rigPicking'
+import {
+  DEFAULT_RIG_VIEWPORT_PREFERENCES,
+  pickRigViewportTarget,
+  resolveRigSelectedIds,
+  resolveRigViewportGate,
+  resolveRigViewportMasks,
+  type RigViewportPreferences,
+} from './rigViewport'
+import {
+  createViewportDisplayState,
+  reduceViewportDisplay,
+  VIEWPORT_OVERLAYS,
+  type EffectiveViewportDisplay,
+  type ViewportDisplayState,
+} from '../ui/viewportDisplay'
 import { resolveLightingRig } from './ditheredLighting'
 import {
   editorRendererCreationOptions,
@@ -525,6 +551,35 @@ export interface ViewportProps {
    * Omitted = no camera helpers.
    */
   cameraHelpers?: ViewportCameraHelpers
+  /**
+   * vxdf.2 session-only viewport display preferences resolved by the host.
+   * Omitted = Solid without the editor wireframe overlay.
+   */
+  viewportDisplay?: EffectiveViewportDisplay
+  /**
+   * vxdf.2 wireframe topology source. Defaults to `boundary`, so modeled
+   * quads keep their four face-loop edges without a triangulation diagonal.
+   */
+  modelEdgeMode?: ModelEdgeMode
+  /**
+   * vxdf.7 session-only editor rig overlay preferences (style, independent
+   * bone X-Ray and names/joints/axes toggles). Never persisted.
+   */
+  rigPreferences?: RigViewportPreferences
+  /** vxdf.7 active IK preview joints highlighted with the distinct IK state. */
+  rigIkJointIds?: readonly string[]
+  /** vxdf.7 optional rig-mask ids forwarded from the rig hierarchy (.8). */
+  rigHiddenJointIds?: readonly string[]
+  rigHiddenSegmentIds?: readonly string[]
+  rigVisibleJointIds?: readonly string[]
+  rigIsolatedJointId?: string | null
+  rigLockedJointIds?: readonly string[]
+  rigLockedSegmentIds?: readonly string[]
+  /**
+   * vxdf.7 forward a picked stable rig joint id to existing node selection
+   * (group pivot or part) without touching the animation frame/workspace.
+   */
+  onSelectRigJoint?: (jointId: string, additive: boolean) => void
 }
 
 interface PaintTraceEntry {
@@ -548,6 +603,8 @@ interface DragState {
   lastY: number
   mode: 'orbit' | 'pan' | 'look' | 'select' | 'paint' | 'eyedropper' | 'fill'
   partId: string | null
+  /** Stable rig joint id when the select gesture started on a bone (vxdf.7). */
+  rigJointId: string | null
   additive: boolean
   moved: boolean
   pointerType: string
@@ -594,6 +651,10 @@ interface ViewportRuntime {
   isCameraInteractionActive: () => boolean
   syncCameraHelpers: () => void
   setMotionReview: (review: ViewportProps['motionReview']) => void
+  syncModelDisplay: () => void
+  syncViewportDisplay: () => void
+  syncRigOverlay: () => void
+  restoreXrayMaterials: () => void
 }
 
 function applyClearColor(
@@ -611,6 +672,292 @@ function applyClearColor(
     THREE.SRGBColorSpace,
   )
   renderer.setClearColor(color, 1)
+}
+
+/**
+ * vxdf.3: resolved overlay masks the viewport applies on top of the `.1`
+ * effective display. Clean View already masks the effective display to false
+ * for grid, X-Ray, overlays and editor overrides; this maps those masks onto
+ * concrete editor layers (and keeps legacy helpersVisible independent).
+ */
+export interface ViewportOverlayVisibility {
+  readonly grid: boolean
+  readonly references: boolean
+  readonly helpers: boolean
+  readonly selection: boolean
+  readonly rig: boolean
+  readonly motion: boolean
+  readonly xray: boolean
+  readonly editorOverrides: boolean
+}
+
+export function resolveViewportOverlayVisibility(
+  display: EffectiveViewportDisplay,
+  helpersVisible: boolean | undefined = true,
+): ViewportOverlayVisibility {
+  const legacyHelpers = helpersVisible !== false
+  return {
+    grid: display.grid,
+    references: display.overlays.references && legacyHelpers,
+    helpers: display.overlays.helpers && legacyHelpers,
+    selection: display.overlays.selection,
+    rig: display.overlays.rig,
+    motion: display.overlays.motion,
+    xray: display.xray,
+    editorOverrides: display.editorOverrides,
+  }
+}
+
+/**
+ * App preference baseline: the `.1` reducer defaults (Solid, grid on,
+ * editor overrides off) plus every existing editor overlay visible. Clean
+ * View still masks the effective copies without changing these choices.
+ */
+export function createDefaultViewportDisplayState(): ViewportDisplayState {
+  let state = createViewportDisplayState()
+  for (const overlay of VIEWPORT_OVERLAYS) {
+    state = reduceViewportDisplay(state, {
+      type: 'set-overlay',
+      overlay,
+      enabled: true,
+    })
+  }
+  return state
+}
+
+/** Omitted `viewportDisplay` host fallback: preserve historical overlays. */
+export const LEGACY_EFFECTIVE_VIEWPORT_DISPLAY: EffectiveViewportDisplay = {
+  ...DEFAULT_EFFECTIVE_VIEWPORT_DISPLAY,
+  overlays: {
+    helpers: true,
+    references: true,
+    selection: true,
+    rig: true,
+    motion: true,
+  },
+  editorOverrides: true,
+}
+
+/** Editor-only surface opacity multiplier while mesh X-Ray is active. */
+export const XRAY_SURFACE_OPACITY = 0.35
+
+interface SavedXrayMaterialState {
+  readonly material: THREE.Material
+  readonly transparent: boolean
+  readonly opacity: number
+  readonly depthWrite: boolean
+  readonly alphaTest: number
+  readonly side: THREE.Side
+  readonly shaderOpacity: number | undefined
+  readonly shaderAlphaMode: number | undefined
+}
+
+function shaderUniformNumber(
+  material: THREE.Material,
+  name: string,
+): number | undefined {
+  const uniforms = (material as THREE.ShaderMaterial).uniforms
+  if (uniforms === undefined || uniforms === null) {
+    return undefined
+  }
+  const uniform = uniforms[name]
+  return uniform !== undefined && typeof uniform.value === 'number'
+    ? uniform.value
+    : undefined
+}
+
+function restoreXrayMaterial(saved: SavedXrayMaterialState): void {
+  const material = saved.material
+  const programChanged =
+    material.transparent !== saved.transparent ||
+    material.alphaTest !== saved.alphaTest
+  material.transparent = saved.transparent
+  material.opacity = saved.opacity
+  material.depthWrite = saved.depthWrite
+  material.alphaTest = saved.alphaTest
+  material.side = saved.side
+  const uniforms = (material as THREE.ShaderMaterial).uniforms
+  if (saved.shaderOpacity !== undefined && uniforms?.uOpacity !== undefined) {
+    uniforms.uOpacity.value = saved.shaderOpacity
+  }
+  if (
+    saved.shaderAlphaMode !== undefined &&
+    uniforms?.uAlphaMode !== undefined
+  ) {
+    uniforms.uAlphaMode.value = saved.shaderAlphaMode
+  }
+  if (programChanged) {
+    material.needsUpdate = true
+  }
+}
+
+/**
+ * Transient editor-only X-Ray material override (vxdf.3).
+ *
+ * Mutates only the rendered viewport meshes' material render state (never
+ * the document), including translucent BLEND materials, MASK cutout alpha
+ * modes, shader opacity uniforms and depth flags. `sync(root, false)` or
+ * `restore()` puts every saved value back verbatim; repeated calls are
+ * idempotent and safe after a throw or project replacement.
+ */
+export class XrayMaterialOverride {
+  private readonly saved = new Map<THREE.Material, SavedXrayMaterialState>()
+  private applied = false
+
+  get active(): boolean {
+    return this.applied
+  }
+
+  get materialCount(): number {
+    return this.saved.size
+  }
+
+  /**
+   * Reconcile the override with the currently rendered mesh materials.
+   * `false` restores everything; `true` snapshots and ghosts new materials
+   * and restores stale ones that left the root. Returns the live count.
+   */
+  sync(root: THREE.Object3D, enabled: boolean): number {
+    if (!enabled) {
+      this.restore()
+      return 0
+    }
+    const seen = new Set<THREE.Material>()
+    root.traverse((object) => {
+      const material = (object as THREE.Mesh).material as
+        | THREE.Material
+        | THREE.Material[]
+        | undefined
+      if (material === undefined) {
+        return
+      }
+      const list = Array.isArray(material) ? material : [material]
+      for (const entry of list) {
+        if (entry === undefined || seen.has(entry)) {
+          continue
+        }
+        seen.add(entry)
+        if (!this.saved.has(entry)) {
+          this.saveAndMutate(entry)
+        }
+      }
+    })
+    for (const [material, saved] of [...this.saved]) {
+      if (!seen.has(material)) {
+        restoreXrayMaterial(saved)
+        this.saved.delete(material)
+      }
+    }
+    this.applied = true
+    return this.saved.size
+  }
+
+  /** Snapshot and ghost every unique material under `root`; returns count. */
+  apply(root: THREE.Object3D): number {
+    return this.sync(root, true)
+  }
+
+  /** Restore every saved material state verbatim; idempotent. */
+  restore(): boolean {
+    const restored = this.saved.size > 0
+    for (const saved of this.saved.values()) {
+      restoreXrayMaterial(saved)
+    }
+    this.saved.clear()
+    this.applied = false
+    return restored
+  }
+
+  private saveAndMutate(material: THREE.Material): void {
+    const shaderOpacity = shaderUniformNumber(material, 'uOpacity')
+    const shaderAlphaMode = shaderUniformNumber(material, 'uAlphaMode')
+    this.saved.set(material, {
+      material,
+      transparent: material.transparent,
+      opacity: material.opacity,
+      depthWrite: material.depthWrite,
+      alphaTest: material.alphaTest,
+      side: material.side,
+      shaderOpacity,
+      shaderAlphaMode,
+    })
+    const baseOpacity = shaderOpacity ?? material.opacity
+    const xrayOpacity =
+      Math.min(1, Math.max(0, baseOpacity)) * XRAY_SURFACE_OPACITY
+    // Side stays untouched so Three's picking raycast (which honours
+    // material.side) keeps the exact document-facing hit results. Switching
+    // transparent changes the built-in OPAQUE shader define (alpha forced
+    // to 1), so the material program must refresh once per X-Ray toggle.
+    const programChanged = !material.transparent || material.alphaTest !== 0
+    material.transparent = true
+    material.opacity = xrayOpacity
+    material.depthWrite = false
+    material.alphaTest = 0
+    const uniforms = (material as THREE.ShaderMaterial).uniforms
+    if (shaderOpacity !== undefined && uniforms?.uOpacity !== undefined) {
+      uniforms.uOpacity.value = xrayOpacity
+    }
+    // MASK would discard the ghosted alpha; OPAQUE forces alpha to 1.
+    // Mode 0 lets the normal shader emit the translucent xray alpha.
+    if (shaderAlphaMode !== undefined && uniforms?.uAlphaMode !== undefined) {
+      uniforms.uAlphaMode.value = 0
+    }
+    if (programChanged) {
+      material.needsUpdate = true
+    }
+  }
+}
+
+export interface ViewportDisplayFrameOptions
+  extends Omit<RenderModelDisplayFrameOptions, 'meshMode'> {
+  readonly display: EffectiveViewportDisplay
+  readonly xrayOverride?: XrayMaterialOverride
+}
+
+/**
+ * Render one editor frame with the effective display applied. Mesh X-Ray
+ * ghosts document surfaces in Solid and Solid + Wireframe; in Wireframe Only
+ * it disables the depth prepass so hidden wireframe segments stay visible.
+ * Materials and depth flags are restored in every exit path; project data,
+ * selection and export scenes are never touched.
+ */
+export function renderViewportDisplayFrame(
+  options: ViewportDisplayFrameOptions,
+): RenderModelDisplayFrameResult {
+  const { display, depthMaterial } = options
+  const persistent = options.xrayOverride !== undefined
+  const xray = options.xrayOverride ?? new XrayMaterialOverride()
+  const wireframeOnly = display.meshMode === 'wireframe'
+  const ghostSurfaces = display.xray && !wireframeOnly
+  const disableWireDepthPrepass = display.xray && wireframeOnly
+  const previousDepthWrite = depthMaterial.depthWrite
+  let rendered = false
+  try {
+    if (persistent || ghostSurfaces) {
+      xray.sync(options.modelRoot, ghostSurfaces)
+    }
+    if (disableWireDepthPrepass) {
+      depthMaterial.depthWrite = false
+    }
+    const result = renderModelDisplayFrame({
+      renderer: options.renderer,
+      scene: options.scene,
+      camera: options.camera,
+      modelRoot: options.modelRoot,
+      overlayRoot: options.overlayRoot,
+      meshMode: display.meshMode,
+      depthMaterial,
+    })
+    rendered = true
+    return result
+  } finally {
+    if (disableWireDepthPrepass) {
+      depthMaterial.depthWrite = previousDepthWrite
+    }
+    if (ghostSurfaces && (!persistent || !rendered)) {
+      xray.restore()
+    }
+  }
 }
 
 const DRAG_THRESHOLD_PX = 4
@@ -719,6 +1066,66 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   )
   const ditheredLightingRef = useRef(props.ditheredLighting)
   const continuousLightingRef = useRef(props.continuousLighting ?? false)
+  // vxdf.2/.3 session-only display preferences and topology mode. Resolved
+  // on every render so runtime sync/render reads the committed host values.
+  const resolvedViewportDisplay =
+    props.viewportDisplay ?? LEGACY_EFFECTIVE_VIEWPORT_DISPLAY
+  const viewportDisplayRef = useRef<EffectiveViewportDisplay>(
+    resolvedViewportDisplay,
+  )
+  viewportDisplayRef.current = resolvedViewportDisplay
+  const currentOverlayVisibility = (): ViewportOverlayVisibility =>
+    resolveViewportOverlayVisibility(
+      viewportDisplayRef.current,
+      helpersVisibleRef.current,
+    )
+  const resolvedOverlayVisibility = resolveViewportOverlayVisibility(
+    resolvedViewportDisplay,
+    props.helpersVisible,
+  )
+  const modelEdgeModeRef = useRef<ModelEdgeMode>(
+    props.modelEdgeMode ?? 'boundary',
+  )
+  modelEdgeModeRef.current = props.modelEdgeMode ?? 'boundary'
+  // vxdf.7 rig overlay preferences and optional rig masks resolved on every
+  // render so the runtime always reads the latest host values.
+  const rigPreferencesRef = useRef<RigViewportPreferences>(
+    props.rigPreferences ?? DEFAULT_RIG_VIEWPORT_PREFERENCES,
+  )
+  rigPreferencesRef.current =
+    props.rigPreferences ?? DEFAULT_RIG_VIEWPORT_PREFERENCES
+  const rigIkJointIdsRef = useRef<readonly string[]>(
+    props.rigIkJointIds ?? [],
+  )
+  rigIkJointIdsRef.current = props.rigIkJointIds ?? []
+  const rigHiddenJointIdsRef = useRef<readonly string[]>(
+    props.rigHiddenJointIds ?? [],
+  )
+  rigHiddenJointIdsRef.current = props.rigHiddenJointIds ?? []
+  const rigHiddenSegmentIdsRef = useRef<readonly string[]>(
+    props.rigHiddenSegmentIds ?? [],
+  )
+  rigHiddenSegmentIdsRef.current = props.rigHiddenSegmentIds ?? []
+  const rigVisibleJointIdsRef = useRef<readonly string[] | undefined>(
+    props.rigVisibleJointIds,
+  )
+  rigVisibleJointIdsRef.current = props.rigVisibleJointIds
+  const rigIsolatedJointIdRef = useRef<string | null>(
+    props.rigIsolatedJointId ?? null,
+  )
+  rigIsolatedJointIdRef.current = props.rigIsolatedJointId ?? null
+  const rigLockedJointIdsRef = useRef<readonly string[]>(
+    props.rigLockedJointIds ?? [],
+  )
+  rigLockedJointIdsRef.current = props.rigLockedJointIds ?? []
+  const rigLockedSegmentIdsRef = useRef<readonly string[]>(
+    props.rigLockedSegmentIds ?? [],
+  )
+  rigLockedSegmentIdsRef.current = props.rigLockedSegmentIds ?? []
+  const onSelectRigJointRef = useRef(props.onSelectRigJoint)
+  useEffect(() => {
+    onSelectRigJointRef.current = props.onSelectRigJoint
+  }, [props.onSelectRigJoint])
   // Retained across antialias renderer recreations so the user's camera
   // (including orthographic named-view state) survives a fresh GL context.
   const referenceRef = useRef<ReferenceHandle>(null)
@@ -1053,12 +1460,17 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
   useEffect(() => {
     continuousLightingRef.current = props.continuousLighting ?? false
-    runtimeRef.current?.setContinuousLighting(props.continuousLighting ?? false)
-  }, [props.continuousLighting])
+    runtimeRef.current?.setContinuousLighting(
+      (props.continuousLighting ?? false) &&
+        viewportDisplayRef.current.editorOverrides,
+    )
+  }, [props.continuousLighting, props.viewportDisplay])
 
   useEffect(() => {
-    runtimeRef.current?.setVertexSnap(props.vertexSnap === true)
-  }, [props.vertexSnap])
+    runtimeRef.current?.setVertexSnap(
+      props.vertexSnap === true && viewportDisplayRef.current.editorOverrides,
+    )
+  }, [props.vertexSnap, props.viewportDisplay])
 
   useEffect(() => {
     runtimeRef.current?.setBackground(props.background)
@@ -1150,21 +1562,75 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const grid = new THREE.GridHelper(20, 20, 0x5d7fa3, 0x2f3945)
     grid.material.transparent = true
     grid.material.opacity = 0.85
+    grid.visible = currentOverlayVisibility().grid
     scene.add(grid)
 
     const documentScene = new DocumentScene({
       ditheredLighting: ditheredLightingRef.current,
       // continuousLighting handled via setContinuousLighting below (initial
       // ref value applied right after construction).
-      vertexSnap: props.vertexSnap === true,
+      vertexSnap:
+        props.vertexSnap === true &&
+        viewportDisplayRef.current.editorOverrides,
       vertexSnapAspect: host.clientWidth / Math.max(host.clientHeight, 1),
       previewOverrides: props.previewOverrides,
       outlines: props.outlines ?? false,
     })
-    documentScene.setContinuousLightingEnabled(continuousLightingRef.current)
+    documentScene.setContinuousLightingEnabled(
+      continuousLightingRef.current &&
+        viewportDisplayRef.current.editorOverrides,
+    )
+    documentScene.guidesRoot.visible = currentOverlayVisibility().helpers
     scene.add(documentScene.root)
     scene.add(documentScene.guidesRoot)
     scene.add(documentScene.outlineRoot)
+
+    // vxdf.2 editor-only wireframe overlay + depth occluder. Sibling of the
+    // DocumentScene roots: never part of document bounds, picking or export.
+    const modelDisplay = new ModelDisplayController({
+      meshMode: viewportDisplayRef.current.meshMode,
+      edgeStyle: viewportDisplayRef.current.edge,
+      modelEdgeMode: modelEdgeModeRef.current,
+      width: host.clientWidth,
+      height: host.clientHeight,
+      pixelRatio: renderer.getPixelRatio(),
+    })
+    // vxdf.3: transient editor-only surface ghosting; restored after each
+    // frame so document/export materials are never changed between frames.
+    const xrayOverride = new XrayMaterialOverride()
+    scene.add(modelDisplay.root)
+
+    // vxdf.7 dedicated editor-only rig overlay, a sibling of DocumentScene
+    // alongside motion review. Owns its buffers; recreated on project
+    // replacement and disposed on antialias recreation/unmount.
+    let rigOverlay: RigOverlay | null = null
+    let rigOverlayGeneration: number | null = null
+    let rigHoveredId: string | null = null
+    const createRigOverlay = (): RigOverlay => {
+      const prefs = rigPreferencesRef.current
+      return new RigOverlay({
+        style: prefs.style,
+        xray: prefs.boneXray,
+        showJoints: prefs.showJoints,
+        showLabels: prefs.showLabels,
+        showAxes: prefs.showAxes,
+        width: host.clientWidth,
+        height: host.clientHeight,
+        pixelRatio: renderer.getPixelRatio(),
+      })
+    }
+    const disposeRigOverlay = (): void => {
+      if (rigOverlay === null) {
+        return
+      }
+      rigOverlay.dispose()
+      scene.remove(rigOverlay.root)
+      rigOverlay = null
+      rigOverlayGeneration = null
+    }
+    rigOverlay = createRigOverlay()
+    rigOverlayGeneration = projectGenerationRef.current
+    scene.add(rigOverlay.root)
 
     const shapeGroup = new THREE.Group()
     shapeGroup.name = 'ShapeOverlay'
@@ -1172,6 +1638,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const motionReviewGroup = new THREE.Group()
     motionReviewGroup.name = 'MotionReviewOverlay'
     motionReviewGroup.userData.nonPickable = true
+    motionReviewGroup.visible = currentOverlayVisibility().motion
     scene.add(motionReviewGroup)
     const clearMotionReview = (): void => {
       for (const child of [...motionReviewGroup.children]) {
@@ -1184,6 +1651,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
     const setMotionReview = (review: ViewportProps['motionReview']): void => {
       clearMotionReview()
+      motionReviewGroup.visible = currentOverlayVisibility().motion
       if (!review) {
         requestRender()
         return
@@ -1309,7 +1777,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const rebuildCameraHelperGeometry = (): void => {
       disposeCameraHelperGeometry()
       const helpers = cameraHelpersRef.current
-      if (helpersVisibleRef.current === false || helpers === undefined) return
+      if (!currentOverlayVisibility().helpers || helpers === undefined) return
       const aspect = Math.max(host.clientWidth, 1) / Math.max(host.clientHeight, 1)
       for (const record of helpers.cameraMode ? helpers.cameras : []) {
         const preview =
@@ -1409,6 +1877,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const helpers = cameraHelpersRef.current
       const path = helpers?.path
       if (
+        !currentOverlayVisibility().helpers ||
         helpers === undefined ||
         path === undefined ||
         path === null ||
@@ -1531,6 +2000,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       const helpers = cameraHelpersRef.current
       const record = helpers?.cameras.find((camera) => camera.id === cameraId)
       if (
+        !currentOverlayVisibility().helpers ||
         helpers === undefined ||
         helpers.cameraMode !== true ||
         record === undefined ||
@@ -1642,7 +2112,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       cameraHelperButtons.clear()
       cameraPathButtons.clear()
       const helpers = cameraHelpersRef.current
-      if (helpersVisibleRef.current === false || helpers === undefined) return
+      if (!currentOverlayVisibility().helpers || helpers === undefined) return
       for (const record of helpers.cameraMode ? helpers.cameras : []) {
         const button = document.createElement('button')
         button.type = 'button'
@@ -1698,7 +2168,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const updateCameraHelperOverlayNow = (): void => {
       const helpers = cameraHelpersRef.current
-      const visible = helpersVisibleRef.current !== false && helpers !== undefined
+      const visible =
+        currentOverlayVisibility().helpers && helpers !== undefined
       const showCameras = visible && helpers.cameraMode && helpers.cameras.length > 0
       host.dataset.cameraHelpers = showCameras ? 'frustum' : 'none'
       host.dataset.cameraHelpersMode =
@@ -1790,7 +2261,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       clientX: number,
       clientY: number,
     ): string | null => {
-      if (cameraHelpersRef.current?.cameraMode !== true) return null
+      if (
+        cameraHelpersRef.current?.cameraMode !== true ||
+        !currentOverlayVisibility().helpers
+      ) {
+        return null
+      }
       const rect = renderer.domElement.getBoundingClientRect()
       const localX = clientX - rect.left
       const localY = clientY - rect.top
@@ -1919,7 +2395,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
     const updateOrbitPivotIndicatorNow = (): void => {
       const info = cameraRig.getOrbitPivot()
-      if (!info.picked) {
+      if (!info.picked || !currentOverlayVisibility().helpers) {
         orbitPivotIndicator.style.display = 'none'
         host.dataset.orbitPivot = ''
         host.dataset.orbitPivotWorld = ''
@@ -2175,6 +2651,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       selection = group
+      group.visible = currentOverlayVisibility().selection
       scene.add(group)
       host.dataset.selectionOutlinePartIds = outlinedPartIds.join(',')
     }
@@ -2234,6 +2711,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       intersectionHighlight = group
+      group.visible = currentOverlayVisibility().selection
       scene.add(group)
     }
 
@@ -2287,7 +2765,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       isPointLightGizmoEnabled({
         lights: pointLightsRef.current,
         selectedId: effectiveSelectedPointLightId(),
-        helpersVisible: helpersVisibleRef.current,
+        helpersVisible: currentOverlayVisibility().helpers,
         mode: modeRef.current,
         disabled: pointLightGizmoDisabledRef.current,
       })
@@ -2326,7 +2804,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         // Markers stay visible/pickable for (re)selection in object mode
         // with helpers on; only the handles + range sphere need a point.
         const markersVisible =
-          helpersVisibleRef.current !== false &&
+          currentOverlayVisibility().helpers &&
           modeRef.current === 'object' &&
           !pointLightGizmoDisabledRef.current
         pointOverlay.sync({
@@ -2638,7 +3116,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     })
 
     const syncPivotMarker = (): void => {
-      if (modeRef.current !== 'animate') {
+      if (
+        modeRef.current !== 'animate' ||
+        !currentOverlayVisibility().rig
+      ) {
         pivotMarker.visible = false
         return
       }
@@ -2689,7 +3170,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         modeRef.current === 'animate' && setPivotEnabledRef.current
       const animateTransform =
         modeRef.current === 'animate' && !pivotMode && animateTool !== null
+      const selectionVisible = currentOverlayVisibility().selection
       const useHandles =
+        selectionVisible &&
         nodeId !== null &&
         interactionModeRef.current === 'orbit' &&
         canTransformNode(documentRef.current, nodeId, viewState) &&
@@ -2704,6 +3187,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       // part. Groups, single parts and Animate keep their existing paths.
       const sharedMovePartIds = [...new Set(selectedPartIdsRef.current)]
       const wantsSharedMove =
+        selectionVisible &&
         modeRef.current === 'object' &&
         !pivotMode &&
         (tool === 'move' || tool === 'rotate' || tool === 'resize') &&
@@ -3082,6 +3566,134 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       documentScene.setLightingFrame(cameraRig.camera, host.clientHeight)
     }
 
+    const syncModelDisplayNow = (): void => {
+      const display = viewportDisplayRef.current
+      modelDisplay.sync(documentRef.current, {
+        meshMode: display.meshMode,
+        edgeStyle: display.edge,
+        poseOverrides: poseOverridesRef.current,
+        hiddenPartIds: hiddenPartIdsRef.current,
+        selectedPartIds: selectedPartIdsRef.current,
+        modelEdgeMode: modelEdgeModeRef.current,
+        projectGeneration: projectGenerationRef.current,
+        width: host.clientWidth,
+        height: host.clientHeight,
+        pixelRatio: renderer.getPixelRatio(),
+      })
+      const plan = modelDisplay.plan
+      host.dataset.modelDisplayMode = display.meshMode
+      host.dataset.modelEdgeMode = modelEdgeModeRef.current
+      host.dataset.modelEdgeCount = String(modelDisplay.entryCount)
+      host.dataset.modelEdgeVisible = plan.showEdges ? 'true' : 'false'
+      host.dataset.modelEdgeDepthPass =
+        plan.useDepthPrepass &&
+        !(display.xray && display.meshMode === 'wireframe')
+          ? 'true'
+          : 'false'
+      host.dataset.modelXray = display.xray ? 'true' : 'false'
+      host.dataset.modelGrid = display.grid ? 'true' : 'false'
+    }
+
+    const currentRigGate = () =>
+      resolveRigViewportGate({
+        mode: modeRef.current,
+        display: viewportDisplayRef.current,
+      })
+
+    const syncRigOverlayNow = (): void => {
+      const gate = currentRigGate()
+      if (
+        rigOverlay !== null &&
+        rigOverlayGeneration !== projectGenerationRef.current
+      ) {
+        disposeRigOverlay()
+        rigHoveredId = null
+      }
+      if (!gate.visible) {
+        rigHoveredId = null
+        if (rigOverlay !== null) {
+          rigOverlay.root.visible = false
+        }
+        host.dataset.rigOverlayVisible = 'false'
+        host.dataset.rigPickable = 'false'
+        host.dataset.rigJointCount = '0'
+        host.dataset.rigVisibleJointCount = '0'
+        host.dataset.rigBoneCount = '0'
+        host.dataset.rigHitTargetCount = '0'
+        host.dataset.rigHoveredId = ''
+        host.dataset.rigSelectedIds = ''
+        return
+      }
+      if (rigOverlay === null) {
+        rigOverlay = createRigOverlay()
+        rigOverlayGeneration = projectGenerationRef.current
+        scene.add(rigOverlay.root)
+        rigHoveredId = null
+      }
+      const document = documentRef.current
+      const model = buildRigDisplay(document, {
+        poseOverrides: poseOverridesRef.current,
+      })
+      if (
+        rigHoveredId !== null &&
+        !model.jointIds.includes(rigHoveredId) &&
+        !model.segmentIds.includes(rigHoveredId)
+      ) {
+        rigHoveredId = null
+      }
+      const masks = resolveRigViewportMasks({
+        document,
+        model,
+        hiddenPartIds: hiddenPartIdsRef.current,
+        lockedPartIds: lockedPartIdsRef.current,
+        hiddenJointIds: rigHiddenJointIdsRef.current,
+        hiddenSegmentIds: rigHiddenSegmentIdsRef.current,
+        ...(rigVisibleJointIdsRef.current === undefined
+          ? {}
+          : { visibleJointIds: rigVisibleJointIdsRef.current }),
+        isolatedJointId: rigIsolatedJointIdRef.current,
+        lockedJointIds: rigLockedJointIdsRef.current,
+        lockedSegmentIds: rigLockedSegmentIdsRef.current,
+      })
+      const selectedNodeIds =
+        selectedGroupIdRef.current !== null
+          ? [selectedGroupIdRef.current]
+          : selectedPartIdsRef.current
+      const selectedIds = resolveRigSelectedIds(model, selectedNodeIds)
+      const prefs = rigPreferencesRef.current
+      rigOverlay.sync(model, {
+        style: prefs.style,
+        xray: prefs.boneXray,
+        showJoints: prefs.showJoints,
+        showLabels: prefs.showLabels,
+        showAxes: prefs.showAxes,
+        hiddenJointIds: masks.hiddenJointIds,
+        hiddenSegmentIds: masks.hiddenSegmentIds,
+        ...(masks.visibleJointIds === undefined
+          ? {}
+          : { visibleJointIds: masks.visibleJointIds }),
+        lockedJointIds: masks.lockedJointIds,
+        lockedSegmentIds: masks.lockedSegmentIds,
+        selectedIds,
+        hoveredId: rigHoveredId,
+        ikJointIds: rigIkJointIdsRef.current,
+      })
+      rigOverlay.root.visible = true
+      host.dataset.rigOverlayVisible = 'true'
+      host.dataset.rigPickable = gate.pickable ? 'true' : 'false'
+      host.dataset.rigJointCount = String(model.jointIds.length)
+      host.dataset.rigVisibleJointCount = String(rigOverlay.jointCount)
+      host.dataset.rigBoneCount = String(rigOverlay.boneCount)
+      host.dataset.rigHitTargetCount = String(rigOverlay.hitTargetCount)
+      host.dataset.rigSelectedIds = selectedIds.join(',')
+      host.dataset.rigHoveredId = rigHoveredId ?? ''
+      host.dataset.rigStyle = prefs.style
+      host.dataset.rigBoneXray = prefs.boneXray ? 'true' : 'false'
+      host.dataset.rigShowJoints = prefs.showJoints ? 'true' : 'false'
+      host.dataset.rigShowLabels = prefs.showLabels ? 'true' : 'false'
+      host.dataset.rigShowAxes = prefs.showAxes ? 'true' : 'false'
+    }
+
     const resize = (): void => {
       const width = host.clientWidth
       const height = host.clientHeight
@@ -3091,6 +3703,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
       renderer.setSize(width, height, false)
+      modelDisplay.resize(width, height, renderer.getPixelRatio())
+      rigOverlay?.resize(width, height, renderer.getPixelRatio())
       cameraRig.setViewportSize(width, height)
       documentScene.setVertexSnapAspect(width / height)
       syncLightingFrame()
@@ -3150,6 +3764,69 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return null
     }
 
+    /**
+     * vxdf.7 rig hit testing: only explicit hitTargets are projected; bone
+     * lines, markers, axes and labels are never raycast. The gate enforces
+     * Animate-only picking plus hidden/locked/isolated/Clean View suppression.
+     */
+    const pickRigAt = (
+      clientX: number,
+      clientY: number,
+    ): RigPickResult | null => {
+      if (rigOverlay === null) {
+        return null
+      }
+      const gate = currentRigGate()
+      if (!gate.visible || !gate.pickable) {
+        return null
+      }
+      const rect = renderer.domElement.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) {
+        return null
+      }
+      return pickRigViewportTarget({
+        gate,
+        clickButton: true,
+        targets: rigOverlay.hitTargets,
+        pickOptions: {
+          camera: cameraRig.camera,
+          width: rect.width,
+          height: rect.height,
+          x: clientX - rect.left,
+          y: clientY - rect.top,
+        },
+      })
+    }
+
+    const updateRigHover = (clientX: number, clientY: number): void => {
+      let nextId: string | null = null
+      const gate = currentRigGate()
+      if (gate.visible && gate.pickable && rigOverlay !== null) {
+        const rect = renderer.domElement.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          const hit = pickRigViewportTarget({
+            gate,
+            clickButton: true,
+            targets: rigOverlay.hitTargets,
+            pickOptions: {
+              camera: cameraRig.camera,
+              width: rect.width,
+              height: rect.height,
+              x: clientX - rect.left,
+              y: clientY - rect.top,
+            },
+          })
+          nextId = hit?.id ?? null
+        }
+      }
+      if (nextId === rigHoveredId) {
+        return
+      }
+      rigHoveredId = nextId
+      syncRigOverlayNow()
+      requestRender()
+    }
+
     /** Surface point under the pointer for the picked orbit pivot (FL8.5). */
     const pickSurfacePointAt = (
       clientX: number,
@@ -3186,6 +3863,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       clientX: number,
       clientY: number,
     ): string | null => {
+      if (!currentOverlayVisibility().helpers) {
+        return null
+      }
       const rect = renderer.domElement.getBoundingClientRect()
       if (rect.width === 0 || rect.height === 0) {
         return null
@@ -3201,6 +3881,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     const pickSocketAt = (clientX: number, clientY: number): string | null => {
+      if (!currentOverlayVisibility().helpers) {
+        return null
+      }
       const rect = renderer.domElement.getBoundingClientRect()
       if (rect.width === 0 || rect.height === 0) {
         return null
@@ -3828,7 +4511,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         selectedPartId !== null &&
         isPartEditable(selectedPartId, currentViewState())
       const active =
-        modeRef.current === 'shape' && selectedPartId !== null && selectedEditable
+        currentOverlayVisibility().selection &&
+        modeRef.current === 'shape' &&
+        selectedPartId !== null &&
+        selectedEditable
       shapeOverlay.style.display = active ? 'block' : 'none'
 
       if (!active) {
@@ -4261,6 +4947,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         clearShapeHover()
         return
       }
+      if (drag === null && !transformControls.dragging) {
+        updateRigHover(event.clientX, event.clientY)
+      } else if (rigHoveredId !== null) {
+        rigHoveredId = null
+        syncRigOverlayNow()
+        requestRender()
+      }
       if (modeRef.current === 'paint') {
         const blocked =
           drag !== null || transformControls.dragging || pointControls.dragging
@@ -4291,6 +4984,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const onHoverPointerLeave = (): void => {
       clearShapeHover()
+      if (rigHoveredId !== null) {
+        rigHoveredId = null
+        syncRigOverlayNow()
+        requestRender()
+      }
     }
 
     const onPointerMove = (event: PointerEvent): void => {
@@ -4431,6 +5129,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       if (finished.mode === 'select') {
+        if (finished.rigJointId !== null) {
+          const handler = onSelectRigJointRef.current
+          if (handler !== undefined) {
+            handler(finished.rigJointId, finished.additive)
+          } else {
+            onSelectRef.current(finished.rigJointId, finished.additive)
+          }
+          return
+        }
         onSelectRef.current(finished.partId, finished.additive)
       } else if (finished.mode === 'orbit') {
         onSelectRef.current(null, finished.additive)
@@ -4523,7 +5230,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
       // FL8.6 camera helper mode: a frustum/aim line click selects that
       // saved camera and never starts an orbit or changes part selection.
-      if (event.button === 0 && !event.altKey && cameraHelpersRef.current?.cameraMode === true) {
+      if (
+        event.button === 0 &&
+        !event.altKey &&
+        currentOverlayVisibility().helpers &&
+        cameraHelpersRef.current?.cameraMode === true
+      ) {
         const helperCameraId = pickCameraHelperAt(event.clientX, event.clientY)
         if (helperCameraId !== null) {
           event.preventDefault()
@@ -4546,10 +5258,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
       }
-      const partId = pickPartAt(event.clientX, event.clientY)
+      // vxdf.7: active gizmos/camera buttons are already excluded above or
+      // by resolveCameraDrag below. Eligible rig controls in Animate win over
+      // mesh/shape/paint hits; outside Animate no rig target is returned.
+      const rigHit = clickButton
+        ? pickRigAt(event.clientX, event.clientY)
+        : null
+      const partId =
+        rigHit === null ? pickPartAt(event.clientX, event.clientY) : null
       if (
         clickButton &&
         partId === null &&
+        rigHit === null &&
         onSelectSocketGroupRef.current !== undefined
       ) {
         const socketGroupId = pickSocketAt(event.clientX, event.clientY)
@@ -4593,7 +5313,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         pointerType: event.pointerType,
         interactionMode: interactionModeRef.current,
         editorMode: modeRef.current,
-        partHit: partId !== null,
+        partHit: partId !== null || rigHit !== null,
         toolClaimed:
           eyedropSample !== null ||
           fillSample !== null ||
@@ -4626,6 +5346,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         lastY: event.clientY,
         mode,
         partId,
+        rigJointId: rigHit === null ? null : rigHit.jointId,
         additive: event.shiftKey && !pointEditingRef.current,
         moved: false,
         pointerType: event.pointerType,
@@ -4903,6 +5624,32 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
     }
 
+    const syncViewportDisplayNow = (): void => {
+      const overlays = currentOverlayVisibility()
+      grid.visible = overlays.grid
+      if (selection !== null) {
+        selection.visible = overlays.selection
+      }
+      if (intersectionHighlight !== null) {
+        intersectionHighlight.visible = overlays.selection
+      }
+      shapeGroup.visible = overlays.selection
+      motionReviewGroup.visible = overlays.motion
+      documentScene.guidesRoot.visible = overlays.helpers
+      applyShapeOverlayNow()
+      syncTransform()
+      syncPointLightGizmo()
+      syncCameraHelpers()
+      syncRigOverlayNow()
+      updateOrbitPivotIndicatorNow()
+      xrayOverride.sync(
+        documentScene.root,
+        overlays.xray &&
+          viewportDisplayRef.current.meshMode !== 'wireframe',
+      )
+      requestRender()
+    }
+
     flushFrame = (flags): void => {
       if (disposed) {
         return
@@ -4958,9 +5705,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         syncLightingFrame()
         if (!isWebglContextLost()) {
           renderer.info.reset()
-          renderer.render(scene, cameraRig.camera)
+          const displayFrame = renderViewportDisplayFrame({
+            renderer,
+            scene,
+            camera: cameraRig.camera,
+            modelRoot: documentScene.root,
+            overlayRoot: modelDisplay.root,
+            display: viewportDisplayRef.current,
+            depthMaterial: modelDisplay.depthMaterial,
+            xrayOverride,
+          })
           referenceRef.current?.sync(cameraRig.camera, host.clientWidth, host.clientHeight)
-          const renderedPasses = 1
+          const renderedPasses = displayFrame.passes
           completedFrameCount += 1
           try {
             const animationSample = animationSampleRef.current
@@ -5062,8 +5818,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       stopFlyMotion,
       isCameraInteractionActive,
       syncCameraHelpers,
+      syncModelDisplay: syncModelDisplayNow,
+      syncViewportDisplay: syncViewportDisplayNow,
+      syncRigOverlay: syncRigOverlayNow,
+      restoreXrayMaterials(): void {
+        xrayOverride.restore()
+      },
     }
     setMotionReview(props.motionReview ?? null)
+    syncViewportDisplayNow()
 
     // Initial frame is intentionally lazy too: mount effects mark the exact
     // slices they need, and any invalidation raised from here coalesces into
@@ -5158,6 +5921,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       scene.remove(motionReviewGroup)
       disposeCameraHelpers()
       scene.remove(shapeGroup)
+      xrayOverride.restore()
+      modelDisplay.dispose()
+      scene.remove(modelDisplay.root)
+      disposeRigOverlay()
       if (shapeOverlay.parentNode === host) {
         host.removeChild(shapeOverlay)
       }
@@ -5205,6 +5972,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     runtime.documentScene.setPreviewOverrides(
       props.previewOverrides ?? new Map(),
     )
+    // X-Ray ghosts live viewport materials only between frames; restore
+    // them before any structural rebuild so batching never sees ghost flags.
+    runtime.restoreXrayMaterials()
     runtime.documentScene.sync(props.document, effectivePoseOverrides)
     structuralPoseRef.current = {
       document: props.document,
@@ -5282,6 +6052,73 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     // antialiasKey: re-apply poses to a freshly recreated editor surface.
   }, [effectivePoseOverrides, antialiasKey])
 
+  // vxdf.2 viewport display only: reconcile the editor wireframe overlay
+  // after structural/pose sync with current visibility, transforms, style and
+  // topology. Never enters DocumentScene, export materials or undo history.
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+
+    runtime.syncModelDisplay()
+    runtime.requestRender()
+  }, [
+    props.document,
+    props.hiddenPartIds,
+    props.selectedPartIds,
+    effectivePoseOverrides,
+    props.viewportDisplay,
+    props.modelEdgeMode,
+    props.projectGeneration,
+    antialiasKey,
+  ])
+
+  // vxdf.3: apply effective overlay masks (grid, references, light/camera
+  // helpers, selection, rig pivot and motion review) without touching
+  // document data, presentation outlines or export scenes. Runs after the
+  // structural/display effects and after antialias renderer recreation.
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+    runtime.syncViewportDisplay()
+  }, [props.viewportDisplay, props.helpersVisible, antialiasKey])
+
+  // vxdf.7: reconcile the editor-only rig overlay from the evaluated pose,
+  // selection, session masks and rig display preferences. Playback updates
+  // positions in place (buffers reused); project replacement recreates the
+  // overlay inside syncRigOverlay; Clean View / hidden states suppress it.
+  useEffect(() => {
+    const runtime = runtimeRef.current
+    if (runtime === null) {
+      return
+    }
+    runtime.syncRigOverlay()
+    runtime.requestRender()
+  }, [
+    props.document,
+    props.hiddenPartIds,
+    props.lockedPartIds,
+    props.selectedPartId,
+    props.selectedPartIds,
+    props.selectedGroupId,
+    effectivePoseOverrides,
+    props.viewportDisplay,
+    props.mode,
+    props.rigPreferences,
+    props.rigIkJointIds,
+    props.rigHiddenJointIds,
+    props.rigHiddenSegmentIds,
+    props.rigVisibleJointIds,
+    props.rigIsolatedJointId,
+    props.rigLockedJointIds,
+    props.rigLockedSegmentIds,
+    props.projectGeneration,
+    antialiasKey,
+  ])
+
   // Selection helpers only: rebuild the outline boxes and let the
   // transform gizmo follow the (possibly new) primary/multi-selection.
   // Document/hidden/antialias changes re-run this so the helpers are
@@ -5309,9 +6146,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   ])
 
   // Transform widgets only: tool, interaction mode, lock state and pivot
-  // editing gate the gizmo and pivot marker. Snap enabled/settings are
-  // deliberately absent — drag handlers read them from refs at gesture
-  // time, so a snap change needs no viewport work at all.
+  // editing gate the gizmo and pivot marker. animateTool gates the animation
+  // transform widget, so Rig/Pose switches reconcile it too. Snap
+  // enabled/settings are deliberately absent — drag handlers read them from
+  // refs at gesture time, so a snap change needs no viewport work at all.
   useEffect(() => {
     const runtime = runtimeRef.current
     if (runtime === null) {
@@ -5325,6 +6163,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.hiddenPartIds,
     props.lockedPartIds,
     props.transformTool,
+    props.animateTool,
     props.interactionMode,
     props.mode,
     props.setPivotEnabled,
@@ -5701,9 +6540,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-vertex-snap={props.vertexSnap === true ? 'true' : 'false'}
       data-selected-point-light-id={props.selectedPointLightId ?? ''}
       data-point-light-gizmo="false"
+      data-model-display-mode={resolvedViewportDisplay.meshMode}
+      data-model-edge-mode={props.modelEdgeMode ?? 'boundary'}
+      data-model-xray={resolvedOverlayVisibility.xray ? 'true' : 'false'}
+      data-model-grid={resolvedOverlayVisibility.grid ? 'true' : 'false'}
+      data-model-clean-view={resolvedViewportDisplay.cleanView ? 'true' : 'false'}
+      data-model-overlay-references={
+        resolvedOverlayVisibility.references ? 'true' : 'false'
+      }
+      data-model-overlay-helpers={
+        resolvedOverlayVisibility.helpers ? 'true' : 'false'
+      }
+      data-model-overlay-selection={
+        resolvedOverlayVisibility.selection ? 'true' : 'false'
+      }
+      data-model-overlay-rig={resolvedOverlayVisibility.rig ? 'true' : 'false'}
+      data-model-overlay-motion={
+        resolvedOverlayVisibility.motion ? 'true' : 'false'
+      }
     >
       <ReferenceLayer ref={referenceRef} key={props.projectGeneration}
-        helpersVisible={props.helpersVisible ?? true}
+        helpersVisible={resolvedOverlayVisibility.references}
         controlsVisible={props.mode !== 'paint' && (props.cameraNavigationEnabled ?? true)}
         changeView={view => {
           const runtime = runtimeRef.current

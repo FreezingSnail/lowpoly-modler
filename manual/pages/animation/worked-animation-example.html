@@ -1,33 +1,36 @@
 <!--
-title: Worked example: Beacon spin
-description: Build a looping 24-frame animation on a box, verify intermediate poses and export it, with a recovery path.
+title: Worked example: select, pose, key, preview and export
+description: Build a looping 24-frame animation on a box through the full Animate workflow, preview it in Render, export it, and verify display-only changes leave content untouched.
 section: animation
 order: 40
 -->
-<h1>Worked example: Beacon spin</h1>
-<p class="lede">Build a one-second looping clip on a single box, key its lift and quarter-turn at frame 12, and verify the expected poses at frames 0, 6, 12, 18 and 24.</p>
-<p><strong>Goal:</strong> a 24-frame looping “Beacon spin” clip with three keys. <strong>Time:</strong> about 10 minutes. <strong>Start:</strong> a new blank project.</p>
+<h1>Worked example: select, pose, key, preview and export</h1>
+<p class="lede">Follow one target from selection to delivery: select Beacon, pose and key it in the Animate Pose submode, preview playback and presentation in Render, and export from the Render bar. The finished clip is a 24-frame looping “Beacon spin” with three keys.</p>
+<p><strong>Goal:</strong> a looping 24-frame clip plus a verified export. <strong>Time:</strong> about 12 minutes. <strong>Start:</strong> a new blank Model Object project.</p>
+
+<figure>
+  <img src="assets/images/vxdf-animate-flow.svg" alt="Workflow diagram of the Animate flow: select a target in Parts, Rig hierarchy, viewport bone or timeline; choose Pose or Rig; key in Pose with Add Keyframe or Auto Key in the lower timeline dock; preview with Play or Render and Output monitor; export from the Render bar. A note states that workspace, display and rig-visibility changes never alter project revision, undo, save state or export bytes." width="960" height="500" loading="lazy" decoding="async">
+  <figcaption>The full flow this walkthrough verifies: select → pose → key → preview → export.</figcaption>
+</figure>
 
 <h2 id="steps">Steps</h2>
 <ol>
-  <li><strong>Add the model.</strong> Open the <strong>Add</strong> menu in Parts, add a <strong>Box</strong>, leave it at the origin and name it <code>Beacon</code>. Its default box is 1 metre tall, so move it to position <code>(0, 0.5, 0)</code> in <strong>Transform</strong> if you want it resting on the ground grid. A warm solid colour such as the default works fine; <code>[235, 180, 60, 255]</code> matches the screenshots on this page.</li>
-  <li><strong>Enter Animate and select Beacon.</strong> Click <strong>Animate</strong> or press <kbd>6</kbd>. Click the <code>Beacon</code> row in Parts so the Rig readout shows <code>Part · Beacon</code>.</li>
-  <li><strong>Create the clip.</strong> In the Timeline, type <code>Beacon spin</code> into <strong>New clip</strong> and click <strong>Add Clip</strong>. Leave <strong>Length</strong> at <code>24</code>. Click <strong>Loop</strong> so it is pressed. The clip picker shows <code>Beacon spin</code> and the playhead is at frame 0.</li>
-  <li><strong>Key the start pose.</strong> Make sure <strong>Auto Key</strong> is off (default). With the frame at 0 and Beacon at position <code>(0, 0.5, 0)</code> and identity rotation, click <strong>Add Keyframe</strong>. A diamond appears at frame 0 and the status reports <code>Key set for Beacon at frame 0 · Cmd/Ctrl+Z to undo</code>.</li>
-  <li><strong>Move to frame 12.</strong> Type <code>12</code> into <strong>Frame</strong> or drag the scrub slider to 12. Scrubbing is safe; keyed poses remain.</li>
-  <li><strong>Pose and key the lift and turn.</strong> With <strong>Animate Move</strong> active (<kbd>1</kbd>), drag the green vertical handle up by 1 metre so the position reads <code>(0, 1.5, 0)</code>. With <strong>Animate Rotate</strong> active (<kbd>2</kbd>), rotate 90° around the vertical Y axis. The exact pose is position <code>(0, 1.5, 0)</code> and rotation quaternion <code>(x 0, y 0.7071068, z 0, w 0.7071068)</code>. The staged pose is visible; click <strong>Add Keyframe</strong>. A second diamond appears at frame 12.</li>
-  <li><strong>Return to the start pose at frame 24.</strong> Scrub to frame 24. The playhead holds the last keyed pose from frame 12. With <strong>Animate Move</strong> active, move the box back to <code>(0, 0.5, 0)</code>; with <strong>Animate Rotate</strong> active, rotate it back to identity rotation. Click <strong>Add Keyframe</strong>. A third diamond appears at frame 24 and the Loop seam warning does not appear because frames 0 and 24 match.</li>
-  <li><strong>Play and verify.</strong> Click <strong>Play</strong>. The box rises, turns a quarter-turn around Y, lowers and turns back over 24 frames (1.00 second at 24 fps). The playhead wraps when <strong>Loop</strong> is on. Click <strong>Pause</strong> and scrub to check the poses below.</li>
+  <li><strong>Add and select the model.</strong> In the Inspector's <strong>Parts</strong> tab, open <strong>Add</strong> and choose <strong>Box</strong>. Leave it at the origin and rename it <code>Beacon</code>. Its default box is 1 metre tall, so set its position to <code>(0, 0.5, 0)</code> in <strong>Transform</strong> if you want it resting on the grid. A warm solid colour such as the default works; <code>[235, 180, 60, 255]</code> matches the storyboard. Confirm the workspace bar is pressing <strong>Object</strong> and the footer reports <strong>1 part · 1 selected</strong>.</li>
+  <li><strong>Enter Animate and select Beacon.</strong> Click <strong>Animate</strong> or press <kbd>6</kbd>. The lower <strong>Timeline</strong> dock opens, the left tool rail switches to Animate tools, and the Inspector keeps Parts beside <strong>Rig hierarchy</strong> and the <strong>Rig and Pose</strong> panel. Animate opens in <strong>Pose</strong>; leave the Pose button active. Click the <code>Beacon</code> row in Parts (the Rig hierarchy lists it as a geometry row until it has a track). The panel readout shows <code>Part · Beacon</code> and the status hints read <code>Animate</code>. (If you switch to Rig, the panel reports <code>Rig editing · pivots, attachment and shared rig edits</code>; switch back to Pose before posing and keying.)</li>
+  <li><strong>Create the clip.</strong> In the lower dock's transport, type <code>Beacon spin</code> into <strong>New clip</strong> and click <strong>Add Clip</strong>. Leave <strong>Length</strong> at <code>24</code>. Click <strong>Loop</strong> so it is pressed. The clip picker shows <code>Beacon spin</code> and the playhead is at frame 0.</li>
+  <li><strong>Key the start pose.</strong> Confirm <strong>Auto Key</strong> is off (default) and the frame is <code>0</code>. With Beacon at position <code>(0, 0.5, 0)</code> and identity rotation, click <strong>Add Keyframe</strong> in the Inspector key actions. A diamond appears at frame 0 and the status reports <code>Key set for Beacon at frame 0 · Cmd/Ctrl+Z to undo</code>. Beacon now has a track and appears as an animation target in the Rig hierarchy.</li>
+  <li><strong>Move to frame 12.</strong> Type <code>12</code> into the dock's <strong>Frame</strong> field or drag the scrub slider to 12. Scrubbing is safe; the keyed start pose remains.</li>
+  <li><strong>Pose and key the lift and turn.</strong> In the left tool rail choose <strong>Move</strong> (<kbd>1</kbd>), then drag the green vertical handle up 1 metre so the position reads <code>(0, 1.5, 0)</code>. Choose <strong>Rotate</strong> (<kbd>2</kbd>) and rotate 90° around the vertical Y axis. The exact pose is position <code>(0, 1.5, 0)</code> and rotation quaternion <code>(x 0, y 0.7071068, z 0, w 0.7071068)</code>. The staged pose is visible in memory with status <code>Pose staged · Add Keyframe saves one edit · scrubbing discards it</code>; note that the titlebar does not become newly dirty from staging alone. Click <strong>Add Keyframe</strong>. A second diamond appears at frame 12 and the panel reports the committed key.</li>
+  <li><strong>Return to the start pose at frame 24.</strong> Scrub to frame 24. The playhead holds the last keyed pose from frame 12. With <strong>Animate Move</strong> active, move the box back to <code>(0, 0.5, 0)</code>; with <strong>Animate Rotate</strong> active, rotate it back to identity rotation. Click <strong>Add Keyframe</strong>. A third diamond appears at frame 24 and no <strong>Loop seam</strong> warning appears because frames 0 and 24 match.</li>
+  <li><strong>Preview motion and display controls.</strong> Click <strong>Play</strong>. The box rises, turns a quarter-turn around Y, lowers and turns back over 24 frames (1.00 second at 24 fps); the playhead wraps because <strong>Loop</strong> is on. Click <strong>Pause</strong> and scrub to the verification frames below. In the viewport display strip try <strong>Wireframe</strong>, the mode menu (<strong>Solid</strong>, <strong>Solid + Wireframe</strong>, <strong>Wireframe Only</strong>), <strong>Options</strong> → <strong>X-Ray</strong>/<strong>Grid</strong>/<strong>Bones</strong>/edge/overlay controls, and <strong>Clean View</strong> then <strong>Exit Clean View</strong>. Confirm the project save state and undo history do not change; Clean View returns the earlier display choices when exited.</li>
+  <li><strong>Preview presentation.</strong> At frame 12 (or any frame you want to inspect), click <strong>Render</strong> in the workspace bar. Entering Render pauses playback at the current frame and shows <code>Presentation · from Animate</code> with <strong>Exit Render → Animate</strong>. The viewport keeps the paused pose, the Render bar shows Lighting, Saved cameras and Output and export, and the left tool rail shows Presentation controls. Optionally open <strong>Output monitor</strong> to inspect the output camera/framing; the monitor uses clean capture, so editor overlays never appear in the preview. Click <strong>Exit Render → Animate</strong> to return to the same frame, clip and Animate panels.</li>
+  <li><strong>Export.</strong> Click <strong>Render</strong> again and open <strong>Export → Export GLB</strong> in the Render bar. Choose <strong>Model + Animations</strong>, review the committed snapshot subtitle (<em>a staged viewport pose is not included</em>), and click <strong>Export GLB</strong>. Save the browser download or native desktop file and confirm status <code>Exported &lt;filename&gt;</code>. For image output, open <strong>Export → Export GIF</strong> and choose the Beacon spin clip, or export a transparent turntable with <strong>Export Sprite Sheet</strong>. Finish with <strong>Exit Render → Animate</strong> (or stay in Render for more captures).</li>
+  <li><strong>Verify isolation and persistence.</strong> Change Wireframe, X-Ray, Grid, Bones, edge style, overlays or Clean View, and in Animate expand/collapse Rig hierarchy rows, search, hide/lock a branch or session collection, isolate and <strong>Restore isolation</strong>, then click <strong>Clear target</strong> and reselect Beacon. Confirm revision/dirty state did not advance from any of those display-only actions, Undo does not target them, and re-exporting the same committed snapshot with different display settings produces the same GLB/GIF/sprite content. Save the <code>.lowpoly</code> project if you want to keep the clip.</li>
 </ol>
 
 <figure>
   <img src="assets/images/bvq-animation-storyboard.svg" alt="Storyboard of the Beacon box at frames 0, 12 and 24 with position and rotation values for the looping Beacon spin clip" width="960" height="380" loading="lazy" decoding="async">
   <figcaption>Worked-example positions and rotations at the three authored keys. Intermediate frames interpolate between them.</figcaption>
-</figure>
-
-<figure>
-  <img src="assets/images/bvq-animate-workspace.png" alt="Current Lowpoly Modler build showing the Beacon spin clip at frame 12 with the raised rotated box, Rig panel and Timeline keys visible" width="1440" height="1100" loading="lazy" decoding="async">
-  <figcaption>The same setup in the current build at frame 12: the Timeline shows the clip, playhead and key diamonds; the Scale state reads <em>Key here inherits rest scale</em> because the keys stored position and rotation only.</figcaption>
 </figure>
 
 <h2 id="expected-results">Expected results</h2>
@@ -42,6 +45,19 @@ order: 40
   </tbody>
 </table>
 <p>Scale stays at the box's rest scale <code>(1, 1, 1)</code> throughout unless you explicitly change it. Pressing <strong>Loop</strong> off makes Play stop on frame 24 instead of wrapping.</p>
+
+<h2 id="display-isolation-checklist">Preview, export and display-isolation checklist</h2>
+<table>
+  <thead><tr><th>Check</th><th>Expected observation</th></tr></thead>
+  <tbody>
+    <tr><td>Workspace return path</td><td>Render shows <strong>Presentation · from Animate</strong> and <strong>Exit Render → Animate</strong>; exiting returns to Animate at the same frame and clip.</td></tr>
+    <tr><td>Paused frame in Render</td><td>Playback pauses on entry; the posed Beacon remains visible; staged poses block Render entry until keyed or discarded.</td></tr>
+    <tr><td>Display toggles</td><td>Wireframe/mesh mode, X-Ray, Grid, Bones, edges, overlays and Clean View change only the editor view; Clean View restores prior desired settings on exit.</td></tr>
+    <tr><td>Rig visibility</td><td>Rig hierarchy search hides non-matching rows; Hide/Show, Lock/Unlock, Isolate/Restore isolation and session collections are reversible and do not delete geometry or keys.</td></tr>
+    <tr><td>Export content</td><td>GLB exports the committed model and selected clips, not editor display state or a staged pose; GIF/sprite dialogs freeze the committed snapshot when opened.</td></tr>
+    <tr><td>Project state</td><td>Navigation, panel sizes, viewport display, rig visibility and selection are not undo steps, not saved in <code>.lowpoly</code>, and do not modify revision or export bytes.</td></tr>
+  </tbody>
+</table>
 
 <h2 id="automation">Optional automation script</h2>
 <p>From a new blank project at revision 0, the same result can be written with two <code>apply_edits</code> batches (or via <code>window.lowpolyEditorApi.execute</code> in the browser console). The first creates the box and returns <code>affected.partIds</code> containing <code>part-box-r0-0</code>; the second uses that id and revision 1:</p>
@@ -64,16 +80,19 @@ order: 40
 <h2 id="if-it-goes-wrong">If it goes wrong</h2>
 <ul>
   <li><strong>A key is on the wrong frame:</strong> drag its diamond or select it, set <strong>Move to</strong> and click <strong>Move Key</strong>. If the destination already has a key, the alert says <code>Frame N already has a key for Beacon — key kept at frame M</code>; delete or move the occupant first.</li>
-  <li><strong>Non-looping clip:</strong> press <strong>Loop</strong> again. If the seam warning appears at the Timeline, compare the frame-0 and end-frame poses and use <strong>Close Loop</strong> to copy the resolved frame-0 pose to the end frame.</li>
-  <li><strong>Add Keyframe is ignored:</strong> read the status line. Common causes are no active clip, no selection, playback still running, an active edit gesture, or a locked/hidden target. Pause, unlock/show the part or select Beacon.</li>
+  <li><strong>Key actions are disabled:</strong> confirm Animate is in <strong>Pose</strong>. In Rig the editor says <code>Rig editing · Auto Key and animation key actions are unavailable. Switch to Pose to pose or key.</code> If Auto Key is armed, turn it off before switching to Rig.</li>
+  <li><strong>Cannot leave Animate or switch submodes:</strong> resolve the pending work named in the status line — commit or discard the staged pose, commit/cancel the IK preview, cancel Set Pivot/Attach, or finish the active gesture.</li>
+  <li><strong>Non-looping clip:</strong> press <strong>Loop</strong> again. If the seam warning appears in the dock, compare the frame-0 and end-frame poses and use <strong>Close Loop</strong> to copy the resolved frame-0 pose to the end frame.</li>
+  <li><strong>Add Keyframe is ignored:</strong> read the status line. Common causes are no active clip, no selection, playback still running, an active edit gesture, Rig submode, or a locked/hidden target in Parts or the Rig hierarchy. Pause, unlock/show the target, switch to Pose or reselect Beacon.</li>
   <li><strong>Shrinking Length fails:</strong> the clip still has a key past the new length. Move or delete that key before shortening.</li>
-  <li><strong>Model does not move during playback:</strong> confirm you are in Animate mode, the clip is active, the target has keys, and the playhead is not staged over by a pending pose. Scrub once to discard staging and resample committed tracks.</li>
+  <li><strong>Model does not move during playback:</strong> confirm Animate is active with Pose selected, a clip is active, the target has keys, and no staged pose overrides preview. Scrub once to discard staging and resample committed tracks.</li>
+  <li><strong>Cannot find Export:</strong> exports live in the Render workspace's Render bar. Click <strong>Render</strong>, then <strong>Export</strong>; display toggles and the viewport strip remain available there.</li>
 </ul>
 
 <h2 id="next">Next</h2>
 <ul>
-  <li><a href="animation/shared-rigs/">Rig pivots and Shared Rigs</a> — build a reusable control hierarchy and export an animation library.</li>
+  <li><a href="animation/shared-rigs/">Rig pivots, hierarchy and Shared Rigs</a> — build a reusable control hierarchy and export an animation library.</li>
   <li><a href="import-export/glb-export/">GLB export modes</a> — choose Model + Animations for this clip, or an Animation Library for rig-only output.</li>
   <li><a href="import-export/gif-and-sprite-export/">Animated GIF and sprite sheets</a> — export the clip as an animated GIF; tune frame step and repeat.</li>
-  <li><a href="lighting-cameras/worked-lighting-camera-example/">Worked example: lighting and saved camera</a> — light and frame the animation.</li>
+  <li><a href="lighting-cameras/worked-lighting-camera-example/">Worked example: lighting and saved camera</a> — light and frame the animation in Render.</li>
 </ul>

@@ -11,14 +11,15 @@
       "id": "getting-started",
       "slug": "getting-started",
       "title": "Getting started",
-      "summary": "Launch the web or desktop editor, find your way around the workspace, navigate the viewport, and manage .lowpoly projects.",
+      "summary": "Launch the web or desktop editor, find your way around the workspace shell, navigate the viewport and display options, and manage .lowpoly projects.",
       "topics": [
         "Launching the web editor and the Tauri desktop shell",
-        "A full tour of the viewport, toolbar, Parts sidebar, Agent sidebar, panels, timeline and status feedback",
-        "Object, Shape, Paint (5) and Animate (6) modes",
-        "Camera navigation, selection and basic shortcuts",
-        "New, open, save, undo and unsaved-work recovery",
-        "What differs between the browser and desktop builds"
+        "The shell: workspace bar, tool rail, viewport display strip, resizable Inspector, timeline dock and status hints",
+        "Model (Object/Shape), Paint, Animate and Render workspaces plus the 1–6 keys and Render return path",
+        "Global Wireframe, mesh display modes, X-Ray, grid, edge and overlay controls, and reversible Clean View",
+        "Camera navigation, selection, rig bone picking and basic shortcuts",
+        "New, open, save, undo, display-only isolation and unsaved-work recovery",
+        "Desktop Agent tab versus the browser Agent bridge"
       ]
     },
     {
@@ -76,25 +77,27 @@
       "id": "animation",
       "slug": "animation",
       "title": "Animation",
-      "summary": "Rigidly keyframe parts and groups at 24 fps, arrange clips and loops, and reuse motion with Shared Rigs.",
+      "summary": "Rigidly keyframe parts and groups at 24 fps in the Animate workspace, use Pose versus Rig submodes and the Rig hierarchy, arrange clips and loops, and reuse motion with Shared Rigs.",
       "topics": [
-        "Animate mode, timeline, playback and loop controls",
-        "Position, rotation and scale keys at 24 fps",
-        "Staged poses and auto-key behavior",
-        "Editing and deleting keys",
-        "Shared Rigs for reusable clip libraries"
+        "Animate workspace shell, lower timeline dock, playback and loop controls",
+        "Rig hierarchy search, hide, lock, isolation, restore and session collections",
+        "Pose versus Rig submodes and their action permissions",
+        "Viewport bone overlay selection and synchronized selection",
+        "Position, rotation and scale keys at 24 fps, staged poses and Auto Key",
+        "Editing and deleting keys, and Shared Rigs for reusable clip libraries"
       ]
     },
     {
       "id": "lighting-cameras",
       "slug": "lighting-cameras",
       "title": "Lighting, cameras and presentation",
-      "summary": "Set up the light, sun and background, save composed cameras, and tune presentation settings for renders and exports.",
+      "summary": "Use the Render workspace to set up the light, sun and background, save composed cameras, preview output and open exports.",
       "topics": [
+        "Render workspace bar, return path and presentation tool rail",
         "Light, sun and background colour",
-        "Display versus project lighting settings",
+        "Display versus project lighting settings and Clean View masking",
         "Lighting preview and movable light",
-        "Saved and named cameras plus framing",
+        "Saved and named cameras plus framing and Output monitor",
         "Presentation and viewport appearance controls"
       ]
     },
@@ -128,12 +131,12 @@
       "id": "reference",
       "slug": "reference",
       "title": "Reference",
-      "summary": "Quick lookup tables for shortcuts, tools and commands, platform differences, status messages, troubleshooting and terminology.",
+      "summary": "Quick lookup tables for shortcuts, workspace and display controls, tools and commands, platform differences, status messages, troubleshooting and terminology.",
       "topics": [
-        "Keyboard and mouse shortcut map",
-        "Tool and command quick reference",
-        "Web-versus-desktop feature matrix",
-        "Troubleshooting and status messages",
+        "Keyboard and mouse shortcut map including separators and Escape",
+        "Workspace, viewport display, rig hierarchy and Pose/Rig lookup",
+        "Web-versus-desktop feature matrix and Agent versus bridge",
+        "Troubleshooting, display-only isolation and status messages",
         "FAQ, glossary and technical documentation links"
       ]
     }

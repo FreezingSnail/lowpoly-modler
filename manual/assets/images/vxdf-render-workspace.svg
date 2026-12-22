@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460" width="960" height="460" role="img" aria-labelledby="title desc">
+  <title id="title">Render workspace and return path</title>
+  <desc id="desc">Diagram of the Render workspace: workspace bar shows Render and an Exit Render button returning to the editable source workspace; the Render bar holds Lighting, Saved cameras and Output and export (Export GLB, Export Sprite Sheet, Export GIF); the left tool rail holds Presentation Antialias, Outlines and Background; the viewport display strip stays available; the viewport hosts the Output monitor; right Inspector stays mounted.</desc>
+  <rect width="960" height="460" fill="#101722"/>
+  <g font-family="Verdana, Tahoma, sans-serif" font-size="12" fill="#f3ead2">
+    <text x="28" y="34" font-size="17" font-weight="700" fill="#ffb547">Render workspace</text>
+    <rect x="24" y="46" width="912" height="44" rx="5" fill="#283447" stroke="#5f86c7"/>
+    <text x="40" y="73" font-weight="700">Model Object / Shape · Paint (5) · Animate (6) · Render</text>
+    <rect x="470" y="54" width="270" height="28" rx="4" fill="#1b2432" stroke="#44536a"/>
+    <text x="484" y="73">Presentation · from Animate</text>
+    <rect x="750" y="54" width="172" height="28" rx="4" fill="#ffb547"/>
+    <text x="764" y="73" fill="#211a0c" font-weight="700">Exit Render → Animate</text>
+
+    <rect x="24" y="102" width="912" height="46" rx="5" fill="#253244" stroke="#44536a"/>
+    <text x="40" y="130" font-weight="700" fill="#ffb547">Render</text>
+    <rect x="108" y="110" width="220" height="30" rx="4" fill="#1b2432" stroke="#44536a"/>
+    <text x="122" y="130">Lighting controls (Light panel)</text>
+    <rect x="340" y="110" width="256" height="30" rx="4" fill="#1b2432" stroke="#44536a"/>
+    <text x="354" y="130">Saved cameras (Manage · Capture · Pilot)</text>
+    <rect x="608" y="110" width="300" height="30" rx="4" fill="#1b2432" stroke="#44536a"/>
+    <text x="622" y="130">Output and export → Export ▾</text>
+
+    <rect x="24" y="164" width="174" height="226" rx="5" fill="#2b394b" stroke="#44536a"/>
+    <text x="40" y="188" font-weight="700" fill="#ffb547">Tool rail · Presentation</text>
+    <text x="40" y="214">Antialias</text>
+    <text x="40" y="236">Outlines</text>
+    <text x="40" y="258">Background</text>
+    <text x="40" y="280">Transparent / Black /</text>
+    <text x="40" y="298">White / Custom</text>
+    <text x="40" y="328" fill="#9fb0c4">Appearance values save with</text>
+    <text x="40" y="346" fill="#9fb0c4">the project (undoable).</text>
+    <text x="40" y="370" fill="#9fb0c4">Not embedded in GLB.</text>
+
+    <rect x="214" y="164" width="528" height="36" rx="4" fill="#253244" stroke="#44536a"/>
+    <text x="228" y="187">Viewport display strip remains: Wireframe · mode · Clean View · Options</text>
+    <rect x="214" y="208" width="528" height="182" rx="5" fill="#0c1020" stroke="#44536a"/>
+    <text x="230" y="232" fill="#b9c6d8">Viewport · paused current frame stays visible</text>
+    <rect x="594" y="224" width="132" height="92" rx="4" fill="#1b2432" stroke="#5f86c7"/>
+    <text x="606" y="246" font-weight="700">Output monitor</text>
+    <text x="606" y="266" font-size="10">Output · Hero</text>
+    <text x="606" y="282" font-size="10">Gate · Camera helpers</text>
+    <rect x="606" y="292" width="108" height="12" rx="2" fill="#2e4058"/>
+
+    <rect x="758" y="208" width="178" height="182" rx="5" fill="#2b394b" stroke="#44536a"/>
+    <text x="772" y="232" font-weight="700" fill="#ffb547">Inspector</text>
+    <text x="772" y="256">Parts / Agent tab</text>
+    <text x="772" y="276">(desktop) remain</text>
+    <text x="772" y="294">mounted; no geometry,</text>
+    <text x="772" y="312">paint or pose edits.</text>
+    <text x="772" y="338" fill="#9fb0c4">Staged pose blocks Render</text>
+    <text x="772" y="354" fill="#9fb0c4">entry until Add Keyframe or</text>
+    <text x="772" y="370" fill="#9fb0c4">discard.</text>
+
+    <rect x="24" y="406" width="912" height="36" rx="5" fill="#111a26"/>
+    <text x="38" y="429" fill="#b9c6d8">Status hints: Render (from …) · presentation view · Exit Render returns to the same workspace (Model Object/Shape, Paint or Animate).</text>
+  </g>
+</svg>

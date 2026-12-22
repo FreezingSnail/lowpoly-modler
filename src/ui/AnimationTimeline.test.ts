@@ -1,4 +1,5 @@
 import { createElement } from 'react'
+import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { AnimationClip, PoseKey } from '../editor/animationTypes'
@@ -10,9 +11,14 @@ import {
   type ProjectDocument,
 } from '../editor/document'
 import AnimationTimeline, {
+  AnimationTimelineController,
+  AnimationTimelineInspector,
+  AnimationTimelineTracks,
+  AnimationTimelineTransport,
   submitCameraCutInsert,
   submitCameraCutRemove,
   submitCameraCutRetime,
+  type AnimationTimelineProps,
 } from './AnimationTimeline'
 
 const IDENTITY = { x: 0, y: 0, z: 0, w: 1 }
@@ -102,6 +108,9 @@ function renderTimeline(
     onInsertCameraCut?: (frame: number, cameraId: string) => void
     onRetimeCameraCut?: (fromFrame: number, toFrame: number) => void
     onRemoveCameraCut?: (frame: number) => void
+    onEditMarker?: (id: string | null, name: string | null, frame: number) => void
+    applyTextureEdit?: (edit: unknown) => void
+    geometryReview?: ReactNode
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -195,6 +204,15 @@ function renderTimeline(
       ...(options.onRemoveCameraCut === undefined
         ? {}
         : { onRemoveCameraCut: options.onRemoveCameraCut }),
+      ...(options.onEditMarker === undefined
+        ? {}
+        : { onEditMarker: options.onEditMarker }),
+      ...(options.applyTextureEdit === undefined
+        ? {}
+        : { applyTextureEdit: options.applyTextureEdit as never }),
+      ...(options.geometryReview === undefined
+        ? {}
+        : { geometryReview: options.geometryReview }),
     }),
   )
 }
@@ -895,5 +913,577 @@ describe('camera cut lane controls (FL8.19)', () => {
     expect(onInsert).not.toHaveBeenCalled()
     expect(onRetime).not.toHaveBeenCalled()
     expect(onRemove).not.toHaveBeenCalled()
+  })
+})
+
+function occurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1
+}
+
+function timelineProps(
+  document: ProjectDocument,
+  clip: AnimationClip | null,
+  overrides: Partial<AnimationTimelineProps> = {},
+): AnimationTimelineProps {
+  return {
+    document,
+    activeClip: clip,
+    selectedNodeId: 'part-door',
+    selectedNodeName: 'Door',
+    selectedNodeEditable: true,
+    selectedScale: null,
+    frame: 0,
+    playing: false,
+    staged: false,
+    autoKey: false,
+    onToggleAutoKey: vi.fn(),
+    onCreateClip: vi.fn(),
+    onRenameClip: vi.fn(),
+    onDeleteClip: vi.fn(),
+    onSelectClip: vi.fn(),
+    onSelectNode: vi.fn(),
+    onScrub: vi.fn(),
+    onTogglePlay: vi.fn(),
+    onToggleLoop: vi.fn(),
+    onCloseLoop: vi.fn(),
+    vertexSnapEnabled: false,
+    onToggleVertexSnap: vi.fn(),
+    onSetLength: vi.fn(),
+    onSetKey: vi.fn(),
+    onMoveKey: vi.fn(),
+    onDeleteKey: vi.fn(),
+    ...overrides,
+  }
+}
+
+function renderSurfaceComposition(
+  controller: AnimationTimelineController,
+): string {
+  return renderToStaticMarkup(
+    createElement(
+      'div',
+      null,
+      createElement(AnimationTimelineTransport, { controller }),
+      createElement(AnimationTimelineTracks, { controller }),
+      createElement(AnimationTimelineInspector, { controller }),
+    ),
+  )
+}
+
+describe('AnimationTimeline persistent controller and extracted surfaces', () => {
+  it('creates and renames clips from controller drafts and clears the new-clip input', () => {
+    const { document, clip } = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const onCreateClip = vi.fn()
+    const onRenameClip = vi.fn()
+    const props = timelineProps(document, clip, { onCreateClip, onRenameClip })
+    const controller = new AnimationTimelineController(props)
+
+    controller.setDraft('newClipName', 'Run')
+    controller.createClip()
+    expect(onCreateClip).toHaveBeenLastCalledWith('Run')
+    expect(controller.newClipName).toBe('')
+
+    controller.createClip()
+    expect(onCreateClip).toHaveBeenLastCalledWith('Clip 2')
+
+    controller.setDraft('clipNameDraft', '  Sprint  ')
+    expect(controller.canRename).toBe(true)
+    controller.renameClip()
+    expect(onRenameClip).toHaveBeenCalledWith('Sprint')
+
+    controller.setDraft('clipNameDraft', '   ')
+    expect(controller.canRename).toBe(false)
+    controller.renameClip()
+    controller.setDraft('clipNameDraft', clip.name)
+    expect(controller.canRename).toBe(false)
+    controller.renameClip()
+    expect(onRenameClip).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps clip drafts, key selection and playback dispatch across surface remounts and prop refreshes', () => {
+    const { document, clip } = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const onSelectNode = vi.fn()
+    const onScrub = vi.fn()
+    const onTogglePlay = vi.fn()
+    const onToggleLoop = vi.fn()
+    const onToggleAutoKey = vi.fn()
+    const onToggleVertexSnap = vi.fn()
+    const props = timelineProps(document, clip, {
+      selectedNodeId: null,
+      selectedNodeName: null,
+      selectedNodeEditable: false,
+      onSelectNode,
+      onScrub,
+      onTogglePlay,
+      onToggleLoop,
+      onToggleAutoKey,
+      onToggleVertexSnap,
+    })
+    const controller = new AnimationTimelineController(props)
+
+    controller.setDraft('clipNameDraft', 'Draft swing')
+    controller.selectKey('node', 'part-door', 0)
+    expect(onSelectNode).toHaveBeenCalledWith('part-door')
+    expect(onScrub).toHaveBeenCalledWith(0)
+    expect(controller.selectedKey).toEqual({
+      targetKind: 'node',
+      nodeId: 'part-door',
+      frame: 0,
+    })
+    expect(controller.moveTarget).toBe('0')
+
+    const transportBefore = renderToStaticMarkup(
+      createElement(AnimationTimelineTransport, { controller }),
+    )
+    expect(transportBefore).toContain('value="Draft swing"')
+    const tracksBefore = renderToStaticMarkup(
+      createElement(AnimationTimelineTracks, { controller }),
+    )
+    expect(tracksBefore).toContain('aria-pressed="true"')
+    const inspectorBefore = renderToStaticMarkup(
+      createElement(AnimationTimelineInspector, { controller }),
+    )
+    expect(inspectorBefore).toContain('data-animation-selected-key=""')
+    expect(inspectorBefore).toContain('Key for Door at frame 0')
+
+    // A parent refresh with a new props object keeps the draft and selection.
+    controller.syncProps({ ...props, frame: 12 })
+    expect(controller.clipNameDraft).toBe('Draft swing')
+    expect(controller.selectedKey).toEqual({
+      targetKind: 'node',
+      nodeId: 'part-door',
+      frame: 0,
+    })
+
+    // Remount/re-render of every surface after the refresh still reads the
+    // same persistent draft and selection from the single owner.
+    const transportAfter = renderToStaticMarkup(
+      createElement(AnimationTimelineTransport, { controller }),
+    )
+    expect(transportAfter).toContain('value="Draft swing"')
+    const inspectorAfter = renderToStaticMarkup(
+      createElement(AnimationTimelineInspector, { controller }),
+    )
+    expect(inspectorAfter).toContain('data-animation-selected-key=""')
+    expect(inspectorAfter).toContain('Key for Door at frame 0')
+
+    onScrub.mockClear()
+    controller.togglePlay()
+    controller.toggleLoop()
+    controller.toggleAutoKey()
+    controller.toggleVertexSnap()
+    controller.scrubFromInput('30')
+    expect(onTogglePlay).toHaveBeenCalledTimes(1)
+    expect(onToggleLoop).toHaveBeenCalledTimes(1)
+    expect(onToggleAutoKey).toHaveBeenCalledWith(true)
+    expect(onToggleVertexSnap).toHaveBeenCalledTimes(1)
+    expect(onScrub).toHaveBeenCalledWith(24)
+  })
+
+  it('drops stale selected keys and cuts when replacement props remove them', () => {
+    const { document, clip } = robotDocumentWithClip()
+    const withCuts: AnimationClip = {
+      ...clip,
+      cameraCuts: [
+        { frame: 0, cameraId: 'camera-wide' },
+        { frame: 12, cameraId: 'camera-escort' },
+      ],
+    }
+    const props = timelineProps(
+      { ...document, clips: [withCuts] },
+      withCuts,
+      { selectedNodeId: 'part-shin' },
+    )
+    const controller = new AnimationTimelineController(props)
+    controller.selectKey('node', 'part-shin', 24)
+    controller.selectCut(withCuts.cameraCuts![1])
+    expect(controller.selectedKey?.frame).toBe(24)
+    expect(controller.selectedCutFrame).toBe(12)
+
+    const trimClip: AnimationClip = {
+      ...withCuts,
+      tracks: withCuts.tracks.map((track) =>
+        track.nodeId === 'part-shin'
+          ? { ...track, keys: track.keys.filter((entry) => entry.frame !== 24) }
+          : track,
+      ),
+      cameraCuts: [withCuts.cameraCuts![0]],
+    }
+    controller.syncProps({
+      ...props,
+      document: { ...document, clips: [trimClip] },
+      activeClip: trimClip,
+    })
+    expect(controller.selectedKey).toBeNull()
+    expect(controller.selectedCutFrame).toBeNull()
+  })
+
+  it('renders each sidebar control exactly once through the extracted composition', () => {
+    const base = robotDocumentWithClip()
+    const clip: AnimationClip = {
+      ...base.clip,
+      markers: [{ id: 'marker-1', name: 'Beat', frame: 6 }],
+      cameraCuts: [{ frame: 0, cameraId: 'camera-wide' }],
+    }
+    const document: ProjectDocument = {
+      ...base.document,
+      cameras: [
+        {
+          id: 'camera-wide',
+          name: 'Wide',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 45,
+        },
+      ],
+      clips: [clip],
+    }
+    const props = timelineProps(document, clip, {
+      selectedCameraId: 'camera-wide',
+      selectedCameraName: 'Wide',
+      onSetCameraKey: vi.fn(),
+      onApplyCameraPreset: vi.fn() as never,
+      onApplyCameraFollow: vi.fn() as never,
+      onApplyCameraFlythrough: vi.fn() as never,
+      onInsertCameraCut: vi.fn(),
+      onRetimeCameraCut: vi.fn(),
+      onRemoveCameraCut: vi.fn(),
+      onEditMarker: vi.fn(),
+      applyTextureEdit: vi.fn() as never,
+      geometryReview: createElement('div', {
+        'data-test-geometry-review': '',
+      }),
+    })
+    const markup = renderToStaticMarkup(createElement(AnimationTimeline, props))
+    for (const marker of [
+      'data-animation-timeline=""',
+      'data-animation-clip-picker=""',
+      'data-animation-create-clip=""',
+      'data-animation-play=""',
+      'data-animation-rows=""',
+      'data-animation-scrub=""',
+      'data-animation-set-key=""',
+      'data-animation-cut-lane=""',
+      'data-animation-markers=""',
+      'data-camera-preset-panel=""',
+      'data-camera-follow-panel=""',
+      'data-camera-flythrough-panel=""',
+      'data-test-geometry-review=""',
+    ]) {
+      expect(occurrences(markup, marker), marker).toBe(1)
+    }
+
+    const controller = new AnimationTimelineController(props)
+    const transport = renderToStaticMarkup(
+      createElement(AnimationTimelineTransport, { controller }),
+    )
+    const tracks = renderToStaticMarkup(
+      createElement(AnimationTimelineTracks, { controller }),
+    )
+    const inspector = renderToStaticMarkup(
+      createElement(AnimationTimelineInspector, { controller }),
+    )
+    expect(transport).toContain('data-animation-create-clip=""')
+    expect(transport).not.toContain('data-animation-rows=""')
+    expect(transport).not.toContain('data-animation-set-key=""')
+    expect(tracks).toContain('data-animation-rows=""')
+    expect(tracks).not.toContain('data-animation-create-clip=""')
+    expect(tracks).not.toContain('data-camera-preset-panel=""')
+    expect(inspector).toContain('data-animation-set-key=""')
+    expect(inspector).not.toContain('data-animation-play=""')
+    const combined = renderSurfaceComposition(controller)
+    expect(occurrences(combined, 'data-animation-set-key=""')).toBe(1)
+    expect(occurrences(combined, 'data-animation-create-clip=""')).toBe(1)
+    expect(occurrences(combined, 'data-animation-cut-lane=""')).toBe(1)
+  })
+
+  it('accepts inspector slots without rendering duplicate built-in panels', () => {
+    const { document, clip } = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const props = timelineProps(document, clip)
+    const controller = new AnimationTimelineController(props)
+    const markup = renderToStaticMarkup(
+      createElement(AnimationTimelineInspector, {
+        controller,
+        slots: {
+          textureLane: createElement('div', { 'data-slot': 'texture' }),
+          geometryReview: createElement('div', { 'data-slot': 'geometry' }),
+          markers: createElement('div', { 'data-slot': 'markers' }),
+          cameraCuts: createElement('div', { 'data-slot': 'cuts' }),
+          cameraMotion: createElement('div', { 'data-slot': 'motion' }),
+          cameraFollow: createElement('div', { 'data-slot': 'follow' }),
+          cameraFlythrough: createElement('div', { 'data-slot': 'path' }),
+        },
+      }),
+    )
+    expect(markup).toContain('data-slot="texture"')
+    expect(markup).toContain('data-slot="geometry"')
+    expect(markup).toContain('data-slot="markers"')
+    expect(markup).toContain('data-slot="cuts"')
+    expect(markup).toContain('data-slot="motion"')
+    expect(markup).toContain('data-slot="follow"')
+    expect(markup).toContain('data-slot="path"')
+    expect(markup).not.toContain('Texture changes')
+    expect(markup).not.toContain('data-animation-cut-lane=""')
+    expect(markup).not.toContain('data-camera-preset-panel=""')
+    expect(markup).not.toContain('data-camera-follow-panel=""')
+    expect(markup).not.toContain('data-camera-flythrough-panel=""')
+    expect(occurrences(markup, 'data-animation-set-key=""')).toBe(1)
+  })
+})
+
+describe('AnimationTimeline empty, playback and disabled states', () => {
+  it('renders the empty-project state with disabled clip and playback actions', () => {
+    const { document } = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const emptyDocument: ProjectDocument = { ...document, clips: [] }
+    const markup = renderToStaticMarkup(
+      createElement(
+        AnimationTimeline,
+        timelineProps(emptyDocument, null, {
+          selectedNodeId: null,
+          selectedNodeName: null,
+        }),
+      ),
+    )
+    expect(markup).toContain('data-active-clip-id=""')
+    expect(markup).toContain('data-animation-row-count="0"')
+    expect(markup).toContain('>No clips</option>')
+    expect(markup).toContain('Add a clip to start.')
+    expect(markup).not.toContain('data-animation-cut-lane=""')
+    expect(markup).not.toContain('data-animation-markers=""')
+    expect(markup).not.toContain('data-animation-rows-empty=""')
+    expect(markup).not.toContain('data-animation-playhead=""')
+    for (const control of [
+      'data-animation-play=""',
+      'data-animation-loop=""',
+      'data-animation-frame-input=""',
+      'data-animation-length-input=""',
+      'data-animation-rename-clip=""',
+      'data-animation-delete-clip=""',
+      'data-animation-scrub=""',
+      'data-animation-set-key=""',
+      'data-animation-set-camera-key=""',
+    ]) {
+      expect(markup, control).toMatch(
+        new RegExp(`${control}[^>]*disabled=""`),
+      )
+    }
+    expect(markup).not.toMatch(
+      /data-animation-create-clip=""[^>]*disabled=""/,
+    )
+  })
+
+  it('shows empty-clip guidance when an active clip has no keyed targets', () => {
+    const { document } = documentWithClip(false, [key(0, 1)])
+    const emptyClip: AnimationClip = {
+      id: 'clip-empty',
+      name: 'Empty',
+      endFrame: 12,
+      loop: false,
+      tracks: [],
+    }
+    const markup = renderToStaticMarkup(
+      createElement(
+        AnimationTimeline,
+        timelineProps(
+          { ...document, clips: [emptyClip] },
+          emptyClip,
+          { selectedNodeId: null, selectedNodeName: null },
+        ),
+      ),
+    )
+    expect(markup).toContain('data-animation-row-count="0"')
+    expect(markup).toContain('data-animation-rows-empty=""')
+    expect(markup).toContain('No keyed targets')
+    expect(markup).toContain('data-animation-row-count="0"')
+  })
+
+  it('renders playing and paused transport states with playback-disabled edits', () => {
+    const { document, clip } = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const playingMarkup = renderToStaticMarkup(
+      createElement(
+        AnimationTimeline,
+        timelineProps(document, clip, { playing: true, frame: 6 }),
+      ),
+    )
+    expect(playingMarkup).toContain('data-animation-playing="true"')
+    expect(playingMarkup).toContain('data-animation-frame="6"')
+    expect(playingMarkup).toMatch(
+      /data-animation-play=""[^>]*aria-pressed="true"/,
+    )
+    expect(playingMarkup).toContain('>Pause</button>')
+    for (const control of [
+      'data-animation-set-key=""',
+      'data-animation-delete-key=""',
+      'data-animation-move-key=""',
+      'data-animation-insert-cut=""',
+      'data-animation-cut-frame-input=""',
+    ]) {
+      expect(playingMarkup, control).toMatch(
+        new RegExp(`${control}[^>]*disabled=""`),
+      )
+    }
+    expect(playingMarkup).toMatch(
+      /disabled="" data-animation-key-frame="0"/,
+    )
+
+    const pausedMarkup = renderToStaticMarkup(
+      createElement(
+        AnimationTimeline,
+        timelineProps(document, clip, { playing: false }),
+      ),
+    )
+    expect(pausedMarkup).toContain('data-animation-playing="false"')
+    expect(pausedMarkup).toMatch(
+      /data-animation-play=""[^>]*aria-pressed="false"/,
+    )
+    expect(pausedMarkup).toContain('>Play</button>')
+    expect(pausedMarkup).not.toMatch(
+      /data-animation-set-key=""[^>]*disabled=""/,
+    )
+  })
+
+  it('disables target keying and key edit actions when no target or key is selected', () => {
+    const { document, clip } = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const props = timelineProps(document, clip, {
+      selectedNodeId: 'part-door',
+      selectedNodeEditable: false,
+    })
+    const controller = new AnimationTimelineController(props)
+    const markup = renderToStaticMarkup(
+      createElement(AnimationTimeline, props),
+    )
+    expect(markup).toMatch(
+      /data-animation-set-key=""[^>]*disabled=""/,
+    )
+    expect(markup).toMatch(
+      /data-animation-delete-key=""[^>]*disabled=""/,
+    )
+    expect(markup).toMatch(
+      /data-animation-move-key=""[^>]*disabled=""/,
+    )
+    controller.selectedKey = {
+      targetKind: 'node',
+      nodeId: 'part-door',
+      frame: 0,
+    }
+    const selectedMarkup = renderToStaticMarkup(
+      createElement(AnimationTimelineInspector, { controller }),
+    )
+    expect(selectedMarkup).not.toMatch(
+      /data-animation-delete-key=""[^>]*disabled=""/,
+    )
+    expect(selectedMarkup).not.toMatch(
+      /data-animation-move-key=""[^>]*disabled=""/,
+    )
+  })
+})
+
+describe('AnimationTimeline markers, texture lane and geometry review hooks', () => {
+  it('renders marker annotations with add, go-to, update and remove controls', () => {
+    const { document, clip } = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const marked: AnimationClip = {
+      ...clip,
+      markers: [{ id: 'marker-1', name: 'Beat', frame: 12 }],
+    }
+    const markup = renderTimeline(
+      { ...document, clips: [marked] },
+      marked,
+      { frame: 6, onEditMarker: vi.fn() },
+    )
+    expect(markup).toContain('data-animation-markers=""')
+    expect(markup).toContain('data-animation-marker-count="1"')
+    expect(markup).toContain('Markers (1)')
+    expect(markup).toContain('value="Beat"')
+    expect(markup).toContain('Go to 12')
+    expect(markup).toContain('Add at 6')
+    expect(markup).toContain('>Update</button>')
+    expect(markup).toContain('>Remove</button>')
+
+    const withoutHook = renderTimeline(document, clip)
+    expect(withoutHook).not.toContain('data-animation-markers=""')
+  })
+
+  it('renders the texture lane when an edit hook is supplied and clips texture keys', () => {
+    const base = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const clip: AnimationClip = {
+      ...base.clip,
+      textureKeys: [{ frame: 0, textureId: 'tex-paint', variantId: null }],
+    }
+    const document: ProjectDocument = {
+      ...base.document,
+      clips: [clip],
+      textures: [
+        {
+          id: 'tex-paint',
+          ownerPartId: 'part-door',
+          width: 2,
+          height: 2,
+          pixels: new Uint8Array(16),
+        },
+      ],
+    }
+    const markup = renderTimeline(document, clip, {
+      applyTextureEdit: vi.fn(),
+    })
+    expect(markup).toContain('Texture changes (1)')
+    expect(markup).toContain('tex-paint')
+    expect(markup).toContain('Key at 0')
+
+    const withoutHook = renderTimeline(document, clip)
+    expect(withoutHook).not.toContain('Texture changes')
+  })
+
+  it('renders the geometry review slot content exactly once', () => {
+    const { document, clip } = documentWithClip(false, [key(0, 1), key(24, 1)])
+    const markup = renderTimeline(document, clip, {
+      geometryReview: createElement('div', {
+        'data-test-geometry-review': 'panel',
+      }),
+    })
+    expect(occurrences(markup, 'data-test-geometry-review="panel"')).toBe(1)
+  })
+})
+
+describe('AnimationTimeline long clips and many tracks', () => {
+  it('renders every keyed target once with bounded ruler ticks on a long clip', () => {
+    const parts = Array.from({ length: 40 }, (_, index) =>
+      createPart({
+        id: `part-${index}`,
+        name: `Part ${index}`,
+      }),
+    )
+    const tracks = parts.map((part, index) => ({
+      nodeId: part.id,
+      keys: [key(0, index), key(500, index), key(10000, index)],
+    }))
+    const clip: AnimationClip = {
+      id: 'clip-long',
+      name: 'Long',
+      endFrame: 10000,
+      loop: false,
+      tracks,
+    }
+    const document = createProject({ parts, clips: [clip] })
+    const markup = renderToStaticMarkup(
+      createElement(
+        AnimationTimeline,
+        timelineProps(document, clip, {
+          selectedNodeId: null,
+          selectedNodeName: null,
+          frame: 5000,
+        }),
+      ),
+    )
+
+    expect(markup).toContain('data-animation-row-count="40"')
+    expect(occurrences(markup, 'data-animation-row-kind="part"')).toBe(40)
+    expect(occurrences(markup, 'data-animation-row-label=""')).toBe(40)
+    expect(occurrences(markup, 'data-animation-key-frame=')).toBe(120)
+    const ticks = occurrences(markup, 'class="timeline-tick"')
+    expect(ticks).toBeGreaterThan(1)
+    expect(ticks).toBeLessThanOrEqual(41)
+    expect(markup).toContain('data-animation-frame="5000"')
+    expect(markup).not.toContain('NaN')
   })
 })

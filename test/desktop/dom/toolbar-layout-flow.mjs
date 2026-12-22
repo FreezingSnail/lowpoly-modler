@@ -3,10 +3,14 @@
  *
  * Runs the real Vite app in headless Chrome via CDP. At 1024x700, 1280x800
  * and 1440x900 it asserts every visible toolbar control sits inside the
- * viewport (no clipping, no horizontal page scroll), drives the explicit
- * Object/Shape/Paint/Animate mode buttons and the 4/5/6 shortcuts, opens
- * Export and saved-camera Manage with pointer and keyboard, captures a
- * long-named saved camera through Manage, and uses Undo + quick views.
+ * viewport (no clipping, no horizontal page scroll) in Model/Object and in
+ * the Render workspace, drives the explicit Object/Shape/Paint/Animate mode
+ * buttons and the 4/5/6 shortcuts, enters Render by pointer for Export and
+ * saved-camera Manage (keyboard open, pointer close), captures a long-named
+ * saved camera through Manage, returns from Render, and uses Undo + quick
+ * views. In Animate it verifies the lower timeline dock (pinned transport
+ * above scrollable tracks, keyboard resize, collapse/restore, short-window
+ * fit), Parts-panel key/rig/motion jumps and clip-draft/mount persistence.
  *
  * Usage: node test/desktop/dom/toolbar-layout-flow.mjs
  */
@@ -103,16 +107,42 @@ const measureExpression = `(() => {
     if (box.left < -1.5 || box.right > window.innerWidth + 1.5 || box.top < -1.5) clipped.push({ tag: el.tagName, label, left: box.left, right: box.right, top: box.top })
   }
   const rect = (el) => el ? (() => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height } })() : null
+  const strip = document.querySelector('[data-viewport-display-strip]')
+  const stripControls = []
+  const stripClipped = []
+  for (const el of strip?.querySelectorAll('button,select,input') ?? []) {
+    if (el.getClientRects().length === 0) continue
+    const box = el.getBoundingClientRect()
+    if (box.width === 0 || box.height === 0) continue
+    const label = el.getAttribute('aria-label') || el.textContent?.trim().slice(0, 40) || el.getAttribute('data-viewport-display-mode-option') || ''
+    stripControls.push({ tag: el.tagName, label, left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width })
+    if (box.left < -1.5 || box.right > window.innerWidth + 1.5 || box.top < -1.5 || box.bottom > window.innerHeight + 1.5) {
+      stripClipped.push({ tag: el.tagName, label, left: box.left, right: box.right, top: box.top, bottom: box.bottom })
+    }
+  }
+  const stripSlot = document.querySelector('[data-workspace-slot="viewportStrip"]')
   const modePressed = {}
   for (const b of document.querySelectorAll('[data-mode]')) modePressed[b.getAttribute('data-mode')] = b.getAttribute('aria-pressed')
   const select = document.querySelector('[data-named-camera-select]')
+  const app = document.querySelector('.app')
   return {
     innerWidth: window.innerWidth, innerHeight: window.innerHeight,
     docScrollWidth: document.documentElement.scrollWidth, bodyScrollWidth: document.body.scrollWidth,
-    mode: document.querySelector('.app')?.dataset.editorMode ?? '',
+    mode: app?.dataset.editorMode ?? '',
+    workspace: app?.dataset.workspace ?? '',
+    renderReturn: app?.dataset.renderReturn ?? '',
+    renderBarHidden: document.querySelector('[data-workspace-render-bar]')?.hidden ?? null,
     modePressed,
     toolbar: rect(toolbar),
     controls, clipped,
+    strip: rect(strip),
+    stripControls, stripClipped,
+    stripScrollWidth: strip?.scrollWidth ?? null,
+    stripClientWidth: strip?.clientWidth ?? null,
+    stripSlot: rect(stripSlot),
+    displayMeshMode: app?.dataset.displayMeshMode ?? '',
+    displayCleanView: app?.dataset.displayCleanView ?? '',
+    cleanButtonText: document.querySelector('[data-viewport-display-clean-view]')?.textContent?.trim() ?? '',
     cameraSelect: rect(select),
     cameraOptions: [...(select?.options ?? [])].map((o) => o.textContent),
     exportOpen: document.querySelector('[data-export-menu]')?.open ?? null,
@@ -130,8 +160,28 @@ async function measure(label) {
     const c = m.controls.find((x) => x.dataTool === mode)
     assert(c !== undefined, `${label}: ${mode} button visible in viewport`)
   }
-  for (const text of ['Undo', 'Redo', 'Frame Selection', 'Frame Scene', 'Export formats', 'Manage saved cameras', 'Front', 'Side', 'Top', '3D']) {
+  assert(m.strip !== null && m.strip.width > 0 && m.strip.height > 0, `${label}: persistent display strip has layout size`)
+  assert(m.strip.left >= -1 && m.strip.right <= m.innerWidth + 1 && m.strip.top >= -1 && m.strip.bottom <= m.innerHeight + 1, `${label}: display strip inside viewport ${JSON.stringify(m.strip)}`)
+  assert(m.stripScrollWidth <= m.stripClientWidth + 1, `${label}: display strip has no horizontal scroll (${m.stripScrollWidth} <= ${m.stripClientWidth})`)
+  assert(m.stripClipped.length === 0, `${label}: no clipped display strip controls ${JSON.stringify(m.stripClipped)}`)
+  const stripLabels = m.stripControls.map((c) => c.label)
+  assert(stripLabels.includes('Wireframe'), `${label}: persistent Wireframe control visible; labels=${JSON.stringify(stripLabels)}`)
+  assert(stripLabels.some((text) => text.startsWith('Mesh display mode:')), `${label}: mesh mode trigger visible; labels=${JSON.stringify(stripLabels)}`)
+  assert(stripLabels.includes('Clean View') || stripLabels.includes('Exit Clean View'), `${label}: Clean View control visible; labels=${JSON.stringify(stripLabels)}`)
+  assert(stripLabels.includes('Display options'), `${label}: display options trigger visible; labels=${JSON.stringify(stripLabels)}`)
+  for (const text of ['Undo', 'Redo', 'Frame Selection', 'Frame Scene', 'Front', 'Side', 'Top', '3D', 'Render workspace']) {
     assert(m.controls.some((c) => c.label === text), `${label}: quick control ${text} visible; labels=${JSON.stringify(m.controls.map((c) => c.label))}`)
+  }
+  if (m.workspace === 'render') {
+    assert(m.renderBarHidden === false, `${label}: Render bar visible`)
+    for (const text of ['Export formats', 'Manage saved cameras']) {
+      assert(m.controls.some((c) => c.label === text), `${label}: Render control ${text} visible; labels=${JSON.stringify(m.controls.map((c) => c.label))}`)
+    }
+  } else {
+    assert(m.renderBarHidden === true, `${label}: Render bar hidden outside Render`)
+    for (const text of ['Export formats', 'Manage saved cameras']) {
+      assert(!m.controls.some((c) => c.label === text), `${label}: ${text} stays in Render; labels=${JSON.stringify(m.controls.map((c) => c.label))}`)
+    }
   }
   return m
 }
@@ -156,15 +206,23 @@ async function pointerClick(selector) {
 async function jumpToSection(target) {
   const selector = `.panel-jumps button[data-sidebar-jump="${target}"]`
   await pointerClick(selector)
-  const reached = await evaluate(`(() => {
+  const state = await evaluate(`(() => {
     const section = document.querySelector(${JSON.stringify(target)})
-    const heading = section?.closest('[role=tabpanel]')?.querySelector('.panel-heading')
+    const panel = section?.closest('[role=tabpanel]') ?? null
+    const heading = panel?.querySelector('.panel-heading') ?? null
     const footer = document.querySelector('.panel-footer')
-    if (!section || !heading || !footer || document.activeElement !== section) return false
-    const top = section.getBoundingClientRect().top
-    return top >= heading.getBoundingClientRect().bottom - 1 && top < footer.getBoundingClientRect().top
+    if (!section || !heading || !footer) return { missing: true }
+    const rect = section.getBoundingClientRect()
+    return {
+      focused: document.activeElement === section,
+      activeTag: document.activeElement?.tagName ?? '',
+      sectionTop: rect.top,
+      headingBottom: heading.getBoundingClientRect().bottom,
+      footerTop: footer.getBoundingClientRect().top,
+      partsScroll: heading.closest('.parts-panel')?.scrollTop ?? null,
+    }
   })()`)
-  assert(reached, `sidebar jump focuses and reveals ${target}`)
+  assert(state.focused && state.sectionTop >= state.headingBottom - 1 && state.sectionTop < state.footerTop, `sidebar jump focuses and reveals ${target} ${JSON.stringify(state)}`)
 }
 
 async function pressKey(key, code, vk) {
@@ -173,6 +231,19 @@ async function pressKey(key, code, vk) {
   await sleep(150)
 }
 async function modeIs(mode) { return evaluate(`document.querySelector('.app')?.dataset.editorMode === ${JSON.stringify(mode)}`) }
+async function workspaceIs(workspace) { return evaluate(`document.querySelector('.app')?.dataset.workspace === ${JSON.stringify(workspace)}`) }
+async function enterRender(from = 'model') {
+  await pointerClick('[data-workspace-tab="render"]')
+  assert(await workspaceIs('render'), 'Render tab -> render workspace')
+  assert(await evaluate(`document.querySelector('.app')?.dataset.renderReturn === ${JSON.stringify(from)}`), `Render remembers return workspace ${from}`)
+  await sleep(100)
+}
+async function exitRender(to = 'model') {
+  await pointerClick('[data-workspace-render-return]')
+  assert(await workspaceIs(to), `Exit Render returns to ${to}`)
+  assert(await evaluate(`document.querySelector('.app')?.dataset.renderReturn === ''`), 'Render return cleared after exit')
+  await sleep(100)
+}
 async function addPart() {
   const added = await evaluate(`(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -193,6 +264,103 @@ async function addPart() {
   })()`)
   assert(added.count > 0, `part added (${JSON.stringify(added)})`); return added.count
 }
+async function animateState() {
+  return evaluate(`(() => {
+    const shell = document.querySelector('[data-workspace-shell]')
+    const parts = document.querySelector('[data-sidebar-panel="parts"]')
+    const dockPanel = document.querySelector('[data-workspace-panel="dock"]')
+    const animDock = document.querySelector('[data-animation-dock]')
+    const timeline = document.querySelector('[data-animation-dock] [data-animation-timeline]')
+    const transport = document.querySelector('[data-animation-dock] [data-animation-dock-transport]')
+    const tracks = document.querySelector('[data-animation-dock] [data-animation-dock-tracks]')
+    const workspaceBody = document.querySelector('[data-animation-workspace-body]')
+    const inspector = document.querySelector('[data-animation-inspector]')
+    const clipInput = document.querySelector('[data-animation-dock] [data-animation-new-clip-name]')
+    const toggle = document.querySelector('[data-workspace-panel-toggle="dock"]')
+    const placeholder = document.querySelector('[data-workspace-dock-placeholder]')
+    const stage = document.querySelector('[data-workspace-stage]')
+    const rect = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height } }
+    const visible = (el) => el !== null && el.getClientRects().length > 0 && el.closest('[hidden]') === null
+    const scroll = tracks?.querySelector('.timeline-scroll') ?? null
+    const transportRect = rect(transport)
+    const tracksRect = rect(tracks)
+    return {
+      workspace: document.querySelector('.app')?.dataset.workspace ?? '',
+      partsVisible: visible(parts),
+      partsSelected: document.querySelector('[data-sidebar-tab="parts"]')?.getAttribute('aria-selected') ?? '',
+      agentTabPresent: document.querySelector('[data-sidebar-tab="agent"]') !== null,
+      legacyTabPresent: document.querySelector('[data-sidebar-tab="animation"]') !== null,
+      legacyPanelPresent: document.querySelector('[data-sidebar-panel="animation"]') !== null,
+      dockCollapsed: shell?.dataset.dockCollapsed ?? '',
+      dockHeight: Number(shell?.dataset.dockHeight ?? '0'),
+      dock: rect(dockPanel),
+      dockVisible: visible(dockPanel),
+      animationDockVisible: visible(animDock),
+      timeline: rect(timeline),
+      transport: transportRect,
+      tracks: tracksRect,
+      timelineVisible: visible(timeline),
+      transportVisible: visible(transport),
+      tracksVisible: visible(tracks),
+      timelineInDock: dockPanel !== null && timeline !== null && dockPanel.contains(timeline),
+      transportAboveTracks: transportRect !== null && tracksRect !== null && transportRect.bottom <= tracksRect.top + 1,
+      transportOutsideScroll: scroll !== null && transport !== null && !scroll.contains(transport),
+      scrollInTracks: scroll !== null && tracks !== null && tracks.contains(scroll),
+      scrubVisible: visible(document.querySelector('[data-animation-dock] [data-animation-scrub]')),
+      rowsVisible: visible(document.querySelector('[data-animation-dock] [data-animation-rows]')),
+      inspectorVisible: visible(inspector),
+      workspaceBodyVisible: visible(workspaceBody),
+      rigVisible: visible(document.querySelector('[data-rig-panel]')),
+      motionVisible: visible(document.querySelector('[data-motion-review]')),
+      keyActionsPresent: document.querySelector('.timeline-key-actions') !== null,
+      toggleExpanded: toggle?.getAttribute('aria-expanded') ?? '',
+      dockTogglePresent: toggle !== null,
+      placeholderPresent: placeholder !== null,
+      clipMounted: clipInput !== null,
+      clipMountProbe: clipInput?.dataset.mountProbe ?? '',
+      clipValue: clipInput instanceof HTMLInputElement ? clipInput.value : null,
+      stage: rect(stage),
+      docScrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+    }
+  })()`)
+}
+
+function assertAnimateSurface(s, label) {
+  assert(s.workspace === 'animate', `${label}: Animate workspace active`)
+  assert(s.partsVisible && s.partsSelected === 'true', `${label}: Parts panel visible and selected`)
+  assert(!s.legacyTabPresent && !s.legacyPanelPresent, `${label}: legacy Animation sidebar entry removed`)
+  assert(s.dockCollapsed === 'false' && s.dockVisible, `${label}: lower dock expanded`)
+  assert(s.animationDockVisible && s.timelineVisible, `${label}: animation timeline visible in lower dock`)
+  assert(s.transportVisible && s.tracksVisible, `${label}: dock transport and tracks visible`)
+  assert(s.timelineInDock, `${label}: timeline lives in lower dock`)
+  assert(s.transportAboveTracks, `${label}: transport pinned above tracks ${JSON.stringify({ transport: s.transport, tracks: s.tracks })}`)
+  assert(s.transportOutsideScroll && s.scrollInTracks, `${label}: track scroll separate from pinned transport`)
+  assert(s.scrubVisible && s.rowsVisible, `${label}: scrub and track rows visible`)
+  assert(s.workspaceBodyVisible && s.inspectorVisible, `${label}: Animate inspector visible beside viewport`)
+  assert(s.rigVisible && s.motionVisible && s.keyActionsPresent, `${label}: rig, motion review and key actions reachable in Parts`)
+  assert(s.dockTogglePresent && s.toggleExpanded === 'true', `${label}: dock toggle expanded`)
+  assert(s.placeholderPresent === false, `${label}: non-Animate dock placeholder absent`)
+  assert(s.timeline !== null && s.timeline.width > 0 && s.timeline.height > 0, `${label}: timeline has layout size`)
+  assert(s.timeline.left >= -1 && s.timeline.right <= s.innerWidth + 1 && s.timeline.top >= -1 && s.timeline.bottom <= s.innerHeight + 1, `${label}: timeline within viewport ${JSON.stringify(s.timeline)}`)
+  assert(s.dock !== null && s.dock.height > 0 && s.dock.bottom <= s.innerHeight + 1, `${label}: dock within viewport ${JSON.stringify(s.dock)}`)
+  assert(s.stage !== null && s.stage.height > 0, `${label}: viewport stage retains height`)
+  assert(s.docScrollWidth <= s.innerWidth + 1, `${label}: no horizontal page scroll`)
+}
+
+async function setClipDraft(name) {
+  const ok = await evaluate(`(() => {
+    const input = document.querySelector('[data-animation-dock] [data-animation-new-clip-name]')
+    if (!(input instanceof HTMLInputElement)) return false
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+    setter.call(input, ${JSON.stringify(name)})
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    return true
+  })()`)
+  assert(ok, 'clip draft input'); await sleep(120)
+}
+
 async function setNamedCameraName(name) {
   const ok = await evaluate(`(() => {
     const input = document.querySelector('.named-camera-name')
@@ -219,15 +387,21 @@ async function main() {
     await waitFor(`document.querySelector('.workspace') !== null`, 'app load')
     await sleep(700)
 
-    // Baseline layout at all acceptance sizes (Object mode).
+    // Baseline layout at all acceptance sizes (Model/Object and Render).
     for (const [w, h] of [[1024, 700], [1280, 800], [1440, 900]]) {
       await setViewport(w, h)
       const m = await measure(`${w}x${h} object`)
-      evidence.sizes.push({ label: `${w}x${h}`, mode: 'object', toolbar: m.toolbar, controlCount: m.controls.length, docScrollWidth: m.docScrollWidth, innerWidth: m.innerWidth, cameraSelectWidth: m.cameraSelect?.width })
+      evidence.sizes.push({ label: `${w}x${h}`, mode: 'object', workspace: m.workspace, toolbar: m.toolbar, controlCount: m.controls.length, docScrollWidth: m.docScrollWidth, innerWidth: m.innerWidth, cameraSelectWidth: m.cameraSelect?.width })
       await screenshot(`${w}x${h}-object.png`); evidence.screenshots.push(`${w}x${h}-object.png`)
+      await enterRender('model')
+      const rm = await measure(`${w}x${h} render`)
+      evidence.sizes.push({ label: `${w}x${h}`, mode: 'render', workspace: rm.workspace, toolbar: rm.toolbar, controlCount: rm.controls.length, docScrollWidth: rm.docScrollWidth, innerWidth: rm.innerWidth, cameraSelectWidth: rm.cameraSelect?.width })
+      await screenshot(`${w}x${h}-render.png`); evidence.screenshots.push(`${w}x${h}-render.png`)
+      await exitRender('model')
+      assert(await modeIs('object'), `${w}x${h}: Render exit restores Object`)
     }
 
-    for (const target of ['[data-normal-bake-panel]', '[data-part-tools]', '[data-session-checkpoints]', '[data-parts-navigation]']) {
+    for (const target of ['[data-part-tools]', '[data-session-checkpoints]', '[data-parts-navigation]']) {
       await jumpToSection(target)
     }
 
@@ -248,31 +422,147 @@ async function main() {
     const paintM = await measure('1024 paint')
     const paintTools = await evaluate(`[...document.querySelectorAll('.paint-controls button')].map((b) => b.textContent.trim())`)
     assert(paintTools.includes('Pencil'), 'Paint tools visible in Paint mode')
-    evidence.actions.paint = { mode: paintM.mode, tools: paintTools }
+    // Normal bake moved from the parts jumps into the Paint workspace panel.
+    await jumpToSection('[data-paint-bake-panel]')
+    const bakeVisible = await evaluate(`document.querySelector('[data-normal-bake-panel]')?.offsetParent !== null`)
+    assert(bakeVisible, 'Normal bake panel reachable in Paint workspace')
+    evidence.actions.paint = { mode: paintM.mode, tools: paintTools, bakeReachable: true }
     await screenshot('1024x700-paint.png'); evidence.screenshots.push('1024x700-paint.png')
     await pointerClick('[data-mode="object"]'); assert(await modeIs('object'), 'Object button -> object from paint')
 
+    // Persistent display strip: Wireframe toggle and reversible Clean View.
+    await pointerClick('[data-viewport-display-wireframe]')
+    const wireOn = await evaluate(`({ mode: document.querySelector('.app')?.dataset.displayMeshMode, wire: document.querySelector('.app')?.dataset.displayWireMode, pressed: document.querySelector('[data-viewport-display-wireframe]')?.getAttribute('aria-pressed') })`)
+    assert(wireOn.mode === 'solid-wireframe' && wireOn.wire === 'solid-wireframe' && wireOn.pressed === 'true', `Wireframe toggle enables last wire mode ${JSON.stringify(wireOn)}`)
+    await pointerClick('[data-viewport-display-wireframe]')
+    const wireOff = await evaluate(`({ mode: document.querySelector('.app')?.dataset.displayMeshMode, wire: document.querySelector('.app')?.dataset.displayWireMode, pressed: document.querySelector('[data-viewport-display-wireframe]')?.getAttribute('aria-pressed') })`)
+    assert(wireOff.mode === 'solid' && wireOff.wire === 'solid-wireframe' && wireOff.pressed === 'false', `Wireframe toggle returns Solid ${JSON.stringify(wireOff)}`)
+    await pointerClick('[data-viewport-display-clean-view]')
+    const clean = await evaluate(`({ clean: document.querySelector('.app')?.dataset.displayCleanView, stripClean: document.querySelector('[data-viewport-display-strip]')?.getAttribute('data-clean-view'), text: document.querySelector('[data-viewport-display-clean-view]')?.textContent?.trim(), pressed: document.querySelector('[data-viewport-display-clean-view]')?.getAttribute('aria-pressed') })`)
+    assert(clean.clean === 'true' && clean.stripClean === 'true' && clean.text === 'Exit Clean View' && clean.pressed === 'true', `Clean View enters with Exit label ${JSON.stringify(clean)}`)
+    await measure('1024 clean view')
+    await pointerClick('[data-viewport-display-clean-view]')
+    const cleanRestored = await evaluate(`({ clean: document.querySelector('.app')?.dataset.displayCleanView, text: document.querySelector('[data-viewport-display-clean-view]')?.textContent?.trim(), pressed: document.querySelector('[data-viewport-display-clean-view]')?.getAttribute('aria-pressed'), mode: document.querySelector('.app')?.dataset.displayMeshMode, grid: document.querySelector('.app')?.dataset.displayGrid })`)
+    assert(cleanRestored.clean === 'false' && cleanRestored.text === 'Clean View' && cleanRestored.pressed === 'false', `Clean View exits and restores label ${JSON.stringify(cleanRestored)}`)
+    assert(cleanRestored.mode === 'solid' && cleanRestored.grid === 'true', `Clean View restore keeps display settings ${JSON.stringify(cleanRestored)}`)
+    evidence.actions.displayStrip = { wireOn, wireOff, clean, cleanRestored }
+
     await pointerClick('[data-mode="animate"]'); assert(await modeIs('animate'), 'Animate button -> animate')
-    const animationVisible = () => evaluate(`document.querySelector('[data-sidebar-panel="animation"]:not([hidden]) [data-animation-timeline]') !== null && document.querySelector('[data-sidebar-panel="parts"]').hidden`)
-    assert(await animationVisible(), 'Animate opens a separate animation panel')
-    await jumpToSection('[data-animation-timeline]')
+    assert(await workspaceIs('animate'), 'Animate button -> Animate workspace')
+    let animate = await animateState()
+    assertAnimateSurface(animate, '1024 animate')
+    assert(animate.dockHeight >= 96 && animate.dockHeight <= 420, `dock height within bounds (${animate.dockHeight})`)
     await jumpToSection('.timeline-key-actions')
+    const pinned = await evaluate(`(() => {
+      const heading = document.querySelector('[data-sidebar-panel="parts"] .panel-heading')
+      const keyActions = document.querySelector('.animation-inspector-panel .timeline-key-actions')
+      const jump = document.querySelector('.panel-jumps button[data-sidebar-jump="[data-parts-navigation]"]')
+      if (!heading || !keyActions || !jump) return { missing: true }
+      const hb = heading.getBoundingClientRect()
+      const kb = keyActions.getBoundingClientRect()
+      const jb = jump.getBoundingClientRect()
+      const keyHit = document.elementFromPoint(kb.left + kb.width / 2, kb.top + Math.min(kb.height / 2, 14))
+      const jumpHit = document.elementFromPoint(jb.left + jb.width / 2, jb.top + jb.height / 2)
+      return {
+        headingBottom: hb.bottom,
+        keyActionsTop: kb.top,
+        keyActionsVisible: kb.height > 0 && kb.top >= hb.bottom - 1,
+        keyHitInside: keyHit !== null && keyActions.contains(keyHit),
+        keyHit: keyHit ? keyHit.tagName + ':' + (keyHit.textContent ?? '').trim().slice(0, 20) : null,
+        jumpHitSelf: jumpHit === jump || jump.contains(jumpHit),
+        jumpHit: jumpHit ? jumpHit.tagName + ':' + (jumpHit.textContent ?? '').trim().slice(0, 20) : null,
+      }
+    })()`)
+    assert(pinned.keyActionsVisible && pinned.keyHitInside, `pinned key actions remain visible below heading ${JSON.stringify(pinned)}`)
+    assert(pinned.jumpHitSelf, `heading jump remains clickable while scrolled ${JSON.stringify(pinned)}`)
     await jumpToSection('[data-rig-panel]')
     await jumpToSection('[data-motion-review]')
-    await evaluate(`document.querySelector('[data-animation-new-clip-name]').dataset.mountProbe = 'original'`)
-    await pointerClick('[data-sidebar-tab="parts"]')
-    assert(await modeIs('animate'), 'browsing Parts keeps animation active')
+    await evaluate(`document.querySelector('[data-animation-dock] [data-animation-new-clip-name]').dataset.mountProbe = 'original'`)
+    await setClipDraft('Draft Clip')
+    animate = await animateState()
+    assert(animate.clipMounted && animate.clipMountProbe === 'original' && animate.clipValue === 'Draft Clip', 'clip draft and mount probe established in dock')
+
+    // Keyboard resize on the dock separator, collapse/restore and draft/mount persistence.
+    await evaluate(`document.querySelector('[data-workspace-separator="dock"]')?.focus()`)
+    const beforeResize = await animateState()
+    await pressKey('ArrowUp', 'ArrowUp', 38)
+    const grown = await animateState()
+    assert(grown.dockHeight > beforeResize.dockHeight, `dock grows with ArrowUp (${beforeResize.dockHeight} -> ${grown.dockHeight})`)
+    assertAnimateSurface(grown, '1024 animate dock grown')
+    await pressKey('ArrowDown', 'ArrowDown', 40)
+    const shrunk = await animateState()
+    assert(shrunk.dockHeight === beforeResize.dockHeight, `dock ArrowDown restores height (${grown.dockHeight} -> ${shrunk.dockHeight}, expected ${beforeResize.dockHeight})`)
+    assertAnimateSurface(shrunk, '1024 animate dock shrunk')
+
+    await pointerClick('[data-workspace-panel-toggle="dock"]')
+    await sleep(120)
+    const collapsed = await animateState()
+    assert(collapsed.dockCollapsed === 'true' && collapsed.dockVisible === false, 'dock toggle collapses lower dock')
+    assert(collapsed.toggleExpanded === 'false', 'dock toggle reports collapsed')
+    assert(collapsed.workspace === 'animate' && collapsed.partsVisible, 'dock collapse keeps Animate and Parts')
+    assert(collapsed.clipMounted && collapsed.clipMountProbe === 'original' && collapsed.clipValue === 'Draft Clip', 'clip draft and mount survive dock collapse')
+    await evaluate(`document.querySelector('[data-workspace-separator="dock"]')?.focus()`)
+    await pressKey('Enter', 'Enter', 13)
+    const restored = await animateState()
+    assertAnimateSurface(restored, '1024 animate dock restored')
+    assert(restored.clipMounted && restored.clipMountProbe === 'original' && restored.clipValue === 'Draft Clip', 'clip draft and mount survive dock restore')
+
+    // Parts/Agent switch persistence (Agent exists only in the desktop runtime;
+    // the web probe still verifies Parts-only sidebar behavior).
+    if (restored.agentTabPresent) {
+      await pointerClick('[data-sidebar-tab="agent"]')
+      assert(await modeIs('animate') && await workspaceIs('animate'), 'browsing Agent keeps Animate active')
+      const agent = await animateState()
+      assert(agent.partsVisible === false, 'Agent tab hides Parts panel')
+      assert(agent.clipMounted && agent.clipMountProbe === 'original' && agent.clipValue === 'Draft Clip', 'clip draft and mount survive Parts -> Agent')
+      await pointerClick('[data-sidebar-tab="parts"]')
+      const back = await animateState()
+      assertAnimateSurface(back, '1024 animate back from Agent')
+      assert(back.clipMounted && back.clipMountProbe === 'original' && back.clipValue === 'Draft Clip', 'clip draft and mount survive Agent -> Parts')
+    } else {
+      assert(restored.partsSelected === 'true', 'web sidebar exposes Parts only')
+    }
+    // Scrolled-deep jump back: heading must stay above sticky key actions and
+    // intercept the pointer itself.
     await jumpToSection('[data-parts-navigation]')
-    await pointerClick('[data-sidebar-tab="animation"]')
-    assert(await animationVisible(), 'return to Animation')
-    assert(await evaluate(`document.querySelector('[data-animation-new-clip-name]').dataset.mountProbe === 'original'`), 'clip editor stays mounted between tabs')
-    await jumpToSection('[data-animation-timeline]')
+
+    // Short-window responsive dock check.
+    await setViewport(1024, 560)
+    const shortWindow = await animateState()
+    assertAnimateSurface(shortWindow, '1024x560 animate short window')
+    assert(shortWindow.dockHeight >= 96 && shortWindow.dockHeight <= 420, `short window clamps dock height (${shortWindow.dockHeight})`)
+    await measure('1024x560 animate short')
+    evidence.actions.animate = {
+      workspace: shortWindow.workspace,
+      partsPanelVisible: shortWindow.partsVisible,
+      legacyAnimationSidebarRemoved: !shortWindow.legacyTabPresent && !shortWindow.legacyPanelPresent,
+      dockHeight: beforeResize.dockHeight,
+      resizedDockHeight: grown.dockHeight,
+      restoredDockHeight: shrunk.dockHeight,
+      collapsed: collapsed.dockCollapsed === 'true',
+      restored: restored.dockCollapsed === 'false',
+      draftPersisted: restored.clipValue === 'Draft Clip' && restored.clipMountProbe === 'original',
+      partsJumps: ['[data-parts-navigation]', '.timeline-key-actions', '[data-rig-panel]', '[data-motion-review]'],
+      agentTabPresent: restored.agentTabPresent,
+      shortWindowDockHeight: shortWindow.dockHeight,
+      transportPinned: shortWindow.transportAboveTracks,
+      stickyKeyActionsAccessible: pinned.keyActionsVisible && pinned.keyHitInside,
+      scrolledJumpClickable: pinned.jumpHitSelf,
+    }
+    await setViewport(1024, 700)
     await measure('1024 animate'); await screenshot('1024x700-animate.png'); evidence.screenshots.push('1024x700-animate.png')
     await pointerClick('[data-mode="object"]'); assert(await modeIs('object'), 'Object button -> object from animate')
-
-    assert(await evaluate(`document.querySelector('[data-sidebar-tab="parts"]').getAttribute('aria-selected') === 'true'`), 'Object brings Parts back')
-    await pointerClick('[data-sidebar-tab="animation"]')
-    assert(await modeIs('animate') && await animationVisible(), 'Animation tab activates Animate')
+    assert(await workspaceIs('model'), 'Object returns to Model workspace')
+    assert(await evaluate(`document.querySelector('[data-sidebar-tab="parts"]').getAttribute('aria-selected') === 'true'`), 'Object keeps Parts selected')
+    const objectState = await animateState()
+    assert(objectState.dockCollapsed === 'true' && objectState.dockVisible === false, 'Object masks lower dock collapsed')
+    assert(objectState.placeholderPresent && objectState.animationDockVisible === false, 'Object shows dock placeholder and hides timeline')
+    assert(objectState.clipMounted && objectState.clipMountProbe === 'original' && objectState.clipValue === 'Draft Clip', 'clip draft and mount stay mounted outside Animate')
+    await pointerClick('[data-workspace-tab="animate"]')
+    assert(await modeIs('animate') && await workspaceIs('animate'), 'Animate workspace tab activates Animate')
+    const returned = await animateState()
+    assertAnimateSurface(returned, '1024 animate returned from Object')
+    assert(returned.clipMounted && returned.clipMountProbe === 'original' && returned.clipValue === 'Draft Clip', 'clip draft and mount survive Object/Animate workspace switch')
     await pointerClick('[data-mode="object"]')
 
     // Keyboard semantics preserved: 5 enters Paint, 5 again stays (existing).
@@ -280,6 +570,7 @@ async function main() {
     await pressKey('5', 'Digit5', 53); assert(await modeIs('paint'), 'Digit5 -> paint')
     await pressKey('5', 'Digit5', 53); assert(await modeIs('paint'), 'Digit5 again stays in paint (preserved)')
     await pressKey('6', 'Digit6', 54); assert(await modeIs('animate'), 'Digit6 -> animate')
+    assert(await workspaceIs('animate'), 'Digit6 -> Animate workspace')
     await pressKey('4', 'Digit4', 52); assert(await modeIs('shape'), 'Digit4 -> shape')
     await clickSelector('[data-mode="object"]'); assert(await modeIs('object'), 'Object button after shortcuts')
     evidence.actions.shortcuts = { digit5Paint: true, digit5AgainStays: true, digit6Animate: true, digit4Shape: true }
@@ -291,8 +582,14 @@ async function main() {
     await clickSelector('[data-frame-scene]')
     evidence.actions.quickCamera = { frontPressed }
 
+    // Render hosts Export formats and saved-camera Manage; enter by pointer.
+    await enterRender('model')
+    let m = await measure('1024 render')
+    assert(m.workspace === 'render' && m.renderBarHidden === false, 'Render workspace active')
+    await screenshot('1024x700-render-workspace.png'); evidence.screenshots.push('1024x700-render-workspace.png')
+
     // Export behind disclosure: keyboard open, pointer close.
-    let m = await measure('1024 export closed')
+    m = await measure('1024 export closed')
     assert(m.exportOpen === false, 'export closed initially')
     await evaluate(`document.querySelector('[data-export-menu-toggle]')?.focus()`)
     const focusedExport = await evaluate(`document.activeElement?.getAttribute('data-export-menu-toggle')`)
@@ -339,6 +636,8 @@ async function main() {
     await clickSelector('[data-named-camera-remove]')
     await waitFor(`![...document.querySelectorAll('[data-named-camera-select] option')].some((o) => o.textContent === ${JSON.stringify(LONG_CAMERA)})`, 'long camera removed')
     evidence.actions.longCameraManagement = { recalled: true, manageState, removed: true }
+    await exitRender('model')
+    assert(await modeIs('object'), 'Render exit restores Object before editing')
 
     // Undo reachable + functional at 1024x700.
     const before = await addPart()
@@ -353,6 +652,9 @@ async function main() {
     await clickSelector('[data-mode="paint"]'); await measure('1024 paint final')
     await clickSelector('[data-mode="object"]')
     await clickSelector('[data-mode="animate"]'); await measure('1024 animate final')
+    const finalAnimate = await animateState()
+    assertAnimateSurface(finalAnimate, '1024 animate final surface')
+    assert(finalAnimate.clipMounted && finalAnimate.clipMountProbe === 'original' && finalAnimate.clipValue === 'Draft Clip', 'clip draft and mount survive full tour')
     await clickSelector('[data-mode="object"]'); await measure('1024 object final')
 
     evidence.finishedAt = new Date().toISOString(); evidence.ok = true

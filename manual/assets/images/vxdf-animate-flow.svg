@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" role="img" aria-labelledby="title desc">
+  <title id="title">Animate workflow from selection to export</title>
+  <desc id="desc">Workflow diagram: select a target in Parts, Rig hierarchy or by clicking a viewport bone; choose Pose or Rig submode; in Pose stage a pose and Add Keyframe or use Auto Key; preview playback and scrub in the lower timeline dock and presentation in Render with Output monitor; export from the Render bar with Export GLB, Export GIF or Export Sprite Sheet. Display and rig visibility changes stay session-only and do not alter exports.</desc>
+  <rect width="960" height="500" fill="#101722"/>
+  <g font-family="Verdana, Tahoma, sans-serif" font-size="12" fill="#f3ead2">
+    <text x="28" y="34" font-size="17" font-weight="700" fill="#ffb547">Animate workflow: select → pose → key → preview → export</text>
+
+    <g stroke="#5f86c7" stroke-width="2" fill="none">
+      <path d="M190 108 L214 108"/><path d="M390 108 L414 108"/><path d="M590 108 L614 108"/><path d="M790 108 L814 108"/>
+    </g>
+    <rect x="24" y="48" width="166" height="120" rx="8" fill="#1b2432" stroke="#44536a"/>
+    <text x="38" y="74" font-weight="700" fill="#ffb547">1 · Select</text>
+    <text x="38" y="98">Parts row</text>
+    <text x="38" y="116">Rig hierarchy row</text>
+    <text x="38" y="134">Viewport bone</text>
+    <text x="38" y="152" fill="#9fb0c4">Timeline row also syncs.</text>
+
+    <rect x="216" y="48" width="174" height="120" rx="8" fill="#1b2432" stroke="#44536a"/>
+    <text x="230" y="74" font-weight="700" fill="#ffb547">2 · Pose / Rig</text>
+    <text x="230" y="98">Pose: transform, keys,</text>
+    <text x="230" y="116">reusable poses, bake</text>
+    <text x="230" y="136">Rig: pivots, attach,</text>
+    <text x="230" y="154">Shared Rig</text>
+
+    <rect x="416" y="48" width="174" height="120" rx="8" fill="#1b2432" stroke="#44536a"/>
+    <text x="430" y="74" font-weight="700" fill="#ffb547">3 · Key</text>
+    <text x="430" y="98">Stage drag → Add Keyframe</text>
+    <text x="430" y="118">or Auto Key on → drag</text>
+    <text x="430" y="138">Pose-only key actions;</text>
+    <text x="430" y="156">lower dock adds clips.</text>
+
+    <rect x="618" y="48" width="174" height="120" rx="8" fill="#1b2432" stroke="#44536a"/>
+    <text x="632" y="74" font-weight="700" fill="#ffb547">4 · Preview</text>
+    <text x="632" y="98">Play / Pause / scrub</text>
+    <text x="632" y="118">Render workspace keeps</text>
+    <text x="632" y="138">current frame; Output</text>
+    <text x="632" y="156">monitor checks camera.</text>
+
+    <rect x="820" y="48" width="116" height="120" rx="8" fill="#1b2432" stroke="#44536a"/>
+    <text x="834" y="74" font-weight="700" fill="#ffb547">5 · Export</text>
+    <text x="834" y="98">Render bar →</text>
+    <text x="834" y="116">Export GLB</text>
+    <text x="834" y="134">Export GIF</text>
+    <text x="834" y="152">Export Sprite Sheet</text>
+
+    <rect x="24" y="198" width="912" height="272" rx="8" fill="#182231" stroke="#36465c"/>
+    <text x="42" y="226" font-weight="700" fill="#ffb547">Write no unexpected changes</text>
+    <text x="42" y="252">• Workspaces: Model Object/Shape, Paint (5), Animate (6), Render; Exit Render returns to the workspace it came from.</text>
+    <text x="42" y="276">• Viewport display: Wireframe, Solid / Solid + Wireframe / Wireframe Only, X-Ray, Grid, Bones, Edge controls, Overlays, Clean View / Exit Clean View.</text>
+    <text x="42" y="300">• Rig hierarchy: Controls and Mesh masks are independent; Search filters rows; Visible/Hidden, Locked/Unlocked, Isolate and Restore isolation, and Session collections are reversible.</text>
+    <text x="42" y="324">• Pose vs Rig: inactive submode actions stay visible but disabled with a reason; switching is blocked by staged work, active gestures, pending Set Pivot/Attach or armed Auto Key.</text>
+    <text x="42" y="348">• Only committed edits (pose/rig edits, geometry, paint, presentation, cameras) edit the document;</text>
+    <text x="42" y="368">display, workspace and rig-visibility toggles never change revision, undo, save state or export bytes.</text>
+    <rect x="42" y="384" width="876" height="70" rx="4" fill="#1b2432" stroke="#5f86c7"/>
+    <text x="58" y="408" font-weight="700" fill="#ffb547">Export snapshot rule</text>
+    <text x="58" y="430">GLB exports the committed snapshot; GIF/sprites freeze the snapshot when the dialog opens. A staged viewport pose is not included.</text>
+  </g>
+</svg>

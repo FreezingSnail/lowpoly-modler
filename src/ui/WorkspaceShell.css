@@ -1,0 +1,232 @@
+/*
+ * Scoped layout and chrome for the reusable WorkspaceShell (vxdf.14).
+ * Everything is prefixed under `.workspace-shell` so the shell can be mounted
+ * inside the existing App without leaking rules into current panels.
+ */
+
+.workspace-shell {
+  --workspace-left-width: 128px;
+  --workspace-left-separator-width: 7px;
+  --workspace-inspector-width: 400px;
+  --workspace-inspector-separator-width: 7px;
+  --workspace-dock-height: 220px;
+  --workspace-dock-separator-height: 7px;
+
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--navy-line, #0b111b);
+  color: var(--ink, #1b1a16);
+  font-family: Verdana, Tahoma, 'MS Sans Serif', sans-serif;
+  font-size: 12px;
+}
+
+.workspace-shell *,
+.workspace-shell *::before,
+.workspace-shell *::after {
+  box-sizing: border-box;
+}
+
+.workspace-shell__header {
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+}
+
+.workspace-shell__body {
+  display: grid;
+  grid-template-columns:
+    var(--workspace-left-width, 128px)
+    var(--workspace-left-separator-width, 7px)
+    minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--navy-line, #0b111b);
+}
+
+.workspace-shell__panel {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.workspace-shell__panel[hidden] {
+  display: none;
+}
+
+.workspace-shell__left-tools {
+  background: var(--putty-1, #c7bfa9);
+}
+
+.workspace-shell__main {
+  display: grid;
+  grid-template-rows:
+    auto
+    minmax(0, 1fr)
+    var(--workspace-dock-separator-height, 7px)
+    var(--workspace-dock-height, 220px);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-shell__viewport-strip {
+  position: relative;
+  z-index: 20;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  /* Strip menus are absolutely positioned below the strip; keep them
+     unclipped and above the stage/inspector without outranking toolbar
+     disclosures (z-index 50). The strip itself wraps its controls. */
+  overflow: visible;
+}
+
+.workspace-shell__stage-row {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1fr)
+    var(--workspace-inspector-separator-width, 7px)
+    var(--workspace-inspector-width, 400px);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-shell__stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  margin: 4px 0 4px 4px;
+  overflow: hidden;
+  background: #0c1020;
+  border: 3px solid #2f2a20;
+  box-shadow:
+    inset 0 0 0 1px #000,
+    inset 0 0 0 2px #3a4257,
+    0 0 0 1px var(--putty-2, #b3aa92);
+}
+
+.workspace-shell__stage > .viewport-host {
+  position: absolute;
+  inset: 0;
+}
+
+.workspace-shell__inspector {
+  background: var(--putty-1, #c7bfa9);
+}
+
+.workspace-shell__dock {
+  background: var(--putty-1, #c7bfa9);
+}
+
+.workspace-shell__status {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 3px 8px;
+  background: var(--navy, #222c3c);
+  color: var(--cream, #f3ead2);
+  border-top: 1px solid #000;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workspace-shell__status:empty {
+  display: none;
+}
+
+/* --------------------------------------------------------- separators */
+
+.workspace-shell__separator {
+  position: relative;
+  z-index: 4;
+  display: block;
+  align-self: stretch;
+  justify-self: stretch;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--navy-line, #0b111b);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+}
+
+.workspace-shell__separator--horizontal {
+  cursor: row-resize;
+}
+
+.workspace-shell__separator::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+  background: var(--putty-2, #b3aa92);
+  box-shadow:
+    1px 0 0 #000,
+    -1px 0 0 rgba(255, 255, 255, 0.12);
+}
+
+.workspace-shell__separator--horizontal::before {
+  width: 36px;
+  height: 2px;
+}
+
+.workspace-shell__separator:hover::before,
+.workspace-shell__separator[data-resizing='true']::before {
+  background: var(--amber, #ffb547);
+}
+
+.workspace-shell__separator[data-collapsed='true']::before {
+  background: var(--putty-3, #978e77);
+}
+
+.workspace-shell__separator[data-collapsed='true']:hover::before {
+  background: var(--amber, #ffb547);
+}
+
+.workspace-shell__separator:focus-visible {
+  z-index: 5;
+  outline: 2px solid var(--focus-ring, #1a2232);
+  outline-offset: -2px;
+  box-shadow:
+    inset 0 0 0 2px var(--amber, #ffb547),
+    inset 1px 0 0 rgba(255, 255, 255, 0.08),
+    inset -1px 0 0 #000;
+}
+
+.workspace-shell[data-workspace-resizing] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.workspace-shell[data-workspace-resizing='leftTools'],
+.workspace-shell[data-workspace-resizing='inspector'] {
+  cursor: col-resize;
+}
+
+.workspace-shell[data-workspace-resizing='dock'] {
+  cursor: row-resize;
+}

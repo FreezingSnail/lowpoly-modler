@@ -1,0 +1,225 @@
+/* Scoped styles for the controlled rig hierarchy tree (vxdf.17). */
+
+.rig-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-primary, #e7edf5);
+}
+
+.rig-tree__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rig-tree__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rig-tree__masks {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.rig-tree__mask-tab,
+.rig-tree__action,
+.rig-tree__disclosure,
+.rig-tree__isolation button,
+.rig-tree__collections button {
+  border: 1px solid var(--border-subtle, #2b3442);
+  border-radius: 4px;
+  background: var(--surface-raised, #1b222c);
+  color: inherit;
+  font: inherit;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.rig-tree__mask-tab[aria-pressed='true'],
+.rig-tree__action[aria-pressed='true'] {
+  border-color: var(--accent, #4c9aff);
+  background: var(--accent-muted, #1f3550);
+}
+
+.rig-tree__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rig-tree__search input,
+.rig-tree__collection-create input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--border-subtle, #2b3442);
+  border-radius: 4px;
+  background: var(--surface-input, #121820);
+  color: inherit;
+  font: inherit;
+  padding: 3px 6px;
+}
+
+.rig-tree__status,
+.rig-tree__isolation,
+.rig-tree__collections {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.rig-tree__status > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.rig-tree__collections h4 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rig-tree__collection-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rig-tree__collection-list li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rig-tree__collection-create {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+}
+
+.rig-tree__diagnostics {
+  margin: 0;
+  padding-left: 16px;
+  color: #f2b15c;
+  max-height: 96px;
+  overflow: auto;
+}
+
+.rig-tree__diagnostics li[data-rig-diagnostic-severity='error'] {
+  color: #ff8a80;
+}
+
+.rig-tree__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle, #2b3442);
+  border-radius: 4px;
+  padding: 2px 0;
+}
+
+.rig-tree__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding-right: 4px;
+  border: 1px solid transparent;
+  cursor: default;
+  outline: none;
+}
+
+.rig-tree__row:focus-visible {
+  border-color: var(--accent, #4c9aff);
+  background: var(--accent-muted, #1f3550);
+}
+
+.rig-tree__row--selected {
+  background: var(--selection-muted, #24364d);
+}
+
+.rig-tree__row--hidden .rig-tree__name {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.rig-tree__row--locked .rig-tree__name {
+  font-style: italic;
+}
+
+.rig-tree__row--geometry .rig-tree__name {
+  color: var(--text-secondary, #a8b5c6);
+}
+
+.rig-tree__disclosure {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  flex: 0 0 auto;
+}
+
+.rig-tree__disclosure--leaf {
+  border-color: transparent;
+  background: transparent;
+  pointer-events: none;
+}
+
+.rig-tree__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rig-tree__meta {
+  color: var(--text-tertiary, #8794a6);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.rig-tree__warning {
+  color: #f2b15c;
+  font-weight: 700;
+}
+
+.rig-tree__row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.rig-tree__action {
+  font-size: 10px;
+  padding: 1px 4px;
+}
+
+.rig-tree__collection-badge {
+  border-radius: 8px;
+  background: var(--accent-muted, #1f3550);
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+.rig-tree__empty {
+  margin: 0;
+  padding: 8px;
+  color: var(--text-tertiary, #8794a6);
+}

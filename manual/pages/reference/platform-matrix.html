@@ -1,6 +1,6 @@
 <!--
 title: Web versus desktop capability matrix
-description: Compare browser and desktop behaviour for projects, exports, agent automation, external texture links and recovery.
+description: Compare browser and desktop behaviour for projects, exports, workspaces, rig controls, Agent automation, external texture links and recovery.
 section: reference
 order: 30
 -->
@@ -15,9 +15,10 @@ order: 30
     <tr><td>Project New/Open/Save</td><td>Browser file picker for Open; Save downloads a new sanitized <code>.lowpoly</code> file. Status includes <code>· download started</code>.</td><td>Native open/save dialogs; Save writes atomically to the file chosen and remembers it as active destination. Same archive format.</td></tr>
     <tr><td>GLB / GIF / sprite-sheet export</td><td>Exporter validates, then browser download.</td><td>Exporter validates, then native save dialog with suggested filename; same bytes, atomic write for GLB/project, cancellation keeps dialog open.</td></tr>
     <tr><td>Small project formats and geometry/texture/animation features</td><td colspan="2">Identical: primitives, Shape editing, paint, relief, normal bake, animation, Shared Rigs, saved cameras, presentation, glTF/GLB import, Simplify, GIF, sprite sheets.</td></tr>
+    <tr><td>Workspace shell, viewport display and rig controls</td><td colspan="2">Identical: Workspace bar (Model Object/Shape, Paint, Animate, Render), Render return path, persistent Wireframe/mesh modes, X-Ray, Grid, Bones, edge/overlay controls, reversible Clean View, Pose/Rig submodes, Rig hierarchy masks/isolation/session collections and viewport bone picking. All are session-only and do not change saved/exported content.</td></tr>
     <tr><td>Unsaved-project recovery</td><td>Local-storage snapshot while dirty; recovered banner + Discard recovery; unload confirmation fallback.</td><td>Same recovery mechanism inside the app WebView; whole-app restart can recover while snapshot is valid.</td></tr>
     <tr><td>Offline use</td><td>Cached/static assets only; no server round trip needed once loaded, except optional localhost bridge.</td><td>Installed app bundle and local project files; works without Node/npm/Vite or network.</td></tr>
-    <tr><td>Sidebar layout</td><td>Parts panel plus <strong>Agent bridge</strong> panel below it.</td><td>Sidebar tabs <strong>Parts</strong> and <strong>Agent</strong>; bridge panel is not shown.</td></tr>
+    <tr><td>Inspector and Agent layout</td><td>One <strong>Parts</strong> tab with the Parts panel and the <strong>Agent bridge</strong> panel below it.</td><td><strong>Parts</strong> and <strong>Agent</strong> tabs in the Inspector; the Agent tab hosts Project access and Agent session, and the browser bridge panel is not shown.</td></tr>
     <tr><td>Aseprite live texture link</td><td>Not available; Paint <strong>Edit in External App</strong> reports <code>External texture linking requires the desktop app</code>.</td><td>Supported: Edit in External App pins one page, shows <code>LPM1</code> code, links Aseprite extension over loopback WebSocket.</td></tr>
     <tr><td>Runtime console API</td><td><code>window.lowpolyEditorApi</code> with inspect/execute/render/export/snapshot/detail queries; host-only save hooks report <code>unsupported-host</code>.</td><td><code>window.lowpolyEditorApi</code> also installed with desktop host hooks for saveProject, native picker actions, camera state and oversized export delivery.</td></tr>
     <tr><td>External agent access</td><td><code>window.lowpolyEditorApi</code> directly in the page; optional legacy <strong>Agent bridge</strong> panel + localhost companion CLI (<code>npm run bridge</code>, <code>npm run cli -- …</code>).</td><td>Bundled stdio MCP helper <code>modler-mcp</code> (13 full tools, compact 21), <strong>Project access</strong> Copy setup, scene socket, and in-app <strong>Agent session</strong> (ACP harness with consent + approvals). The legacy browser bridge is not required.</td></tr>
@@ -28,9 +29,9 @@ order: 30
 
 <h2 id="label-differences">Recognising desktop-only labels</h2>
 <ul>
-  <li><strong>Desktop only:</strong> titlebar <strong>Desktop</strong> badge, sidebar <strong>Agent</strong> tab, <strong>Project access</strong>/<strong>External agent setup</strong>, <strong>Agent session</strong>, native file dialogs, working <strong>Edit in External App</strong> Aseprite connection, and the note that the installed app does not need Node/npm/Vite.</li>
-  <li><strong>Web only:</strong> titlebar <strong>WebGL</strong> badge, <strong>Agent bridge</strong> panel with pairing-code workflow, browser download filenames with <code>· download started</code> status.</li>
-  <li><strong>Both:</strong> all modeling, shape, paint, relief, animation, lighting/camera, import/export, .lowpoly archive, recovery, console API and keyboard shortcuts. Choose based on workflow: web for instant access, desktop for native files, Aseprite link and bundled agent tooling.</li>
+  <li><strong>Desktop only:</strong> titlebar <strong>Desktop</strong> badge, Inspector <strong>Agent</strong> tab, <strong>Project access</strong>/<strong>External agent setup</strong>, <strong>Agent session</strong>, native file dialogs, working <strong>Edit in External App</strong> Aseprite connection, and the note that the installed app does not need Node/npm/Vite.</li>
+  <li><strong>Web only:</strong> titlebar <strong>WebGL</strong> badge, <strong>Agent bridge</strong> panel inside the Parts tab with pairing-code workflow, browser download filenames with <code>· download started</code> status.</li>
+  <li><strong>Both:</strong> the same workspace bar, viewport display strip and Rig controls (wherever the host has the project open), all modeling, shape, paint, relief, animation, lighting/camera, import/export, .lowpoly archive, recovery, console API and keyboard shortcuts. Choose based on workflow: web for instant access, desktop for native files, Aseprite link and bundled agent tooling.</li>
 </ul>
 
 <h2 id="related">Related chapters</h2>

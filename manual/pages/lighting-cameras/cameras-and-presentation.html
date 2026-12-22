@@ -1,23 +1,36 @@
 <!--
 title: Cameras, framing and presentation settings
-description: Use quick views, pan and framing, save and manage named cameras and the startup camera, and set saved presentation and asset profile data.
+description: Use the Render workspace, quick views, pan and framing, Output monitor, saved and startup cameras, and presentation and asset profile data.
 section: lighting-cameras
 order: 30
 -->
 <h1>Cameras, framing and presentation settings</h1>
-<p class="lede">The viewport camera is transient navigation; saved cameras, the startup camera, background and presentation settings live in the project. Framing buttons move the view without editing geometry.</p>
+<p class="lede">The viewport camera is transient navigation; saved cameras, the startup camera, background and presentation settings live in the project. The <strong>Render</strong> workspace hosts lighting, camera management, output, preview and export while keeping the viewport and selection available.</p>
+
+<h2 id="render-workspace">Render workspace</h2>
+<p>Click <strong>Render</strong> in the workspace bar (there is no keyboard shortcut). Render remembers the editable workspace it came from, pauses playback at the current frame, and shows <code>Presentation · from &lt;source&gt;</code> with an explicit <strong>Exit Render → &lt;source&gt;</strong> button. When entered from Animate, the paused current frame stays visible; pending Set Pivot/Attach, a staged IK preview, a staged pose or other pending work blocks entry with its status reason (for example <code>Cancel Set Pivot or Attach before leaving Animate.</code>).</p>
+<figure>
+  <img src="assets/images/vxdf-render-workspace.svg" alt="Diagram of the Render workspace: workspace bar with Presentation from Animate and Exit Render to Animate, Render bar with Lighting controls, Saved cameras and Output and export, left tool rail Presentation with Antialias, Outlines and Background, viewport display strip, viewport output monitor and mounted Inspector" width="960" height="460" loading="lazy" decoding="async">
+  <figcaption>Render keeps the workspace return path, lighting, saved cameras, presentation controls and export in one view.</figcaption>
+</figure>
+<ul>
+  <li><strong>Render bar:</strong> the persistent bar below the workspace bar (hidden outside Render) groups <strong>Lighting controls</strong> (the <strong>Light</strong> panel), <strong>Saved cameras</strong> (the <strong>Manage</strong> disclosure and pilot controls) and <strong>Output and export</strong> (the <strong>Export</strong> disclosure with <strong>Export GLB</strong>, <strong>Export Sprite Sheet</strong> and <strong>Export GIF</strong>). Its disclosure/draft state survives workspace switches.</li>
+  <li><strong>Presentation tool rail:</strong> the left rail switches to <strong>Presentation</strong> with <strong>Antialias</strong>, <strong>Outlines</strong> and <strong>Background</strong> (Transparent, Black, White, Custom plus colour picker). These are saved project presentation edits; Render is not an editing workspace for geometry, paint or poses.</li>
+  <li><strong>Persistent viewport and Inspector:</strong> the same viewport, selection, display strip and Inspector (Parts plus the desktop Agent tab, or the browser Parts tab with Agent bridge) stay mounted. The left tool rail and Inspector can still be collapsed/resized.</li>
+  <li><strong>Return:</strong> click <strong>Exit Render → &lt;source&gt;</strong> to return to the exact source workspace (including <code>Model (Shape)</code> when that was the source). Choosing another workspace directly also leaves Render and clears its return path.</li>
+</ul>
 
 <h2 id="viewport-navigation">Viewport camera navigation</h2>
 <table>
   <thead><tr><th>Action</th><th>How it works</th></tr></thead>
   <tbody>
-    <tr><td>Orbit</td><td>Drag empty viewport space with the left mouse button, drag with the middle mouse button in any mode, or click the <strong>Orbit</strong> toolbar control. In Object mode, dragging on a part past the drag threshold also converts to orbit while a plain click still selects.</td></tr>
-    <tr><td>Pan</td><td>Right-drag, or <kbd>Alt</kbd>+left-drag. Clicking the toolbar <strong>Pan</strong> toggle makes a plain left-drag pan (including over empty space or a part) instead of orbit/select; click again to return to orbit. Camera buttons win over a paint/eyedropper/fill sample under the pointer, but not over an active tool or gizmo drag.</td></tr>
+    <tr><td>Orbit</td><td>Drag empty viewport space with the left mouse button, drag with the middle mouse button in any mode, or click the <strong>Orbit</strong> control in the top toolbar. In Object mode, dragging on a part past the drag threshold also converts to orbit while a plain click still selects.</td></tr>
+    <tr><td>Pan</td><td>Right-drag, or <kbd>Alt</kbd>+left-drag. Clicking the top toolbar <strong>Pan</strong> toggle makes a plain left-drag pan (including over empty space or a part) instead of orbit/select; click again to return to orbit. Camera buttons win over a paint/eyedropper/fill sample under the pointer, but not over an active tool or gizmo drag.</td></tr>
     <tr><td>Fly / free look</td><td>Click <strong>Fly</strong> (or enter camera piloting) to make left-drag free-look around the fixed eye position. Hold <kbd>W</kbd>/<kbd>S</kbd> forward/back, <kbd>A</kbd>/<kbd>D</kbd> strafe and <kbd>Q</kbd>/<kbd>E</kbd> down/up to move the eye and target locally. <kbd>[</kbd>/<kbd>]</kbd> or the Pilot <strong>Speed −</strong>/<strong>Speed +</strong> buttons adjust the speed multiplier. Free look keeps the eye fixed; local movement keeps orientation and distance.</td></tr>
     <tr><td>Picked pivot</td><td>The orbit pivot follows the look target until you click <strong>Pick Pivot</strong> and click a surface; a crosshair marker shows the picked point. Orbit then rotates eye and target around that world point, while panning still carries the look target. <strong>Focus</strong> (or <kbd>F</kbd> in Object mode) and <strong>Frame Selection</strong> focus the selection and reset the pivot to its centre; <strong>Clear Pivot</strong> returns to the look target.</td></tr>
     <tr><td>Zoom</td><td>Mouse wheel or trackpad scroll. On touch screens, pinch with two fingers to zoom and pan with the midpoint movement; pinch only starts from a touch orbit, pan or fly gesture.</td></tr>
     <tr><td>Gates</td><td>Camera keys are ignored in text fields/selects, dialogs, active drags/edits and non-Object tools, and when <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>/<kbd>Alt</kbd>/<kbd>Shift</kbd> are held. Held fly movement stops when the window loses focus, the camera mode changes, or a pilot is applied, cancelled or dismissed with <kbd>Esc</kbd>. Camera buttons still work in Shape/Paint/Animate modes unless a tool sample or gizmo drag claims the press.</td></tr>
-    <tr><td>Quick views</td><td>The viewport toolbar offers <strong>3D</strong> (perspective), <strong>Front</strong>, <strong>Side</strong> and <strong>Top</strong> (orthographic axis views). Choosing a named view switches to the orthographic camera; orbiting away leaves the named-view highlight.</td></tr>
+    <tr><td>Quick views</td><td>The top toolbar's <strong>View</strong> group offers <strong>3D</strong> (perspective), <strong>Front</strong>, <strong>Side</strong> and <strong>Top</strong> (orthographic axis views). Choosing a named view switches to the orthographic camera; orbiting away leaves the named-view highlight.</td></tr>
     <tr><td>Frame</td><td><strong>Frame Selection</strong> focuses the current selection (disabled with no selected part/group) and sets the orbit pivot to its centre. <strong>Frame Scene</strong> frames all visible scene geometry (disabled when the scene has no visible geometry). Framing moves only the camera rig.</td></tr>
   </tbody>
 </table>
@@ -25,15 +38,12 @@ order: 30
 <h2 id="saved-cameras">Saved cameras and the startup camera</h2>
 <p>Saved cameras store the active rig pose, target and lens so you can return to an exact composition. They are persistent project records (undoable edits) and survive save/open and <code>.lowpoly</code> round trips. Recalling a saved camera is transient and never changes the document.</p>
 
-<figure>
-  <img src="assets/images/bvq-camera-manage.png" alt="Lowpoly Modler viewport toolbar with the View group showing 3D, Front, Side, Top, Saved camera picker, Manage disclosure and framing controls" width="1440" height="1100" loading="lazy" decoding="async">
-  <figcaption>The View group: quick views, the <strong>Saved camera…</strong> picker, <strong>Manage</strong>, <strong>Pan</strong>, <strong>Frame Selection</strong> and <strong>Frame Scene</strong>.</figcaption>
-</figure>
+<p>The top toolbar's <strong>View</strong> group keeps the <strong>3D</strong>/<strong>Front</strong>/<strong>Side</strong>/<strong>Top</strong> quick views, the <strong>Saved camera…</strong> recall picker, <strong>Orbit</strong>, <strong>Fly</strong>, <strong>Pan</strong>, <strong>Frame Selection</strong> and <strong>Frame Scene</strong>. Camera management itself lives in the Render bar's <strong>Saved cameras</strong> group.</p>
 
 <h3 id="capture-replace-remove">Capture, replace, remove and recall</h3>
 <ol>
-  <li>Compose the view in the viewport using orbit, pan, zoom and the quick views.</li>
-  <li>Open <strong>Manage</strong> in the View group. Type a name into the <strong>Camera name</strong> field (or leave it blank for an automatic <code>Camera N</code> name).</li>
+  <li>Compose the view in the viewport using orbit, pan, zoom and the quick views (in Render, the viewport remains live).</li>
+  <li>In <strong>Render</strong>, open <strong>Manage</strong> in the Render bar's <strong>Saved cameras</strong> group. Type a name into the <strong>Camera name</strong> field (or leave it blank for an automatic <code>Camera N</code> name).</li>
   <li>Click <strong>Capture</strong>. The current camera, target, projection and lens (perspective vertical field of view or orthographic frustum height) are saved in one undoable edit. Status: <code>Saved camera &lt;name&gt;</code>. The new record becomes selected.</li>
   <li>Choose a saved camera from the <strong>Saved camera…</strong> picker to recall it into the viewport. Status: <code>Camera &lt;name&gt;</code>. The selection stays unchanged.</li>
   <li>With a saved camera selected, click <strong>Replace</strong> to overwrite that record in place with the current pose and lens. Leaving the name field blank keeps its existing name; status: <code>Replaced camera &lt;name&gt;</code>.</li>
@@ -46,12 +56,12 @@ order: 30
 <p>The collapsible <strong>Output monitor</strong> button docks a small clean preview in the top-right of the viewport. Open it to watch the explicit output camera (or choose <strong>Use current view</strong> to freeze the editor view when no output camera is set). The monitor resolves the same saved camera and output gate as export, renders through the private clean capture path so frusta, selection outlines, grids and target handles never enter the image, and caps the interactive preview at a 384-pixel long side and 12 Hz. Its request key includes the output camera, output gate, committed revision, project generation and playhead, so orbiting or panning the editor leaves a saved-camera monitor fixed. The gate selector previews proportional lower-resolution frames for landscape, portrait and square outputs; framing guides are UI-only overlays and are never captured.</p>
 <ul>
   <li><strong>Clean capture lifecycle:</strong> rapid scrubs coalesce to one active render plus one latest pending request; hidden tabs or a closed monitor skip preview work and release the private session and preview URLs; project replacement disposes the old session and recreates the monitor for the new project. A failed or stale capture clears the old image and reports the error without touching the document.</li>
-  <li><strong>Camera helpers:</strong> toggle <strong>Camera helpers</strong> in the monitor or <strong>Helpers</strong> in Manage to show saved-camera frusta, aim lines and square target handles on the viewport helper layer. Frusta and aim lines are pickable to select a saved camera only while camera helpers are active; outside that camera mode the helper layer never intercepts ordinary part/shot selection. Target handles are draggable only in camera mode.</li>
+  <li><strong>Camera helpers:</strong> toggle <strong>Camera helpers</strong> in the monitor or <strong>Helpers</strong> in Manage to show saved-camera frusta, aim lines and square target handles on the viewport helper layer. The viewport display strip's <strong>Options → Overlays → Helpers</strong> toggle and Clean View also gate this helper layer. Frusta and aim lines are pickable to select a saved camera only while camera helpers are active; outside that camera mode the helper layer never intercepts ordinary part/shot selection. Target handles are draggable only in camera mode.</li>
   <li><strong>Editable target handles:</strong> drag an unlocked selected camera's target handle in the screen plane to re-aim the saved camera; releasing commits one undoable <code>save-camera</code> replace transaction, so one <strong>Undo</strong> restores the previous target. Locked handles are disabled, and a drag whose revision or project generation changed mid-gesture, or while another edit is active, is rejected with a status message and no document change. Helper geometry and handles stay outside scene bounds, part picks and clean capture.</li>
 </ul>
 
 <h3 id="pilot-a-camera">Pilot a camera draft</h3>
-<p><strong>Pilot</strong> in the Cameras panel lets you refine a saved camera interactively without changing the project. Entering pilot snapshots the complete working view and editor state (camera rig, selected camera, mode, tool, selection and camera panel drafts), recalls the selected saved camera as a draft, and switches the viewport to Fly mode. The viewport banner shows <strong>Piloting &lt;name&gt; · draft</strong> with Focus, Pick Pivot, Apply and Cancel.</p>
+<p><strong>Pilot</strong> in the Render bar's <strong>Saved cameras → Manage</strong> panel lets you refine a saved camera interactively without changing the project. Entering pilot snapshots the complete working view and editor state (camera rig, selected camera, mode, tool, selection and camera panel drafts), recalls the selected saved camera as a draft, and switches the viewport to Fly mode. The viewport banner shows <strong>Piloting &lt;name&gt; · draft</strong> with Focus, Pick Pivot, Apply and Cancel.</p>
 <ol>
   <li>Select an unlocked saved camera in the <strong>Saved camera…</strong> picker, then click <strong>Pilot</strong>. The current draft pose updates the inspector fields live; the document revision does not advance.</li>
   <li>Fly or orbit freely, pick a surface pivot with <strong>Pick Pivot</strong>, focus the selection with <strong>Focus</strong>, and adjust speed with <strong>Speed −</strong>/<strong>Speed +</strong> or <kbd>[</kbd>/<kbd>]</kbd>.</li>
@@ -65,16 +75,16 @@ order: 30
 <table>
   <thead><tr><th>Setting</th><th>UI</th><th>Effect</th></tr></thead>
   <tbody>
-    <tr><td><strong>Background</strong></td><td>Toolbar <strong>Background</strong>: Transparent, Black, White, Custom + colour picker.</td><td>Viewport clear colour. Transparent is the legacy default; Black is RGB [0,0,0], White [255,255,255], Custom stores RGB channels 0–255. Choosing Custom shows its colour picker immediately even on a fresh default; picking a colour commits it as one undoable presentation edit, and a loaded/stored custom colour reopens in the picker. The same field can also be authored with <code>set-presentation</code> or loaded from a project.</td></tr>
-    <tr><td><strong>Antialias</strong></td><td>Toolbar <strong>Antialias</strong> toggle.</td><td>Viewport renderer MSAA preference (default on). Changing it recreates the WebGL renderer while preserving camera rig and scene state.</td></tr>
-    <tr><td><strong>Outlines</strong></td><td>Toolbar <strong>Outlines</strong> toggle.</td><td>Low-poly edge outline overlay for viewport display (default off).</td></tr>
-    <tr><td><strong>Dithered lighting and grain</strong></td><td><strong>Light</strong> panel → Shading.</td><td>Saved shading look, grain profile and master toggle; also used by GIF capture and turntable rendering where applicable.</td></tr>
-    <tr><td><strong>Glow</strong></td><td><strong>Light</strong> panel → Shading → Glow.</td><td>Saved bloom/glow flag for physical renders.</td></tr>
-    <tr><td><strong>Sun, ambient, point lights, sun lock</strong></td><td><strong>Light</strong> panel sections.</td><td>Saved lighting rig, including up to 8 point lights and optional camera-space sun.</td></tr>
-    <tr><td><strong>Startup camera</strong></td><td>View → Manage → Startup.</td><td>Saved <code>defaultCameraId</code> applied on project open.</td></tr>
+    <tr><td><strong>Background</strong></td><td>Render tool rail <strong>Presentation → Background</strong>: Transparent, Black, White, Custom + colour picker.</td><td>Viewport clear colour. Transparent is the legacy default; Black is RGB [0,0,0], White [255,255,255], Custom stores RGB channels 0–255. Choosing Custom shows its colour picker immediately even on a fresh default; picking a colour commits it as one undoable presentation edit, and a loaded/stored custom colour reopens in the picker. The same field can also be authored with <code>set-presentation</code> or loaded from a project.</td></tr>
+    <tr><td><strong>Antialias</strong></td><td>Render tool rail <strong>Presentation → Antialias</strong> toggle.</td><td>Viewport renderer MSAA preference (default on). Changing it recreates the WebGL renderer while preserving camera rig and scene state.</td></tr>
+    <tr><td><strong>Outlines</strong></td><td>Render tool rail <strong>Presentation → Outlines</strong> toggle.</td><td>Low-poly edge outline overlay for viewport display (default off). This saved presentation outline is distinct from the session-only viewport display edge controls.</td></tr>
+    <tr><td><strong>Dithered lighting and grain</strong></td><td>Render bar → <strong>Light</strong> panel → Shading.</td><td>Saved shading look, grain profile and master toggle; also used by GIF capture and turntable rendering where applicable.</td></tr>
+    <tr><td><strong>Glow</strong></td><td>Render bar → <strong>Light</strong> panel → Shading → Glow.</td><td>Saved bloom/glow flag for physical renders.</td></tr>
+    <tr><td><strong>Sun, ambient, point lights, sun lock</strong></td><td>Render bar → <strong>Light</strong> panel sections.</td><td>Saved lighting rig, including up to 8 point lights and optional camera-space sun.</td></tr>
+    <tr><td><strong>Startup camera</strong></td><td>Render bar → <strong>Saved cameras → Manage → Startup</strong>.</td><td>Saved <code>defaultCameraId</code> applied on project open.</td></tr>
   </tbody>
 </table>
-<p>These presentation values are not embedded into GLB exports. GIF export has its own Background choice and 24 fps clip sampling; sprite-sheet PNGs are always transparent. Saved lighting still affects the viewport preview and the rendered GIF/sprite-sheet frames.</p>
+<p>These presentation values are not embedded into GLB exports. GIF export has its own Background choice and 24 fps clip sampling; sprite-sheet PNGs are always transparent. Saved lighting still affects the viewport preview and the rendered GIF/sprite-sheet frames. The session-only viewport display strip (Wireframe/mesh modes, X-Ray, Grid, Bones, edges, overlays, Clean View) never modifies these saved records or export bytes, even in Render.</p>
 
 <h2 id="asset-profile">Asset profile (spatial contract)</h2>
 <p>A top-level group can carry an optional <strong>asset profile</strong> stored as <code>extras.assetProfile</code>. There is no dedicated form panel: the profile is authored/read through the versioned edit DSL and inspection tools (<code>set-asset-profile</code>, <code>node-metadata</code>, and the desktop MCP equivalents). Its exact schema and validation rules live in the <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/project-archive.md">project archive</a> and <a href="https://github.com/FreezingSnail/lowpoly-modler/blob/main/docs/edit-dsl.md">Edit DSL</a> references.</p>
@@ -86,7 +96,7 @@ order: 30
 
 <h2 id="related">Related chapters</h2>
 <ul>
-  <li><a href="lighting-cameras/worked-lighting-camera-example/">Worked example: lighting and saved camera</a></li>
+  <li><a href="lighting-cameras/worked-lighting-camera-example/">Worked example: lighting and a saved camera in Render</a></li>
   <li><a href="lighting-cameras/lighting-and-background/">Lighting, sun and background</a></li>
   <li><a href="lighting-cameras/lighting-preview/">Lighting preview and temporary lit view</a></li>
   <li><a href="import-export/glb-export/">GLB export modes</a> — asset check and animation library.</li>

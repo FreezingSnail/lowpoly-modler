@@ -1,0 +1,95 @@
+import type { ReactNode } from 'react'
+import type { AnimationClip } from '../editor/animationTypes'
+import type { ProjectDocument, Vec3 } from '../editor/document'
+import type { DocumentEdit } from '../editor/session'
+import type {
+  CameraMotionPresetRequest,
+} from '../editor/cameraMotionPresets'
+import type {
+  CameraFollowPresetRequest,
+  CameraSplineFlythroughRequest,
+} from '../editor/cameraFlythroughs'
+
+export interface AnimationTimelineProps {
+  document: ProjectDocument
+  activeClip: AnimationClip | null
+  selectedNodeId: string | null
+  selectedNodeName: string | null
+  /** Whether the selected node can be transformed (editable) right now. */
+  selectedNodeEditable: boolean
+  /** Current sampled or staged scale of the selected target, when available. */
+  selectedScale: Vec3 | null
+  frame: number
+  playing: boolean
+  staged: boolean
+  /** Session-only Auto Key switch; visibly armed while a completed drag keys. */
+  autoKey: boolean
+  onToggleAutoKey: (enabled: boolean) => void
+  onCreateClip: (name: string) => void
+  applyTextureEdit?: (edit: DocumentEdit) => void
+  geometryReview?: ReactNode
+  onEditMarker?: (id: string | null, name: string | null, frame: number) => void
+  onRenameClip: (name: string) => void
+  onDeleteClip: () => void
+  onSelectClip: (clipId: string) => void
+  onSelectNode: (nodeId: string) => void
+  onScrub: (frame: number) => void
+  onTogglePlay: () => void
+  onToggleLoop: () => void
+  onCloseLoop: () => void
+  /** Session-only preview; applies while a selected clip is playing or paused. */
+  vertexSnapEnabled: boolean
+  onToggleVertexSnap: () => void
+  onSetLength: (endFrame: number) => void
+  onSetKey: () => void
+  onMoveKey: (nodeId: string, fromFrame: number, toFrame: number) => void
+  onDeleteKey: (nodeId: string, frame: number) => void
+  /** Selected saved camera for the dedicated camera lane (FL8.10). */
+  selectedCameraId?: string | null
+  selectedCameraName?: string | null
+  selectedCameraLocked?: boolean
+  onSelectCamera?: (cameraId: string) => void
+  onSetCameraKey?: () => void
+  onMoveCameraKey?: (
+    cameraId: string,
+    fromFrame: number,
+    toFrame: number,
+  ) => void
+  onDeleteCameraKey?: (cameraId: string, frame: number) => void
+  /** Hard-cut lane edits (FL8.19); each callback is one session edit. */
+  onInsertCameraCut?: (frame: number, cameraId: string) => void
+  onRetimeCameraCut?: (fromFrame: number, toFrame: number) => void
+  onRemoveCameraCut?: (frame: number) => void
+  /**
+   * Commit one previewed camera motion preset as one session edit (FL8.12).
+   * `confirmReplace` is true only after the previewed key conflicts were
+   * explicitly acknowledged.
+   */
+  onApplyCameraPreset?: (
+    cameraId: string,
+    request: CameraMotionPresetRequest,
+    options?: { confirmReplace?: boolean },
+  ) => void
+  /** FL8.13 follow preset preview/apply over ride+aim bindings. */
+  onApplyCameraFollow?: (
+    cameraId: string,
+    request: CameraFollowPresetRequest,
+    options?: { confirmReplace?: boolean },
+  ) => void
+  /** FL8.13 flythrough control-point editing and preview/apply controls. */
+  onApplyCameraFlythrough?: (
+    cameraId: string,
+    request: CameraSplineFlythroughRequest,
+    options?: { confirmReplace?: boolean },
+  ) => void
+  cameraPathEditing?: boolean
+  cameraPathPoints?: readonly Vec3[]
+  cameraPathClosed?: boolean
+  cameraPathSelectedIndex?: number | null
+  onToggleCameraPathEditing?: () => void
+  onCameraPathClosedChange?: (closed: boolean) => void
+  onCameraPathSelectPoint?: (index: number | null) => void
+  onCameraPathAddPoint?: () => void
+  onCameraPathRemovePoint?: (index: number) => void
+  onCameraPathReset?: () => void
+}

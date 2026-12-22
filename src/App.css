@@ -413,6 +413,16 @@
   overflow-y: auto;
 }
 
+/* vxdf.4 Render bar: Manage sits left-positioned in the saved-camera group,
+   so anchor its disclosure from the left and clamp it to the viewport. */
+.toolbar-disclosure--camera .toolbar-disclosure-panel {
+  left: 0;
+  right: auto;
+  max-width: min(340px, calc(100vw - 16px));
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
 .toolbar-disclosure--export .toolbar-disclosure-panel {
   flex-direction: column;
   align-items: stretch;
@@ -963,7 +973,9 @@
 
 /* --------------------------------------------------------------- workspace */
 
-.workspace {
+/* Legacy pre-shell grid; scoped so the compatibility `.workspace` alias on
+   WorkspaceShell never overrides the shell grid. */
+.workspace:not(.workspace-shell) {
   --sidebar-width: 400px;
   --sidebar-separator-width: 7px;
   display: grid;
@@ -1029,8 +1041,10 @@
   cursor: col-resize;
 }
 
-.viewport {
+.workspace:not(.workspace-shell) .viewport {
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   margin: 4px 0 4px 4px;
@@ -1041,6 +1055,24 @@
     inset 0 0 0 1px #000,
     inset 0 0 0 2px #3a4257,
     0 0 0 1px var(--putty-2);
+}
+
+/* vxdf.2 persistent strip mount: sits above the canvas stage in every mode
+   while the overlay panels below keep sizing to the canvas area. */
+.viewport-display-mount {
+  position: relative;
+  z-index: 10;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.viewport-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .viewport-host {
@@ -2584,7 +2616,9 @@
 .panel-heading {
   position: sticky;
   top: var(--tab-height);
-  z-index: 2;
+  /* Above the pinned key actions (z-index 2) and tab strip (3) so wrapped
+     Animate jump buttons stay clickable while the inspector scrolls. */
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3388,7 +3422,9 @@
   text-transform: none;
 }
 
-.rig-target-preview { display: grid; gap: 5px; padding: 6px; border: 1px solid var(--putty-3); background: var(--putty-0); }
+.rig-target-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; padding: 6px; border: 1px solid var(--putty-3); background: var(--putty-0); }
+.rig-target-preview > label { min-width: 0; }
+.rig-target-preview select { min-width: 0; width: 100%; max-width: 100%; }
 .rig-target-preview h4, .rig-target-preview p { margin: 0; }
 .rig-target-preview p, .rig-target-preview output { font-size: 10px; }
 .rig-target-vector { display: flex; gap: 5px; margin: 0; padding: 3px; border: 1px solid var(--putty-2); }
@@ -4245,6 +4281,26 @@
   /* Grid children default to min-width:auto; allow the nowrap label to
      ellipsize instead of pushing the axis buttons outside the panel. */
   min-width: 0;
+}
+
+/* Shell narrow window: the inspector can shrink below 280 px beside the tool
+   rail, so stack the axis label above three fluid buttons. */
+@container (max-width: 220px) {
+  .mirror-actions,
+  .align-actions {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .mirror-actions .mirror-label,
+  .align-actions .mirror-label {
+    grid-column: 1 / -1;
+  }
+
+  .mirror-actions button,
+  .align-actions button {
+    width: 100%;
+  }
 }
 
 .join-parts-actions {
@@ -6148,4 +6204,844 @@
   color: var(--putty-dark);
   border-left: 2px solid var(--amber);
   padding-left: 4px;
+}
+
+/* ------------------------------------------------------ workspace shell vxdf.4 */
+
+.app {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.app-workspace-shell {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.workspace-shell--editor .workspace-shell__header {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: visible;
+}
+
+.toolbar[hidden],
+.toolbar-controls[hidden],
+.toolbar-group[hidden],
+.workspace-bar [hidden],
+.workspace-render-bar[hidden],
+.workspace-tool-rail [hidden],
+.workspace-shell [hidden] {
+  display: none !important;
+}
+
+/* Shared top workspace bar: Model (Object/Shape), Paint, Animate, Render. */
+.workspace-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  background: var(--putty-0);
+  border-top: 1px solid var(--putty-3);
+  border-bottom: 1px solid var(--putty-dark);
+  box-shadow: inset 0 1px 0 #fff8e5;
+}
+
+.workspace-bar__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.workspace-bar__model {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 5px 2px 6px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-1);
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.workspace-bar__model[data-active='true'] {
+  border-color: var(--navy-line);
+  box-shadow:
+    inset 2px 0 0 var(--amber),
+    inset 1px 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.workspace-bar__label,
+.workspace-render-bar__label {
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.workspace-bar .mode-control {
+  gap: 3px;
+}
+
+.workspace-bar .mode-control button {
+  padding-inline: 8px;
+}
+
+.workspace-bar .mode-control button[aria-pressed='true'],
+.workspace-bar__render-tab[aria-pressed='true'] {
+  background: var(--amber);
+  color: var(--amber-ink);
+  border-color: #80561b;
+  text-shadow: none;
+  box-shadow: inset 0 1px var(--amber-strong);
+}
+
+.workspace-bar__render-tab {
+  min-height: 30px;
+}
+
+.workspace-bar__render-return {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--putty-dark);
+  background: var(--navy);
+  color: var(--cream);
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+
+.workspace-bar__render-source {
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.workspace-bar__render-return button {
+  min-height: 26px;
+  background: var(--amber);
+  border-color: #80561b;
+  color: var(--amber-ink);
+  box-shadow: inset 0 1px var(--amber-strong);
+}
+
+.workspace-bar__panels {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.workspace-bar__panels button[aria-expanded='false'] {
+  background: var(--putty-2);
+  color: var(--putty-dark);
+}
+
+/* Common commands: file actions + history/camera navigation stay direct. */
+.toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 12px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 8px;
+  background: var(--putty-1);
+}
+
+.toolbar-controls .toolbar-group {
+  flex: 0 1 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.toolbar-controls .toolbar-group--files {
+  flex: 1 1 380px;
+}
+
+.toolbar-controls .toolbar-group--view {
+  flex: 1 1 440px;
+  padding-top: 0;
+  border-top: 0;
+  grid-column: auto;
+  justify-content: flex-start;
+}
+
+.toolbar-controls .camera-navigation {
+  margin-left: 0;
+  padding-left: 4px;
+}
+
+.toolbar-controls .camera-group {
+  padding-left: 4px;
+}
+
+/* Render workspace bar: LightingPanel, saved cameras and export. */
+.workspace-render-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 8px;
+  background: var(--putty-0);
+  border-top: 1px solid var(--putty-3);
+  border-bottom: 1px solid var(--putty-dark);
+  box-shadow: inset 0 1px 0 #fff8e5;
+}
+
+.workspace-render-bar .toolbar-group {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.workspace-render-bar .toolbar-operation-error {
+  flex: 1 1 100%;
+}
+
+/* Left labeled tool rail. */
+.workspace-tool-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 7px 6px 10px;
+  overflow-x: hidden;
+  background-color: var(--putty-1);
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.06) 0 1px,
+    transparent 1px 3px
+  );
+  color: var(--ink);
+}
+
+.tool-rail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--putty-3);
+  box-shadow: 0 1px 0 var(--putty-0);
+}
+
+.tool-rail-section:last-of-type {
+  border-bottom: 0;
+  box-shadow: none;
+}
+
+.tool-rail-heading {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--navy);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.tool-rail-heading::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  flex: none;
+  background: var(--amber);
+  border: 1px solid var(--navy-line);
+}
+
+.tool-rail-buttons {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  min-width: 0;
+}
+
+.tool-rail-buttons--wrap {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.workspace-tool-rail button {
+  min-width: 0;
+  min-height: 27px;
+  padding: 3px 5px;
+  border: 1px solid var(--putty-dark);
+  border-radius: 0;
+  background: var(--putty-1);
+  color: var(--ink);
+  font-family: Verdana, Tahoma, 'MS Sans Serif', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  box-shadow:
+    inset 1px 1px 0 var(--putty-0),
+    inset -1px -1px 0 var(--putty-3);
+}
+
+.workspace-tool-rail button:hover:not(:disabled) {
+  background: #ded7c2;
+  border-color: #2f2a20;
+}
+
+.workspace-tool-rail button:active:not(:disabled) {
+  background: var(--putty-2);
+  box-shadow:
+    inset 1px 1px 0 var(--putty-3),
+    inset -1px -1px 0 var(--putty-0);
+}
+
+.workspace-tool-rail button[aria-pressed='true'] {
+  background: var(--navy);
+  border-color: var(--navy-line);
+  color: var(--cream);
+  text-shadow: 1px 1px 0 #000;
+  box-shadow:
+    inset 2px 0 0 var(--amber),
+    inset 1px 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.workspace-tool-rail button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.workspace-tool-rail button:focus-visible,
+.workspace-tool-rail input:focus-visible,
+.workspace-tool-rail select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px var(--amber);
+}
+
+.workspace-tool-rail .mode-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+}
+
+.workspace-tool-rail .mode-control button {
+  width: 100%;
+  text-align: left;
+}
+
+.workspace-tool-rail .mode-shortcut {
+  padding: 0 3px;
+  font-size: 8px;
+}
+
+.tool-rail-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.workspace-tool-rail input,
+.workspace-tool-rail select {
+  width: 100%;
+  min-width: 0;
+  min-height: 25px;
+  padding: 2px 3px;
+  border: 1px solid var(--putty-dark);
+  border-radius: 0;
+  background: var(--putty-0);
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+}
+
+.workspace-tool-rail input[type='color'] {
+  height: 26px;
+  padding: 1px;
+  cursor: pointer;
+}
+
+.workspace-tool-rail .paint-controls {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+  border-left: 0;
+  box-shadow: none;
+}
+
+.workspace-tool-rail .paint-channel-toggle {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.workspace-tool-rail .paint-height-widget {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 42px;
+  align-items: center;
+  gap: 4px;
+}
+
+.workspace-tool-rail .paint-height-widget input[type='number'] {
+  width: 100%;
+}
+
+.workspace-tool-rail .paint-brush-size {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  align-items: stretch;
+}
+
+.workspace-tool-rail .snap-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  align-items: stretch;
+  padding: 4px 0 0;
+  margin: 0;
+  border-left: 0;
+  box-shadow: none;
+}
+
+.workspace-tool-rail .snap-settings-label {
+  white-space: normal;
+  line-height: 1.25;
+}
+
+.workspace-tool-rail .snap-field {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.workspace-tool-rail .snap-field input {
+  width: 100%;
+  min-height: 24px;
+}
+
+.workspace-tool-rail .snap-settings button {
+  min-height: 24px;
+  padding: 2px 4px;
+}
+
+.workspace-tool-rail .aseprite-panel {
+  flex-basis: auto;
+  width: 100%;
+  min-width: 0;
+  padding: 5px;
+  gap: 4px;
+  border: 1px solid var(--putty-dark);
+  border-radius: 0;
+  background: var(--putty-0);
+  color: var(--ink);
+}
+
+.workspace-tool-rail .aseprite-panel__header {
+  font-size: 10px;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+}
+
+.workspace-tool-rail .aseprite-panel__status,
+.workspace-tool-rail .aseprite-panel__hint {
+  color: var(--putty-dark);
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+
+.workspace-tool-rail .aseprite-panel__actions {
+  gap: 3px;
+}
+
+.workspace-tool-rail .aseprite-panel__actions button {
+  flex: 1 1 100%;
+}
+
+.workspace-tool-rail .aseprite-panel__code {
+  background: var(--putty-1);
+  color: var(--ink);
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+
+.tool-rail-hint {
+  margin: 0;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* Inspector stays the existing sidebar inside the shell slot. */
+.workspace-shell--editor .workspace-shell__inspector {
+  overflow: hidden;
+}
+
+.workspace-shell--editor .workspace-shell__inspector > .parts-panel {
+  width: 100%;
+  height: 100%;
+  border-left: 0;
+  box-shadow: none;
+}
+
+/* Persistent viewport overlays stay scoped to the stable stage. */
+.paint-workspace-layer,
+.transform-workspace-layer,
+.paint-linked-workspace-layer,
+.paint-bake-panel,
+.animation-workspace-body {
+  min-width: 0;
+}
+
+/* vxdf.5: Animate inspector panels sit beside the viewport inside the
+   Parts inspector tab; only the active Animate layer is laid out. */
+.animation-workspace-body {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+
+.animation-inspector-panel {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+}
+
+/* vxdf.9 guard wrapper stays layout-transparent: preserve the inspector's
+   grid gap and let the dock panel fill the wrapper's bounded height. */
+.animation-inspector-panel > [data-animation-edit-guard] {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.animation-inspector-panel .timeline-key-actions {
+  position: sticky;
+  top: calc(var(--tab-height, 34px) + var(--panel-heading-height, 40px));
+  z-index: 2;
+  padding: 4px 0;
+  background: var(--putty-1);
+}
+
+/* Timeline dock (vxdf.5): transport pinned above a scrollable track editor. */
+.workspace-shell--editor .workspace-shell__dock {
+  overflow: hidden;
+}
+
+.animation-timeline-dock {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.animation-timeline-dock > [data-animation-edit-guard] {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.animation-timeline-dock > [data-animation-edit-guard] > .animation-edit-guard-notice {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--ink);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.animation-timeline-dock > [data-animation-edit-guard] > .timeline-dock-panel {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+.timeline-dock-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 5px 3px;
+  border-top: 0;
+  border-bottom: 0;
+  background: var(--putty-1);
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.timeline-dock-transport {
+  flex: 0 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px 8px;
+  padding: 2px 2px 5px;
+  border-bottom: 1px solid var(--putty-3);
+  max-height: 55%;
+  overflow-y: auto;
+}
+
+.timeline-dock-transport .panel-section-heading {
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.timeline-dock-transport .panel-section-heading h3 {
+  margin: 0;
+  font-size: 11px;
+}
+
+.timeline-dock-transport .timeline-clip-row,
+.timeline-dock-transport .timeline-transport {
+  flex: 0 1 auto;
+  align-items: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.timeline-dock-transport .timeline-clip-row .timeline-field {
+  flex: 0 1 118px;
+}
+
+.timeline-dock-transport .timeline-clip-row select {
+  width: 100%;
+  max-width: 132px;
+}
+
+.timeline-dock-transport .timeline-clip-manage-row .timeline-clip-name-input {
+  flex: 0 1 110px;
+  width: 110px;
+}
+
+.timeline-dock-transport .timeline-new-clip {
+  width: 72px;
+}
+
+.timeline-dock-transport .timeline-clip-row button,
+.timeline-dock-transport .timeline-transport button {
+  min-height: 24px;
+  padding-inline: 6px;
+  font-size: 10px;
+}
+
+.timeline-dock-transport .timeline-field {
+  gap: 2px;
+  font-size: 9px;
+}
+
+.timeline-dock-transport .timeline-field select,
+.timeline-dock-transport .timeline-field input {
+  min-height: 22px;
+  padding: 1px 3px;
+  font-size: 10px;
+}
+
+.timeline-dock-transport .timeline-scale-row {
+  flex: 0 0 auto;
+  padding: 2px 4px;
+  font-size: 8px;
+}
+
+.timeline-dock-transport .timeline-loop-warning {
+  flex: 0 0 100%;
+  margin: 0;
+}
+
+.timeline-dock-tracks {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-dock-tracks .timeline-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: 3px 4px 2px;
+  overscroll-behavior: contain;
+}
+
+.timeline-dock-tracks .timeline-frame-range {
+  flex: none;
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  width: 100%;
+  background: var(--putty-0);
+}
+
+.timeline-dock-tracks .timeline-grid {
+  flex: 1 0 auto;
+  min-width: calc(
+    var(--timeline-label-width, 96px) + var(--timeline-lane-width, 0px)
+  );
+}
+
+.timeline-dock-tracks .timeline-rows {
+  max-height: none;
+  overflow: visible;
+}
+
+.timeline-dock-tracks .timeline-row-label,
+.timeline-dock-tracks .timeline-row-spacer {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--putty-0);
+}
+
+.workspace-dock-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px 8px;
+  background: var(--putty-0);
+  border-bottom: 1px solid var(--putty-dark);
+  box-shadow: inset 0 1px 0 #fff8e5;
+}
+
+.workspace-dock-toggle button {
+  min-height: 24px;
+  padding-inline: 8px;
+  font-size: 10px;
+}
+
+.workspace-dock-toggle button[aria-expanded='false'] {
+  background: var(--putty-2);
+  color: var(--putty-dark);
+}
+
+.workspace-dock-placeholder {
+  display: flex;
+  align-items: center;
+  min-height: 100%;
+  padding: 8px 10px;
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.workspace-dock-placeholder p {
+  margin: 0;
+}
+
+/* Status hints footer (shell status slot). */
+.workspace-shell--editor .workspace-shell__status {
+  overflow: hidden;
+  white-space: normal;
+}
+
+.workspace-status-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.workspace-status-hints > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-status-hints__workspace {
+  color: var(--amber-strong);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.workspace-status-hints__hint {
+  flex: 1 1 280px;
+  color: var(--cream);
+}
+
+.workspace-status-hints__meta,
+.workspace-status-hints__shortcuts {
+  color: #b9c4d2;
+  font-size: 9px;
+  letter-spacing: 0.05em;
+}
+
+.workspace-status-hints__status {
+  flex: 0 1 auto;
+  color: var(--amber-strong);
+  font-size: 9px;
+}
+
+@media (max-width: 720px) {
+  .toolbar-controls .toolbar-group--files,
+  .toolbar-controls .toolbar-group--view {
+    flex-basis: 100%;
+  }
+
+  .workspace-bar__panels {
+    margin-left: 0;
+  }
 }

@@ -58,7 +58,7 @@ async function inspect() {
 
 async function clickButton(label) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const buttons = await $('button')
+    const buttons = await $$('button')
     for (const button of buttons) {
       if (!(await button.isDisplayed())) continue
       if ((await button.getText()).trim() !== label) continue
@@ -74,6 +74,61 @@ async function clickButton(label) {
     await sleep(100)
   }
   throw new Error(`enabled button not found: ${label}`)
+}
+
+async function openRenderWorkspace() {
+  await clickButton('Render')
+  await waitFor(
+    async () =>
+      browser.execute(
+        () =>
+          document
+            .querySelector('[data-workspace-bar]')
+            ?.getAttribute('data-active-workspace') === 'render',
+      ),
+    { label: 'render workspace' },
+  )
+}
+
+async function ensureVisibleFrameClock() {
+  const hidden = await browser.execute(
+    () => document.visibilityState === 'hidden',
+  )
+  if (!hidden) return false
+  // WKWebView pauses requestAnimationFrame while the window is occluded or
+  // the display is locked. Use a timer-backed clock, then recreate the live
+  // Viewport runtime once (presentation antialias toggle in Render) so its
+  // frame scheduler picks up the shim; Open discards the blank dirty project.
+  await browser.execute(() => {
+    const callbacks = new Map()
+    let nextId = 1
+    window.requestAnimationFrame = (callback) => {
+      const id = nextId++
+      const timer = setTimeout(() => {
+        const entry = callbacks.get(id)
+        if (entry === undefined) return
+        callbacks.delete(id)
+        entry.callback(performance.now())
+      }, 16)
+      callbacks.set(id, { callback, timer })
+      return id
+    }
+    window.cancelAnimationFrame = (id) => {
+      const entry = callbacks.get(id)
+      if (entry === undefined) return
+      clearTimeout(entry.timer)
+      callbacks.delete(id)
+    }
+  })
+  await openRenderWorkspace()
+  const antialias = await $('[data-antialias-toggle]')
+  await waitFor(
+    async () => (await antialias.isDisplayed()) && (await antialias.isEnabled()),
+    { label: 'antialias toggle' },
+  )
+  await antialias.click()
+  await sleep(150)
+  return true
 }
 
 async function clickAdd(label) {
@@ -193,6 +248,14 @@ async function findHoveredFace() {
     for (let column = 2; column <= 8; column += 1) {
       const x = rect.x + (rect.width * column) / 10
       const y = rect.y + (rect.height * row) / 10
+      const overViewport = await browser.execute(
+        (clientX, clientY) =>
+          document.elementFromPoint(clientX, clientY) ===
+          document.querySelector('.viewport-host canvas'),
+        x,
+        y,
+      )
+      if (!overViewport) continue
       await hoverAt(x, y)
       const snapshot = await appSnapshot()
       if (snapshot.highlightFaceId !== '') {
@@ -240,12 +303,22 @@ function parseGlb(bytes) {
 
 describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
   it('loads the bundled editor in the packaged webview', async () => {
-    console.log('webview', {
-      url: await browser.getUrl(),
-      title: await browser.getTitle(),
-      body: (await (await $('body')).getText()).slice(0, 120),
-    })
     await waitFor(async () => (await $('.app')).isExisting(), { label: 'editor app root' })
+    const discardRecovery = await $('[data-unsaved-recovery-discard]')
+    if (await discardRecovery.isExisting()) {
+      await discardRecovery.click()
+      await waitFor(
+        async () =>
+          browser.execute(() => {
+            const save = document.querySelector('[data-project-save]')
+            return (
+              document.querySelector('[data-unsaved-recovery-discard]') === null &&
+              save?.dataset.projectDirty === 'false'
+            )
+          }),
+        { label: 'recovered session discarded clean' },
+      )
+    }
     const root = await $('.app')
     expect(await root.getAttribute('data-app-id')).toBe('lowpoly-modler')
     expect(await $('.viewport-host canvas').isExisting()).toBe(true)
@@ -271,7 +344,18 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
 
   if (MODE === 'success') {
     it('opens the fixture through native I/O and draws the scene', async () => {
+      const shimmed = await ensureVisibleFrameClock()
       await clickButton('Open')
+      if (shimmed) {
+        await waitFor(
+          async () => {
+            const discard = await $('[data-dirty-project-discard]')
+            return (await discard.isExisting()) && (await discard.isDisplayed())
+          },
+          { label: 'dirty confirmation before fixture' },
+        )
+        await $('[data-dirty-project-discard]').click()
+      }
       await waitFor(async () => (await appSnapshot()).status.includes('Opened'), { label: 'open fixture' })
       const snapshot = await appSnapshot()
       expect(snapshot.partCount).toBeGreaterThan(0)
@@ -341,7 +425,7 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
       await waitFor(async () => (await textureHash()) !== null, { label: 'texture canvas' })
       const before = await textureHash()
       const face = await findHoveredFace()
-      await dragAt({ x: face.x - 18, y: face.y }, { x: face.x + 18, y: face.y }, 10)
+      await dragAt({ x: face.x, y: face.y }, { x: face.x + 16, y: face.y }, 8)
       const painted = await waitFor(
         async () => {
           const current = await textureHash()
@@ -359,7 +443,7 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
         },
         { label: 'paint undo hash' },
       )
-      await clickButton('Move')
+      await clickButton('Object')
     })
 
     it('scrubs an animation clip and shows a changed pose', async () => {
@@ -431,12 +515,26 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
       expect(key).toBeDefined()
 
       const scrub = await $('[data-animation-scrub]')
+      await waitFor(async () => (await scrub.isExisting()) && (await scrub.isDisplayed()), { label: 'scrub control' })
+      const scrubMax = Number(await scrub.getAttribute('max'))
       const location = await scrub.getLocation()
       const size = await scrub.getSize()
-      await clickAt(location.x, location.y + size.height / 2)
-      await waitFor(async () => (await appSnapshot()).frame === 0, {
-        label: 'scrubbed away from the scale key',
-      })
+      const leftOffset = Math.max(2, Math.min(8, size.width * 0.05))
+      await clickAt(location.x + leftOffset, location.y + size.height / 2)
+      const scrubbed = await waitFor(
+        async () => {
+          const snapshot = await appSnapshot()
+          return snapshot.frame !== 12 &&
+            snapshot.frame >= 0 &&
+            snapshot.frame <= scrubMax
+            ? snapshot
+            : null
+        },
+        { label: 'scrubbed away from the scale key' },
+      )
+      expect(scrubbed.frame).not.toBe(12)
+      expect(scrubbed.frame).toBeGreaterThanOrEqual(0)
+      expect(scrubbed.frame).toBeLessThanOrEqual(scrubMax)
       await frameInput.setValue('12')
       const returned = await waitFor(
         async () => {
@@ -468,6 +566,14 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
       await clickAdd('Box')
       await waitFor(async () => (await appSnapshot()).partCount === beforeSave.partCount + 1, { label: 'added box' })
       await clickButton('Open')
+      await waitFor(
+        async () => {
+          const discard = await $('[data-dirty-project-discard]')
+          return (await discard.isExisting()) && (await discard.isDisplayed())
+        },
+        { label: 'dirty replacement confirmation' },
+      )
+      await $('[data-dirty-project-discard]').click()
       await waitFor(async () => {
         const snapshot = await appSnapshot()
         return snapshot.status.includes('Opened') && snapshot.partCount === beforeSave.partCount
@@ -475,6 +581,7 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
       expect((await appSnapshot()).projectError).toBe('')
       await screenshot('07-reopened')
 
+      await openRenderWorkspace()
       await clickButton('Export GLB')
       await $('[data-glb-export-confirm]').click()
       await waitFor(async () => (await appSnapshot()).status.includes('Exported'), { label: 'export status' })
@@ -537,6 +644,7 @@ describe(`packaged Tauri WKWebView smoke (${MODE})`, () => {
       expect(afterSave.partCount).toBe(before.partCount)
       await screenshot('10-save-negative')
 
+      await openRenderWorkspace()
       await clickButton('Export GLB')
       await $('[data-glb-export-confirm]').click()
       await sleep(500)
