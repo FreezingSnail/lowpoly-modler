@@ -26,6 +26,17 @@ function sliceBetween(source: string, start: string, end: string): string {
 }
 
 describe('workspace shell layout (vxdf.4)', () => {
+  it('keeps File and View actions in compact menus and exposes Add in the header', () => {
+    expect(app).toContain('data-toolbar-menu="file"')
+    expect(app).toContain('data-toolbar-menu="view"')
+    expect(app).toContain('data-toolbar-add=""')
+    expect(app).toContain('onClick={() => setAddOpen((open) => !open)}')
+    expect(css).toContain('.toolbar-menu > summary')
+    expect(css).toContain('.toolbar-menu > .toolbar-group')
+    expect(css).toContain('.toolbar-add-action')
+    expect(css).toContain('padding: 3px 8px')
+  })
+
   it('mounts one WorkspaceShell around one stable viewport and persistent display strip', () => {
     expect(app).toContain("import WorkspaceShell, {")
     expect(app).toContain('<WorkspaceShell')

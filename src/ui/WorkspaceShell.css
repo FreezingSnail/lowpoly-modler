@@ -68,6 +68,28 @@
   background: var(--putty-1, #c7bfa9);
 }
 
+/* Compact, keyboard native disclosure for secondary transform settings. */
+.workspace-shell .tool-rail-disclosure {
+  min-width: 0;
+  color: var(--ink, #1b1a16);
+}
+
+.workspace-shell .tool-rail-disclosure summary {
+  min-height: 25px;
+  padding: 5px 4px;
+  border: 1px solid var(--putty-dark, #665f50);
+  background: var(--putty-0, #e5dfcd);
+  color: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.workspace-shell .tool-rail-disclosure summary:focus-visible {
+  outline: 2px solid var(--focus-ring, #315fa8);
+  outline-offset: 2px;
+}
+
 .workspace-shell__main {
   display: grid;
   grid-template-rows:

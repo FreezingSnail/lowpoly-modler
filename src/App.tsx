@@ -2317,6 +2317,22 @@ export default function App() {
       }
     }
   }, [recoveryCache, recoveryCoordinator])
+  useEffect(() => {
+    const dismissMenu = (event: PointerEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent && event.key !== 'Escape') return
+      const open = window.document.querySelector<HTMLDetailsElement>('.toolbar-menu[open]')
+      if (!open || (event instanceof PointerEvent && open.contains(event.target as Node))) return
+      open.open = false
+      if (event instanceof KeyboardEvent) open.querySelector('summary')?.focus()
+    }
+    window.addEventListener('pointerdown', dismissMenu)
+    window.addEventListener('keydown', dismissMenu)
+    return () => {
+      window.removeEventListener('pointerdown', dismissMenu)
+      window.removeEventListener('keydown', dismissMenu)
+    }
+  }, [])
+
   const [addOpen, setAddOpen] = useState(false)
   const [addSegments, setAddSegments] =
     useState<RoundPrimitiveSegments>(DEFAULT_ROUND_PRIMITIVE_SEGMENTS)
@@ -2457,14 +2473,20 @@ export default function App() {
    * collapse preference survive workspace switches while non-Animate
    * workspaces mask it collapsed so the viewport keeps its space.
    */
-  const [workspacePanelState, setWorkspacePanelState] =
-    useState<WorkspacePanelState>(() =>
-      createWorkspacePanelState({
-        leftTools: 176,
-        inspector: INSPECTOR_DEFAULT_WIDTH,
-        dock: DOCK_DEFAULT_HEIGHT,
-      }),
-    )
+  const [panelPreferences, setPanelPreferences] = useState(() => {
+    const full = () => createWorkspacePanelState({
+      leftTools: 176, inspector: INSPECTOR_DEFAULT_WIDTH, dock: DOCK_DEFAULT_HEIGHT,
+    })
+    return {
+      model: createWorkspacePanelState({ leftTools: 64, inspector: 280 }),
+      paint: full(), animate: full(), render: full(),
+    }
+  })
+  const workspacePanelState = panelPreferences[workspaceState.workspace]
+  const setWorkspacePanelState = (update: (state: WorkspacePanelState) => WorkspacePanelState) => {
+    const key = workspaceState.workspace
+    setPanelPreferences(current => ({ ...current, [key]: update(current[key]) }))
+  }
   const workspaceShellRef = useRef<WorkspaceShellHandle | null>(null)
   const shellResizeDragRef = useRef<{
     panel: WorkspacePanelId
@@ -3262,7 +3284,8 @@ export default function App() {
     const onPointerDown = (event: PointerEvent): void => {
       if (
         addMenuRef.current !== null &&
-        !addMenuRef.current.contains(event.target as Node)
+        !addMenuRef.current.contains(event.target as Node) &&
+        !(event.target instanceof Element && event.target.closest('[data-toolbar-add]'))
       ) {
         setAddOpen(false)
       }
@@ -12194,6 +12217,53 @@ export default function App() {
             <span className="status-led" aria-hidden="true" />
             {desktopRuntime ? 'Desktop' : 'WebGL'}
           </span>
+            <button
+              type="button"
+              data-project-save=""
+              data-project-dirty={projectIsDirty ? 'true' : 'false'}
+              aria-busy={savingProject}
+              title={
+                savingProject
+                  ? 'Saving…'
+                  : projectIsDirty
+                    ? 'Save project (unsaved changes)'
+                    : 'Save project'
+              }
+              disabled={savingProject}
+              onClick={handleSaveProject}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              aria-keyshortcuts="Meta+Z Control+Z"
+              onClick={handleUndo}
+              disabled={!canUndo && !session.isEditing}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
+              data-redo=""
+              onClick={handleRedo}
+              disabled={!canRedo || session.isEditing}
+            >
+              Redo
+            </button>
+          <button
+            type="button"
+            className="toolbar-add-action"
+            data-toolbar-add=""
+            aria-label="Add"
+            disabled={editorMode !== 'object' || workspaceState.workspace !== 'model'}
+            aria-haspopup="menu"
+            aria-expanded={addOpen}
+            title="Add a primitive to the scene"
+            onClick={() => setAddOpen((open) => !open)}
+          >
+            + Add
+          </button>
         </div>
 
         <WorkspaceBar
@@ -12253,6 +12323,8 @@ export default function App() {
         />
 
         <div className="toolbar-controls">
+          <details name="project-toolbar" className="toolbar-menu toolbar-menu--file" data-toolbar-menu="file">
+            <summary>File</summary>
           <div
             className="toolbar-group toolbar-group--files"
             aria-label="Project files"
@@ -12308,23 +12380,6 @@ export default function App() {
                 {importError}
               </span>
             )}
-            <button
-              type="button"
-              data-project-save=""
-              data-project-dirty={projectIsDirty ? 'true' : 'false'}
-              aria-busy={savingProject}
-              title={
-                savingProject
-                  ? 'Saving…'
-                  : projectIsDirty
-                    ? 'Save project (unsaved changes)'
-                    : 'Save project'
-              }
-              disabled={savingProject}
-              onClick={handleSaveProject}
-            >
-              Save
-            </button>
             {/* 15i: save/open failures stay beside the file actions. */}
             {fileError !== null && (
               <span
@@ -12529,28 +12584,14 @@ export default function App() {
               </span>
             )}
           </div>
+          </details>
 
+          <details name="project-toolbar" className="toolbar-menu toolbar-menu--view" data-toolbar-menu="view">
+            <summary>View</summary>
           <div
             className="toolbar-group toolbar-group--view"
             aria-label="View and history"
           >
-            <button
-              type="button"
-              aria-keyshortcuts="Meta+Z Control+Z"
-              onClick={handleUndo}
-              disabled={!canUndo && !session.isEditing}
-            >
-              Undo
-            </button>
-            <button
-              type="button"
-              aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
-              data-redo=""
-              onClick={handleRedo}
-              disabled={!canRedo || session.isEditing}
-            >
-              Redo
-            </button>
             <div
               className="toolbar-group camera-group"
               role="group"
@@ -12667,6 +12708,7 @@ export default function App() {
               </button>
             </div>
           </div>
+          </details>
 
         </div>
             </div>

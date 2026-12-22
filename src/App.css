@@ -80,8 +80,8 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 30px;
-  padding: 3px 10px;
+  min-height: 27px;
+  padding: 2px 8px;
   background: var(--navy);
   color: var(--cream);
   border-bottom: 1px solid #000;
@@ -259,13 +259,60 @@
 /* Pair project actions with modes, and transforms with display controls.
    A separate camera row keeps navigation stable across mode changes. */
 .toolbar-controls {
-  display: grid;
-  grid-template-columns: minmax(0, 58fr) minmax(0, 42fr);
+  display: flex;
   align-items: center;
-  gap: 8px 16px;
+  gap: 6px;
   min-width: 0;
-  padding: 8px 12px;
+  padding: 3px 8px;
   background: var(--putty-1);
+}
+
+.toolbar-menu {
+  position: relative;
+  flex: none;
+}
+
+.toolbar-menu > summary {
+  list-style: none;
+  padding: 3px 9px;
+  border: 1px solid var(--putty-3);
+  background: var(--putty-0);
+  color: var(--ink);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.toolbar-menu > summary::-webkit-details-marker { display: none; }
+
+.toolbar-menu[open] > summary {
+  background: var(--navy);
+  color: var(--cream);
+}
+
+.toolbar-menu > .toolbar-group {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 3px);
+  left: 0;
+  display: flex;
+  width: max-content;
+  max-width: min(90vw, 520px);
+  padding: 7px;
+  border: 1px solid var(--navy-line);
+  background: var(--putty-1);
+  box-shadow: 2px 3px 0 rgba(0, 0, 0, .35);
+}
+
+
+
+.toolbar-add-action {
+  flex: none;
+  margin-left: 8px;
+  padding: 3px 10px;
+  border: 1px solid #80561b !important;
+  background: var(--amber) !important;
+  color: var(--amber-ink) !important;
+  font-weight: 700;
 }
 
 .toolbar-group {
@@ -279,9 +326,8 @@
 
 .toolbar-group--view,
 .toolbar-group--paint {
-  grid-column: 1 / -1;
-  padding-top: 7px;
-  border-top: 1px solid var(--putty-3);
+  padding-top: 0;
+  border-top: 0;
 }
 
 .toolbar-group--modes,
@@ -7044,4 +7090,38 @@
   .workspace-bar__panels {
     margin-left: 0;
   }
+}
+
+/* The project menus sit beside the workspace switcher, above the stage. */
+.toolbar-controls .toolbar-menu > .toolbar-group {
+  max-width: min(82vw, 570px);
+  max-height: 70vh;
+  overflow: auto;
+  padding: 7px;
+}
+.toolbar .titlebar button { min-height: 23px; padding: 2px 7px; }
+.toolbar .titlebar { gap: 6px; }
+.toolbar .titlebar-note { display: none; }
+@media (min-width: 860px) {
+  .toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .toolbar > * { grid-column: 1 / -1; }
+  .toolbar > .toolbar-controls { grid-column: 1; grid-row: 2; padding: 3px 6px; align-items: center; gap: 4px; }
+  .toolbar > .workspace-bar { grid-column: 2; grid-row: 2; padding-block: 1px; }
+}
+@media (max-width: 859px) {
+  .toolbar .titlebar { flex-wrap: wrap; }
+  .toolbar .titlebar-status { display: none; }
+}
+.workspace-shell__left-tools { container-type: inline-size; }
+@container (max-width: 108px) {
+  .workspace-tool-rail { padding-inline: 3px; }
+  .workspace-tool-rail .mode-control { display: block; }
+  .workspace-tool-rail .mode-shortcut, .workspace-tool-rail .tool-rail-hint { display: none; }
+  .workspace-tool-rail .mode-control button, .workspace-tool-rail button {
+    text-align: center;
+    padding-inline: 1px;
+    font-size: 11px;
+  }
+  .workspace-tool-rail .tool-rail-disclosure summary { padding-inline: 1px; overflow-wrap: anywhere; }
+  .workspace-tool-rail .snap-field input { width: 100%; min-width: 0; }
 }

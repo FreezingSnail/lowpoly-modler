@@ -187,11 +187,14 @@ export default function WorkspaceToolRail({
         >
           Snap
         </button>
-        <SnapSettingsPanel
-          settings={snapSettings}
-          onCommit={onCommitSnapSetting}
-          onRestoreDefaults={onRestoreSnapDefaults}
-        />
+        <details className="tool-rail-disclosure" data-snap-settings-disclosure="">
+          <summary>Snap settings</summary>
+          <SnapSettingsPanel
+            settings={snapSettings}
+            onCommit={onCommitSnapSetting}
+            onRestoreDefaults={onRestoreSnapDefaults}
+          />
+        </details>
         <p className="tool-rail-hint">
           {showTransform && workspace.workspace === 'animate'
             ? 'Animate tools apply to the selected rig node; playback and tracks stay in the lower timeline dock.'
