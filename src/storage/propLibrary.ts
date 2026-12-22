@@ -132,6 +132,33 @@ export async function saveProp(capture: CapturedPropFragment, expectedRevision: 
   } catch (error) { if (error instanceof PropLibraryError) throw error; throw new PropLibraryError('Could not save the prop. Check available storage and try again.', 'write-failed', { cause: error }) }
   finally { db.close() }
 }
+/** Publish an imported pack as one all-or-nothing metadata+payload transaction. */
+export async function publishPropPack(captures: readonly CapturedPropFragment[], options: PropLibraryOptions = {}, collectionIds: readonly string[] = []): Promise<StoredPropMetadata[]> {
+  if (!captures.length) return []
+  const ids = captures.map((capture) => capture.metadata.id)
+  if (new Set(ids).size !== ids.length) throw new PropLibraryError('The pack contains duplicate prop IDs.', 'duplicate-id')
+  for (const capture of captures) decodeProjectArchive(capture.bytes)
+  const db = await database(options)
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction([META, PAYLOAD], 'readwrite')
+      const metadata = tx.objectStore(META), payloads = tx.objectStore(PAYLOAD)
+      const existing = metadata.getAllKeys()
+      existing.onsuccess = () => {
+        const existingIds = new Set(existing.result.map(String))
+        const collision = ids.find((id) => existingIds.has(id))
+        if (collision) { tx.abort(); reject(new PropLibraryError(`A prop named ${collision} already exists. Import was canceled without changing the library.`, 'duplicate-id')); return }
+        for (const capture of captures) {
+          metadata.put({ ...capture.metadata, revision: 1, favorite: false, collectionIds: [...new Set(collectionIds)] } satisfies StoredPropMetadata)
+          payloads.put({ id: capture.metadata.id, bytes: new Uint8Array(capture.bytes) })
+        }
+      tx.oncomplete = () => resolve(captures.map((capture) => ({ ...capture.metadata, revision: 1, favorite: false, collectionIds: [...new Set(collectionIds)] })))
+      }
+      existing.onerror = () => { tx.abort(); reject(existing.error) }
+      tx.onerror = () => { if (tx.error) reject(new PropLibraryError('The collection import failed. No entries were published.', 'transaction-failed', { cause: tx.error })) }
+    })
+  } finally { db.close() }
+}
 /** Explicit compare-and-swap replacement. Stable ID and prior preferences survive. */
 export async function replaceProp(id: string, expectedRevision: number, capture: CapturedPropFragment, options: PropLibraryOptions = {}): Promise<StoredPropMetadata> {
   const existing = await getProp(id, options)
