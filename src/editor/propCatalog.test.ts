@@ -4,6 +4,7 @@ import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectAr
 import { computeWorldVertexBounds } from '../viewport/dropToGround'
 import { planPropInsert } from './propInsert'
 import { buildProp, builtInProps } from './propCatalog'
+import { inspectPropPalette, PROP_PALETTE_ROLE_KEY } from './propPalette'
 
 describe('built-in prop catalog pilot', () => {
   it('publishes forty distinct editable props with searchable metadata and SVG thumbnails', () => {
@@ -59,6 +60,13 @@ describe('built-in prop catalog pilot', () => {
     expect(first.parts.length).toBeGreaterThan(0)
     expect(second).toEqual(first)
     expect(second).not.toBe(first)
+  })
+
+  it.each(builtInProps.map(({ id }) => id))('supplies palette roles for editable %s surfaces', (id) => {
+    const prop = buildProp(id)
+    const paletteable = inspectPropPalette(prop, prop.parts.map((part) => part.id))
+    expect(paletteable.changedFaces).toBeGreaterThan(0)
+    for (const part of prop.parts) expect(part.extras?.[PROP_PALETTE_ROLE_KEY]).toBeDefined()
   })
 
   it('keeps a newly added handle clear of the first hand', () => {

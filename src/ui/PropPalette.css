@@ -1,0 +1,12 @@
+.prop-palette { display: grid; gap: 6px; margin: 8px 0; padding: 8px; border: 1px solid var(--putty-3); background: var(--putty-0); color: var(--ink); }
+.prop-palette > header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.prop-palette h3 { margin: 0; font: 700 11px 'Lucida Console', 'Courier New', monospace; text-transform: uppercase; }
+.prop-palette > header span, .prop-palette__summary, .prop-palette__preview, .prop-palette__empty { margin: 0; font-size: 10px; }
+.prop-palette__themes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.prop-palette__themes button { display: grid; gap: 4px; justify-items: start; min-width: 0; padding: 5px; border: 1px solid var(--putty-3); background: var(--putty-1); color: var(--ink); text-align: left; cursor: pointer; }
+.prop-palette__themes button[aria-pressed='true'] { border-color: #80561b; background: #ffe0a1; box-shadow: inset 0 0 0 1px #80561b; }
+.prop-palette__themes button:disabled { opacity: .55; cursor: not-allowed; }
+.prop-palette__swatches { display: flex; width: 100%; height: 8px; }
+.prop-palette__swatches i { flex: 1; min-width: 0; border: 1px solid rgba(0,0,0,.25); }
+.prop-palette__actions { display: flex; justify-content: flex-end; gap: 4px; }
+.prop-palette__actions button { min-height: 26px; }

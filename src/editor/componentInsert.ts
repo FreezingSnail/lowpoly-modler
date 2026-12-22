@@ -31,6 +31,7 @@ import {
   type ProjectDocument,
   type TextureRecord,
 } from './document'
+import { PROP_PALETTE_ROLE_KEY } from './propPalette'
 
 export interface ComponentInsertWarning {
   kind: 'asset-profile-stripped'
@@ -213,8 +214,10 @@ export function remapComponentDocument(
       vertexIdBySource.set(vertex.id, id)
       return { ...structuredClone(vertex), id }
     })
+    const faceIdBySource = new Map<string, string>()
     const faces = part.mesh.faces.map((face, index) => {
       const id = claimId(`${newPartId}-face-${index}`, faceIds)
+      faceIdBySource.set(face.id, id)
       faceCount += 1
       const cloned = structuredClone(face)
       cloned.id = id
@@ -231,6 +234,17 @@ export function remapComponentDocument(
       }
       return cloned
     })
+    const copiedExtras = cloneImportedExtras(part.extras)
+    const extras = 'extras' in copiedExtras ? copiedExtras.extras : undefined
+    const rawRoles = extras?.[PROP_PALETTE_ROLE_KEY]
+    if (rawRoles !== undefined && rawRoles !== null && typeof rawRoles === 'object' && !Array.isArray(rawRoles)) {
+      extras![PROP_PALETTE_ROLE_KEY] = Object.fromEntries(
+        Object.entries(rawRoles).flatMap(([faceId, role]) => {
+          const mappedFaceId = faceIdBySource.get(faceId)
+          return mappedFaceId === undefined ? [] : [[mappedFaceId, role]]
+        }),
+      )
+    }
     return {
       ...part,
       id: newPartId,
@@ -239,7 +253,7 @@ export function remapComponentDocument(
           ? rootId
           : (groupIdBySource.get(part.parentGroupId) ?? rootId),
       mesh: { ...part.mesh, vertices, faces },
-      ...cloneImportedExtras(part.extras),
+      ...copiedExtras,
     }
   })
 

@@ -6,16 +6,12 @@ order: 20
 -->
 <h1>Object mode tools</h1>
 <p class="lede">Object mode is where parts and groups are arranged. It owns whole-part transforms, hierarchy, copies, cleanup and validation tools; faces still belong to Shape mode and pixels belong to Paint mode.</p>
-<h2 id="built-in-props">Build with ready-made objects</h2>
-<p>In <strong>Build</strong>, choose <strong>+ Add</strong>. Type a name like <em>hand</em>, <em>wheel</em> or <em>tire</em>. Choose a card to add an editable copy. <strong>Undo</strong> removes the whole insertion in one step.</p>
-<ol>
-  <li>For a small cart, add <strong>Cart chassis</strong>. Add a <strong>Wheel</strong> and use Move to line its gold hub up with an axle end. Switch between Front and Side in View to check the fit. Turn off Snap for small adjustments.</li>
-  <li>Add three more wheels. Move each one to a remaining axle end. If a copy is outside your view, choose <strong>View → Frame Scene</strong>.</li>
-  <li>For a hand study, add <strong>Right grip hand</strong> and <strong>Handle</strong>. Move the handle into the gap under the knuckles. Try the <strong>Left support hand</strong> at the other end.</li>
-  <li>Select a hand, choose <strong>Edit parts</strong> in Properties, and select a finger from the tree. Adjust it and choose <strong>Back to whole prop</strong> to move the glove as one object.</li>
-  <li>Save the project and reopen it with <strong>File → Open</strong>. The pieces stay editable. Each copy has its own geometry and colors.</li>
-</ol>
 
+<h2>Find actions by name</h2>
+<p>Use <strong>Find</strong> in the titlebar or press <kbd>Ctrl</kbd>+<kbd>K</kbd> to search common modeling actions by their everyday names. Try <em>copy part</em> for Duplicate, <em>sit on floor</em> for Place selection on the ground, or <em>round edges</em> for the reversible bevel preview. Search <em>focus selected</em> to center the current target, or <em>repeat around</em> while a radial assembly is selected to jump to its count and layout controls. The action list reports why a command is unavailable, including when the selection is locked or the current workspace does not support it. Search does not bypass the same checks used by the tool buttons. Use <kbd>Escape</kbd> to close the search and return focus to Find.</p>
+
+<h2>Assembly palettes</h2>
+<p><strong>Assembly palette</strong> in Properties applies one of six named themes to the selected part or assembly: Industrial yellow, Arctic research, Retro science fiction, Desert salvage, Pastel toy or Weathered maritime. Choose a theme to preview from the saved colors, then use <strong>Apply</strong> to create one undoable edit. <strong>Reset</strong> and <strong>Cancel</strong> restore the original preview. Each theme remaps authored primary, secondary, metal, accent, glass and emission roles; alpha and face lighting flags stay intact. Textured and named-material faces remain unchanged, and only the selected assembly is affected.</p>
 
 <img src="assets/images/bvq2-object-workflow.svg" alt="Map of Object mode operations: transform tools and numeric fields, hierarchy and pivots, copies and linked copies, cleanup tools (rename, drop, join, weld, simplify, intersections) and their guards" width="960" height="440" loading="lazy" decoding="async">
 

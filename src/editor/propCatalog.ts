@@ -6,6 +6,7 @@ import { b3BuiltInProps, buildB3Prop } from './propCatalogB3'
 import { c4BuiltInProps, buildC4Prop } from './propCatalogC4'
 import { d3BuiltInProps, buildD3Prop } from './propCatalogD3'
 import type { PropEntry } from './propCatalogTypes'
+import { annotatePalettePart } from './propPalette'
 
 export type { PropEntry } from './propCatalogTypes'
 
@@ -25,7 +26,8 @@ export const builtInProps: PropEntry[] = [
 ]
 
 function stool(): ProjectDocument {
-  return { ...createPropStarterDocument(), id: 'prop-stool', name: 'Stool' }
+  const source = createPropStarterDocument()
+  return { ...source, id: 'prop-stool', name: 'Stool', parts: source.parts.map(annotatePalettePart) }
 }
 
 function crate(): ProjectDocument {

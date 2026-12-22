@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { createProject } from './document'
+import { createIdentityTransform, createPart, createProject } from './document'
+import { createBoxMesh } from './primitives'
+import { annotatePalettePart, applyPropPalette, PROP_PALETTE_ROLE_KEY } from './propPalette'
 import { EditorSession } from './session'
 import { createPropStarterDocument } from './projectTemplates'
 import { commitPropInsert, planPropInsert, propRootFor } from './propInsert'
@@ -42,5 +44,21 @@ describe('static prop insertion', () => {
     session.begin()
     expect(() => commitPropInsert(session, first)).toThrow(/edit/)
     session.cancel()
+  })
+
+  it('remaps annotated palette face ids on insert so themes still target the inserted copy', () => {
+    const authored = annotatePalettePart(createPart({
+      id: 'authored-part', name: 'Lamp housing', transform: createIdentityTransform(),
+      mesh: createBoxMesh({ idPrefix: 'authored-part', baseColor: [20, 30, 40, 128] }),
+    }))
+    const source = createProject({ id: 'palette-prop', name: 'Palette prop', parts: [authored] })
+    const inserted = planPropInsert(createProject({ id: 'target', name: 'Target' }), source, 'copy')
+    const insertedPart = inserted.document.parts[0]
+    const roles = insertedPart.extras?.[PROP_PALETTE_ROLE_KEY]
+    expect(typeof roles).toBe('object')
+    expect(Object.keys(roles as object).every((faceId) => insertedPart.mesh.faces.some((face) => face.id === faceId))).toBe(true)
+    const recolored = applyPropPalette(inserted.document, [insertedPart.id], 'retro')
+    expect(recolored.summary.changedFaces).toBe(insertedPart.mesh.faces.length)
+    expect(recolored.document.parts[0].mesh.faces[0].baseColor[3]).toBe(128)
   })
 })

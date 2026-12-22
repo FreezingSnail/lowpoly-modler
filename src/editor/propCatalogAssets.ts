@@ -4,6 +4,7 @@ import {
 } from './document'
 import { createBoxMesh, createChamferedBoxMesh, createCylinderMesh, createSphereMesh, createTubeMesh } from './primitives'
 import type { PropEntry } from './propCatalogTypes'
+import { annotatePalettePart } from './propPalette'
 
 const shapes = {
   box: createBoxMesh, bevel: createChamferedBoxMesh,
@@ -46,14 +47,14 @@ export function makeProp(id: string, name: string, pieces: Piece[], socket?: Soc
   const parts = pieces.map(piece => {
     const partId = id + '-' + piece.id
     const [x,y,z,w] = piece.rotation ?? [0,0,0,1]
-    return createPart({
+    return annotatePalettePart(createPart({
       id: partId, name: piece.name, parentGroupId,
       transform: {
         ...createIdentityTransform(), position: vector(piece.position),
         scale: vector(piece.scale), rotation: {x,y,z,w},
       },
       mesh: shapes[piece.shape]({idPrefix: partId, baseColor: piece.color, segments: 8}),
-    })
+    }))
   })
   for (const [index, marker] of (socket === undefined ? [] : Array.isArray(socket) ? socket : [socket]).entries()) {
     const {name, role, spanM, fit, position, rotation} = marker
