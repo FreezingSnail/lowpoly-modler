@@ -3,6 +3,7 @@ import type { ProjectDocument } from './document'
 import { makeEntry, makeProp, palette as c, qX90 } from './propCatalogAssets'
 import { createPropStarterDocument } from './projectTemplates'
 import { b3BuiltInProps, buildB3Prop } from './propCatalogB3'
+import { c4BuiltInProps, buildC4Prop } from './propCatalogC4'
 import type { PropEntry } from './propCatalogTypes'
 
 export type { PropEntry } from './propCatalogTypes'
@@ -18,6 +19,7 @@ export const builtInProps: PropEntry[] = [
   makeEntry('wheel','Wheel','Transport',['tire','cart','vehicle'],
     'M48 12a25 25 0 1 0 0 50a25 25 0 1 0 0-50M48 25a12 12 0 1 0 0 24a12 12 0 1 0 0-24'),
   ...b3BuiltInProps,
+  ...c4BuiltInProps,
 ]
 
 function stool(): ProjectDocument {
@@ -51,6 +53,7 @@ export function buildProp(id: string): ProjectDocument {
     case 'wheel': return wheel()
     default:
       if (b3BuiltInProps.some(entry => entry.id === id)) return buildB3Prop(id)
+      if (c4BuiltInProps.some(entry => entry.id === id)) return buildC4Prop(id)
       throw new Error(`Unknown built-in prop: ${id}`)
   }
 }

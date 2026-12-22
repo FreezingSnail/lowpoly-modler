@@ -6,12 +6,14 @@ import { planPropInsert } from './propInsert'
 import { buildProp, builtInProps } from './propCatalog'
 
 describe('built-in prop catalog pilot', () => {
-  it('publishes twelve distinct editable props with searchable metadata and SVG thumbnails', () => {
+  it('publishes twenty-four distinct editable props with searchable metadata and SVG thumbnails', () => {
     expect(builtInProps.map(({ id }) => id)).toEqual([
       'stool', 'crate', 'wheel', 'right-grip-hand', 'left-support-hand',
       'open-hand', 'handle', 'cart-chassis', 'axle', 'seat', 'bolt', 'headlamp',
+      'radio-case', 'tuning-knob', 'antenna', 'speaker-grille', 'push-button', 'dial',
+      'shop-wall', 'window', 'door', 'awning', 'hanging-sign', 'planter',
     ])
-    expect(new Set(builtInProps.map(({ name }) => name)).size).toBe(12)
+    expect(new Set(builtInProps.map(({ name }) => name)).size).toBe(24)
     for (const entry of builtInProps) {
       expect(entry.category).not.toBe('')
       expect(entry.tags.length).toBeGreaterThan(0)
@@ -70,6 +72,14 @@ describe('built-in prop catalog pilot', () => {
       expect(socket?.parentGroupId).not.toBeNull()
       expect(document.parts.some((part) => part.parentGroupId === socket?.id)).toBe(false)
       expect(socket?.extras?.socket).toMatchObject({ version: 1, name: socket?.name })
+    }
+  })
+
+  it('ships a balanced six item radio and six item storefront set', () => {
+    expect(builtInProps.filter((entry) => entry.category === 'Electronics')).toHaveLength(6)
+    expect(builtInProps.filter((entry) => entry.category === 'Storefront')).toHaveLength(6)
+    for (const id of ['radio-case','tuning-knob','antenna','speaker-grille','push-button','dial','shop-wall','window','door','awning','hanging-sign','planter']) {
+      expect(buildProp(id).parts.length).toBeGreaterThanOrEqual(3)
     }
   })
 
