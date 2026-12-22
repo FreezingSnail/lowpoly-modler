@@ -58,13 +58,20 @@ const builders: Record<string, () => ProjectDocument> = {
     cyl('end-right','Right end grip',[.53,.10,0],[.2,.14,.2],c.darkWood,qZ90),
   ], {name:'Grip mount',role:'hitch',fit:'grip',spanM:.13,position:[0,.10,0]}),
   'cart-chassis': () => makeProp('cart-chassis','Cart chassis',[
-    box('deck','Deck',[0,.4,0],[1.6,.16,.72],c.blue),
+    box('deck','Deck',[0,.7,0],[1.6,.16,.72],c.blue),
     ...[-1,1].flatMap(sign => [
-      box('rail-'+sign,sign>0?'Front rail':'Rear rail',[sign*.75,.55,0],[.12,.3,.72],c.navy),
-      box('side-'+sign,sign>0?'Left rail':'Right rail',[0,.55,sign*.31],[1.4,.3,.1],c.navy),
-      cyl('axle-'+sign,sign>0?'Front axle':'Rear axle',[sign*.52,.28,0],[.1,1.15,.1],c.metal,qX90),
+      box('rail-'+sign,sign>0?'Front rail':'Rear rail',[sign*.75,.85,0],[.12,.3,.72],c.navy),
+      box('side-'+sign,sign>0?'Left rail':'Right rail',[0,.85,sign*.31],[1.4,.3,.1],c.navy),
+      cyl('axle-'+sign,sign>0?'Front axle':'Rear axle',[sign*.52,.5,0],[.1,1.15,.1],c.metal,qX90),
     ]),
-  ], {name:'Axle hitch',role:'hitch',fit:'axle',spanM:.1,position:[.52,.28,.49]}),
+  ], [-1,1].flatMap((xSign) => [-1,1].map((zSign) => ({
+    name:`Wheel hitch ${xSign > 0 ? 'front' : 'rear'} ${zSign > 0 ? 'left' : 'right'}`,
+    role:'hitch' as const,
+    fit:'axle' as const,
+    spanM:.1,
+    position:[xSign*.52,.5,zSign*.49] as [number,number,number],
+    rotation:zSign > 0 ? qX90 : [-Math.SQRT1_2,0,0,Math.SQRT1_2],
+  })))),
   axle: () => makeProp('axle','Axle',[
     cyl('shaft','Axle shaft',[0,.1,0],[.1,1.2,.1],c.metal,qX90),
     cyl('cap-left','Left end cap',[0,.1,-.62],[.2,.12,.2],c.gold,qX90),

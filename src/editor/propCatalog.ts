@@ -4,6 +4,7 @@ import { makeEntry, makeProp, palette as c, qX90 } from './propCatalogAssets'
 import { createPropStarterDocument } from './projectTemplates'
 import { b3BuiltInProps, buildB3Prop } from './propCatalogB3'
 import { c4BuiltInProps, buildC4Prop } from './propCatalogC4'
+import { d3BuiltInProps, buildD3Prop } from './propCatalogD3'
 import type { PropEntry } from './propCatalogTypes'
 
 export type { PropEntry } from './propCatalogTypes'
@@ -20,6 +21,7 @@ export const builtInProps: PropEntry[] = [
     'M48 12a25 25 0 1 0 0 50a25 25 0 1 0 0-50M48 25a12 12 0 1 0 0 24a12 12 0 1 0 0-24'),
   ...b3BuiltInProps,
   ...c4BuiltInProps,
+  ...d3BuiltInProps,
 ]
 
 function stool(): ProjectDocument {
@@ -42,7 +44,7 @@ function wheel(): ProjectDocument {
     {id:'tire',name:'Tire',shape:'tube',position:[0,0,0],scale:[.5,.2,.5],rotation:qX90,color:c.rubber},
     {id:'rim',name:'Rim',shape:'cylinder',position:[0,0,0],scale:[.38,.16,.38],rotation:qX90,color:c.metal},
     {id:'hub',name:'Hub',shape:'cylinder',position:[0,0,0],scale:[.16,.22,.16],rotation:qX90,color:c.gold},
-  ], {name:'Axle socket',role:'mount',fit:'axle',spanM:.1,position:[0,0,0]})
+  ], {name:'Axle socket',role:'mount',fit:'axle',spanM:.1,position:[0,0,0],rotation:qX90})
 }
 
 /** Build a fresh editable project document for one built-in catalog id. */
@@ -54,6 +56,7 @@ export function buildProp(id: string): ProjectDocument {
     default:
       if (b3BuiltInProps.some(entry => entry.id === id)) return buildB3Prop(id)
       if (c4BuiltInProps.some(entry => entry.id === id)) return buildC4Prop(id)
+      if (d3BuiltInProps.some(entry => entry.id === id)) return buildD3Prop(id)
       throw new Error(`Unknown built-in prop: ${id}`)
   }
 }

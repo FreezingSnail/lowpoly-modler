@@ -6,18 +6,23 @@ import { planPropInsert } from './propInsert'
 import { buildProp, builtInProps } from './propCatalog'
 
 describe('built-in prop catalog pilot', () => {
-  it('publishes twenty-four distinct editable props with searchable metadata and SVG thumbnails', () => {
+  it('publishes forty distinct editable props with searchable metadata and SVG thumbnails', () => {
     expect(builtInProps.map(({ id }) => id)).toEqual([
       'stool', 'crate', 'wheel', 'right-grip-hand', 'left-support-hand',
       'open-hand', 'handle', 'cart-chassis', 'axle', 'seat', 'bolt', 'headlamp',
       'radio-case', 'tuning-knob', 'antenna', 'speaker-grille', 'push-button', 'dial',
       'shop-wall', 'window', 'door', 'awning', 'hanging-sign', 'planter',
+      'helmet', 'boot', 'backpack', 'torso', 'forearm', 'fist', 'gear',
+      'pipe-elbow', 'vent', 'thruster', 'hinge', 'control-lever', 'rock',
+      'tree', 'barrel', 'fence-segment',
     ])
-    expect(new Set(builtInProps.map(({ name }) => name)).size).toBe(24)
+    expect(new Set(builtInProps.map(({ name }) => name)).size).toBe(40)
     for (const entry of builtInProps) {
       expect(entry.category).not.toBe('')
       expect(entry.tags.length).toBeGreaterThan(0)
       expect(entry.thumbnail).toMatch(/^data:image\/svg\+xml,/)
+      expect(['original','project-template']).toContain(entry.source)
+      expect(entry.permission).toBe(entry.source)
     }
   })
 
@@ -81,6 +86,12 @@ describe('built-in prop catalog pilot', () => {
     for (const id of ['radio-case','tuning-knob','antenna','speaker-grille','push-button','dial','shop-wall','window','door','awning','hanging-sign','planter']) {
       expect(buildProp(id).parts.length).toBeGreaterThanOrEqual(3)
     }
+  })
+
+  it('ships the six character, six mechanical, and four environment additions', () => {
+    expect(builtInProps.filter((entry) => entry.category === 'Character')).toHaveLength(6)
+    expect(builtInProps.filter((entry) => entry.category === 'Mechanical')).toHaveLength(6)
+    expect(builtInProps.filter((entry) => entry.category === 'Environment')).toHaveLength(4)
   })
 
   it('rejects unknown built-in ids', () => {

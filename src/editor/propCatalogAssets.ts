@@ -37,9 +37,10 @@ interface Socket {
   spanM: number
   fit: 'grip' | 'axle' | 'wrist'
   position: Triple
+  rotation?: [number, number, number, number]
 }
 
-export function makeProp(id: string, name: string, pieces: Piece[], socket?: Socket): ProjectDocument {
+export function makeProp(id: string, name: string, pieces: Piece[], socket?: Socket | Socket[]): ProjectDocument {
   const parentGroupId = 'group-prop-' + id
   const groups = [createGroup({id: parentGroupId, name})]
   const parts = pieces.map(piece => {
@@ -54,11 +55,12 @@ export function makeProp(id: string, name: string, pieces: Piece[], socket?: Soc
       mesh: shapes[piece.shape]({idPrefix: partId, baseColor: piece.color, segments: 8}),
     })
   })
-  if (socket) {
-    const {name, role, spanM, fit, position} = socket
+  for (const [index, marker] of (socket === undefined ? [] : Array.isArray(socket) ? socket : [socket]).entries()) {
+    const {name, role, spanM, fit, position, rotation} = marker
+    const [x,y,z,w] = rotation ?? [0,0,0,1]
     groups.push(createGroup({
-      id: id + '-socket', name, parentGroupId,
-      transform: {...createIdentityTransform(), position: vector(position)},
+      id: id + '-socket-' + index, name, parentGroupId,
+      transform: {...createIdentityTransform(), position: vector(position), rotation: {x,y,z,w}},
       extras: {socket: {version: 1, name, role, spanM}, modlerFit: fit},
     }))
   }
