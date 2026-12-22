@@ -605,6 +605,7 @@ import {
 } from './viewport/snapSettings'
 import './App.css'
 import './InspectorSplit.css'
+import CommandSearch, { type EditorCommand } from './ui/CommandSearch'
 
 const transformTools: ReadonlyArray<{
   id: TransformTool
@@ -12236,6 +12237,19 @@ export default function App() {
                 </span>
               )}
           </span>
+          <CommandSearch commands={[
+            { id: 'frame-scene', label: 'Frame scene', aliases: ['focus everything', 'show all', 'zoom to fit'], title: 'Center visible geometry in the viewport', disabled: !sceneHasVisibleGeometry, unavailableReason: 'Scene has no visible geometry', run: () => viewportRef.current?.frameScene() },
+            { id: 'group', label: 'Group selected parts', aliases: ['combine selection', 'organize parts'], title: groupBlockReason ?? 'Group two or more sibling parts', disabled: !canGroup, unavailableReason: groupBlockReason ?? 'Select two or more editable sibling parts', run: handleGroup },
+            { id: 'duplicate', label: 'Duplicate selected part', aliases: ['copy part', 'make a copy'], title: primaryPartEditable ? 'Create an independent copy' : primaryPartBlockReason ?? 'Select an editable part first', disabled: editorMode !== 'object' || !primaryPartEditable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : primaryPartBlockReason ?? 'Select an editable part first', run: handleDuplicate },
+            { id: 'mirror-x', label: 'Mirror selected part across X', aliases: ['flip part', 'reflect left right'], title: primaryPartEditable ? 'Create a mirrored copy' : primaryPartBlockReason ?? 'Select an editable part first', disabled: editorMode !== 'object' || !primaryPartEditable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : primaryPartBlockReason ?? 'Select an editable part first', run: () => handleMirror('x') },
+            { id: 'drop-ground', label: 'Place selection on the ground', aliases: ['ground', 'drop to ground', 'sit on floor'], title: 'Move selected editable parts or group to the ground', disabled: editorMode !== 'object' || !selectedNodeTransformable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select an editable part or group first', run: handleDropToGround },
+            { id: 'bevel', label: 'Round selected edges', aliases: ['bevel', 'round edges', 'soften corners'], title: 'Open the reversible bevel preview for selected corners', disabled: editorMode !== 'shape' || bevelEdgeControl.disabled || bevelPreview !== null, unavailableReason: editorMode === 'shape' ? bevelEdgeControl.hint : 'Switch to Edit shape and select corners first', run: handleOpenBevelPreview },
+            { id: 'snap', label: snapEnabled ? 'Turn snapping off' : 'Turn snapping on', aliases: ['snap', 'grid movement', 'precision'], title: 'Toggle transform snapping', run: () => setSnapEnabled((value) => !value) },
+            { id: 'save', label: 'Save project', aliases: ['save', 'write file'], title: projectIsDirty ? 'Save unsaved project changes' : 'Save project', disabled: savingProject, unavailableReason: 'Save is already running', run: () => { void handleSaveProject() } },
+            { id: 'build', label: 'Switch to Build', aliases: ['object mode', 'modeling', 'move objects'], title: 'Return to whole-part editing', run: selectModelObjectFromBar },
+            { id: 'shape', label: 'Edit shape', aliases: ['faces', 'edges', 'corners', 'pull face'], title: 'Edit faces, edges and corners', run: toggleShapeMode },
+            { id: 'paint', label: 'Open Paint', aliases: ['color', 'texture', 'brush'], title: 'Switch to Paint workspace', run: togglePaintMode },
+          ] satisfies readonly EditorCommand[]} />
           <span className="titlebar-status">
             <span className="status-led" aria-hidden="true" />
             {desktopRuntime ? 'Desktop' : 'WebGL'}

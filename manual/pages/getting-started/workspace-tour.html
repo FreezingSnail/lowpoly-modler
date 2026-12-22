@@ -16,7 +16,7 @@ order: 20
 <p>The top titlebar contains the <strong>Lowpoly Modler</strong> brand, <strong>Low-poly workstation</strong>, the project name and save state. A clean project reads <strong>Saved</strong>; an edited project shows <strong>● Unsaved</strong>; while saving the chip reads <strong>Saving…</strong>. A long-running job adds an active-operation chip such as <strong>Saving project…</strong>, <strong>Importing model…</strong>, <strong>Exporting…</strong> or <strong>Welding parts…</strong>. Failures and cancellations show <strong>Error</strong> or <strong>Cancelled</strong> there too. At the right, the host badge reads <strong>WebGL</strong> in a browser or <strong>Desktop</strong> in the Tauri shell.</p>
 
 <h2 id="workspaces">Workspace bar and navigation</h2>
-<p>Directly below the titlebar, the <strong>Workspaces</strong> bar offers <strong>Model</strong> with <strong>Object</strong> and <strong>Shape</strong> <kbd>4</kbd>, then <strong>Paint</strong> <kbd>5</kbd>, <strong>Animate</strong> <kbd>6</kbd> and <strong>Render</strong>. It also has <strong>Tools</strong> and <strong>Inspector</strong> panel toggles. The active destination is pressed; the status hints footer names it as <code>Model (Object)</code>, <code>Model (Shape)</code>, <code>Paint</code>, <code>Animate</code> or <code>Render (from …)</code>.</p>
+<p>Directly below the titlebar, the <strong>Workspaces</strong> bar offers <strong>Build</strong> (the existing Model/Object mode), <strong>Edit shape</strong> <kbd>4</kbd>, <strong>Paint</strong> <kbd>5</kbd>, <strong>Animate</strong> <kbd>6</kbd> and <strong>Render</strong>. While editing shape, use <strong>Done</strong> to return to Build. It also has <strong>Tools</strong> and <strong>Inspector</strong> panel toggles. The active destination is pressed; the status hints footer retains its internal destination names such as <code>Model (Object)</code> and <code>Model (Shape)</code>.</p>
 <table>
   <thead>
     <tr><th scope="col">Destination</th><th scope="col">Keys</th><th scope="col">What changes</th><th scope="col">Where its controls live</th></tr>
@@ -77,19 +77,19 @@ order: 20
 <p>Rig bones are editor-only overlay geometry. Turning on <strong>Bones</strong> and <strong>Overlays → Rig</strong> shows them; hidden/isolated branches suppress their bones. Outside Animate, bones are visual only. Inside Animate, clicking a visible unlocked bone selects its pivot group or part and synchronizes with Parts, Rig hierarchy and the timeline. See <a href="animation/animate-mode-timeline/#rig-bones">Rig bone overlay selection</a>.</p>
 
 <h2 id="toolbar">Top toolbar groups</h2>
-<p>The project and camera toolbar stays visible in every workspace. In Render, the Render bar appears directly below the workspace bar, above that toolbar.</p>
+<p>The titlebar keeps <strong>Find</strong> visible with the host and save state. Open it or press <kbd>Ctrl</kbd>+<kbd>K</kbd> to search common actions by plain-language names and synonyms. For example, search <em>round edges</em> or <em>bevel</em> to open the edge preview. Unavailable actions show their current reason; commands use the same edit guards as their normal controls. Escape closes the search and returns focus to its trigger. The project and camera toolbar stays visible in every workspace. In Render, the Render bar appears directly below the workspace bar, above that toolbar.</p>
 <table>
   <thead>
     <tr><th scope="col">Group</th><th scope="col">Controls</th><th scope="col">What they do</th></tr>
   </thead>
   <tbody>
     <tr>
-      <td>Project files</td>
+      <td>File menu</td>
       <td><strong>New Session</strong>, <strong>Open</strong>, <strong>Import Model</strong>, <strong>Simplify on Import</strong> checkbox, <strong>Save</strong>, <strong>Simplify Model</strong></td>
       <td>Project lifecycle, glTF/GLB import and the global seam/sheet simplifier. Export now lives in Render. See <a href="getting-started/projects/">Projects, saving and recovery</a>, <a href="import-export/">Import, export and formats</a> and <a href="modeling/object-mode/">Object mode tools</a>.</td>
     </tr>
     <tr>
-      <td>View and history</td>
+      <td>View menu</td>
       <td><strong>Undo</strong>, <strong>Redo</strong>, <strong>View</strong> (<strong>3D</strong>, <strong>Front</strong>, <strong>Side</strong>, <strong>Top</strong>), <strong>Saved camera…</strong> picker, <strong>Orbit</strong>, <strong>Fly</strong>, <strong>Pan</strong>, <strong>Frame Selection</strong>, <strong>Frame Scene</strong></td>
       <td>History, quick view presets, saved-camera recall and camera/framing controls. Saved-camera management, lighting and presentation toggles live in Render; see <a href="lighting-cameras/">Lighting, cameras and presentation</a>.</td>
     </tr>
@@ -113,8 +113,8 @@ order: 20
 <h2 id="viewport">Viewport and viewport help</h2>
 <p>The central stage hosts the perspective/orthographic camera, grid, sun/light overlays, selection outlines, rig bones, paint canvas and Output monitor. The <strong>Viewport help</strong> <strong>?</strong> control opens the current context hint and shortcut list (<kbd>1</kbd> Move, <kbd>2</kbd> Rotate, <kbd>3</kbd> Resize, <kbd>4</kbd> Shape, <kbd>5</kbd> Paint, <kbd>6</kbd> Animate, <kbd>⌘/Ctrl+Z</kbd> Undo and <kbd>Esc</kbd> cancel), and notes <kbd>Tab</kbd> focus traversal while digits are ignored in fields and drags. See <a href="getting-started/navigation-selection/">Camera, views and selection</a>.</p>
 
-<h2 id="inspector">Inspector and Parts</h2>
-<p>The Inspector has a tab strip: the browser shows the <strong>Parts</strong> tab only with the <strong>Agent bridge</strong> panel below the Parts content; the desktop shell shows <strong>Parts</strong> and <strong>Agent</strong> tabs. The Parts tab starts with sticky section jumps (<strong>Parts</strong>, plus contextual jumps such as <strong>Selection</strong>, <strong>Radial</strong>, <strong>Shape</strong>, <strong>Linked paint</strong>, <strong>Transform</strong>, <strong>Tools</strong>, <strong>Dock</strong>, <strong>Bake</strong>, <strong>Keys</strong>, <strong>Cameras</strong>, <strong>Rig tree</strong>, <strong>Rig</strong>, <strong>Motion</strong> and <strong>Checkpoints</strong> when available) and the <strong>Add</strong> button.</p>
+<h2 id="inspector">Inspector: Scene and Properties</h2>
+<p>The Inspector divides into independently scrolling <strong>Scene</strong> and <strong>Properties</strong> panes. Scene keeps the search, filters and part/group tree visible while you inspect the current selection. Drag the horizontal divider to give the tree more or less room; focus it and use <kbd>ArrowUp</kbd>/<kbd>ArrowDown</kbd> for keyboard sizing. Properties holds the selection-specific editing controls. The browser shows the <strong>Parts</strong> tab and <strong>Agent bridge</strong>; desktop also has the <strong>Agent</strong> tab.</p>
 <ul>
   <li><strong>Search and filters:</strong> <strong>Find</strong> with <strong>Search parts</strong>, <strong>Reveal</strong>, <strong>Restore</strong> and the part count. The next row holds <strong>Selected (n)</strong>, <strong>Hidden (n)</strong> and <strong>Locked (n)</strong> filters plus the target line (<strong>Target: name · path</strong> or group state). Search shows a <strong>Clear</strong> button while non-empty; <kbd>Esc</kbd> also clears it. Reveal temporarily forces the selected path visible without clearing filters. Clearing search and filters restores previous group collapse.</li>
   <li><strong>Rows and keyboard:</strong> group rows have disclosure triangles, descendant counts and badges such as <strong>Recipe</strong> or <strong>Linked · current</strong>. Part rows show a swatch, name, <strong>Hidden</strong>/<strong>Locked</strong> badges and <strong>Hide</strong>/<strong>Show</strong> plus <strong>Lock</strong>/<strong>Unlock</strong> buttons. Arrow keys, <kbd>Home</kbd>/<kbd>End</kbd>, <kbd>←</kbd>/<kbd>→</kbd>, <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>+<kbd>Space</kbd>, <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>-click and <kbd>Shift</kbd>-click work as in <a href="getting-started/navigation-selection/">Camera, views and selection</a>.</li>
