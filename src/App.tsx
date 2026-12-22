@@ -142,6 +142,7 @@ import {
   createNewSessionDocument,
 } from './editor/session'
 import { createTemplateDocument } from './editor/projectTemplates'
+import { createStarterDocument, isStarterId, type StarterId } from './editor/starterAssets'
 import {
   ProjectLifecycle,
   type DirtyReplacementConfirmation,
@@ -450,6 +451,7 @@ import { builtInProps, buildProp } from './editor/propCatalog'
 import { commitPropInsert, planPropInsert, propRootFor } from './editor/propInsert'
 import PropBrowser from './ui/PropBrowser'
 import { usePropPlacement } from './ui/usePropPlacement'
+import { GUIDE_SKIP_KEY, STARTER_SKIP_KEY, StarterGuide, StarterSurface, readSavedSkip, saveSkip } from './ui/StarterExperience'
 import MyProps, { useMyProps } from './ui/MyProps'
 import WorkspaceToolRail from './ui/WorkspaceToolRail'
 import WorkspaceRenderBar from './ui/WorkspaceRenderBar'
@@ -1917,6 +1919,16 @@ export default function App() {
     loadUnsavedRecovery(browserUnsavedRecoveryStorage(), {
       cache: recoveryCache,
     }),
+  )
+  const [starterSurfaceOpen, setStarterSurfaceOpen] = useState(
+    () => recoveredProject === null && !readSavedSkip(STARTER_SKIP_KEY),
+  )
+  const [skipStarterSurface, setSkipStarterSurface] = useState(
+    () => readSavedSkip(STARTER_SKIP_KEY),
+  )
+  const [starterGuideOpen, setStarterGuideOpen] = useState(false)
+  const [skipStarterGuide, setSkipStarterGuide] = useState(
+    () => readSavedSkip(GUIDE_SKIP_KEY),
   )
   const [session] = useState(() => {
     if (recoveredProject === null) {
@@ -8802,6 +8814,12 @@ export default function App() {
   ): boolean => {
     try {
       const outcome = projectLifecycle.commitPreparedReplacement(prepared)
+      const starterMeta = prepared.document.assetExtras?.starter
+      const starterId = starterMeta !== null && typeof starterMeta === 'object' && !Array.isArray(starterMeta)
+        ? (starterMeta as Record<string, unknown>).id
+        : null
+      setStarterSurfaceOpen(false)
+      setStarterGuideOpen(isStarterId(starterId) && !skipStarterGuide)
       if (desktopRuntime) {
         setDesktopDestination(pendingToken)
       }
@@ -9020,6 +9038,18 @@ export default function App() {
       return
     }
     offerReplacement(prepared, 'new')
+  }
+
+  const handleStartStarter = (starter: StarterId): void => {
+    setFileError(null)
+    try {
+      const prepared = projectLifecycle.prepareNewProject(() => createStarterDocument(starter))
+      setStarterSurfaceOpen(false)
+      offerReplacement(prepared, 'new')
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Could not prepare this starter')
+      setStatus('Starter unavailable · current project preserved')
+    }
   }
 
   const handleProjectFileChange = (
@@ -14780,6 +14810,24 @@ export default function App() {
             }
           }}
           onExport={(options) => runGlbExport(glbExportSnapshot, options)}
+        />
+      )}
+
+      {starterSurfaceOpen && recoveredBanner === null && dirtyReplacement === null && (
+        <StarterSurface
+          onEmpty={() => { setStarterSurfaceOpen(false); handleNewSessionClick() }}
+          onOpen={() => { setStarterSurfaceOpen(false); handleOpenProjectClick() }}
+          onStarter={handleStartStarter}
+          onClose={() => setStarterSurfaceOpen(false)}
+          skipNextTime={skipStarterSurface}
+          onSkipChange={(skip) => { setSkipStarterSurface(skip); saveSkip(STARTER_SKIP_KEY, skip) }}
+        />
+      )}
+      {starterGuideOpen && recoveredBanner === null && dirtyReplacement === null && (
+        <StarterGuide
+          onClose={() => setStarterGuideOpen(false)}
+          skipNextTime={skipStarterGuide}
+          onSkipChange={(skip) => { setSkipStarterGuide(skip); saveSkip(GUIDE_SKIP_KEY, skip) }}
         />
       )}
     </div>

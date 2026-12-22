@@ -1,0 +1,19 @@
+.starter-surface-backdrop { position: fixed; z-index: 110; inset: 0; display: grid; place-items: center; padding: 20px; background: rgb(15 19 25 / 56%); }
+.starter-surface { width: min(720px, calc(100vw - 32px)); max-height: min(760px, calc(100vh - 32px)); overflow: auto; padding: 22px; border: 2px solid var(--navy-line, #0b111b); background: var(--putty-0, #e5dfcd); color: var(--ink, #1b1a16); box-shadow: 5px 5px 0 rgb(0 0 0 / 30%); }
+.starter-surface > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.starter-surface h2, .starter-guide h2 { margin: 0; }
+.starter-surface > p { max-width: 58ch; line-height: 1.5; }
+.starter-kicker { margin: 0 0 4px; color: #475a69; font-size: .78rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.starter-surface button, .starter-guide button { min-height: 38px; padding: 7px 11px; border: 1px solid var(--putty-dark, #665f50); background: var(--putty-1, #c7bfa9); color: inherit; font: inherit; cursor: pointer; }
+.starter-surface button:focus-visible, .starter-guide button:focus-visible, .starter-surface input:focus-visible, .starter-guide input:focus-visible { outline: 3px solid var(--focus-ring, #315fa8); outline-offset: 2px; }
+.starter-surface-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.starter-surface-actions button:first-child { background: var(--navy, #202b40); color: #fff; }
+.starter-card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin: 12px 0; }
+.starter-card-grid button { display: flex; min-height: 102px; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 8px; text-align: left; }
+.starter-card-grid button span { font-size: .9rem; line-height: 1.35; }
+.starter-skip { display: flex; align-items: center; gap: 7px; margin-top: 16px; }
+.starter-guide { position: fixed; z-index: 108; right: 16px; bottom: 16px; width: min(360px, calc(100vw - 32px)); padding: 16px; border: 2px solid var(--navy-line, #0b111b); background: var(--putty-0, #e5dfcd); color: var(--ink, #1b1a16); box-shadow: 4px 4px 0 rgb(0 0 0 / 28%); }
+.starter-guide > p:not(.starter-kicker) { line-height: 1.45; }
+.starter-guide-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.starter-guide label { display: flex; align-items: center; gap: 6px; font-size: .9rem; }
+@media (max-width: 620px) { .starter-card-grid { grid-template-columns: 1fr; } .starter-surface { padding: 14px; } }
