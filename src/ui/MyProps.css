@@ -1,0 +1,14 @@
+.my-props__backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; background: rgb(8 12 18 / 62%); }
+.my-props__dialog { display: flex; flex-direction: column; gap: 12px; width: min(680px, 100%); max-height: 90vh; overflow: auto; padding: 16px; border: 2px solid var(--navy-line, #0b111b); background: var(--putty-0, #e5dfcd); color: var(--ink, #1b1a16); box-shadow: 5px 5px 0 rgb(0 0 0 / 32%); }
+.my-props__dialog header { display: flex; align-items: center; justify-content: space-between; }
+.my-props__dialog h2, .my-props__dialog h3 { margin: 0 0 6px; }
+.my-props__dialog section { display: grid; gap: 7px; }
+.my-props__dialog label { display: grid; gap: 4px; }
+.my-props__dialog input { min-height: 36px; padding: 6px; }
+.my-props__dialog button { min-height: 34px; padding: 5px 8px; cursor: pointer; }
+.my-props__dialog :focus-visible { outline: 3px solid var(--focus-ring, #315fa8); outline-offset: 2px; }
+.my-props__dialog ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.my-props__dialog li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto auto; align-items: center; gap: 6px; padding: 7px; border: 1px solid var(--putty-dark, #665f50); }
+.my-props__dialog li span { grid-column: 1; color: #4f493d; font-size: 11px; }
+.my-props__import { font-weight: 700; }
+@media (max-width: 520px) { .my-props__dialog li { grid-template-columns: repeat(2, minmax(0, 1fr)); } .my-props__dialog li strong, .my-props__dialog li span { grid-column: 1 / -1; } }
