@@ -6,6 +6,8 @@ import {
   type RoundPrimitiveSegments,
 } from '../editor/primitives'
 import './PropBrowser.css'
+import WheelOptionsPanel from './WheelOptionsPanel'
+import type { WheelOptions } from '../editor/configurableWheel'
 
 export interface PropBrowserEntry {
   readonly id: string
@@ -29,6 +31,7 @@ export interface PropBrowserProps {
   readonly entries?: ReadonlyArray<PropBrowserEntry>
   readonly onInsert?: (id: string) => void
   readonly onPlace?: (id: string) => void
+  readonly onPlaceWheel?: (options: WheelOptions) => void
 }
 
 export function filterPropBrowserEntries(entries: ReadonlyArray<PropBrowserEntry>, category: string, needle: string): PropBrowserEntry[] {
@@ -67,6 +70,7 @@ export default function PropBrowser(props: PropBrowserProps) {
           {entry.thumbnail ? <img src={entry.thumbnail} alt="" /> : <span className="prop-browser__silhouette" aria-hidden="true" />}{entry.name}{entry.favorite && <span aria-label="Favorite">★</span>}
         </button>
         {props.onPlace && <button type="button" className="prop-browser__card-place" onClick={() => props.onPlace?.(entry.id)}>Place</button>}
+        {entry.provider === 'built-in' && entry.id === 'wheel' && <WheelOptionsPanel onPlaceWheel={props.onPlaceWheel} />}
       </div>)}
       {!primitives.length && !entries.length && <p role="status">No shapes or props found. <button type="button" onClick={() => { setQuery(''); setCategory('All') }}>Clear filters</button></p>}
     </div>

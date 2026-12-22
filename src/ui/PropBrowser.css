@@ -45,3 +45,12 @@
 .prop-browser__silhouette--pyramid { clip-path: polygon(50% 0,100% 76%,50% 100%,0 76%); }
 .prop-browser__silhouette--wedge { clip-path: polygon(5% 32%,48% 5%,100% 70%,55% 95%,5% 74%); }
 .prop-browser__silhouette--car-body { clip-path: polygon(0 50%,20% 44%,36% 23%,70% 23%,80% 44%,100% 48%,100% 76%,0 76%); }
+.wheel-options { width: 100%; text-align: left; font-size: 12px; }
+.wheel-options summary { cursor: pointer; font-weight: 700; }
+.wheel-options p { margin: 4px 0; font-size: 11px; line-height: 1.25; }
+.wheel-options label { display: grid; grid-template-columns: 1fr 64px; align-items: center; gap: 2px 6px; margin: 4px 0; }
+.wheel-options input { width: 64px; min-height: 24px; padding: 2px 4px; }
+.wheel-options small { grid-column: 1 / -1; color: #514b40; font-size: 10px; }
+.wheel-options button { width: 100%; min-height: 28px; padding: 3px 6px; }
+
+.prop-browser__card:has(.wheel-options[open]) { grid-column: 1 / -1; }

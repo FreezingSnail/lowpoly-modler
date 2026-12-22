@@ -451,6 +451,7 @@ import { builtInProps, buildProp } from './editor/propCatalog'
 import { applyPropPalette, propPalettePartIds, PROP_PALETTES, type PropPaletteId } from './editor/propPalette'
 import { commitPropInsert, planPropInsert, propRootFor } from './editor/propInsert'
 import PropBrowser from './ui/PropBrowser'
+import { createConfiguredWheel } from './editor/configurableWheel'
 import { usePropPlacement } from './ui/usePropPlacement'
 import { GUIDE_SKIP_KEY, STARTER_SKIP_KEY, StarterGuide, StarterSurface, readSavedSkip, saveSkip } from './ui/StarterExperience'
 import MyProps, { useMyProps } from './ui/MyProps'
@@ -11515,17 +11516,18 @@ export default function App() {
     lockedPartIds,
   )
 
+  const beginPlacement = (source: ProjectDocument): void => {
+    const plan = planPropInsert(
+      session.committedDocument,
+      source,
+      createNodeId('placement'),
+      viewportRef.current?.getCameraState()?.target,
+    )
+    propPlacement.start(plan)
+    setAddOpen(false)
+  }
+
   const handleBrowserPropPlace = (id: string): void => {
-    const beginPlacement = (source: ProjectDocument): void => {
-      const plan = planPropInsert(
-        session.committedDocument,
-        source,
-        createNodeId('placement'),
-        viewportRef.current?.getCameraState()?.target,
-      )
-      propPlacement.start(plan)
-      setAddOpen(false)
-    }
     const builtIn = builtInProps.find((entry) => entry.id === id)
     if (builtIn !== undefined) {
       beginPlacement(buildProp(id))
@@ -12504,6 +12506,7 @@ export default function App() {
               entries={browserPropEntries}
               onInsert={handleBrowserPropInsert}
               onPlace={handleBrowserPropPlace}
+              onPlaceWheel={(options) => beginPlacement(createConfiguredWheel(options))}
               primitiveOptions={primitiveOptions}
               addSegments={addSegments}
               addSmoothShading={addSmoothShading}
