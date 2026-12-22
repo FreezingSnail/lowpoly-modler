@@ -93,6 +93,7 @@ import {
 import type { NodeLocalTransform } from '../scene/sceneMath'
 import type { MotionReviewSample } from '../editor/animationMotionReview'
 import { DocumentScene } from './sceneObjects'
+import type { PlacementHit } from './propPlacement'
 import {
   DEFAULT_EFFECTIVE_VIEWPORT_DISPLAY,
   ModelDisplayController,
@@ -227,6 +228,8 @@ export interface ViewportCameraHelpers {
 }
 
 export interface ViewportHandle {
+  /** Raycast visible document geometry for transient prop placement. */
+  placementHit: (clientX: number, clientY: number, excludedPartIds: ReadonlySet<string>) => PlacementHit | null
   /** Look along the requested document axis with the orthographic camera. */
   setNamedView: (view: NamedView) => void
   /** Restore the saved free-perspective 3D camera. */
@@ -6258,6 +6261,24 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useImperativeHandle(
     ref,
     () => ({
+      placementHit(clientX: number, clientY: number, excludedPartIds: ReadonlySet<string>): PlacementHit | null {
+        const runtime = runtimeRef.current
+        if (!runtime) return null
+        const rect = runtime.renderer.domElement.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) return null
+        const raycaster = new THREE.Raycaster()
+        raycaster.setFromCamera(new THREE.Vector2(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1,
+        ), runtime.cameraRig.camera)
+        for (const hit of runtime.documentScene.intersectObjects(raycaster, runtime.documentScene.root.children)) {
+          const partId = runtime.documentScene.partIdForIntersection(hit)
+          if (!partId || excludedPartIds.has(partId) || !hit.face) continue
+          const normal = hit.face.normal.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize()
+          return { point: { x: hit.point.x, y: hit.point.y, z: hit.point.z }, normal: { x: normal.x, y: normal.y, z: normal.z } }
+        }
+        return null
+      },
       setNamedView(view: NamedView): void {
         const runtime = runtimeRef.current
         if (runtime === null) {

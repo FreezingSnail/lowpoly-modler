@@ -449,6 +449,8 @@ import WorkspaceBar, {
 import { builtInProps, buildProp } from './editor/propCatalog'
 import { commitPropInsert, planPropInsert, propRootFor } from './editor/propInsert'
 import PropBrowser from './ui/PropBrowser'
+import { usePropPlacement } from './ui/usePropPlacement'
+import MyProps, { useMyProps } from './ui/MyProps'
 import WorkspaceToolRail from './ui/WorkspaceToolRail'
 import WorkspaceRenderBar from './ui/WorkspaceRenderBar'
 import WorkspaceStatusHints from './ui/WorkspaceStatusHints'
@@ -1888,6 +1890,22 @@ function WorkspaceCameraManager({
 
 export default function App() {
   const desktopRuntime = isDesktopRuntime()
+  const myProps = useMyProps()
+  const [recentPropKeys, setRecentPropKeys] = useState<string[]>(() => {
+    try {
+      const stored = window.localStorage.getItem('lowpoly-modler.add-recent-props.v1')
+      const parsed: unknown = stored === null ? [] : JSON.parse(stored)
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string').slice(0, 8) : []
+    } catch { return [] }
+  })
+  const rememberProp = (provider: 'built-in' | 'my-prop', id: string): void => {
+    const key = `${provider}:${id}`
+    setRecentPropKeys((current) => {
+      const next = [key, ...current.filter((item) => item !== key)].slice(0, 8)
+      try { window.localStorage.setItem('lowpoly-modler.add-recent-props.v1', JSON.stringify(next)) } catch { /* recent list remains available for this session */ }
+      return next
+    })
+  }
   const [recoveryCache] = useState(() => new UnsavedRecoveryArchiveCache())
   const [recoveryCoordinator] = useState(
     () => new UnsavedRecoveryCoordinator({ cache: recoveryCache }),
@@ -11357,7 +11375,7 @@ export default function App() {
    * active sidebar tab. The explicit Reveal control still handles selections
    * that were made elsewhere (outline, agent, keyboard).
    */
-  const insertProp = (source: ProjectDocument) => applyAction(() => {
+  const insertProp = (source: ProjectDocument, recent?: { provider: 'built-in' | 'my-prop'; id: string }) => applyAction(() => {
     if (workspaceStateRef.current.workspace !== 'model' || editorMode !== 'object') {
       throw new Error('Choose Build to insert a prop.')
     }
@@ -11369,7 +11387,74 @@ export default function App() {
     revealNodeInPartsTree('group', plan.rootId)
     setAddOpen(false)
     setStatus('Added ' + source.name + ' · Edit parts to customize')
+    if (recent !== undefined) rememberProp(recent.provider, recent.id)
   })
+
+  const browserPropEntries = [
+    ...builtInProps.map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      category: entry.category,
+      tags: entry.tags,
+      provider: 'built-in' as const,
+      recent: recentPropKeys.includes(`built-in:${entry.id}`),
+    })),
+    ...myProps.entries.map((entry) => ({
+      ...entry,
+      provider: 'my-prop' as const,
+      recent: recentPropKeys.includes(`my-prop:${entry.id}`),
+    })),
+  ]
+
+  const handleBrowserPropInsert = (id: string): void => {
+    const builtIn = builtInProps.find((entry) => entry.id === id)
+    if (builtIn !== undefined) {
+      insertProp(buildProp(id), { provider: 'built-in', id })
+      return
+    }
+    void myProps.load(id).then((source) => {
+      insertProp(source, { provider: 'my-prop', id })
+    }).catch((error: unknown) => {
+      setStatus(error instanceof Error ? error.message : 'Could not load this prop.')
+    })
+  }
+
+  const propPlacement = usePropPlacement(
+    session,
+    workspaceState.workspace === 'model' && editorMode === 'object',
+    viewportRef,
+    (plan) => applyAction(() => {
+      commitPropInsert(session, plan)
+      selectGroupOnly(plan.rootId)
+      setCollapsedGroupIds((current) => new Set([...current, plan.rootId]))
+      revealNodeInPartsTree('group', plan.rootId)
+      setAddOpen(false)
+      setStatus(`Placed ${plan.document.groups.find((group) => group.id === plan.rootId)?.name ?? 'prop'} · Edit parts to customize`)
+    }),
+    effectiveHiddenPartIds,
+    lockedPartIds,
+  )
+
+  const handleBrowserPropPlace = (id: string): void => {
+    const beginPlacement = (source: ProjectDocument): void => {
+      const plan = planPropInsert(
+        session.committedDocument,
+        source,
+        createNodeId('placement'),
+        viewportRef.current?.getCameraState()?.target,
+      )
+      propPlacement.start(plan)
+      setAddOpen(false)
+    }
+    const builtIn = builtInProps.find((entry) => entry.id === id)
+    if (builtIn !== undefined) {
+      beginPlacement(buildProp(id))
+      return
+    }
+    void myProps.load(id).then(beginPlacement).catch((error: unknown) => {
+      setStatus(error instanceof Error ? error.message : 'Could not load this prop.')
+    })
+  }
 
   const handleViewportSelectPart = (
     partId: string | null,
@@ -12306,8 +12391,9 @@ export default function App() {
         {addOpen && (
           <div ref={addMenuRef} className="add-drawer">
             <PropBrowser
-              entries={builtInProps}
-              onInsert={id => insertProp(buildProp(id))}
+              entries={browserPropEntries}
+              onInsert={handleBrowserPropInsert}
+              onPlace={handleBrowserPropPlace}
               primitiveOptions={primitiveOptions}
               addSegments={addSegments}
               addSmoothShading={addSmoothShading}
@@ -12871,7 +12957,7 @@ export default function App() {
             <>
           <Viewport
             ref={viewportRef}
-            document={renderedDocument}
+            document={propPlacement.ghost ?? renderedDocument}
             hiddenPartIds={effectiveHiddenPartIds}
             lockedPartIds={lockedPartIds}
             selectedPartId={primaryPartId}
@@ -13023,6 +13109,7 @@ export default function App() {
               ) : null
             }
           />
+          {propPlacement.controls}
           <OutputMonitorPanel
             key={projectLifecycle.generation}
             open={outputMonitorOpen}
@@ -13440,6 +13527,12 @@ export default function App() {
 
           <section className="inspector-properties-pane" data-inspector-pane="properties" aria-label="Properties">
           <h2 className="inspector-pane-heading">Properties</h2>
+          <MyProps
+            document={document}
+            selectedIds={[...selectedPartIds, ...(selectedGroupId === null ? [] : [selectedGroupId])]}
+            onInsert={(source) => insertProp(source)}
+            onStatus={setStatus}
+          />
           {activeProp && (
             <button type="button" className="prop-edit-parts" onClick={() => {
               if (selectedGroupId === activeProp) {

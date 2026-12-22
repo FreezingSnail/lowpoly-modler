@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import PropBrowser, { type PropBrowserProps } from './PropBrowser'
+import PropBrowser, { filterPropBrowserEntries, type PropBrowserProps } from './PropBrowser'
 
 const base: PropBrowserProps = {
   primitiveOptions: [
@@ -34,5 +34,40 @@ describe('PropBrowser', () => {
     expect(html).toContain('Stool')
     expect(html).toContain('aria-pressed="true"')
     expect(html).toContain('aria-live="polite"')
+  })
+
+  it('filters built-ins, My Props, Favorites and Recent independently', () => {
+    const entries = [
+      { id: 'stool', name: 'Stool', category: 'Furniture', tags: ['wood'], provider: 'built-in' as const, recent: true },
+      { id: 'wheel', name: 'Wheel', category: 'Transport', tags: ['rubber'], provider: 'built-in' as const, favorite: true },
+      { id: 'lamp', name: 'Lamp', category: 'Lighting', tags: ['metal'], provider: 'my-prop' as const, favorite: true, recent: true },
+    ]
+    expect(filterPropBrowserEntries(entries, 'Built-in', '').map((entry) => entry.id)).toEqual(['stool', 'wheel'])
+    expect(filterPropBrowserEntries(entries, 'My Props', '').map((entry) => entry.id)).toEqual(['lamp'])
+    expect(filterPropBrowserEntries(entries, 'Favorites', '').map((entry) => entry.id)).toEqual(['wheel', 'lamp'])
+    expect(filterPropBrowserEntries(entries, 'Recent', '').map((entry) => entry.id)).toEqual(['stool', 'lamp'])
+    expect(filterPropBrowserEntries(entries, 'Favorites', 'metal').map((entry) => entry.id)).toEqual(['lamp'])
+  })
+
+  it('includes virtual provider categories and marks favorites in the browser', () => {
+    const html = renderToStaticMarkup(createElement(PropBrowser, {
+      ...base,
+      entries: [{ id: 'lamp', name: 'Lamp', category: 'Lighting', tags: [], provider: 'my-prop', favorite: true, recent: true }],
+      onInsert: vi.fn(),
+    }))
+    for (const category of ['Built-in', 'My Props', 'Favorites', 'Recent']) expect(html).toContain(category)
+    expect(html).toContain('aria-label="Favorite"')
+  })
+
+  it('offers an explicit Place action alongside insertion for catalog entries', () => {
+    const html = renderToStaticMarkup(createElement(PropBrowser, {
+      ...base,
+      entries: [{ id: 'wheel', name: 'Wheel', category: 'Transport', tags: ['cart'] }],
+      onInsert: vi.fn(),
+      onPlace: vi.fn(),
+    }))
+    expect(html).toContain('data-prop-card="wheel"')
+    expect(html).toContain('Place')
+    expect(html).toContain('prop-browser__card-add')
   })
 })

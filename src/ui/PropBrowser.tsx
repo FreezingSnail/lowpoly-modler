@@ -13,6 +13,9 @@ export interface PropBrowserEntry {
   readonly category: string
   readonly tags: readonly string[]
   readonly thumbnail?: string
+  readonly provider?: 'built-in' | 'my-prop'
+  readonly favorite?: boolean
+  readonly recent?: boolean
 }
 
 export interface PropBrowserProps {
@@ -25,17 +28,27 @@ export interface PropBrowserProps {
   readonly onClose: () => void
   readonly entries?: ReadonlyArray<PropBrowserEntry>
   readonly onInsert?: (id: string) => void
+  readonly onPlace?: (id: string) => void
+}
+
+export function filterPropBrowserEntries(entries: ReadonlyArray<PropBrowserEntry>, category: string, needle: string): PropBrowserEntry[] {
+  const query = needle.trim().toLocaleLowerCase()
+  return entries.filter((entry) =>
+    (category === 'All' || entry.category === category ||
+      (category === 'Built-in' && entry.provider === 'built-in') ||
+      (category === 'My Props' && entry.provider === 'my-prop') ||
+      (category === 'Favorites' && entry.favorite) ||
+      (category === 'Recent' && entry.recent)) &&
+    (!query || [entry.name, entry.category, ...entry.tags].join(' ').toLocaleLowerCase().includes(query)),
+  )
 }
 
 export default function PropBrowser(props: PropBrowserProps) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('All')
-  const categories = useMemo(() => ['All', 'Basic shapes', ...new Set((props.entries ?? []).map((entry) => entry.category))], [props.entries])
+  const categories = useMemo(() => [...new Set(['All', 'Basic shapes', 'Built-in', 'My Props', 'Favorites', 'Recent', ...(props.entries ?? []).map((entry) => entry.category)])], [props.entries])
   const needle = query.trim().toLocaleLowerCase()
-  const entries = (props.entries ?? []).filter((entry) =>
-    (category === 'All' || entry.category === category) &&
-    (!needle || [entry.name, entry.category, ...entry.tags].join(' ').toLocaleLowerCase().includes(needle)),
-  )
+  const entries = filterPropBrowserEntries(props.entries ?? [], category, needle)
   const primitives = props.primitiveOptions.filter(({ kind, label }) =>
     (!needle || `${label} ${kind}`.toLocaleLowerCase().includes(needle)) && (category === 'All' || category === 'Basic shapes'),
   )
@@ -49,7 +62,12 @@ export default function PropBrowser(props: PropBrowserProps) {
     </details>}
     <div className="prop-browser__grid" aria-live="polite">
       {primitives.map(({ kind, label }) => <button className="prop-browser__card" key={kind} type="button" onClick={() => props.handleAdd(kind, label)}><span className={`prop-browser__silhouette prop-browser__silhouette--${kind}`} aria-hidden="true" />{label}</button>)}
-      {entries.map((entry) => <button className="prop-browser__card" key={entry.id} type="button" onClick={() => props.onInsert?.(entry.id)}>{entry.thumbnail ? <img src={entry.thumbnail} alt="" /> : <span className="prop-browser__silhouette" aria-hidden="true" />}{entry.name}</button>)}
+      {entries.map((entry) => <div className="prop-browser__card" key={entry.id} data-prop-card={entry.id}>
+        <button type="button" className="prop-browser__card-add" onClick={() => props.onInsert?.(entry.id)}>
+          {entry.thumbnail ? <img src={entry.thumbnail} alt="" /> : <span className="prop-browser__silhouette" aria-hidden="true" />}{entry.name}{entry.favorite && <span aria-label="Favorite">★</span>}
+        </button>
+        {props.onPlace && <button type="button" className="prop-browser__card-place" onClick={() => props.onPlace?.(entry.id)}>Place</button>}
+      </div>)}
       {!primitives.length && !entries.length && <p role="status">No shapes or props found. <button type="button" onClick={() => { setQuery(''); setCategory('All') }}>Clear filters</button></p>}
     </div>
   </section>

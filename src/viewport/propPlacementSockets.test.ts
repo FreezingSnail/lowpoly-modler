@@ -4,6 +4,7 @@ import { buildProp } from '../editor/propCatalog'
 import { planPropInsert } from '../editor/propInsert'
 import { commitPropInsert } from '../editor/propInsert'
 import { EditorSession } from '../editor/session'
+import { planSocketFit } from '../scene/socketFit'
 import { applyPropSocketAttachment, findPropSocketAttachments } from './propPlacementSockets'
 
 describe('transient prop socket attachments', () => {
@@ -60,6 +61,31 @@ describe('transient prop socket attachments', () => {
   it('reports no candidates when the scene has no authored sockets', () => {
     const plan = planPropInsert(createProject(), buildProp('right-grip-hand'), 'hand')
     expect(findPropSocketAttachments(plan)).toEqual({attachments:[],unavailable:[]})
+  })
+
+  it('fits four wheels to the authored chassis corners without rescaling', () => {
+    const chassis = buildProp('cart-chassis')
+    const targets = chassis.groups.filter((group) => group.extras?.socket !== undefined)
+    expect(targets).toHaveLength(4)
+    let document = chassis
+    for (const [index, target] of targets.entries()) {
+      const plan = planPropInsert(document, buildProp('wheel'), `wheel-${index}`)
+      const attachment = findPropSocketAttachments(plan).attachments
+        .find((candidate) => candidate.targetSocketId === target.id)
+      expect(attachment, target.name).toBeDefined()
+      const attached = applyPropSocketAttachment(plan, attachment!)
+      const result = planSocketFit(attached.document, {
+        movingRootId: attached.rootId,
+        movingSocketId: attachment!.movingSocketId,
+        targetSocketId: target.id,
+      })
+      expect(result.ok).toBe(true)
+      if (result.ok) {
+        expect(result.residual.distanceM).toBeLessThan(1e-6)
+        expect(result.residual.angleDegrees).toBeLessThan(1e-4)
+      }
+      document = attached.document
+    }
   })
 
   it('rejects stale moving or target socket references before building a preview', () => {
