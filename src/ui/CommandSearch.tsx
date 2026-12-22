@@ -6,6 +6,7 @@ export interface EditorCommand {
   readonly label: string
   readonly aliases: readonly string[]
   readonly title: string
+  readonly detail?: string
   readonly disabled?: boolean
   readonly unavailableReason?: string
   readonly run: () => void
@@ -72,8 +73,8 @@ export default function CommandSearch({ commands }: { readonly commands: readonl
         </label>
         <div className="command-search__results" role="listbox" aria-label="Actions">
           {results.map((command) => <button key={command.id} type="button" role="option" aria-disabled={command.disabled ?? false} disabled={command.disabled} title={command.disabled ? command.unavailableReason : command.title} onClick={() => { command.run(); close(true) }}>
-            <span>{command.label}</span>
-            {command.disabled && <small>{command.unavailableReason ?? 'Unavailable right now'}</small>}
+          <span>{command.label}</span>
+            {(command.detail || command.disabled) && <small>{command.detail ?? command.unavailableReason ?? 'Unavailable right now'}</small>}
           </button>)}
           {results.length === 0 && <p role="status">No actions found</p>}
         </div>

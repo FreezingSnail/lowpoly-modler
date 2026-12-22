@@ -448,11 +448,13 @@ import WorkspaceBar, {
   workspaceDestinationLabel,
 } from './ui/WorkspaceBar'
 import { builtInProps, buildProp } from './editor/propCatalog'
+import { applyPropPalette, propPalettePartIds, PROP_PALETTES, type PropPaletteId } from './editor/propPalette'
 import { commitPropInsert, planPropInsert, propRootFor } from './editor/propInsert'
 import PropBrowser from './ui/PropBrowser'
 import { usePropPlacement } from './ui/usePropPlacement'
 import { GUIDE_SKIP_KEY, STARTER_SKIP_KEY, StarterGuide, StarterSurface, readSavedSkip, saveSkip } from './ui/StarterExperience'
 import MyProps, { useMyProps } from './ui/MyProps'
+import PropPalette from './ui/PropPalette'
 import WorkspaceToolRail from './ui/WorkspaceToolRail'
 import WorkspaceRenderBar from './ui/WorkspaceRenderBar'
 import WorkspaceStatusHints from './ui/WorkspaceStatusHints'
@@ -1900,6 +1902,7 @@ export default function App() {
       return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string').slice(0, 8) : []
     } catch { return [] }
   })
+  const palettePreviewActiveRef = useRef(false)
   const rememberProp = (provider: 'built-in' | 'my-prop', id: string): void => {
     const key = `${provider}:${id}`
     setRecentPropKeys((current) => {
@@ -11405,6 +11408,15 @@ export default function App() {
    * active sidebar tab. The explicit Reveal control still handles selections
    * that were made elsewhere (outline, agent, keyboard).
    */
+  const palettePartIds = propPalettePartIds(
+    session.committedDocument,
+    selectedPartIds,
+    selectedGroupId === null ? [] : [selectedGroupId],
+  )
+  const paletteDisabled = editorMode !== 'object' || palettePartIds.length === 0 ||
+    palettePartIds.some((partId) => !isPartEditable(partId, partViewState)) ||
+    (selectedGroupId !== null && groupHasLockedPart(document, selectedGroupId, partViewState))
+
   const insertProp = (source: ProjectDocument, recent?: { provider: 'built-in' | 'my-prop'; id: string }) => applyAction(() => {
     if (workspaceStateRef.current.workspace !== 'model' || editorMode !== 'object') {
       throw new Error('Choose Build to insert a prop.')
@@ -11447,6 +11459,44 @@ export default function App() {
     }).catch((error: unknown) => {
       setStatus(error instanceof Error ? error.message : 'Could not load this prop.')
     })
+  }
+
+  const handlePropPalettePreview = (partIds: readonly string[], theme: PropPaletteId | null): void => {
+    if (theme === null) {
+      if (palettePreviewActiveRef.current && session.isEditing) session.cancel()
+      palettePreviewActiveRef.current = false
+      return
+    }
+    if (workspaceStateRef.current.workspace !== 'model' || editorMode !== 'object') {
+      setStatus('Choose Build to preview an assembly palette.')
+      return
+    }
+    if (session.isEditing && !palettePreviewActiveRef.current) {
+      setStatus('Finish the current edit before previewing a palette.')
+      return
+    }
+    try {
+      if (!palettePreviewActiveRef.current) {
+        session.begin()
+        palettePreviewActiveRef.current = true
+      }
+      session.preview((baseline) => applyPropPalette(baseline, partIds, theme).document)
+    } catch (error) {
+      palettePreviewActiveRef.current = false
+      setStatus(error instanceof Error ? error.message : 'Palette preview failed.')
+    }
+  }
+
+  const handlePropPaletteApply = (theme: PropPaletteId): void => {
+    if (!palettePreviewActiveRef.current || !session.isEditing) return
+    try {
+      const changed = session.commit()
+      palettePreviewActiveRef.current = false
+      setStatus(changed ? `Applied ${PROP_PALETTES[theme].name} · Cmd/Ctrl+Z to undo` : 'Palette unchanged')
+    } catch (error) {
+      palettePreviewActiveRef.current = false
+      setStatus(error instanceof Error ? error.message : 'Palette apply failed.')
+    }
   }
 
   const propPlacement = usePropPlacement(
@@ -12084,6 +12134,33 @@ export default function App() {
     activeClip,
     selectedNodeId,
     selectedNodeName: selectedNode?.name ?? null,
+    repeatSelectedNodeIds: [...selectedPartIds, ...(selectedGroupId ? [selectedGroupId] : [])],
+    onRepeatNodeTracks: (sourceClipId, targetName, cycles, nodeIds) => {
+      if (animation.playing || session.isEditing) return 'Pause playback and finish the active edit before repeating tracks.'
+      const source = document.clips.find(clip => clip.id === sourceClipId)
+      if (!source || activeClip?.id !== sourceClipId) return 'Source clip changed. Reopen the repeat panel and inspect the active clip.'
+      const targetEnd = source.endFrame * cycles
+      if (!Number.isSafeInteger(targetEnd)) return 'The repeated duration exceeds the safe frame range.'
+      const targetClipId = createNodeId('clip')
+      const result = liveApi.execute({
+        dslVersion: 1,
+        baseRevision: session.revision,
+        label: `Repeat ${source.name} tracks`,
+        commands: [
+          { type: 'create-clip', clipId: targetClipId, name: targetName, endFrame: targetEnd, loop: true },
+          { type: 'repeat-node-tracks', sourceClipId, clipId: targetClipId, cycles, nodeIds: [...nodeIds] },
+        ],
+      })
+      if (!result.ok) {
+        const message = result.issues[0]?.message ?? 'Repeat tracks failed preflight.'
+        setStatus(message)
+        return message
+      }
+      animationWorkspace.setActiveClip(targetClipId)
+      animationWorkspace.setFrame(0)
+      setStatus(`Repeated ${nodeIds.length} track${nodeIds.length === 1 ? '' : 's'} into ${targetName}`)
+      return null
+    },
     selectedNodeEditable: selectedNodeTransformable,
     selectedScale: selectedAnimationScale,
     frame: animation.frame,
@@ -12354,12 +12431,15 @@ export default function App() {
           </span>
           <CommandSearch commands={[
             { id: 'frame-scene', label: 'Frame scene', aliases: ['focus everything', 'show all', 'zoom to fit'], title: 'Center visible geometry in the viewport', disabled: !sceneHasVisibleGeometry, unavailableReason: 'Scene has no visible geometry', run: () => viewportRef.current?.frameScene() },
+            { id: 'frame-selection', label: 'Center selection', aliases: ['focus selected', 'zoom to selection', 'frame selected parts'], title: selectedNodeTransformable ? 'Center the selected part or group in the viewport' : 'Select a visible part or group first', detail: selectedNode?.name ? `Center ${selectedNode.name} without changing the model` : `${selectedPartIds.length} selected`, disabled: selectedGroupId === null && primaryPartId === null, unavailableReason: 'Select a visible part or group first', run: () => viewportRef.current?.frameSelection() },
+            { id: 'repeat-around', label: 'Adjust repeat around', aliases: ['repeat around', 'radial repeat', 'change count around'], title: recipePanelTarget?.kind === 'radial' ? 'Focus the selected radial assembly controls' : 'Select a radial assembly group to change its repeat count', disabled: recipePanelTarget?.kind !== 'radial', unavailableReason: 'Select a radial assembly group first', run: () => { setSidebarTab('parts'); requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLElement>('[data-recipe-panel]')?.scrollIntoView({ block: 'center' })) } },
             { id: 'group', label: 'Group selected parts', aliases: ['combine selection', 'organize parts'], title: groupBlockReason ?? 'Group two or more sibling parts', disabled: !canGroup, unavailableReason: groupBlockReason ?? 'Select two or more editable sibling parts', run: handleGroup },
             { id: 'duplicate', label: 'Duplicate selected part', aliases: ['copy part', 'make a copy'], title: primaryPartEditable ? 'Create an independent copy' : primaryPartBlockReason ?? 'Select an editable part first', disabled: editorMode !== 'object' || !primaryPartEditable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : primaryPartBlockReason ?? 'Select an editable part first', run: handleDuplicate },
             { id: 'mirror-x', label: 'Mirror selected part across X', aliases: ['flip part', 'reflect left right'], title: primaryPartEditable ? 'Create a mirrored copy' : primaryPartBlockReason ?? 'Select an editable part first', disabled: editorMode !== 'object' || !primaryPartEditable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : primaryPartBlockReason ?? 'Select an editable part first', run: () => handleMirror('x') },
-            { id: 'drop-ground', label: 'Place selection on the ground', aliases: ['ground', 'drop to ground', 'sit on floor'], title: 'Move selected editable parts or group to the ground', disabled: editorMode !== 'object' || !selectedNodeTransformable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select an editable part or group first', run: handleDropToGround },
-            { id: 'bevel', label: 'Round selected edges', aliases: ['bevel', 'round edges', 'soften corners'], title: 'Open the reversible bevel preview for selected corners', disabled: editorMode !== 'shape' || bevelEdgeControl.disabled || bevelPreview !== null, unavailableReason: editorMode === 'shape' ? bevelEdgeControl.hint : 'Switch to Edit shape and select corners first', run: handleOpenBevelPreview },
-            { id: 'snap', label: snapEnabled ? 'Turn snapping off' : 'Turn snapping on', aliases: ['snap', 'grid movement', 'precision'], title: 'Toggle transform snapping', run: () => setSnapEnabled((value) => !value) },
+            { id: 'drop-ground', label: 'Place selection on the ground', aliases: ['ground', 'drop to ground', 'sit on floor'], title: 'Move selected editable parts or group to the ground', detail: selectedNode?.name ? `${selectedNode.name} · rests on Y = 0 · distances in metres` : 'Selected roots rest on Y = 0 · distances in metres', disabled: editorMode !== 'object' || !selectedNodeTransformable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select an editable part or group first', run: handleDropToGround },
+            { id: 'bevel', label: 'Round selected edges', aliases: ['bevel', 'round edges', 'soften corners'], title: 'Open the reversible bevel preview for selected corners', detail: bevelPreview !== null ? 'Preview open · cancel or apply from Shape properties' : 'Select corners on one editable part · width in metres · preview before applying', disabled: editorMode !== 'shape' || bevelEdgeControl.disabled || bevelPreview !== null, unavailableReason: editorMode === 'shape' ? bevelEdgeControl.hint : 'Switch to Edit shape and select corners first', run: handleOpenBevelPreview },
+            { id: 'pull-face', label: 'Pull the selected face', aliases: ['extrude face', 'whole face pull', 'lengthen face'], title: 'A whole-face pull starts from its amber viewport arrow', detail: effectiveFaceId === null ? 'Select one editable face in Edit shape first' : `Selected face on ${primaryPart?.name ?? 'part'} · distance in metres · Esc cancels`, disabled: editorMode !== 'shape' || effectiveFaceId === null || !primaryPartEditable, unavailableReason: editorMode !== 'shape' ? 'Switch to Edit shape first' : 'Select one editable face first', run: () => setStatus('Drag the selected face’s amber arrow to preview its pull · release to commit · Esc cancels') },
+            { id: 'snap', label: snapEnabled ? 'Turn snapping off' : 'Turn snapping on', aliases: ['snap', 'grid movement', 'precision'], title: 'Toggle transform snapping', detail: `${snapSettings.distance} m · ${snapSettings.angleDegrees}° · ${snapSettings.scale * 100}%`, run: () => setSnapEnabled((value) => !value) },
             { id: 'save', label: 'Save project', aliases: ['save', 'write file'], title: projectIsDirty ? 'Save unsaved project changes' : 'Save project', disabled: savingProject, unavailableReason: 'Save is already running', run: () => { void handleSaveProject() } },
             { id: 'build', label: 'Switch to Build', aliases: ['object mode', 'modeling', 'move objects'], title: 'Return to whole-part editing', run: selectModelObjectFromBar },
             { id: 'shape', label: 'Edit shape', aliases: ['faces', 'edges', 'corners', 'pull face'], title: 'Edit faces, edges and corners', run: toggleShapeMode },
@@ -13817,6 +13897,15 @@ export default function App() {
               />
             </div>
           )}
+
+          <PropPalette
+            key={JSON.stringify([session.generation, session.revision, palettePartIds])}
+            document={session.committedDocument}
+            partIds={palettePartIds}
+            disabled={paletteDisabled || session.isEditing && !palettePreviewActiveRef.current}
+            onPreview={(theme) => handlePropPalettePreview(palettePartIds, theme)}
+            onApply={handlePropPaletteApply}
+          />
 
           {editorMode === 'shape' && (
             <section
