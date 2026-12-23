@@ -12,16 +12,20 @@ interface Props {
   viewport: ViewportHandle | null
   doc: ProjectDocument
   ids: string[]
+  assembly?: string | null
   blocked: string | null
   apply: (plan: CatalogJointDefinition[]) => void
 }
 
 export default function AutoBone(props: Props) {
-  const {doc,ids,blocked} = props
+  const {doc,ids,blocked,assembly} = props
+  const [expanded,setExpanded] = useState(false)
+  const members = useMemo(()=>assembly && expanded
+    ? doc.parts.filter(p=>p.parentGroupId===assembly).map(p=>p.id) : ids,[assembly,expanded,doc,ids])
   const fit = useMemo(() => {
-    try { return bodyFit(doc, ids) }
+    try { return bodyFit(doc, members) }
     catch (error) { return String(error) }
-  },[doc,ids])
+  },[doc,members])
   const [editing,setEditing] = useState(false)
   useEffect(() => {
     if (!editing) return
@@ -34,6 +38,7 @@ export default function AutoBone(props: Props) {
   if (!editing) return <button type="button" onClick={() => setEditing(true)}>Auto Bone</button>
   return <fieldset>
     <legend>Auto Bone</legend>
+    {assembly && !expanded && <button type="button" onClick={()=>setExpanded(true)}>Use assembly parts</button>}
     {blocked || typeof fit === 'string' ? <p role="status">{blocked ?? String(fit)}</p> :
       <Chain {...props} fit={fit} />}
     <button type="button" onClick={() => setEditing(false)}>Cancel</button>

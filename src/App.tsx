@@ -14696,11 +14696,15 @@ export default function App() {
               <AutoBone
                 preview={setBonePreview}
                 viewport={viewportRef.current}
-                key={JSON.stringify([session.generation, session.revision, selectedPartIds])}
+                key={JSON.stringify([session.generation, session.revision, selectedPartIds, selectedGroupId])}
+                assembly={selectedGroupId}
                 doc={session.committedDocument} ids={selectedPartIds}
-                blocked={selectedPartIds.some(id => hiddenPartIds.has(id) || lockedPartIds.has(id))
+                blocked={selectedNodeRigReason ?? (document.parts.some(part =>
+                  (selectedPartIds.includes(part.id) || (selectedGroupId && part.parentGroupId === selectedGroupId)) &&
+                  (hiddenPartIds.has(part.id) || lockedPartIds.has(part.id)))
                   ? 'Reveal and unlock selected parts first.'
-                  : session.isEditing || animation.playing ? 'Stop playback and finish the current edit.' : null}
+                  : session.isEditing || animation.playing || animationStaged || chainPlan || setPivotEnabled || attachPending
+                    ? 'Stop playback and finish the current edit.' : null)}
                 apply={chain => {
                   const decision = evaluateAnimationPolicy('rig-add-pivot', animationEditTargetForNode(selectedNodeId))
                   if (!decision.allowed) { setStatus(decision.reason); return }

@@ -1,5 +1,7 @@
 import { createGroup, validateProjectDocument, type ProjectDocument, type Vec3 } from './document'
-import { computeNodesBounds, findNode } from './groupNodes'
+import { findNode } from './groupNodes'
+import { computeWorldVertexBounds as computeNodesBounds } from '../viewport/dropToGround'
+import { reparentNode } from './rigEdits'
 import { planCatalogRig, type CatalogJointDefinition } from './propCatalogRigs'
 
 export const axes = ['x','y','z'] as const
@@ -9,7 +11,15 @@ export function bodyFit(doc: ProjectDocument, ids: readonly string[]) {
   if (new Set(ids).size !== ids.length) throw Error('Select each part once.')
   const units = ids.map(id => {
     const node = findNode(doc,id)
-    if (!node || node.parentGroupId !== null) throw Error('Choose independent parts outside existing groups.')
+    if (!node) throw Error('Select existing parts.')
+    if (node.parentGroupId !== null) {
+      const parent = doc.groups.find(g=>g.id===node.parentGroupId)
+      if (!parent || parent.parentGroupId || parent.extras || doc.groups.some(g=>g.parentGroupId===parent.id)
+        || doc.sharedRig?.controls.some(c=>c.groupId===parent.id)
+        || doc.clips.some(c=>c.tracks.some(t=>t.nodeId===parent.id && t.keys.length))) {
+        throw Error('Select an unrigged assembly without nested controls or keys.')
+      }
+    }
     if (doc.clips.some(c => c.tracks.some(t => t.nodeId === id && t.keys.length))) {
       throw Error('Choose parts without animation keys.')
     }
@@ -47,7 +57,13 @@ export function bonePlan(fit: ReturnType<typeof bodyFit>, points: Vec3[]) {
 
 export function rigBody(doc: ProjectDocument, rootId: string, chain: CatalogJointDefinition[]) {
   const root = createGroup({id: rootId, name: 'Auto Bone'})
-  const result = planCatalogRig({...doc,groups:[...doc.groups,root]},chain,rootId)
+  const assigned = chain.flatMap(b=>b.members)
+  if (assigned.length) bodyFit(doc,assigned)
+  const parents = new Set(assigned.map(id=>findNode(doc,id)?.parentGroupId))
+  if (parents.size>1) throw Error('Select body parts from one assembly.')
+  const parent = [...parents][0]
+  let result = planCatalogRig({...doc,groups:[...doc.groups,root]},chain,rootId)
+  if (parent) result = reparentNode(result,rootId,parent)
   if (validateProjectDocument(result).length) throw Error('Invalid rig. Adjust the chain before applying.')
   return result
 }
