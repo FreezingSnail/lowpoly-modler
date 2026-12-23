@@ -117,3 +117,39 @@
   flex: 1;
   max-height: none;
 }
+
+.auto-bone,
+.auto-bone fieldset {
+  min-inline-size: 0;
+  margin: 4px 0;
+  padding: 8px;
+  border: 1px solid var(--putty-3);
+  overflow-wrap: anywhere;
+}
+.auto-bone legend { font-weight: bold; }
+.auto-bone summary { padding: 6px 0; cursor: pointer; }
+.auto-bone label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-block: 5px;
+}
+.auto-bone :is(select, input[type=number]) {
+  width: 8em;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+  padding: 4px;
+  color: #211f19;
+  background: #fff9e8;
+}
+.auto-bone ol { list-style: none; padding: 0; }
+.auto-bone li { border-top: 1px solid var(--putty-3); padding-block: 6px; }
+.auto-bone li strong { display: inline-block; min-width: 6em; }
+.auto-bone button { margin: 2px; }
+.auto-bone :is([role=status], [role=alert]) {
+  background: #fff4d9;
+  color: #542f09;
+  padding: 6px;
+}

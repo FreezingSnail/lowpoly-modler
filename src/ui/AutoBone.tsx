@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useLayoutEffect } from 'react'
 import { axes, resizePins, testBend, curvedChain, bodyFit, bonePlan, straightChain, type BoneAxis } from '../editor/autoBone'
 import type { ProjectDocument } from '../editor/document'
 import type { CatalogJointDefinition } from '../editor/propCatalogRigs'
@@ -19,14 +19,16 @@ interface Props {
 
 export default function AutoBone(props: Props) {
   const {doc,ids,blocked,assembly} = props
+  const [editing,setEditing] = useState(false)
   const [expanded,setExpanded] = useState(false)
   const members = useMemo(()=>assembly && expanded
     ? doc.parts.filter(p=>p.parentGroupId===assembly).map(p=>p.id) : ids,[assembly,expanded,doc,ids])
   const fit = useMemo(() => {
+    if (!editing || blocked) return ''
+    if (assembly && !expanded) return 'Expand this group to fit a chain to its parts.'
     try { return bodyFit(doc, members) }
-    catch (error) { return String(error) }
-  },[doc,members])
-  const [editing,setEditing] = useState(false)
+    catch (error) { return error instanceof Error ? error.message : String(error) }
+  },[doc,members,assembly,expanded,editing,blocked])
   useEffect(() => {
     if (!editing) return
     const escape = (event: KeyboardEvent) => {
@@ -36,7 +38,7 @@ export default function AutoBone(props: Props) {
     return () => window.removeEventListener('keydown',escape,true)
   },[editing])
   if (!editing) return <button type="button" onClick={() => setEditing(true)}>Auto Bone</button>
-  return <fieldset>
+  return <fieldset className="auto-bone">
     <legend>Auto Bone</legend>
     {assembly && !expanded && <button type="button" onClick={()=>setExpanded(true)}>Use assembly parts</button>}
     {blocked || typeof fit === 'string' ? <p role="status">{blocked ?? String(fit)}</p> :
@@ -46,6 +48,7 @@ export default function AutoBone(props: Props) {
 }
 
 function Chain({fit,apply,viewport,doc,preview}: Props & {fit: ReturnType<typeof bodyFit>}) {
+  const [pinWarning,setPinWarning] = useState(false)
   const [bend,setBend] = useState<string | null>(null)
   const [layout,setLayout] = useState(false)
   const [count,setCount] = useState(Math.min(12,fit.units.length))
@@ -70,7 +73,7 @@ function Chain({fit,apply,viewport,doc,preview}: Props & {fit: ReturnType<typeof
     const bone = chain.find(b => b.id === owner)
     if (bone) bone.members = [...bone.members,id]
   }
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     preview(null)
     setBend(null)
     return ()=>preview(null)
@@ -87,6 +90,7 @@ function Chain({fit,apply,viewport,doc,preview}: Props & {fit: ReturnType<typeof
       </fieldset>)}
       <button type="button" onClick={()=>setPins(new Map())}>Clear pins</button>
     </details>
+    {pinWarning && pins.size > 0 && <p role="status">Clear interior pins before reducing the segment count.</p>}
     {invalid && <p role="alert">Separate overlapping joints.</p>}
     {fit.units.length === 1 && <>
       <p>A continuous mesh has no skin weights. It cannot bend with these bones.</p>
@@ -110,10 +114,11 @@ function Chain({fit,apply,viewport,doc,preview}: Props & {fit: ReturnType<typeof
     <label>Segments <input type="number" min={1} max={32} disabled={!layout && fit.units.length===1}
       value={count} onChange={e => { const n=Math.min(32,Math.max(1,Math.round(Number(e.target.value))))
         const next=resizePins(pins,count,n)
-        if (!next) { setBend('Clear interior pins before reducing the segment count.'); return }
+        setPinWarning(!next)
+        if (!next) return
         setPins(next); setOwners(new Map()); setCount(n) }} /></label>
     <button type="button" aria-pressed={reverse} onClick={() => { setPins(new Map([...pins].map(([i,p])=>[count-i,p]))); setReverse(!reverse); setOwners(new Map()) }}>Reverse</button>
-    <ol>{chain.map(b => <li key={b.id}>{b.name} {!layout && <button type="button" disabled={invalid}
+    <ol>{chain.map(b => <li key={b.id}><strong>{b.name}</strong> {!layout && <button type="button" disabled={invalid}
       onClick={()=>{
         try {
           preview(testBend(doc,chain,Number(b.id)-1,axis))
