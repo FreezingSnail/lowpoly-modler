@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  PlaybackFrameRecorder,
   classifyViewportStats,
   createViewportFrameReceipt,
+  isPlaybackDiagnosticsEnabled,
   playbackContinuityKey,
+  summarizePlaybackDiagnostics,
   summarizePlaybackWindow,
   type ViewportFrameReceipt,
   type ViewportFrameReceiptInput,
@@ -402,6 +405,15 @@ describe('viewport stats classification', () => {
     })
   })
 
+  it('F1: keeps diagnostics out of the public classified payload', () => {
+    const recorder = new PlaybackFrameRecorder({ enabled: true, now: () => 0 })
+    const result = classifyViewportStats({
+      currentRevision: 7, currentGeneration: 2,
+      observation: observation({ playbackDiagnostics: recorder.snapshot() }),
+    })
+    expect(result).not.toHaveProperty('playbackDiagnostics')
+  })
+
   it('is pure: repeated calls agree and inputs are untouched', () => {
     const inputObservation = observation()
     const before = JSON.stringify(inputObservation)
@@ -415,5 +427,271 @@ describe('viewport stats classification', () => {
     expect(second).toEqual(first)
     expect(JSON.stringify(inputObservation)).toBe(before)
     expect(input.observation).toBe(inputObservation)
+  })
+})
+
+describe('F1 playback diagnostic recorder', () => {
+  function fakeClock(start = 0) {
+    let t = start
+    return { now: () => t, set: (v: number) => { t = v } }
+  }
+  function drive(rec: PlaybackFrameRecorder, clock: ReturnType<typeof fakeClock>, seq: number, frame: number, base: number) {
+    clock.set(base); rec.markAdvance()
+    clock.set(base + 1); rec.publish(seq, { clipId: 'loop', frame }, base + 1, 'advance')
+    clock.set(base + 3); rec.mark('commit', seq)
+    clock.set(base + 4); rec.mark('request', seq)
+    clock.set(base + 5); rec.mark('drawStart', seq)
+    clock.set(base + 9); rec.mark('drawReturn', seq)
+    clock.set(base + 10); return rec.completeRender(seq, { clipId: 'loop', frame })
+  }
+
+  it('first failing case: two publishes before one render, render without advance, loop wrap, mode change', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, capacity: 8, now: clock.now })
+    // Two advances/publishes before one render: first is coalesced.
+    clock.set(0); rec.markAdvance()
+    clock.set(1); rec.publish(1, { clipId: 'loop', frame: 22 }, 1, 'advance')
+    clock.set(2); rec.markAdvance()
+    clock.set(3); rec.publish(2, { clipId: 'loop', frame: 23 }, 3, 'advance')
+    clock.set(5); rec.mark('commit', 2)
+    clock.set(6); rec.mark('drawStart', 2)
+    clock.set(10); rec.mark('drawReturn', 2)
+    const done = rec.completeRender(2, { clipId: 'loop', frame: 23 })
+    expect(done).toMatchObject({ sequence: 2, frame: 23, completed: true, unrelated: false })
+    expect(done!.spans).toMatchObject({ advance: 2, publish: 3, commit: 5, drawStart: 6, drawReturn: 10 })
+    expect(rec.snapshot().counters.coalescedCount).toBe(1)
+    // One render without an advance: unrelated redraw, explicit.
+    clock.set(20)
+    const stray = rec.completeRender(null, { clipId: 'loop', frame: 23 })
+    expect(stray).toMatchObject({ sequence: null, unrelated: true, completed: true })
+    expect(rec.snapshot().counters.unrelatedRedrawCount).toBe(1)
+    // Loop wrap: clip frame decreases but sequence keeps increasing and pairs.
+    const wrapped = drive(rec, clock, 3, 0, 30)
+    expect(wrapped).toMatchObject({ sequence: 3, frame: 0, completed: true })
+    // Mode change via continuity key resets the ring.
+    rec.prepareSegment({ continuityKey: 'solid', active: true, sequence: null })
+    expect(rec.snapshot().entries).toHaveLength(3)
+    rec.prepareSegment({ continuityKey: 'wireframe', active: true, sequence: null })
+    expect(rec.snapshot().entries).toHaveLength(0)
+    expect(rec.snapshot().counters.resetCount).toBeGreaterThanOrEqual(1)
+    expect(rec.snapshot().counters.coalescedCount).toBe(1)
+    expect(rec.snapshot().reactSelfAvailability).toBe('absent-in-production')
+    const summary = summarizePlaybackDiagnostics(rec.snapshot())
+    expect(summary.durations.publishToCommit.medianMs).toBeNull()
+    expect(summary.durations.publishToCommit.missingCount).toBe(0)
+  })
+
+  it('aggregates median/p95 and keeps missing spans missing (no fabricated zeros)', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, capacity: 16, now: clock.now })
+    drive(rec, clock, 1, 0, 0)
+    // Second entry without commit/draw marks.
+    clock.set(100); rec.publish(2, { clipId: 'loop', frame: 1 })
+    clock.set(110); rec.completeRender(2, { clipId: 'loop', frame: 1 })
+    const summary = summarizePlaybackDiagnostics(rec.snapshot())
+    expect(summary.durations.publishToCommit).toMatchObject({ count: 1, medianMs: 2, missingCount: 1 })
+    expect(summary.durations.drawSubmit).toMatchObject({ count: 1, medianMs: 4, missingCount: 1 })
+    expect(summary.durations.advanceToPublish.missingCount).toBe(1)
+    for (const entry of rec.snapshot().entries) expect(entry.spans).not.toHaveProperty('reactSelf')
+  })
+
+  it('bounds ring storage and pending publishes', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, capacity: 3, now: clock.now })
+    for (let i = 1; i <= 10; i++) drive(rec, clock, i, i, i * 100)
+    const snap = rec.snapshot()
+    expect(snap.entries).toHaveLength(3)
+    expect(snap.entries.map(e => e.sequence)).toEqual([8, 9, 10])
+    expect(snap.counters.droppedCount).toBe(7)
+  })
+
+  it('disabled path records nothing and counts measurable overhead marks', () => {
+    const rec = new PlaybackFrameRecorder({ now: () => 0 })
+    expect(rec.isEnabled).toBe(false)
+    rec.markAdvance(); rec.publish(1, { clipId: 'x', frame: 0 }); rec.mark('commit', 1)
+    rec.completeRender(1, { clipId: 'x', frame: 0 }); rec.reset('pause'); rec.prepareSegment({ continuityKey: 'k', active: true, sequence: null })
+    const snap = rec.snapshot()
+    expect(snap.entries).toHaveLength(0)
+    expect(snap.counters.disabledMarkCount).toBe(6)
+    expect(snap.counters.completedCount).toBe(0)
+    expect(isPlaybackDiagnosticsEnabled('?runwayDiagnostics=1')).toBe(true)
+    expect(isPlaybackDiagnosticsEnabled('')).toBe(false)
+    expect(isPlaybackDiagnosticsEnabled('?runwayDiagnostics=0')).toBe(false)
+  })
+
+  it('rejects invalid windows and non-monotonic marks without fabricating spans', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, now: clock.now })
+    clock.set(10); rec.publish(1, { clipId: 'loop', frame: 0 })
+    clock.set(5); rec.mark('commit', 1)
+    clock.set(Number.NaN); rec.mark('drawStart', 1)
+    const snap = rec.snapshot()
+    expect(snap.counters.invalidMarkCount).toBe(2)
+    clock.set(20)
+    const done = rec.completeRender(1, { clipId: 'loop', frame: 0 })
+    expect(done!.spans).toMatchObject({ publish: 10, drawReturn: 20 })
+    expect(done!.spans).not.toHaveProperty('commit')
+    expect(() => new PlaybackFrameRecorder({ capacity: 0 })).toThrow(RangeError)
+  })
+
+  it('reset on pause clears pending pairing but keeps monotonic counters', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, now: clock.now })
+    clock.set(0); rec.publish(1, { clipId: 'loop', frame: 0 })
+    rec.reset('pause')
+    clock.set(5); rec.publish(2, { clipId: 'loop', frame: 1 })
+    clock.set(9); rec.completeRender(2, { clipId: 'loop', frame: 1 })
+    const snap = rec.snapshot()
+    expect(snap.entries.map(e => e.sequence)).toEqual([2])
+    expect(snap.counters.resetCount).toBe(1)
+    expect(snap.counters.publishCount).toBe(2)
+  })
+})
+
+describe('F1 review fixes (B2-B5, moderates)', () => {
+  function fakeClock(start = 0) { let t = start; return { now: () => t, set: (v: number) => { t = v } } }
+
+  it('B2: prepareSegment retains boundary frame, pause resets once per transition', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, capacity: 16, now: clock.now })
+    clock.set(0); rec.markAdvance()
+    clock.set(1); rec.publish(1, { clipId: 'loop', frame: 0 }, 1, 'advance')
+    clock.set(2); rec.mark('commit', 1)
+    expect(rec.prepareSegment({ continuityKey: 'k1', active: true, sequence: 1 })).toBe(false)
+    clock.set(5); rec.mark('drawReturn', 1)
+    rec.completeRender(1, { clipId: 'loop', frame: 0 })
+    // Mode change: boundary frame of new segment is first entry, not discarded.
+    clock.set(10); rec.publish(2, { clipId: 'loop', frame: 1 }, 10, 'advance')
+    clock.set(12); rec.mark('commit', 2)
+    clock.set(14); rec.mark('drawReturn', 2)
+    expect(rec.prepareSegment({ continuityKey: 'k2', active: true, sequence: 2 })).toBe(true)
+    const boundary = rec.completeRender(2, { clipId: 'loop', frame: 1 })
+    expect(boundary).toMatchObject({ sequence: 2, completed: true })
+    expect(rec.snapshot().entries.map(e => e.sequence)).toEqual([2])
+    expect(rec.snapshot().counters.resetsByReason).toMatchObject({ continuity: 1 })
+    // Pause transition once; steady paused frames do not reset again.
+    clock.set(20); rec.publish(3, { clipId: 'loop', frame: 2 }, 20, 'change')
+    clock.set(22); rec.mark('drawReturn', 3)
+    expect(rec.prepareSegment({ continuityKey: 'k2', active: false, sequence: 3 })).toBe(true)
+    rec.completeRender(3, { clipId: 'loop', frame: 2 })
+    expect(rec.snapshot().entries.map(e => e.sequence)).toEqual([3])
+    expect(rec.prepareSegment({ continuityKey: 'k2', active: false, sequence: 3 })).toBe(false)
+    expect(rec.prepareSegment({ continuityKey: 'k2', active: false, sequence: 3 })).toBe(false)
+    expect(rec.snapshot().counters.resetsByReason).toMatchObject({ continuity: 1, pause: 1 })
+    expect(rec.snapshot().counters.resetCount).toBe(2)
+  })
+
+  it('B3: mark() never mutates completed entries; null-sequence marks dropped absent', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, now: clock.now })
+    clock.set(0); rec.publish(1, { clipId: 'loop', frame: 0 }, 0, 'advance')
+    clock.set(5); rec.completeRender(1, { clipId: 'loop', frame: 0 })
+    const before = JSON.stringify(rec.snapshot().entries[0])
+    clock.set(9); rec.mark('commit', 1)
+    clock.set(10); rec.mark('drawStart', null)
+    clock.set(11); rec.mark('drawStart', 999)
+    expect(JSON.stringify(rec.snapshot().entries[0])).toBe(before)
+    expect(rec.snapshot().entries[0].spans).not.toHaveProperty('commit')
+    expect(rec.snapshot().counters.invalidMarkCount).toBe(3)
+    expect(Object.isFrozen(rec.snapshot().entries[0])).toBe(true)
+  })
+
+  it('moderates: unknown-sequence render retained with its sequence; only advance-kind coalesces', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, now: clock.now })
+    clock.set(0); rec.publish(1, { clipId: 'loop', frame: 0 }, 0, 'change')
+    clock.set(1); rec.publish(2, { clipId: 'loop', frame: 1 }, 1, 'advance')
+    clock.set(2); rec.publish(3, { clipId: 'loop', frame: 2 }, 2, 'advance')
+    clock.set(5); rec.completeRender(3, { clipId: 'loop', frame: 2 })
+    const snap = rec.snapshot()
+    expect(snap.counters.coalescedCount).toBe(1) // seq2 advance superseded
+    expect(snap.counters.droppedPendingCount).toBe(1) // seq1 change dropped, not coalesced
+    expect(snap.entries[0]).toMatchObject({ sequence: 3, publishKind: 'advance' })
+    clock.set(9)
+    const stray = rec.completeRender(42, { clipId: 'loop', frame: 2 })
+    expect(stray).toMatchObject({ sequence: 42, unrelated: true, completed: true })
+    // Reset-dropped pending counted separately, per-reason.
+    clock.set(20); rec.publish(4, { clipId: 'loop', frame: 3 }, 20, 'advance')
+    rec.reset('renderer')
+    const after = rec.snapshot()
+    expect(after.counters.droppedPendingCount).toBe(2)
+    expect(after.counters.resetsByReason).toMatchObject({ renderer: 1 })
+    expect(after.entries).toHaveLength(0)
+  })
+
+  it('B5: dominantSpan is over disjoint stages, not composites', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, now: clock.now })
+    clock.set(0); rec.markAdvance()
+    clock.set(1); rec.publish(1, { clipId: 'loop', frame: 0 }, 1, 'advance')
+    clock.set(3); rec.mark('commit', 1)
+    clock.set(4); rec.mark('drawStart', 1)
+    clock.set(20); rec.mark('drawReturn', 1)
+    rec.completeRender(1, { clipId: 'loop', frame: 0 })
+    const summary = summarizePlaybackDiagnostics(rec.snapshot())
+    expect(summary.durations.drawSubmit.medianMs).toBe(16)
+    expect(summary.durations.advanceToDrawReturn.medianMs).toBe(20)
+    expect(summary.dominantSpan).toBe('drawSubmit')
+  })
+})
+
+describe('F1 round-2 ordering (actual Viewport mark order)', () => {
+  function fakeClock(start = 0) { let t = start; return { now: () => t, set: (v: number) => { t = v } } }
+
+  it('real-order marks incl. edges between drawStart and drawReturn summarize without invalid pairs', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, now: clock.now })
+    // Actual order: advance, publish, commit, structuralSync, poseSync,
+    // bounds, edges, helpers, rig, request, drawStart, [edges overwrite], drawReturn
+    const marks: Array<[number, () => void]> = [
+      [0, () => rec.markAdvance()],
+      [1, () => rec.publish(1, { clipId: 'loop', frame: 5 }, 1, 'advance')],
+      [2, () => rec.mark('commit', 1)],
+      [3, () => rec.mark('structuralSync', 1)],
+      [4, () => rec.mark('poseSync', 1)],
+      [5, () => rec.mark('bounds', 1)],
+      [6, () => rec.mark('edges', 1)],
+      [7, () => rec.mark('helpers', 1)],
+      [8, () => rec.mark('rig', 1)],
+      [9, () => rec.mark('request', 1)],
+      [10, () => rec.mark('drawStart', 1)],
+      [12, () => rec.mark('edges', 1)], // late-ish overwrite before drawReturn
+      [15, () => rec.mark('drawReturn', 1)],
+    ]
+    for (const [t, fn] of marks) { clock.set(t); fn() }
+    clock.set(16); rec.completeRender(1, { clipId: 'loop', frame: 5 })
+    // Late effect after completion: dropped + counted, entry uncorrupted.
+    clock.set(20); rec.mark('edges', 1)
+    const snap = rec.snapshot()
+    expect(snap.counters.invalidMarkCount).toBe(1)
+    expect(snap.entries[0].spans.edges).toBe(12)
+    const summary = summarizePlaybackDiagnostics(snap)
+    expect(summary.durations.publishToCommit).toMatchObject({ count: 1, medianMs: 1, invalidCount: 0, missingCount: 0 })
+    expect(summary.durations.drawSubmit).toMatchObject({ count: 1, medianMs: 5, invalidCount: 0 })
+    // commit(2)->drawStart(10)=8ms disjoint stage beats drawSubmit(5ms).
+    expect(summary.dominantSpan).toBe('commitToDrawStart')
+  })
+
+  it('pause attribution wins over continuity when both change together', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, now: clock.now })
+    rec.prepareSegment({ continuityKey: 'a', active: true, sequence: null })
+    rec.prepareSegment({ continuityKey: 'b', active: false, sequence: null })
+    expect(rec.snapshot().counters.resetsByReason).toMatchObject({ pause: 1 })
+    expect(rec.snapshot().counters.resetsByReason).not.toHaveProperty('continuity')
+  })
+
+  it('backwards pair counts invalid, not missing, and does not throw', () => {
+    const clock = fakeClock()
+    const rec = new PlaybackFrameRecorder({ enabled: true, now: clock.now })
+    clock.set(10); rec.publish(1, { clipId: 'loop', frame: 0 }, 10, 'advance')
+    clock.set(20); rec.completeRender(1, { clipId: 'loop', frame: 0 })
+    // Manually corrupted snapshot: publish after drawReturn.
+    const corrupted = {
+      ...rec.snapshot(),
+      entries: [{ ...rec.snapshot().entries[0], spans: { publish: 30, drawReturn: 20 } }],
+    }
+    const summary = summarizePlaybackDiagnostics(corrupted as never)
+    expect(summary.durations.publishToDrawReturn).toMatchObject({ count: 0, invalidCount: 1, missingCount: 0, medianMs: null })
   })
 })

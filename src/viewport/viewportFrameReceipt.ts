@@ -109,6 +109,286 @@ export interface ViewportFrameReceiptInput {
   }
 }
 
+/**
+ * F1 opt-in per-viewport playback diagnostics (lowpoly-modler-ncvw.1).
+ * Scalar timestamps/counters only, bounded ring, disabled by default.
+ * No per-tick React state and no public MCP payload: snapshots are read
+ * only through the internal viewport observation / disposable runner.
+ * Missing spans stay missing (absent keys, never fabricated zeros).
+ * `reactSelf` is never recorded in the production path: it is reported
+ * as absent, separately available only in a profiling build.
+ */
+export type PlaybackDiagnosticSpan =
+  | 'advance' | 'publish' | 'commit' | 'structuralSync' | 'poseSync'
+  | 'bounds' | 'helpers' | 'rig' | 'edges' | 'request' | 'drawStart' | 'drawReturn'
+
+export interface PlaybackDiagnosticEntry {
+  /** Workspace publish sequence, independent of clip frame. Unknown-sequence
+   * renders keep their passed value (null only when none was supplied). */
+  sequence: number | null
+  clipId: string | null
+  frame: number | null
+  publishKind: 'advance' | 'change' | null
+  spans: Partial<Record<PlaybackDiagnosticSpan, number>>
+  unrelated: boolean
+  completed: boolean
+}
+
+export interface PlaybackDiagnosticCounters {
+  advanceCount: number
+  publishCount: number
+  completedCount: number
+  /** Advance-kind publishes superseded before any completed render displayed them. */
+  coalescedCount: number
+  /** Pending entries discarded by reset/overflow without completing (non-coalesced). */
+  droppedPendingCount: number
+  unrelatedRedrawCount: number
+  /** Marks attempted while disabled: measurable on/off overhead bound. */
+  disabledMarkCount: number
+  invalidMarkCount: number
+  resetCount: number
+  resetsByReason: Partial<Record<PlaybackDiagnosticResetReason, number>>
+  droppedCount: number
+}
+
+export interface PlaybackDiagnosticSnapshot {
+  enabled: boolean
+  capacity: number
+  reactSelfAvailability: 'absent-in-production'
+  counters: PlaybackDiagnosticCounters
+  entries: readonly PlaybackDiagnosticEntry[]
+}
+
+export type PlaybackDiagnosticResetReason =
+  | 'pause' | 'continuity' | 'context-lost' | 'context-restored' | 'hidden' | 'renderer' | 'manual'
+
+export function isPlaybackDiagnosticsEnabled(search: string): boolean {
+  try {
+    return new URLSearchParams(search).get('runwayDiagnostics') === '1'
+  } catch { return false }
+}
+
+export class PlaybackFrameRecorder {
+  private readonly capacity: number
+  private readonly now: () => number
+  private enabled: boolean
+  private readonly ring: PlaybackDiagnosticEntry[] = []
+  private readonly pending = new Map<number, PlaybackDiagnosticEntry>()
+  private pendingAdvanceAt: number | null = null
+  private continuityKey: string | null = null
+  private lastActive: boolean | null = null
+  private counters: PlaybackDiagnosticCounters = {
+    advanceCount: 0, publishCount: 0, completedCount: 0, coalescedCount: 0,
+    droppedPendingCount: 0,
+    unrelatedRedrawCount: 0, disabledMarkCount: 0, invalidMarkCount: 0,
+    resetCount: 0, resetsByReason: {}, droppedCount: 0,
+  }
+  constructor(options: { enabled?: boolean; capacity?: number; now?: () => number } = {}) {
+    const cap = options.capacity ?? 256
+    if (!Number.isSafeInteger(cap) || cap < 1 || cap > 4096) throw new RangeError('capacity must be a safe integer 1..4096')
+    this.capacity = cap
+    this.enabled = options.enabled ?? false
+    this.now = options.now ?? (() => performance.now())
+  }
+  get isEnabled(): boolean { return this.enabled }
+  setEnabled(enabled: boolean): void { this.enabled = enabled; if (!enabled) this.clearRing() }
+  private clearRing(preserveSequence?: number | null): void {
+    this.ring.length = 0
+    for (const [seq, entry] of this.pending) {
+      if (preserveSequence !== undefined && preserveSequence !== null && seq === preserveSequence) continue
+      void entry
+      this.pending.delete(seq)
+      this.counters.droppedPendingCount += 1
+    }
+    this.pendingAdvanceAt = null
+  }
+  reset(reason: PlaybackDiagnosticResetReason = 'manual'): void {
+    if (!this.enabled) { this.counters.disabledMarkCount += 1; return }
+    this.clearRing()
+    this.counters.resetCount += 1
+    this.counters.resetsByReason[reason] = (this.counters.resetsByReason[reason] ?? 0) + 1
+    // Sequence/counters are not rewound: they stay monotonic across
+    // discontinuities so stale pairing cannot recur.
+  }
+
+  /**
+   * Segment transition detection, called BEFORE completeRender for the
+   * boundary frame: on continuity change or transition into pause, reset
+   * the ring but preserve the pending entry for `sequence` so that frame
+   * completes as the first entry of the new segment. Pause resets once
+   * per transition, not per paused frame. Returns true on a transition.
+   */
+  prepareSegment(input: { continuityKey: string; active: boolean; sequence: number | null }): boolean {
+    if (!this.enabled) { this.counters.disabledMarkCount += 1; return false }
+    let transitioned = false
+    const keyChanged = this.continuityKey !== null && this.continuityKey !== input.continuityKey
+    const pauseTransition = this.lastActive === true && !input.active
+    if (keyChanged || pauseTransition) {
+      // Pause attribution wins when both coincide: the transition into
+      // pause is the segment boundary the operator cares about.
+      const reason: PlaybackDiagnosticResetReason = pauseTransition ? 'pause' : 'continuity'
+      this.clearRing(input.sequence)
+      this.counters.resetCount += 1
+      this.counters.resetsByReason[reason] = (this.counters.resetsByReason[reason] ?? 0) + 1
+      transitioned = true
+    }
+    this.continuityKey = input.continuityKey
+    this.lastActive = input.active
+    return transitioned
+  }
+  markAdvance(at = this.now()): void {
+    if (!this.enabled) { this.counters.disabledMarkCount += 1; return }
+    this.pendingAdvanceAt = at
+    this.counters.advanceCount += 1
+  }
+  clearPendingAdvance(): void { this.pendingAdvanceAt = null }
+  publish(sequence: number, sample: { clipId: string | null; frame: number | null } = { clipId: null, frame: null }, at = this.now(), kind: 'advance' | 'change' = 'change'): void {
+    if (!this.enabled) { this.counters.disabledMarkCount += 1; return }
+    if (!Number.isSafeInteger(sequence) || sequence < 0 || !Number.isFinite(at)) { this.counters.invalidMarkCount += 1; return }
+    const entry: PlaybackDiagnosticEntry = {
+      sequence, clipId: sample.clipId, frame: sample.frame, publishKind: kind,
+      spans: {}, unrelated: false, completed: false,
+    }
+    if (this.pendingAdvanceAt !== null) { entry.spans.advance = this.pendingAdvanceAt; this.pendingAdvanceAt = null }
+    entry.spans.publish = at
+    this.pending.set(sequence, entry)
+    if (this.pending.size > 64) {
+      const oldestSeq = this.pending.keys().next().value as number
+      const oldest = this.pending.get(oldestSeq)!
+      this.pending.delete(oldestSeq)
+      if (oldest.publishKind === 'advance') this.counters.coalescedCount += 1
+      else this.counters.droppedPendingCount += 1
+    }
+    this.counters.publishCount += 1
+  }
+  /** Marks mutate pending entries only; completed entries are immutable.
+   * A null/unknown sequence is dropped (absent), never fallback-attributed. */
+  mark(span: PlaybackDiagnosticSpan, sequence?: number | null, at = this.now()): void {
+    if (!this.enabled) { this.counters.disabledMarkCount += 1; return }
+    if (!Number.isFinite(at) || sequence === null || sequence === undefined) { this.counters.invalidMarkCount += 1; return }
+    const entry = this.pending.get(sequence)
+    if (entry === undefined) { this.counters.invalidMarkCount += 1; return }
+    const last = Math.max(-Infinity, ...Object.values(entry.spans))
+    if (at < last) { this.counters.invalidMarkCount += 1; return }
+    entry.spans[span] = at
+  }
+  /**
+   * Pair a completed render with the sample it displays. Pending entries
+   * with a lower sequence that never displayed are counted coalesced.
+   * A render with no/unknown sequence is an unrelated redraw, explicitly.
+   */
+  completeRender(sequence: number | null, sample: { clipId: string | null; frame: number | null }, at = this.now()): PlaybackDiagnosticEntry | null {
+    if (!this.enabled) { this.counters.disabledMarkCount += 1; return null }
+    if (!Number.isFinite(at)) { this.counters.invalidMarkCount += 1; return null }
+    if (sequence === null || !this.pending.has(sequence)) {
+      this.counters.unrelatedRedrawCount += 1
+      const entry: PlaybackDiagnosticEntry = {
+        sequence, clipId: sample.clipId, frame: sample.frame, publishKind: null,
+        spans: { drawReturn: at }, unrelated: true, completed: true,
+      }
+      Object.freeze(entry.spans); Object.freeze(entry)
+      this.pushRing(entry); this.counters.completedCount += 1
+      return entry
+    }
+    for (const [seq, pendingEntry] of [...this.pending]) {
+      if (seq < sequence) {
+        this.pending.delete(seq)
+        if (pendingEntry.publishKind === 'advance') this.counters.coalescedCount += 1
+        else this.counters.droppedPendingCount += 1
+      }
+    }
+    const entry = this.pending.get(sequence)!
+    this.pending.delete(sequence)
+    entry.completed = true
+    if (entry.spans.drawReturn === undefined) entry.spans.drawReturn = at
+    if (sample.clipId !== null) entry.clipId = sample.clipId
+    if (sample.frame !== null) entry.frame = sample.frame
+    Object.freeze(entry.spans); Object.freeze(entry)
+    this.pushRing(entry); this.counters.completedCount += 1
+    return entry
+  }
+  private pushRing(entry: PlaybackDiagnosticEntry): void {
+    this.ring.push(entry)
+    while (this.ring.length > this.capacity) { this.ring.shift(); this.counters.droppedCount += 1 }
+  }
+  snapshot(): PlaybackDiagnosticSnapshot {
+    return Object.freeze({
+      enabled: this.enabled, capacity: this.capacity,
+      reactSelfAvailability: 'absent-in-production' as const,
+      counters: Object.freeze({
+        ...this.counters,
+        resetsByReason: Object.freeze({ ...this.counters.resetsByReason }),
+      }),
+      entries: Object.freeze(this.ring.map(e => Object.freeze({
+        ...e, spans: Object.freeze({ ...e.spans }),
+      }))),
+    })
+  }
+}
+
+export interface PlaybackDiagnosticDurationSummary {
+  count: number; missingCount: number; invalidCount: number; medianMs: number | null; p95Ms: number | null
+}
+
+function summarizeDurations(values: readonly number[]): PlaybackDiagnosticDurationSummary {
+  if (values.length === 0) return { count: 0, missingCount: 0, invalidCount: 0, medianMs: null, p95Ms: null }
+  const sorted = [...values].sort((a, b) => a - b)
+  const rank = (f: number) => sorted[Math.max(0, Math.ceil(f * sorted.length) - 1)]
+  return { count: sorted.length, missingCount: 0, invalidCount: 0, medianMs: rank(0.5), p95Ms: rank(0.95) }
+}
+
+/**
+ * Canonical stage order = ACTUAL mark execution order (App/Viewport):
+ * advance → publish → commit (layout) → structuralSync → poseSync →
+ * bounds (last wins) → edges → helpers → rig → request (last wins) →
+ * drawStart → drawReturn. Pairs follow this order; present-but-backwards
+ * pairs count as invalid, absent endpoints as missing — never fabricated.
+ */
+export const PLAYBACK_DIAGNOSTIC_STAGE_ORDER: readonly PlaybackDiagnosticSpan[] = [
+  'advance', 'publish', 'commit', 'structuralSync', 'poseSync', 'bounds',
+  'edges', 'helpers', 'rig', 'request', 'drawStart', 'drawReturn',
+]
+
+/** Aggregate span-pair durations; missing spans count as missing, never 0. */
+export const PLAYBACK_DIAGNOSTIC_STAGE_PAIRS = [
+  'advanceToPublish', 'publishToCommit', 'commitToDrawStart', 'drawSubmit',
+] as const
+
+export function summarizePlaybackDiagnostics(snapshot: PlaybackDiagnosticSnapshot): {
+  durations: Record<string, PlaybackDiagnosticDurationSummary>
+  counters: PlaybackDiagnosticCounters
+  dominantSpan: string | null
+  reactSelfAvailability: 'absent-in-production'
+} {
+  const pairs: Record<string, [PlaybackDiagnosticSpan, PlaybackDiagnosticSpan]> = {
+    advanceToPublish: ['advance', 'publish'],
+    // Accurate label: publish -> committed layout effect observed by viewport.
+    publishToCommit: ['publish', 'commit'],
+    commitToDrawStart: ['commit', 'drawStart'],
+    drawSubmit: ['drawStart', 'drawReturn'],
+    advanceToDrawReturn: ['advance', 'drawReturn'],
+    publishToDrawReturn: ['publish', 'drawReturn'],
+  }
+  const durations: Record<string, PlaybackDiagnosticDurationSummary> = {}
+  for (const [name, [a, b]] of Object.entries(pairs)) {
+    const values: number[] = []; let missing = 0; let invalid = 0
+    for (const e of snapshot.entries) {
+      const av = e.spans[a]; const bv = e.spans[b]
+      if (av === undefined || bv === undefined) missing += 1
+      else if (!Number.isFinite(av) || !Number.isFinite(bv) || bv < av) invalid += 1
+      else values.push(bv - av)
+    }
+    durations[name] = { ...summarizeDurations(values), missingCount: missing, invalidCount: invalid }
+  }
+  // Dominant over disjoint stage pairs only; composites overlap stages
+  // and would trivially win.
+  const dominantSpan = PLAYBACK_DIAGNOSTIC_STAGE_PAIRS
+    .map(name => ({ name, median: durations[name]?.medianMs ?? null }))
+    .filter(d => d.median !== null)
+    .sort((a, b) => (b.median as number) - (a.median as number))[0]?.name ?? null
+  return { durations, counters: snapshot.counters, dominantSpan, reactSelfAvailability: snapshot.reactSelfAvailability }
+}
+
 /** Observation returned by the editor host for `viewport-stats`. */
 export interface ViewportStatsObservation {
   /** False only when a live renderer runtime is not available. */
@@ -122,6 +402,8 @@ export interface ViewportStatsObservation {
   /** Bounded monotonic receipts captured only while the host is playing. */
   playbackFrames?: readonly PlaybackFrameSample[]
   playbackActive?: boolean
+  /** Internal-only F1 diagnostics; never copied into the public classified result. */
+  playbackDiagnostics?: PlaybackDiagnosticSnapshot | null
 }
 
 /** Keep frame and time out of the key so only comparable draws accumulate. */

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createProject } from '../editor/document'
 import { EditorSession } from '../editor/session'
 import {
+  PlaybackFrameRecorder,
   createViewportFrameReceipt,
   type ViewportFrameReceipt,
   type ViewportStatsObservation,
@@ -164,6 +165,24 @@ describe('viewport-stats inspection query', () => {
     expect(session.canUndo).toBe(false)
     expect(session.canRedo).toBe(false)
     expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThan(4096)
+  })
+
+  it('F1: internal diagnostics snapshot never enters the public viewport-stats payload', () => {
+    const recorder = new PlaybackFrameRecorder({ enabled: false })
+    recorder.publish(1, { clipId: 'probe', frame: 0 })
+    const observed = observation(receipt(0, 7), {
+      playbackDiagnostics: recorder.snapshot(),
+    })
+    const { api } = setup({
+      getProjectGeneration: () => 7,
+      getViewportStats: () => observed,
+    })
+    const result = stats(api) as unknown as Record<string, unknown>
+    expect(result).not.toHaveProperty('playbackDiagnostics')
+    expect(result).toMatchObject({ status: 'observed' })
+    // Disabled recorder: nothing stored, attempts counted for overhead bound.
+    expect(observed.playbackDiagnostics?.counters.disabledMarkCount).toBe(1)
+    expect(observed.playbackDiagnostics?.entries).toHaveLength(0)
   })
 
   it('reports stale when the committed revision advances before a new completed frame', () => {

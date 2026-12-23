@@ -39,4 +39,8 @@ The driver opens Animate, checks the 2,327 key buttons, recalls the fixture came
 
 Compare the same host, camera, viewport dimensions and pixel ratio. Each result includes the underlying sample counts and intervals, draw calls and triangles, median completed Hz across windows, whether it reached 24 Hz, and pause click to observed UI update. This is a CPU completion measure. It cannot establish GPU presentation cadence. Three additional automatic review jobs record caller and total time in the actual editor. Screenshots, exports and the current editing session are outside this workflow.
 
+### Playback diagnostics (opt-in)
+
+Set `MODLER_PERF_DIAGNOSTICS=1` to append `?runwayDiagnostics=1` to the launched page and collect the bounded per-viewport trace (advance → publish → commit → draw spans, coalesced/unrelated counts, per-mode build identity, long-task observations where supported). The run fails if the recorder is not actually enabled in-page. To bound overhead, run twice on the same host — once without the env var (baseline report), once with it — and pass the baseline via `MODLER_PERF_BASELINE_REPORT=<off-run.json>` on the instrumented run; the report then includes a two-run overhead bound plus a real disabled-snapshot mark count from the same session. With the env var unset, behavior and report shape are unchanged.
+
 For historical context see the [runway architecture review](../../../docs/planning/2026-12-23-runway-playback/architecture.md). The original probe used 24 explicit part IDs and omitted the camera key. Its kernel timings and the new group-based measurements use different inputs.

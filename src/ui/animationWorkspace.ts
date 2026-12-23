@@ -37,6 +37,21 @@ export interface AnimationWorkspaceSnapshot {
   readonly stagedNodeIds: readonly string[]
   /** Sampled clip poses merged with staging, keyed by node id. */
   readonly poseOverrides: ReadonlyMap<string, LocalPose>
+  /** Monotonic publish sequence, independent of clip frame (F1). */
+  readonly publishSequence: number
+  /** Advances published so far; superseded advances are shown as coalesced by F1. */
+  readonly advanceCount: number
+  readonly publishKind: 'advance' | 'change'
+}
+
+export interface AnimationPublishDiagnostic {
+  readonly sequence: number
+  readonly kind: 'advance' | 'change'
+  readonly clipId: string | null
+  readonly frame: number
+  readonly playing: boolean
+  /** Monotonic timestamp (performance.now) captured inside publish. */
+  readonly at: number
 }
 
 /**
@@ -109,6 +124,9 @@ export class AnimationWorkspaceController {
     tracks: ResolvedClipTrack[]
   } | null = null
   private readonly listeners = new Set<() => void>()
+  private publishSequence = 0
+  private advanceCount = 0
+  private diagnosticListener: ((info: AnimationPublishDiagnostic) => void) | null = null
   private snapshot: AnimationWorkspaceSnapshot = {
     active: false,
     activeClipId: null,
@@ -117,6 +135,14 @@ export class AnimationWorkspaceController {
     autoKey: false,
     stagedNodeIds: [],
     poseOverrides: EMPTY_POSES,
+    publishSequence: 0,
+    advanceCount: 0,
+    publishKind: 'change',
+  }
+
+  /** F1 only: scalar publish notification; null (default) is a no-op. */
+  setDiagnosticListener(fn: ((info: AnimationPublishDiagnostic) => void) | null): void {
+    this.diagnosticListener = fn
   }
 
   getSnapshot = (): AnimationWorkspaceSnapshot => this.snapshot
@@ -289,10 +315,11 @@ export class AnimationWorkspaceController {
     const clip = this.activeClip()
     if (clip === null) {
       this.playing = false
-      this.publish()
+      this.publish('advance')
       return
     }
 
+    this.advanceCount += 1
     const next = this.frame + elapsedSeconds * ANIMATION_FPS
     if (next < clip.endFrame) {
       this.frame = next
@@ -302,7 +329,7 @@ export class AnimationWorkspaceController {
       this.frame = clip.endFrame
       this.playing = false
     }
-    this.publish()
+    this.publish('advance')
   }
 
   /**
@@ -571,7 +598,9 @@ export class AnimationWorkspaceController {
     return merged
   }
 
-  private publish(): void {
+  private publish(kind: 'advance' | 'change' = 'change'): void {
+    this.publishSequence += 1
+    const at = typeof performance !== 'undefined' ? performance.now() : 0
     this.snapshot = {
       active: this.active,
       activeClipId: this.activeClipId,
@@ -580,6 +609,15 @@ export class AnimationWorkspaceController {
       autoKey: this.autoKey,
       stagedNodeIds: [...this.staging.keys()],
       poseOverrides: this.poseOverrides(),
+      publishSequence: this.publishSequence,
+      advanceCount: this.advanceCount,
+      publishKind: kind,
+    }
+    if (this.diagnosticListener !== null) {
+      this.diagnosticListener({
+        sequence: this.publishSequence, kind,
+        clipId: this.activeClipId, frame: this.frame, playing: this.playing, at,
+      })
     }
     for (const listener of [...this.listeners]) {
       listener()

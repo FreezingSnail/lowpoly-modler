@@ -2,9 +2,13 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
-import { playbackSample, windowMs } from './metrics.mjs'
+import { readFileSync } from 'node:fs'
+import {
+  buildIdentity, diagnosticSnapshotOverhead, diagnosticsOverhead,
+  playbackSample, summarizeDiagnosticTrace, windowMs,
+} from './metrics.mjs'
 
-export async function measureEditor(browser, host, archive, reviewQuery) {
+export async function measureEditor(browser, host, archive, reviewQuery, extras = {}) {
   const wait = (fn, timeoutMsg) => browser.waitUntil(() => browser.execute(fn), {
     timeout: 30000, interval: 150, timeoutMsg,
   })
@@ -36,7 +40,35 @@ export async function measureEditor(browser, host, archive, reviewQuery) {
     if (!api.cameraView({ baseRevision: revision, cameraId: 'front' }).ok) throw Error('Camera recall failed')
     return { revision, userAgent: navigator.userAgent, width: innerWidth, height: innerHeight }
   })
-  const report = { host, ...info, modes: {}, reviews: [] }
+  const diagnosticsEnabled = process.env.MODLER_PERF_DIAGNOSTICS === '1'
+  // B1: report the recorder's real state; fail when requested but the
+  // launched page did not enable it (bare URL / missing query param).
+  let recorderSnapshot = null
+  if (diagnosticsEnabled) {
+    recorderSnapshot = await browser.execute(() =>
+      window.__lowpolyL5j1ViewportDebug?.playbackDiagnostics?.() ?? null)
+    assert(recorderSnapshot?.enabled === true,
+      'MODLER_PERF_DIAGNOSTICS=1 but playback recorder is disabled in-page (missing ?runwayDiagnostics=1)')
+  }
+  const captureIdentity = mode => browser.execute((modeValue, dirtyChanges) => ({
+    dirtyChanges: dirtyChanges ?? 'unknown-not-injected-by-host',
+    browserOrWebview: navigator.userAgent,
+    userAgent: navigator.userAgent,
+    viewport: { width: innerWidth, height: innerHeight },
+    dpr: devicePixelRatio,
+    display: modeValue,
+    selectionPartCount: document.querySelector('.app')?.dataset.partCount ?? null,
+    overlays: {
+      meshMode: document.querySelector('[data-viewport-display-strip]')?.dataset.meshMode ?? null,
+      modelDisplayMode: document.querySelector('[data-model-display-mode]')?.dataset.modelDisplayMode ?? null,
+    },
+    timeline: document.querySelector('[data-animation-scrub]')?.value ?? null,
+    fixture: 'runway-synthetic-305',
+  }), mode, extras.dirtyChanges ?? null)
+  const report = {
+    host, ...info, modes: {}, reviews: [],
+    diagnostics: { enabled: recorderSnapshot?.enabled ?? false, requested: diagnosticsEnabled },
+  }
   const stats = () => browser.execute(ms => window.lowpolyEditorApi.inspectDetails({
     kind: 'viewport-stats', playbackWindowMs: ms,
   }), windowMs)
@@ -54,6 +86,19 @@ export async function measureEditor(browser, host, archive, reviewQuery) {
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await wait(() => document.querySelector('[data-animation-scrub]')?.value === '0', 'Scrub failed')
+    // Long-task observer spans the whole playback window for this mode.
+    if (diagnosticsEnabled) {
+      await browser.execute(() => {
+        window.__runwayLongTasks = []
+        try {
+          window.__runwayLongTaskObserver = new PerformanceObserver(list => {
+            for (const e of list.getEntries()) window.__runwayLongTasks.push(e.duration)
+          })
+          window.__runwayLongTaskObserver.observe({ entryTypes: ['longtask'] })
+          window.__runwayLongTaskSupported = true
+        } catch { window.__runwayLongTaskSupported = false }
+      })
+    }
     await click(play)
     try {
       await wait(() => document.querySelector('[data-animation-play]')?.getAttribute('aria-pressed') === 'true',
@@ -71,6 +116,27 @@ export async function measureEditor(browser, host, archive, reviewQuery) {
         assert.deepEqual(current.receipt.viewport, initial.receipt.viewport)
         frame = current.receipt.frame
       }
+      let diagnosticSummary = null
+      let longTasks = { supported: false, count: null, maxMs: null }
+      let modeIdentity = null
+      if (diagnosticsEnabled) {
+        const trace = await browser.execute(() =>
+          window.__lowpolyL5j1ViewportDebug?.playbackDiagnostics?.() ?? null)
+        assert(trace?.enabled === true, 'Playback recorder disabled during ' + mode + ' window')
+        diagnosticSummary = summarizeDiagnosticTrace(trace)
+        recorderSnapshot = trace
+        longTasks = await browser.execute(() => {
+          try {
+            window.__runwayLongTaskObserver?.disconnect()
+            const entries = window.__runwayLongTasks ?? []
+            return window.__runwayLongTaskSupported
+              ? { supported: true, count: entries.length,
+                  maxMs: entries.length ? Math.max(...entries) : null }
+              : { supported: false, count: null, maxMs: null }
+          } catch { return { supported: false, count: null, maxMs: null } }
+        })
+        modeIdentity = buildIdentity({ ...(await captureIdentity(mode)), host })
+      }
       // Time a local control event to the first observed paused UI state.
       // No driver polling/transport delay is included.
       const pauseMs = await browser.execute(async () => {
@@ -87,11 +153,54 @@ export async function measureEditor(browser, host, archive, reviewQuery) {
       report.modes[mode] = {
         viewport: initial.receipt.viewport, camera: initial.receipt.camera,
         medianCompletedHz: hz, reached24Hz: hz >= 24, pauseMs, samples,
+        ...(diagnosticsEnabled ? { diagnostics: diagnosticSummary, longTasks, buildIdentity: modeIdentity } : {}),
       }
     } finally {
       if (await browser.execute(() =>
         document.querySelector('[data-animation-play]')?.getAttribute('aria-pressed') === 'true')) {
         await click(play)
+      }
+    }
+  }
+  if (diagnosticsEnabled) {
+    // B6: real off-path snapshot — toggle the recorder off in the disposable
+    // session, trigger marks via a camera recall redraw, read, toggle back.
+    const disabledSnapshot = await browser.execute(async () => {
+      const api = window.__lowpolyL5j1ViewportDebug
+      const raf = () => new Promise(r => requestAnimationFrame(r))
+      api?.setPlaybackDiagnosticsEnabled?.(false)
+      try {
+        try { window.lowpolyEditorApi.cameraView({ baseRevision: window.lowpolyEditorApi.inspect().revision, cameraId: 'front' }) } catch { /* marks from prior paths still counted */ }
+        // Let a frame actually flush so request/publish marks are attempted
+        // against the disabled recorder before reading its snapshot.
+        await raf(); await raf()
+        return api?.playbackDiagnostics?.() ?? null
+      } finally {
+        api?.setPlaybackDiagnosticsEnabled?.(true)
+      }
+    })
+    try {
+      report.diagnostics.overhead = diagnosticSnapshotOverhead(disabledSnapshot, recorderSnapshot)
+    } catch (e) {
+      report.diagnostics.overhead = { unavailable: true, reason: String(e?.message ?? e) }
+    }
+    // Optional two-run bound: MODLER_PERF_BASELINE_REPORT=<off-run.json>
+    if (process.env.MODLER_PERF_BASELINE_REPORT) {
+      try {
+        const baseline = JSON.parse(readFileSync(process.env.MODLER_PERF_BASELINE_REPORT, 'utf8'))
+        const medianOf = r => {
+          const vals = (r?.modes?.solid?.samples ?? []).map(s => s.medianIntervalMs).filter(Number.isFinite)
+          return vals.length ? vals.sort((a, b) => a - b)[Math.floor(vals.length / 2)] : null
+        }
+        const baseMedian = medianOf(baseline); const onMedian = medianOf(report)
+        if (baseMedian !== null && onMedian !== null) {
+          report.diagnostics.twoRunOverhead = diagnosticsOverhead(
+            { completedCount: baseline.modes.solid.samples.length, medianMs: baseMedian },
+            { completedCount: report.modes.solid.samples.length, medianMs: onMedian },
+          )
+        }
+      } catch (e) {
+        report.diagnostics.twoRunOverhead = { unavailable: true, reason: String(e?.message ?? e) }
       }
     }
   }

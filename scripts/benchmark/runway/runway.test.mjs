@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { decodeProjectArchive, encodeProjectArchive } from '../../../src/storage/projectArchive.ts'
 import { runwayFixture } from './fixture.mjs'
-import { compareReports, distribution, playbackSample } from './metrics.mjs'
+import {
+  buildIdentity, compareReports, diagnosticSnapshotOverhead, diagnosticsOverhead, distribution,
+  playbackSample, summarizeDiagnosticTrace, validateDiagnosticTrace,
+} from './metrics.mjs'
 
 describe('runway performance reports', () => {
   it('runs real workload checks without gating CI on machine speed', () => {
@@ -59,5 +62,83 @@ describe('runway performance reports', () => {
     for (const patch of [{ status: 'unavailable' }, { observedDurationMs: 45 }, { completedFrameHz: null }]) {
       expect(() => playbackSample({ ...observed, playback: { ...observed.playback, ...patch } }, 1)).toThrow()
     }
+  })
+  it('F1 synthetic trace: one completed frame, one coalesced advance, absent spans', () => {
+    const trace = {
+      enabled: true, capacity: 256, reactSelfAvailability: 'absent-in-production',
+      counters: { advanceCount: 3, publishCount: 3, completedCount: 2, coalescedCount: 1,
+        unrelatedRedrawCount: 1, disabledMarkCount: 0, invalidMarkCount: 0, resetCount: 0, droppedCount: 0 },
+      entries: [
+        { sequence: 2, clipId: 'probe', frame: 23, unrelated: false, completed: true,
+          spans: { advance: 2, publish: 3, commit: 5, drawStart: 6, drawReturn: 10 } },
+        { sequence: null, clipId: 'probe', frame: 23, unrelated: true, completed: true,
+          spans: { drawReturn: 20 } },
+      ],
+    }
+    const summary = summarizeDiagnosticTrace(trace)
+    expect(summary.completedCount).toBe(2)
+    expect(summary.unrelatedCount).toBe(1)
+    expect(summary.counters.coalescedCount).toBe(1)
+    expect(summary.durations.publishToCommit).toMatchObject({ n: 1, medianMs: 2, p95Ms: 2, missingCount: 1 })
+    expect(summary.durations.drawSubmit).toMatchObject({ n: 1, medianMs: 4, missingCount: 1 })
+    expect(summary.dominantSpan).toBe('drawSubmit')
+    // Round-2 live failure: edges landing between drawStart/drawReturn and
+    // overwritten bounds/request must NOT throw in the live summary path.
+    const realOrder = {
+      enabled: true, capacity: 256, reactSelfAvailability: 'absent-in-production',
+      counters: { coalescedCount: 0 },
+      entries: [
+        { sequence: 1, clipId: 'probe', frame: 5, publishKind: 'advance', unrelated: false, completed: true,
+          spans: { advance: 0, publish: 1, commit: 2, structuralSync: 3, poseSync: 4, bounds: 9, edges: 12, helpers: 7, rig: 8, request: 13, drawStart: 14, drawReturn: 20 } },
+      ],
+    }
+    // helpers(7) precedes canonical bounds(9) is impossible in real order, so
+    // use a backwards publish pair to prove invalid counting instead:
+    const badPair = { ...realOrder, entries: [{ ...realOrder.entries[0],
+      spans: { ...realOrder.entries[0].spans, publish: 30 } }] }
+    const badSummary = summarizeDiagnosticTrace(badPair) // must not throw
+    expect(badSummary.durations.publishToCommit.invalidCount).toBe(1)
+    expect(badSummary.durations.publishToCommit.medianMs).toBeNull()
+    expect(badSummary.durations.drawSubmit).toMatchObject({ n: 1, invalidCount: 0 })
+    const good = { ...realOrder, entries: [{ ...realOrder.entries[0],
+      spans: { advance: 0, publish: 1, commit: 2, structuralSync: 3, poseSync: 4, bounds: 5, edges: 6, helpers: 7, rig: 8, request: 9, drawStart: 10, drawReturn: 16 } }] }
+    expect(validateDiagnosticTrace(good)).toBe(good)
+    expect(summarizeDiagnosticTrace(good).durations.drawSubmit).toMatchObject({ n: 1, medianMs: 6, invalidCount: 0, missingCount: 0 })
+    expect(summary.reactSelfAvailability).toBe('absent-in-production')
+    // Invalid windows / fabricated react time / unbounded ring are rejected.
+    expect(() => validateDiagnosticTrace({ ...trace, entries: [
+      { sequence: 1, completed: true, unrelated: false, spans: { publish: 10, commit: 5 } }] })).toThrow()
+    expect(() => validateDiagnosticTrace({ ...trace, entries: [
+      { sequence: 1, completed: true, unrelated: false, spans: { reactSelf: 1 } }] })).toThrow()
+    expect(() => validateDiagnosticTrace({ ...trace, capacity: 1 })).toThrow()
+    expect(() => validateDiagnosticTrace({ ...trace, reactSelfAvailability: 'present' })).toThrow()
+    // Live path never throws: strict rejection is validate-only.
+    expect(() => validateDiagnosticTrace(null)).toThrow()
+    expect(summarizeDiagnosticTrace(null)).toMatchObject({ enabled: false, entryCount: 0, dominantSpan: null })
+  })
+  it('F1 bounds diagnostics overhead and records build identity', () => {
+    expect(diagnosticsOverhead(
+      { completedCount: 100, medianMs: 10 }, { completedCount: 99, medianMs: 10.1 },
+    )).toMatchObject({ baselineCompleted: 100, instrumentedCompleted: 99, withinNoise: true })
+    expect(diagnosticsOverhead(
+      { completedCount: 100, medianMs: 10 }, { completedCount: 40, medianMs: 20 },
+    ).withinNoise).toBe(false)
+    expect(() => diagnosticsOverhead(
+      { completedCount: 0, medianMs: 10 }, { completedCount: 1, medianMs: 10 })).toThrow()
+    const traceLike = { enabled: true, counters: { publishCount: 1, completedCount: 1 } }
+    const identity = buildIdentity({
+      dirtyChanges: '3 files', host: 'web', userAgent: 'UA',
+      viewport: { width: 840, height: 558 }, dpr: 2, display: 'solid',
+      selection: '305', overlays: 'grid', timeline: '0..96', fixture: 'runway-synthetic-305',
+    })
+    expect(identity).toMatchObject({ host: 'web', dpr: 2, fixture: 'runway-synthetic-305' })
+    expect(() => buildIdentity({ host: 'web', dpr: 0 })).toThrow()
+    expect(identity.selectionPartCount).toBe('305')
+    const overhead = diagnosticSnapshotOverhead(
+      { enabled: false, entries: [], counters: { disabledMarkCount: 7 } },
+      { enabled: true, counters: { publishCount: 10, completedCount: 9 } },
+    )
+    expect(overhead).toMatchObject({ offPathMarksAttempted: 7, offPathEntriesStored: 0, onPathCompletedCount: 9 })
+    expect(() => diagnosticSnapshotOverhead({ enabled: true, entries: [], counters: {} }, traceLike)).toThrow()
   })
 })

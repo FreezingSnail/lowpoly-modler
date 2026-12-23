@@ -377,6 +377,10 @@ import Viewport, {
   type ViewportCameraHelperTargetDrag,
   type ViewportHandle,
 } from './viewport/Viewport'
+import {
+  PlaybackFrameRecorder,
+  isPlaybackDiagnosticsEnabled,
+} from './viewport/viewportFrameReceipt'
 import { animateToolLabel, type AnimateTool } from './viewport/animateTool'
 import { hasVisibleGeometry } from './viewport/frameSelection'
 import type {
@@ -1982,6 +1986,18 @@ export default function App() {
   const [animationWorkspace] = useState(
     () => new AnimationWorkspaceController(),
   )
+  // F1: opt-in (?runwayDiagnostics=1), disabled by default, per-viewport recorder.
+  const [playbackRecorder] = useState(() => new PlaybackFrameRecorder({
+    enabled: typeof window !== 'undefined'
+      ? isPlaybackDiagnosticsEnabled(window.location.search) : false,
+  }))
+  useEffect(() => {
+    animationWorkspace.setDiagnosticListener((info) => {
+      if (info.kind !== 'advance') playbackRecorder.clearPendingAdvance()
+      playbackRecorder.publish(info.sequence, { clipId: info.clipId, frame: info.frame }, info.at, info.kind)
+    })
+    return () => animationWorkspace.setDiagnosticListener(null)
+  }, [animationWorkspace, playbackRecorder])
   const [branchResetPlan, setBranchResetPlan] = useState<{
     plan: AnimationBranchResetPlan
     revision: number
@@ -3074,6 +3090,7 @@ export default function App() {
     const tick = (now: number): void => {
       const elapsed = Math.min((now - last) / 1000, 0.25)
       last = now
+      playbackRecorder.markAdvance(now)
       animationWorkspace.advance(elapsed)
       if (animationWorkspace.getSnapshot().playing) {
         handle = requestAnimationFrame(tick)
@@ -13476,11 +13493,13 @@ export default function App() {
             documentRevision={session.revision}
             projectGeneration={projectLifecycle.generation}
             playbackActive={animation.playing && !gifOpen}
+            playbackDiagnostics={playbackRecorder}
             animationSample={
               animation.active && animation.activeClipId !== null
                 ? {
                     clipId: animation.activeClipId,
                     frame: animation.frame,
+                    publishSequence: animation.publishSequence,
                   }
                 : null
             }

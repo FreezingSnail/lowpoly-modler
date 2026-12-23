@@ -17,6 +17,7 @@
 import {
   forwardRef,
   useEffect,
+  useLayoutEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -161,6 +162,7 @@ import {
 } from './shapeVisibility'
 import {
   createViewportFrameReceipt,
+  PlaybackFrameRecorder,
   playbackContinuityKey,
   type PlaybackFrameSample,
   type ViewportFrameReceipt,
@@ -548,7 +550,9 @@ export interface ViewportProps {
   /** Host project lifecycle generation recorded into receipts. */
   projectGeneration?: number
   /** Active animation clip sample shown by the viewport, or null. */
-  animationSample?: { clipId: string; frame: number } | null
+  animationSample?: { clipId: string; frame: number; publishSequence?: number } | null
+  /** F1 opt-in per-viewport diagnostic recorder; omitted/disabled = no-op. */
+  playbackDiagnostics?: PlaybackFrameRecorder | null
   /** True only while the host animation transport is actively advancing. */
   playbackActive?: boolean
   /**
@@ -1066,14 +1070,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const animationSampleRef = useRef<{
     clipId: string
     frame: number
+    publishSequence?: number
   } | null>(
     props.animationSample === null || props.animationSample === undefined
       ? null
       : {
           clipId: props.animationSample.clipId,
           frame: props.animationSample.frame,
+          publishSequence: props.animationSample.publishSequence,
         },
   )
+  const playbackDiagnosticsRef = useRef<PlaybackFrameRecorder | null>(
+    props.playbackDiagnostics ?? null,
+  )
+  playbackDiagnosticsRef.current = props.playbackDiagnostics ?? null
+  const diagSeq = (): number | null =>
+    animationSampleRef.current?.publishSequence ?? null
   // Live renderer observation getter; set by the mount effect and cleared
   // on dispose so the host reports unavailable when headless/unmounted.
   const viewportStatsRef = useRef<(() => ViewportStatsObservation) | null>(
@@ -1473,8 +1485,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     animationSampleRef.current =
       sample === null
         ? null
-        : { clipId: sample.clipId, frame: sample.frame }
-  }, [props.animationSample?.clipId, props.animationSample?.frame])
+        : { clipId: sample.clipId, frame: sample.frame, publishSequence: sample.publishSequence }
+  }, [props.animationSample?.clipId, props.animationSample?.frame, props.animationSample?.publishSequence])
+
+  // F1: committed layout effect mark — publish-to-commit latency ends here.
+  useLayoutEffect(() => {
+    const seq = props.animationSample?.publishSequence
+    if (seq !== undefined) playbackDiagnosticsRef.current?.mark('commit', seq)
+  }, [props.animationSample?.publishSequence])
 
   useEffect(() => {
     ditheredLightingRef.current = props.ditheredLighting
@@ -2503,6 +2521,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       },
     )
     const requestRender = (): void => {
+      playbackDiagnosticsRef.current?.mark('request', diagSeq())
       scheduler.invalidate('render')
     }
     const invalidateCamera = (): void => {
@@ -2528,7 +2547,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     let lastFrameReceipt: ViewportFrameReceipt | null = null
     let playbackFrames: PlaybackFrameSample[] = []
     let lastPlaybackKey = ''
-    const currentPlaybackKey = () => playbackContinuityKey({
+    // Includes antialiasKey (renderer generation) so renderer recreation
+    // is a continuity discontinuity for diagnostics (F1 B4).
+    const currentPlaybackKey = () => `${playbackContinuityKey({
       clipId: animationSampleRef.current?.clipId,
       revision: documentRevisionRef.current,
       generation: projectGenerationRef.current,
@@ -2540,7 +2561,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       meshMode: viewportDisplayRef.current.meshMode,
       xray: viewportDisplayRef.current.xray,
       rig: viewportDisplayRef.current.bones && viewportDisplayRef.current.overlays.rig,
-    })
+    })}|${antialiasKey}`
     let webglContextLost = false
     let webglContextRestoredCount = 0
     const glContext = renderer.getContext()
@@ -2577,6 +2598,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       scheduleRecovery()
       playbackFrames = []
       lastPlaybackKey = ''
+      playbackDiagnosticsRef.current?.reset('context-lost')
     }
     const onWebglContextRestored = (): void => {
       cancelRecovery()
@@ -2584,6 +2606,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       webglContextLost = false
       playbackFrames = []
       lastPlaybackKey = ''
+      playbackDiagnosticsRef.current?.reset('context-restored')
       webglContextRestoredCount += 1
       // Three recreates its GL background state on native restoration.
       applyClearColor(renderer, currentBackground)
@@ -2607,10 +2630,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       playbackActive: playbackActiveRef.current,
       // A query can arrive after resume or resize but before the first new draw.
       playbackFrames: lastPlaybackKey === currentPlaybackKey() ? playbackFrames : [],
+      playbackDiagnostics: playbackDiagnosticsRef.current?.snapshot() ?? null,
     })
 
-    // l5j.1 evidence hook: read-only WebGL submission counts and camera pose
-    // for the headless viewport-performance flow. Harmless in production.
+    // l5j.1 evidence hook: WebGL counts/camera pose for the headless
+    // viewport-performance flow. Readers are read-only; the F1
+    // setPlaybackDiagnosticsEnabled setter exists only for the disposable
+    // runner's on/off overhead measurement. Harmless when unused.
     const debugTarget = window as typeof window & {
       __lowpolyL5j1ViewportDebug?: {
         rendererInfo: () => {
@@ -2626,6 +2652,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         resetPaintTrace: () => void
         renderBatching: () => ReturnType<DocumentScene['renderBatchingReport']>
         raycastBounds: () => ReturnType<DocumentScene['raycastBoundsReport']>
+        playbackDiagnostics: () => ReturnType<PlaybackFrameRecorder['snapshot']>
+        setPlaybackDiagnosticsEnabled: (enabled: boolean) => void
       }
     }
     const debugHook = {
@@ -2645,6 +2673,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       },
       renderBatching: () => documentScene.renderBatchingReport(),
       raycastBounds: () => documentScene.raycastBoundsReport(),
+      playbackDiagnostics: () => {
+        const recorder = playbackDiagnosticsRef.current
+        return recorder !== null
+          ? recorder.snapshot()
+          : new PlaybackFrameRecorder().snapshot()
+      },
+      // Disposable-runner only: measure the true off-path snapshot.
+      setPlaybackDiagnosticsEnabled: (enabled: boolean) => {
+        playbackDiagnosticsRef.current?.setEnabled(enabled)
+      },
     }
     debugTarget.__lowpolyL5j1ViewportDebug = debugHook
 
@@ -5733,6 +5771,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         onCameraWindowBlur()
         playbackFrames = []
         lastPlaybackKey = ''
+        playbackDiagnosticsRef.current?.reset('hidden')
       } else if (isWebglContextLost()) {
         scheduleRecovery()
       } else {
@@ -5879,6 +5918,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           if (!webglContextLost) scheduleRecovery()
         } else {
           renderer.info.reset()
+          playbackDiagnosticsRef.current?.mark('drawStart', diagSeq())
           const displayFrame = renderViewportDisplayFrame({
             renderer,
             scene,
@@ -5890,6 +5930,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             xrayOverride,
           })
           const completedMonotonicMs = performance.now()
+          playbackDiagnosticsRef.current?.mark('drawReturn', diagSeq(), completedMonotonicMs)
+          // F1 B2: detect segment transition BEFORE completing this frame so
+          // the boundary frame is retained as the new segment's first entry;
+          // paused steady-state frames are not recorded/reset again.
+          const diagActive = playbackActiveRef.current
+            && animationSampleRef.current !== null
+            && window.document.visibilityState !== 'hidden'
+          const diagTransition = playbackDiagnosticsRef.current?.prepareSegment({
+            continuityKey: currentPlaybackKey(),
+            active: diagActive,
+            sequence: diagSeq(),
+          }) ?? false
+          if (diagActive || diagTransition) {
+            playbackDiagnosticsRef.current?.completeRender(
+              diagSeq(),
+              animationSampleRef.current === null
+                ? { clipId: null, frame: null }
+                : { clipId: animationSampleRef.current.clipId, frame: animationSampleRef.current.frame },
+              completedMonotonicMs,
+            )
+          }
           referenceRef.current?.sync(cameraRig.camera, host.clientWidth, host.clientHeight)
           const renderedPasses = displayFrame.passes
           completedFrameCount += 1
@@ -6150,6 +6211,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         host.removeChild(renderer.domElement)
       }
       scene.clear()
+      playbackDiagnosticsRef.current?.reset('renderer')
       runtimeRef.current = null
     }
     // Changing antialias or the recovery generation recreates the renderer with
@@ -6181,6 +6243,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     // X-Ray ghosts live viewport materials only between frames; restore
     // them before any structural rebuild so batching never sees ghost flags.
     runtime.restoreXrayMaterials()
+    playbackDiagnosticsRef.current?.mark('structuralSync', diagSeq())
     runtime.documentScene.sync(props.document, effectivePoseOverrides)
     structuralPoseRef.current = {
       document: props.document,
@@ -6188,6 +6251,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       antialiasKey,
     }
     runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
+    playbackDiagnosticsRef.current?.mark('bounds', diagSeq())
     runtime.invalidateOccluders()
     runtime.invalidateCamera()
     documentSyncCountRef.current += 1
@@ -6232,6 +6296,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return
     }
 
+    playbackDiagnosticsRef.current?.mark('poseSync', diagSeq())
     runtime.documentScene.applyPose(props.document, effectivePoseOverrides)
     structuralPoseRef.current = {
       document: props.document,
@@ -6240,6 +6305,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
     poseSyncCountRef.current += 1
     runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
+    playbackDiagnosticsRef.current?.mark('bounds', diagSeq())
     runtime.invalidateOccluders()
     runtime.invalidateCamera()
     if (hostRef.current !== null) {
@@ -6267,6 +6333,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return
     }
 
+    playbackDiagnosticsRef.current?.mark('edges', diagSeq())
     runtime.syncModelDisplay()
     runtime.requestRender()
   }, [
@@ -6289,6 +6356,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     if (runtime === null) {
       return
     }
+    playbackDiagnosticsRef.current?.mark('helpers', diagSeq())
     runtime.syncViewportDisplay()
   }, [props.viewportDisplay, props.helpersVisible, antialiasKey])
 
@@ -6301,6 +6369,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     if (runtime === null) {
       return
     }
+    playbackDiagnosticsRef.current?.mark('rig', diagSeq())
     runtime.syncRigOverlay()
     runtime.requestRender()
   }, [
