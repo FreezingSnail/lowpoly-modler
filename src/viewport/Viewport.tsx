@@ -113,6 +113,16 @@ import {
 } from './modelDisplay'
 import type { ModelEdgeMode } from './modelEdges'
 import { RigOverlay } from './rigOverlay'
+import {
+  createTwoBoneDragSession,
+  resolveTwoBoneDragChain,
+  twoBoneBlurCancel,
+  twoBoneDragCancelPayload,
+  twoBoneDragPayload,
+  type TwoBoneDragCancelPayload,
+  type TwoBoneDragPayload,
+  type TwoBoneDragSession,
+} from './twoBoneDrag'
 import { buildRigDisplay } from './rigDisplayModel'
 import type { RigPickResult } from './rigPicking'
 import {
@@ -596,6 +606,26 @@ export interface ViewportProps {
    * (group pivot or part) without touching the animation frame/workspace.
    */
   onSelectRigJoint?: (jointId: string, additive: boolean) => void
+  /**
+   * X16 trial: Pose-submode endpoint drag routed through the two-bone
+   * solver. Preview stages poses only; commit is the host's single apply;
+   * cancel discards staging. Absent handlers disable the trial drag.
+   */
+  onTwoBoneDragPreview?: (payload: TwoBoneDragPayload) => void
+  onTwoBoneDragCommit?: (payload: TwoBoneDragPayload) => void
+  onTwoBoneDragCancel?: (payload: TwoBoneDragCancelPayload) => void
+  /**
+   * X16: whole frame + playing state captured by the host at press time.
+   * A drag never starts while playing; the captured frame gates commit.
+   * Null outside Pose (or without a clip) disables the trial drag.
+   */
+  twoBoneDragContext?: {
+    readonly frame: number
+    readonly playing: boolean
+    /** Active clip + document revision at press time (commit gates on both). */
+    readonly clipId: string
+    readonly revision: number
+  } | null
 }
 
 interface PaintTraceEntry {
@@ -617,7 +647,7 @@ interface DragState {
   startY: number
   lastX: number
   lastY: number
-  mode: 'orbit' | 'pan' | 'look' | 'select' | 'shift-orbit' | 'paint' | 'eyedropper' | 'fill'
+  mode: 'orbit' | 'pan' | 'look' | 'select' | 'shift-orbit' | 'paint' | 'eyedropper' | 'fill' | 'two-bone'
   partId: string | null
   /** Stable rig joint id when the select gesture started on a bone (vxdf.7). */
   rigJointId: string | null
@@ -1166,6 +1196,20 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onSelectRigJointRef.current = props.onSelectRigJoint
   }, [props.onSelectRigJoint])
+  const onTwoBoneDragPreviewRef = useRef(props.onTwoBoneDragPreview)
+  useEffect(() => {
+    onTwoBoneDragPreviewRef.current = props.onTwoBoneDragPreview
+  }, [props.onTwoBoneDragPreview])
+  const onTwoBoneDragCommitRef = useRef(props.onTwoBoneDragCommit)
+  useEffect(() => {
+    onTwoBoneDragCommitRef.current = props.onTwoBoneDragCommit
+  }, [props.onTwoBoneDragCommit])
+  const onTwoBoneDragCancelRef = useRef(props.onTwoBoneDragCancel)
+  useEffect(() => {
+    onTwoBoneDragCancelRef.current = props.onTwoBoneDragCancel
+  }, [props.onTwoBoneDragCancel])
+  const twoBoneDragContextRef = useRef(props.twoBoneDragContext ?? null)
+  twoBoneDragContextRef.current = props.twoBoneDragContext ?? null
   // Retained across antialias renderer recreations so the user's camera
   // (including orthographic named-view state) survives a fresh GL context.
   const referenceRef = useRef<ReferenceHandle>(null)
@@ -4905,6 +4949,20 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     let drag: DragState | null = null
+    // X16 trial two-bone drag state (session + screen-plane through the tip).
+    let twoBoneSession: TwoBoneDragSession | null = null
+    let twoBonePlane: THREE.Plane | null = null
+    let twoBoneGrabOffset: Vec3 | null = null
+    let twoBoneEscapeHandler: ((event: KeyboardEvent) => void) | null = null
+    const clearTwoBoneDrag = (): void => {
+      if (twoBoneEscapeHandler !== null) {
+        window.removeEventListener('keydown', twoBoneEscapeHandler)
+        twoBoneEscapeHandler = null
+      }
+      twoBoneSession = null
+      twoBonePlane = null
+      twoBoneGrabOffset = null
+    }
 
     const endDrag = (): void => {
       if (drag === null) {
@@ -4920,6 +4978,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       window.removeEventListener('pointerup', onPointerUp)
       window.removeEventListener('pointercancel', onPointerCancel)
       drag = null
+      clearTwoBoneDrag()
     }
 
     // Two-finger pinch (8kv stretch): entered only from a touch orbit/pan
@@ -5150,6 +5209,34 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      // X16 trial: screen-plane target drag through the two-bone solver.
+      // Preview only stages poses in the host; nothing is committed here.
+      if (drag.mode === 'two-bone' && twoBoneSession !== null && twoBonePlane !== null) {
+        const rect = renderer.domElement.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          raycaster.setFromCamera(
+            new THREE.Vector2(
+              ((event.clientX - rect.left) / rect.width) * 2 - 1,
+              -((event.clientY - rect.top) / rect.height) * 2 + 1,
+            ),
+            cameraRig.camera,
+          )
+          const point = new THREE.Vector3()
+          if (raycaster.ray.intersectPlane(twoBonePlane, point) &&
+            [point.x, point.y, point.z].every(Number.isFinite)) {
+            // Grab-offset: the endpoint keeps its press-time offset from the
+            // pointer ray instead of snapping onto the ray.
+            const off = twoBoneGrabOffset ?? { x: 0, y: 0, z: 0 }
+            const target: Vec3 = { x: point.x + off.x, y: point.y + off.y, z: point.z + off.z }
+            const preview = twoBoneSession.move(target)
+            onTwoBoneDragPreviewRef.current?.(
+              twoBoneDragPayload(twoBoneSession.chain, target, preview, twoBoneSession.capturedFrame, twoBoneSession.capturedClipId, twoBoneSession.capturedRevision),
+            )
+          }
+        }
+        return
+      }
+
       // Grabbing a part in object mode orbits the camera once the drag is
       // confirmed (8kv); a sub-threshold release still counts as a click.
       if (drag.mode === 'select' && drag.convertibleToOrbit) {
@@ -5179,7 +5266,29 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       const finished = drag
+      const boneSession = finished.mode === 'two-bone' ? twoBoneSession : null
       endDrag()
+
+      // X16 trial: one release outcome — commit once, reject when the
+      // solver clamped beyond reach, or cancel with no key written.
+      if (finished.mode === 'two-bone') {
+        const previewed = boneSession?.hasPreviewed() ?? false
+        const outcome = boneSession?.release()
+        if (outcome?.kind === 'commit' && boneSession !== null) {
+          onTwoBoneDragCommitRef.current?.(
+            twoBoneDragPayload(boneSession.chain, outcome.target, outcome.preview, boneSession.capturedFrame, boneSession.capturedClipId, boneSession.capturedRevision),
+          )
+        } else if (boneSession !== null) {
+          onTwoBoneDragCancelRef.current?.(
+            twoBoneDragCancelPayload(
+              boneSession.chain,
+              outcome?.kind === 'reject' ? outcome.reason : 'Two-joint drag cancelled',
+              previewed,
+            ),
+          )
+        }
+        return
+      }
 
       if (finished.mode === 'paint') {
         paintTrace.push({
@@ -5294,7 +5403,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
       const finished = drag
+      const boneSession = finished.mode === 'two-bone' ? twoBoneSession : null
       endDrag()
+      if (finished.mode === 'two-bone') {
+        const previewed = boneSession?.hasPreviewed() ?? false
+        boneSession?.cancel()
+        if (boneSession !== null) {
+          onTwoBoneDragCancelRef.current?.(
+            twoBoneDragCancelPayload(boneSession.chain, 'Two-joint drag cancelled', previewed),
+          )
+        }
+        return
+      }
       if (finished.mode === 'paint') {
         paintTrace.push({
           kind: 'cancel',
@@ -5439,6 +5559,107 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         : null
       const partId =
         rigHit === null ? pickPartAt(event.clientX, event.clientY) : null
+      // X16 trial: endpoint drag in Pose (animateTool is only non-null in
+      // the Pose submode). Ineligible chains fall through to the existing
+      // select/camera routing unchanged; Shift-orbit was already reserved
+      // by the capture handler above and never reaches this branch.
+      if (
+        clickButton &&
+        rigHit !== null &&
+        modeRef.current === 'animate' &&
+        animateToolRef.current !== null &&
+        onTwoBoneDragPreviewRef.current !== undefined &&
+        onTwoBoneDragCommitRef.current !== undefined &&
+        twoBoneDragContextRef.current !== null &&
+        !twoBoneDragContextRef.current.playing
+      ) {
+        const model = buildRigDisplay(documentRef.current, {
+          poseOverrides: poseOverridesRef.current,
+        })
+        const resolution = resolveTwoBoneDragChain({
+          document: documentRef.current,
+          model,
+          tipJointId: rigHit.jointId,
+          poseSubmode: true,
+          lockedJointIds: rigLockedJointIdsRef.current,
+          poseOverrides: poseOverridesRef.current,
+        })
+        if (resolution.ok) {
+          const chain = resolution.chain
+          const dragContext = twoBoneDragContextRef.current!
+          twoBoneSession = createTwoBoneDragSession(chain, dragContext.frame, dragContext.clipId, dragContext.revision)
+          const normal = cameraRig.camera.getWorldDirection(new THREE.Vector3())
+          twoBonePlane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+            normal,
+            new THREE.Vector3(chain.tip.x, chain.tip.y, chain.tip.z),
+          )
+          // Grab-offset between the tip and the press ray ∩ plane.
+          twoBoneGrabOffset = { x: 0, y: 0, z: 0 }
+          const pressRect = renderer.domElement.getBoundingClientRect()
+          if (pressRect.width > 0 && pressRect.height > 0) {
+            raycaster.setFromCamera(
+              new THREE.Vector2(
+                ((event.clientX - pressRect.left) / pressRect.width) * 2 - 1,
+                -((event.clientY - pressRect.top) / pressRect.height) * 2 + 1,
+              ),
+              cameraRig.camera,
+            )
+            const pressPoint = new THREE.Vector3()
+            if (raycaster.ray.intersectPlane(twoBonePlane, pressPoint) &&
+              [pressPoint.x, pressPoint.y, pressPoint.z].every(Number.isFinite)) {
+              twoBoneGrabOffset = {
+                x: chain.tip.x - pressPoint.x,
+                y: chain.tip.y - pressPoint.y,
+                z: chain.tip.z - pressPoint.z,
+              }
+            }
+          }
+          drag = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            lastX: event.clientX,
+            lastY: event.clientY,
+            mode: 'two-bone',
+            partId: null,
+            rigJointId: chain.tipId,
+            additive: false,
+            moved: false,
+            pointerType: event.pointerType,
+            convertibleToOrbit: false,
+            button: event.button,
+          }
+          twoBoneEscapeHandler = (escapeEvent: KeyboardEvent): void => {
+            if (
+              escapeEvent.key !== 'Escape' ||
+              escapeEvent.defaultPrevented ||
+              drag?.mode !== 'two-bone'
+            ) {
+              return
+            }
+            escapeEvent.preventDefault()
+            const session = twoBoneSession
+            const previewed = session?.hasPreviewed() ?? false
+            endDrag()
+            session?.cancel()
+            if (session !== null) {
+              onTwoBoneDragCancelRef.current?.(
+                twoBoneDragCancelPayload(session.chain, 'Two-joint drag cancelled', previewed),
+              )
+            }
+          }
+          event.preventDefault()
+          renderer.domElement.setPointerCapture(event.pointerId)
+          renderer.domElement.style.cursor = 'move'
+          window.addEventListener('keydown', twoBoneEscapeHandler)
+          window.addEventListener('pointermove', onPointerMove)
+          window.addEventListener('pointerup', onPointerUp)
+          window.addEventListener('pointercancel', onPointerCancel)
+          renderer.domElement.addEventListener('lostpointercapture', onPointerCancel)
+          onSelectRigJointRef.current?.(chain.tipId, false)
+          return
+        }
+      }
       const eyedropper =
         modeRef.current === 'paint' &&
         paintToolRef.current === 'eyedropper' &&
@@ -5729,7 +5950,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
     const onCameraWindowBlur = (): void => {
       stopFlyMotion()
-      if (drag && drag.mode !== 'paint') endDrag()
+      // X16 repair (MAJOR 3): a blur mid two-bone drag routes through the
+      // same scoped cancel exactly once (endDrag nulls the session, so a
+      // second blur / late pointerup cannot re-fire it).
+      if (drag?.mode === 'two-bone') {
+        const blurCancel = twoBoneBlurCancel(twoBoneSession)
+        endDrag()
+        if (blurCancel !== null) onTwoBoneDragCancelRef.current?.(blurCancel)
+      } else if (drag && drag.mode !== 'paint') endDrag()
       if (pivotPickArmed) {
         setPivotPickArmed(false)
         onOrbitPivotPickRef.current?.(null, null)

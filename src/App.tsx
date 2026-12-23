@@ -186,6 +186,12 @@ import {
 } from './editor/poseClipboardTrial'
 import { bakeTargetKeysEdit } from './editor/animationTargetEdits'
 import {
+  buildTwoBoneCommitPlan,
+  evaluateTwoBoneCommit,
+  type TwoBoneDragCancelPayload,
+  type TwoBoneDragPayload,
+} from './viewport/twoBoneDrag'
+import {
   closeLoopEdit,
   createClipEdit,
   deleteCameraKeyEdit,
@@ -10325,6 +10331,102 @@ export default function App() {
    * pivot or part id) to existing node selection. Never touches the playhead,
    * active clip or workspace, so Animate stays at the current frame.
    */
+  // X16 trial: two-joint endpoint drag. Preview only stages poses (no
+  // revision change). Commit is decided from a FRESH workspace snapshot
+  // (never the bake-commit policy intent, whose render-time staged flags
+  // are stale precisely mid-drag) and applies one key pair built from the
+  // drag-start snapshot + final preview rotations. Cancel/reject clears
+  // only this drag's own staging (root+joint), never unrelated staging.
+  const twoBoneDragStatusRef = useRef<string | null>(null)
+  const handleTwoBoneDragPreview = (payload: TwoBoneDragPayload): void => {
+    if (!timelinePoseMode || animation.playing || session.isEditing) return
+    // Positions/scales come from the drag-start snapshot in the payload, so
+    // the previewed pose is exactly what a commit would write.
+    animationWorkspace.stagePoses([
+      {
+        nodeId: payload.rootId,
+        pose: {
+          position: { ...payload.startPoses.root.position },
+          rotation: payload.rootRotation,
+          scale: { ...payload.startPoses.root.scale },
+        },
+      },
+      {
+        nodeId: payload.jointId,
+        pose: {
+          position: { ...payload.startPoses.joint.position },
+          rotation: payload.jointRotation,
+          scale: { ...payload.startPoses.joint.scale },
+        },
+      },
+    ])
+    const label = payload.limited
+      ? `${payload.statusLabel} · release writes no key`
+      : 'Two-joint drag · release to pose · Esc to cancel'
+    if (label !== twoBoneDragStatusRef.current) {
+      twoBoneDragStatusRef.current = label
+      setStatus(label)
+    }
+  }
+  const handleTwoBoneDragCancel = (payload: TwoBoneDragCancelPayload): void => {
+    twoBoneDragStatusRef.current = null
+    // Sub-threshold clicks staged nothing: leave all staging untouched.
+    if (!payload.previewed) return
+    animationWorkspace.clearStagedNodeIds([payload.rootId, payload.jointId])
+    setStatus(payload.reason)
+  }
+  const handleTwoBoneDragCommit = (payload: TwoBoneDragPayload): void => {
+    twoBoneDragStatusRef.current = null
+    const snapshot = animationWorkspace.getSnapshot()
+    const chainBlockedFor = (nodeId: string): boolean => {
+      const target = animationEditTargetForNode(nodeId)
+      return target.kind === 'node' && (target.locked === true || target.hidden === true)
+    }
+    const decision = evaluateTwoBoneCommit({
+      capturedFrame: payload.frame,
+      currentFrame: snapshot.frame,
+      playing: snapshot.playing,
+      hasClip: timelinePoseMode && snapshot.activeClipId !== null,
+      sessionEditing: session.isEditing,
+      status: payload.status,
+      chainLockedOrHidden:
+        chainBlockedFor(payload.rootId) || chainBlockedFor(payload.jointId),
+      capturedClipId: payload.clipId,
+      currentClipId: snapshot.activeClipId,
+      capturedRevision: payload.revision,
+      currentRevision: session.revision,
+    })
+    // Scoped clear of only this drag's staging, whatever the decision.
+    animationWorkspace.clearStagedNodeIds([payload.rootId, payload.jointId])
+    if (decision.decision === 'reject') {
+      setStatus(decision.reason)
+      return
+    }
+    const clipId = snapshot.activeClipId
+    if (clipId === null) {
+      setStatus('No active clip · limb drag not keyed')
+      return
+    }
+    applyAction(() => {
+      try {
+        const plan = buildTwoBoneCommitPlan(payload, clipId, session.revision)
+        const applied = session.apply(bakeTargetKeysEdit(plan, session.revision))
+        setStatus(
+          applied
+            ? `Posed limb — keyed root+joint at frame ${payload.frame} · Cmd/Ctrl+Z to undo` +
+              (snapshot.autoKey ? '' : ' (Auto Key is off — key written by drag commit)')
+            : 'Two-joint pose unchanged · no key written',
+        )
+      } catch (error) {
+        setStatus(
+          error instanceof Error
+            ? `Two-joint drag rejected · ${error.message}`
+            : 'Two-joint drag rejected · no key written',
+        )
+      }
+    })
+  }
+
   const handleSelectRigJoint = (
     jointId: string,
     additive: boolean,
@@ -13662,6 +13764,19 @@ export default function App() {
             rigLockedJointIds={rigViewportMasks.lockedJointIds}
             rigLockedSegmentIds={rigViewportMasks.lockedSegmentIds}
             onSelectRigJoint={handleSelectRigJoint}
+            onTwoBoneDragPreview={handleTwoBoneDragPreview}
+            onTwoBoneDragCommit={handleTwoBoneDragCommit}
+            onTwoBoneDragCancel={handleTwoBoneDragCancel}
+            twoBoneDragContext={
+              timelinePoseMode && activeClip !== null
+                ? {
+                    frame: Math.round(animation.frame),
+                    playing: animation.playing,
+                    clipId: activeClip.id,
+                    revision: session.revision,
+                  }
+                : null
+            }
             mode={editorMode}
             selectedFaceId={effectiveFaceId}
             selectedFaceIds={effectiveFaceIds}
