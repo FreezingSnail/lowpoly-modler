@@ -456,6 +456,35 @@ export default function ViewportDisplayStrip({
               data-viewport-display-rig-section=""
             >
               <legend>Rig display</legend>
+              <p className="viewport-display-strip__help" data-viewport-display-rig-help="">
+                Animated part and group pivots (all animated targets). This is
+                separate from Shared Rig controls.
+              </p>
+              {state.cleanView ? (
+                <p role="status" data-viewport-display-rig-masked="clean-view">
+                  Clean View is hiding the rig. Use Exit Clean View to see it.
+                </p>
+              ) : !state.bones || !state.overlays.rig ? (
+                <div className="viewport-display-strip__rig-reveal">
+                  <p role="status" data-viewport-display-rig-masked="flags">
+                    Rig needs both Bones and the Rig overlay.
+                  </p>
+                  <button
+                    type="button"
+                    className="viewport-display-strip__toggle"
+                    data-viewport-display-reveal-rig=""
+                    disabled={!caps.bones || !caps.overlays}
+                    title="Enable Bones and the Rig overlay together"
+                    onClick={() => onAction({ type: 'reveal-rig' })}
+                  >
+                    Show animated pivots
+                  </button>
+                </div>
+              ) : (
+                <p role="status" data-viewport-display-rig-visible="">
+                  Animated pivots are enabled for all animated targets.
+                </p>
+              )}
               <label className="viewport-display-strip__field">
                 <span>Bone style</span>
                 <select

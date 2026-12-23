@@ -96,6 +96,27 @@ describe('session viewport display', () => {
     expect(reset).toEqual(createViewportDisplayState())
   })
 
+  it('reveals both rig prerequisites in one action and preserves other preferences', () => {
+    let state = createViewportDisplayState()
+    state = apply(state, { type: 'set-xray', enabled: true })
+    state = apply(state, { type: 'set-grid', enabled: false })
+    state = apply(state, { type: 'reveal-rig' })
+    expect(state.bones).toBe(true)
+    expect(state.overlays.rig).toBe(true)
+    expect(state.xray).toBe(true)
+    expect(state.grid).toBe(false)
+    expect(state.cleanView).toBe(false)
+    expect(apply(state, { type: 'reveal-rig' })).toBe(state)
+
+    state = apply(state, { type: 'set-clean-view', enabled: true })
+    const masked = effectiveViewportDisplay(state)
+    expect(masked.bones).toBe(false)
+    expect(masked.overlays.rig).toBe(false)
+    state = apply(state, { type: 'toggle-clean-view' })
+    expect(effectiveViewportDisplay(state).bones).toBe(true)
+    expect(effectiveViewportDisplay(state).overlays.rig).toBe(true)
+  })
+
   it('keeps desired settings and masks effective values under Clean View', () => {
     let state = createViewportDisplayState()
     state = apply(state, { type: 'set-mesh-mode', mode: 'solid-wireframe' })

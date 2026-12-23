@@ -231,6 +231,42 @@ describe('ViewportDisplayStrip', () => {
     }
   })
 
+  it('explains every rig mask combination and provides one keyboard-operable reveal action', () => {
+    for (const bones of [false, true]) {
+      for (const rig of [false, true]) {
+        for (const cleanView of [false, true]) {
+          let state = createViewportDisplayState()
+          state = reduceViewportDisplay(state, { type: 'set-bones', enabled: bones })
+          state = reduceViewportDisplay(state, {
+            type: 'set-overlay', overlay: 'rig', enabled: rig,
+          })
+          state = reduceViewportDisplay(state, { type: 'set-clean-view', enabled: cleanView })
+          const { markup } = renderStrip({ state, initiallyOpenMenu: 'options' })
+          expect(markup).toContain('Animated part and group pivots (all animated targets).')
+          expect(markup).toContain('separate from Shared Rig controls.')
+          if (cleanView) {
+            expect(markup).toContain('data-viewport-display-rig-masked="clean-view"')
+            expect(markup).toContain('Exit Clean View to see it.')
+            expect(markup).not.toContain('data-viewport-display-reveal-rig')
+          } else if (!bones || !rig) {
+            expect(markup).toContain('data-viewport-display-rig-masked="flags"')
+            const reveal = tag(markup, 'data-viewport-display-reveal-rig')
+            expect(reveal).toContain('type="button"')
+            expect(reveal).toContain('title="Enable Bones and the Rig overlay together"')
+            expect(buttonText(markup, 'data-viewport-display-reveal-rig')).toBe('Show animated pivots')
+          } else {
+            expect(markup).toContain('data-viewport-display-rig-visible=""')
+          }
+        }
+      }
+    }
+    const unavailable = renderStrip({
+      initiallyOpenMenu: 'options',
+      capabilities: { overlays: false },
+    }).markup
+    expect(tag(unavailable, 'data-viewport-display-reveal-rig')).toContain('disabled')
+  })
+
   it('disables controls whose capability flag is not connected yet', () => {
     const capabilities: ViewportDisplayCapabilities = {
       xray: false,

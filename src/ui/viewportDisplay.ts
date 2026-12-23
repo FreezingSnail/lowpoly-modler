@@ -112,6 +112,8 @@ export type ViewportDisplayAction =
   | { readonly type: 'toggle-grid' }
   | { readonly type: 'set-bones'; readonly enabled: boolean }
   | { readonly type: 'toggle-bones' }
+  /** Reveal pivot-derived rig display without changing other preferences. */
+  | { readonly type: 'reveal-rig' }
   | { readonly type: 'set-overlay'; readonly overlay: ViewportOverlay; readonly enabled: boolean }
   | { readonly type: 'toggle-overlay'; readonly overlay: ViewportOverlay }
   | { readonly type: 'set-editor-overrides'; readonly enabled: boolean }
@@ -206,6 +208,15 @@ export function reduceViewportDisplay(
         : { ...state, bones: action.enabled }
     case 'toggle-bones':
       return { ...state, bones: !state.bones }
+    case 'reveal-rig':
+      if (state.bones && state.overlays.rig) return state
+      return {
+        ...state,
+        bones: true,
+        overlays: state.overlays.rig
+          ? state.overlays
+          : { ...state.overlays, rig: true },
+      }
     case 'set-overlay':
       if (!VIEWPORT_OVERLAYS.includes(action.overlay)) {
         return state
