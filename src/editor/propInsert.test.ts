@@ -7,6 +7,8 @@ import { createPropStarterDocument } from './projectTemplates'
 import { commitPropInsert, planPropInsert, propRootFor } from './propInsert'
 import { computeWorldVertexBounds } from '../viewport/dropToGround'
 import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
+import { buildProp } from './propCatalog'
+import { capturePropFragment } from './propFragment'
 
 describe('static prop insertion', () => {
   it('places independent editable copies on the ground and leaves project metadata alone', () => {
@@ -60,5 +62,31 @@ describe('static prop insertion', () => {
     const recolored = applyPropPalette(inserted.document, [insertedPart.id], 'retro')
     expect(recolored.summary.changedFaces).toBe(insertedPart.mesh.faces.length)
     expect(recolored.document.parts[0].mesh.faces[0].baseColor[3]).toBe(128)
+  })
+
+  it('retains a complete native prop rig through capture and two independent insertions', () => {
+    const first = planPropInsert(createProject(), buildProp('left-support-hand'), 'hand')
+    const captured = capturePropFragment(first.document, [first.rootId], { id: 'saved-hand' })
+    expect(captured.document.clips).toEqual([])
+    expect(captured.document.sharedRig).toBeUndefined()
+    expect(captured.warnings.some(warning => warning.includes('Shared Rig'))).toBe(true)
+    const target = createProject()
+    const handA = planPropInsert(target, captured.document, 'saved-hand')
+    const handB = planPropInsert(handA.document, captured.document, 'saved-hand')
+    const reopened = decodeProjectArchive(encodeProjectArchive(handB.document))
+    expect(reopened.groups.filter(group => group.name === 'Little finger')).toHaveLength(2)
+    expect(reopened.groups.filter(group => group.name === 'Thumb tip')).toHaveLength(2)
+    expect(reopened.parts).toHaveLength(first.document.parts.length * 2)
+    expect(handB.document.groups.length - handA.document.groups.length).toBe(captured.document.groups.length)
+    expect(captured.document.parts).toEqual(first.document.parts)
+  })
+
+  it('keeps one root when an unrigged personal mesh is saved and inserted twice', () => {
+    const source = createProject({ parts: [createPart({ id: 'mesh', name: 'Mesh', transform: createIdentityTransform(), mesh: createBoxMesh({ idPrefix: 'mesh' }) })] })
+    const inserted = planPropInsert(createProject(), source, 'original')
+    const captured = capturePropFragment(inserted.document, [inserted.rootId], { id: 'single-mesh' })
+    const twice = planPropInsert(planPropInsert(createProject(), captured.document, 'mesh').document, captured.document, 'mesh')
+    expect(twice.document.groups.filter(group => group.extras?.modlerProp === 1)).toHaveLength(2)
+    expect(twice.document.parts).toHaveLength(2)
   })
 })

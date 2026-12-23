@@ -84,7 +84,7 @@ export function capturePropFragment(
   if (issues.length) throw new Error(`Captured prop is invalid: ${issues[0].message}`)
   const bytes = encodeProjectArchive(document)
   const decoded = decodeProjectArchive(bytes)
-  const warnings = ['Animation, cameras, project presentation and external links are not included.']
+  const warnings = ['Animation tracks, Shared Rig declarations, cameras, project presentation and external links are not included.']
   return {
     metadata: { id, name: document.name, tags: [...new Set((options.tags ?? []).map((tag) => tag.trim()).filter(Boolean))], partCount: capturedParts.length, groupCount: capturedGroups.length, createdAt: options.now ?? Date.now(), revision: 1 },
     document: decoded,
