@@ -36,6 +36,7 @@ import type {
 } from '../editor/document'
 import type { LightGestureController } from '../ui/lightGesture'
 import { collectGroupPartIds, findNode } from '../editor/groupNodes'
+import { propRootFor } from '../editor/propInsert'
 import { sampleCameraFlythroughPath } from '../editor/cameraFlythroughs'
 import {
   canTransformNode,
@@ -393,6 +394,8 @@ export interface ViewportProps {
   onSelectPart: (partId: string | null, additive: boolean) => void
   /** Select a socket group from its editor guide pick proxy (A2). */
   onSelectSocketGroup?: (groupId: string) => void
+  /** Allow direct socket picks only during an explicit attachment action. */
+  socketSelectionEnabled?: boolean
   /** Select a part and face together from a Shape-mode click. */
   onPickShape: (
     partId: string | null,
@@ -977,6 +980,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const runtimeRef = useRef<ViewportRuntime | null>(null)
   const onSelectRef = useRef(props.onSelectPart)
   const onSelectSocketGroupRef = useRef(props.onSelectSocketGroup)
+  const socketSelectionEnabledRef = useRef(props.socketSelectionEnabled ?? false)
   const selectedPartIdRef = useRef(props.selectedPartId)
   const selectedPartIdsRef = useRef(props.selectedPartIds)
   const selectedGroupIdRef = useRef(props.selectedGroupId)
@@ -1200,6 +1204,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onSelectSocketGroupRef.current = props.onSelectSocketGroup
   }, [props.onSelectSocketGroup])
+
+  useEffect(() => {
+    socketSelectionEnabledRef.current = props.socketSelectionEnabled ?? false
+  }, [props.socketSelectionEnabled])
 
   useEffect(() => {
     selectedPartIdRef.current = props.selectedPartId
@@ -3729,6 +3737,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         xray: prefs.boneXray,
         showJoints: prefs.showJoints,
         showLabels: prefs.showLabels,
+        hiddenLabelJointIds: model.joints
+          .filter((joint) => propRootFor(document, joint.nodeId) !== null)
+          .map((joint) => joint.id),
         showAxes: prefs.showAxes,
         hiddenJointIds: masks.hiddenJointIds,
         hiddenSegmentIds: masks.hiddenSegmentIds,
@@ -5374,7 +5385,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         clickButton &&
         partId === null &&
         rigHit === null &&
-        onSelectSocketGroupRef.current !== undefined
+        onSelectSocketGroupRef.current !== undefined &&
+        socketSelectionEnabledRef.current
       ) {
         const socketGroupId = pickSocketAt(event.clientX, event.clientY)
         if (socketGroupId !== null) {

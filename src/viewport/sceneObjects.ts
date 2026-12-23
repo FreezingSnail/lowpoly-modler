@@ -2346,6 +2346,15 @@ export function createSocketGuides(
   const root = new THREE.Group()
   root.name = 'SocketGuides'
   root.userData.editorOnly = true
+  const groupIndex = groupsById ?? new Map(document.groups.map((group) => [group.id, group]))
+  const insideMarkedProp = (group: GroupRecord): boolean => {
+    let current: GroupRecord | undefined = group
+    while (current !== undefined) {
+      if (current.extras?.modlerProp === 1) return true
+      current = current.parentGroupId === null ? undefined : groupIndex.get(current.parentGroupId)
+    }
+    return false
+  }
   for (const group of document.groups) {
     const socket = socketOf(group)
     if (socket === null) {
@@ -2368,9 +2377,11 @@ export function createSocketGuides(
     axes.userData.socketGroupId = group.id
     holder.add(axes)
 
-    const label = socketLabelSprite(socket.name, axisLength)
-    label.userData.socketGroupId = group.id
-    holder.add(label)
+    if (!insideMarkedProp(group)) {
+      const label = socketLabelSprite(socket.name, axisLength)
+      label.userData.socketGroupId = group.id
+      holder.add(label)
+    }
 
     const hit = new THREE.Mesh(
       new THREE.SphereGeometry(Math.max(axisLength / 2, 0.05), 8, 6),

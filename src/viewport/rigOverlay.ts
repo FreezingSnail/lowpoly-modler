@@ -126,6 +126,8 @@ export interface RigOverlaySyncOptions {
   readonly showJoints?: boolean
   /** Name labels; omitted keeps the current value. */
   readonly showLabels?: boolean
+  /** Joints whose labels are suppressed because they belong to a marked prop. */
+  readonly hiddenLabelJointIds?: RigIdCollection
   /** Local axes; omitted keeps the current value. */
   readonly showAxes?: boolean
   /** Explicitly hidden joints; hidden wins over isolation. */
@@ -894,6 +896,7 @@ export class RigOverlay {
       typeof options.hoveredId === 'string' && options.hoveredId !== ''
         ? options.hoveredId
         : null
+    const hiddenLabelJointIds = toIdSet(options.hiddenLabelJointIds)
 
     this.syncEpoch += 1
     const epoch = this.syncEpoch
@@ -995,7 +998,7 @@ export class RigOverlay {
           changed = true
         }
       }
-      if (this.showLabelsState) {
+      if (this.showLabelsState && !hiddenLabelJointIds.has(joint.id)) {
         const labelText = readableJointName(joint)
         if (entry.label === null) {
           entry.label = createLabelEntry(

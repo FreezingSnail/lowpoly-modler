@@ -702,6 +702,16 @@ describe('RigOverlay geometry styles and isolation', () => {
       fake.restore()
     }
   })
+
+  it('suppresses marked prop descendant names while retaining rig geometry and hit targets', () => {
+    const overlay = new RigOverlay({ showLabels: true })
+    const hidden = model.joints[0].id
+    overlay.sync(model, { showLabels: true, hiddenLabelJointIds: [hidden] })
+    expect(findOptionalObject(overlay.root, `rig-label:${hidden}`)).toBeUndefined()
+    expect(overlay.hitTargets.some((target) => target.id === hidden)).toBe(true)
+    expect(overlay.jointCount).toBe(model.jointIds.length)
+    overlay.dispose()
+  })
 })
 
 describe('RigOverlay masks, states and zero-length chains', () => {

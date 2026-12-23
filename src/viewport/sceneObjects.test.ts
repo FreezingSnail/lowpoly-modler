@@ -42,6 +42,7 @@ import {
   coalesceFaceSpans,
   collectOutlineSegments,
   createPartObject,
+  createSocketGuides,
   instanceGeometryBytesEqual,
   instanceGeometrySignature,
   isSupportedInstanceTransform,
@@ -99,6 +100,21 @@ function mappedPlanePart(id = 'part-plane'): PartRecord {
     mesh: { vertices: plane.mesh.vertices, faces: [mappedFace] },
   }
 }
+
+describe('prop socket guide labels', () => {
+  it('omits socket text for prop descendants while retaining non-text guides and hit targets', () => {
+    const propRoot = createGroup({ id: 'prop-root', name: 'Hand', extras: { modlerProp: 1 } })
+    const propSocket = createGroup({
+      id: 'prop-socket', name: 'Grip contact', parentGroupId: propRoot.id,
+      extras: { socket: { version: 1, name: 'Grip contact', role: 'mount' } },
+    })
+    const guides = createSocketGuides(createProject({ groups: [propRoot, propSocket] }))
+    const propHolder = guides.children.find((child) => child.userData.socketGroupId === propSocket.id)
+    expect(propHolder?.children.some((child) => child instanceof THREE.Sprite)).toBe(false)
+    expect(propHolder?.children.some((child) => child instanceof THREE.AxesHelper)).toBe(true)
+    expect(propHolder?.children.some((child) => child.userData.socketGroupId === propSocket.id && child.name.endsWith('-hit'))).toBe(true)
+  })
+})
 
 const COLOUR_A: Rgba = [200, 40, 30, 255]
 const COLOUR_B: Rgba = [30, 90, 200, 255]
