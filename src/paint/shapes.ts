@@ -180,17 +180,28 @@ export function drawShapePixels(
   face: MappedFace,
   request: Pick<ShapeDrawRequest, 'kind' | 'start' | 'end' | 'color'>,
 ): PaintFacePixelsResult {
+  return drawShapesPixels(texture, face, [request])
+}
+
+/**
+ * Apply an ordered shape batch to one private texture copy. The copy is
+ * created only when a covered texel actually changes; subsequent shapes
+ * observe the preceding writes, matching repeated drawShapePixels calls.
+ */
+export function drawShapesPixels(
+  texture: TextureRecord,
+  face: MappedFace,
+  requests: ReadonlyArray<Pick<ShapeDrawRequest, 'kind' | 'start' | 'end' | 'color'>>,
+): PaintFacePixelsResult {
   const coverage = facePaintCoverage(texture, face)
-  if (coverage === null) {
+  if (coverage === null || requests.length === 0) {
     return { pixels: texture.pixels, changed: false }
   }
 
   const { bounds, polygon } = coverage
-  const pixels = texture.pixels.slice()
-  const color = request.color
-  let changed = false
+  let pixels = texture.pixels
 
-  const paintPoint = (point: PixelPoint): void => {
+  const paintPoint = (point: PixelPoint, color: Rgba): void => {
     if (!containsPixel(bounds, point)) {
       return
     }
@@ -199,55 +210,45 @@ export function drawShapePixels(
     }
 
     const offset = (point.y * texture.width + point.x) * 4
+    const source = pixels
     if (
-      pixels[offset] === color[0] &&
-      pixels[offset + 1] === color[1] &&
-      pixels[offset + 2] === color[2] &&
-      pixels[offset + 3] === color[3]
+      source[offset] === color[0] &&
+      source[offset + 1] === color[1] &&
+      source[offset + 2] === color[2] &&
+      source[offset + 3] === color[3]
     ) {
       return
     }
 
+    if (pixels === texture.pixels) pixels = texture.pixels.slice()
     pixels[offset] = color[0]
     pixels[offset + 1] = color[1]
     pixels[offset + 2] = color[2]
     pixels[offset + 3] = color[3]
-    changed = true
   }
 
-  if (request.kind === 'line' || request.kind === 'rectangle') {
-    for (const point of shapeOutlinePixels(
-      request.kind,
-      request.start,
-      request.end,
-    )) {
-      paintPoint(point)
-    }
-  } else {
-    const clipped = intersectPixelRects(
-      bounds,
-      filledShapeRect(request.start, request.end),
-    )
-    if (clipped === null) {
-      return { pixels: texture.pixels, changed: false }
-    }
+  for (const request of requests) {
+    const color = request.color
+    if (request.kind === 'line' || request.kind === 'rectangle') {
+      for (const point of shapeOutlinePixels(request.kind, request.start, request.end)) {
+        paintPoint(point, color)
+      }
+    } else {
+      const clipped = intersectPixelRects(bounds, filledShapeRect(request.start, request.end))
+      if (clipped === null) continue
 
-    for (let y = clipped.y; y < clipped.y + clipped.height; y += 1) {
-      for (let x = clipped.x; x < clipped.x + clipped.width; x += 1) {
-        if (
-          !pointInFilledShape(request.kind, request.start, request.end, {
-            x,
-            y,
-          })
-        ) {
-          continue
+      for (let y = clipped.y; y < clipped.y + clipped.height; y += 1) {
+        for (let x = clipped.x; x < clipped.x + clipped.width; x += 1) {
+          if (!pointInFilledShape(request.kind, request.start, request.end, { x, y })) {
+            continue
+          }
+          paintPoint({ x, y }, color)
         }
-        paintPoint({ x, y })
       }
     }
   }
 
-  return changed
+  return pixels !== texture.pixels
     ? { pixels, changed: true }
     : { pixels: texture.pixels, changed: false }
 }

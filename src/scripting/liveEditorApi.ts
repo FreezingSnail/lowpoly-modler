@@ -702,7 +702,7 @@ import {
 import { AssetCheckError, analyzeAsset } from './assetCheck'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
-import { drawShapePixels } from '../paint/shapes'
+import { drawShapePixels, drawShapesPixels } from '../paint/shapes'
 import {
   createHeightMap,
   drawHeightShapePixels,
@@ -20931,18 +20931,11 @@ function applyDrawFaceShapes(
     )
   }
 
-  let current = texture
-  let changed = false
-  for (const shape of resolved) {
-    const painted = drawShapePixels(current, face, shape)
-    if (painted.changed) {
-      changed = true
-      current = { ...current, pixels: painted.pixels }
-    }
-  }
-  if (!changed) {
+  const painted = drawShapesPixels(texture, face, resolved)
+  if (!painted.changed) {
     return working
   }
+  const current = { ...texture, pixels: painted.pixels }
   recordAffected(affected, 'face', face.id)
   recordAffected(affected, 'texture', texture.id)
   return {

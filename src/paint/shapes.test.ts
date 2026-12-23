@@ -15,6 +15,7 @@ import {
   drawShapeInDocument,
   drawShapeInSession,
   drawShapePixels,
+  drawShapesPixels,
   shapeOutlinePixels,
   type ShapeDrawRequest,
 } from './shapes'
@@ -167,6 +168,57 @@ describe('shapeOutlinePixels', () => {
 })
 
 describe('drawShapePixels', () => {
+  it('matches the ordered single-shape fold while allocating one batch buffer', () => {
+    const texture = atlasPage()
+    const face = quadFace()
+    const shapes = [
+      request(face, { start: { x: 98.5, y: 2.5 }, end: { x: 115.5, y: 2.5 } }),
+      request(face, { kind: 'filled-rectangle', start: { x: 102.5, y: 2.5 }, end: { x: 106.5, y: 8.5 }, color: [40, 90, 170, 128] }),
+      request(face, { kind: 'line', start: { x: 102.5, y: 2.5 }, end: { x: 106.5, y: 2.5 }, color: INK }),
+    ]
+    let folded = texture
+    for (const shape of shapes) {
+      const result = drawShapePixels(folded, face, shape)
+      if (result.changed) folded = { ...folded, pixels: result.pixels }
+    }
+
+    const batch = drawShapesPixels(texture, face, shapes)
+    expect(batch.changed).toBe(true)
+    expect(batch.pixels).toEqual(folded.pixels)
+    expect(batch.pixels).not.toBe(texture.pixels)
+    expect(texture.pixels).toEqual(solidPixels(texture.width, texture.height, SENTINEL))
+  })
+
+  it('retains the source buffer when all writes have identical colors', () => {
+    const texture = atlasPage()
+    const face = quadFace()
+    const result = drawShapesPixels(texture, face, [
+      request(face, { color: SENTINEL }),
+      request(face, { color: SENTINEL }),
+    ])
+    expect(result.changed).toBe(false)
+    expect(result.pixels).toBe(texture.pixels)
+  })
+
+  it('clips every ordered batch shape to a nonrectangular UV island', () => {
+    const texture = atlasPage()
+    const face = triangleFace()
+    const shapes = [
+      request(face, { kind: 'filled-rectangle', start: { x: 96.5, y: 0.5 }, end: { x: 120.5, y: 24.5 } }),
+      request(face, { kind: 'line', start: { x: 120.5, y: 24.5 }, end: { x: 96.5, y: 24.5 }, color: [40, 90, 170, 128] }),
+    ]
+    let folded = texture
+    for (const shape of shapes) {
+      const result = drawShapePixels(folded, face, shape)
+      if (result.changed) folded = { ...folded, pixels: result.pixels }
+    }
+
+    const batch = drawShapesPixels(texture, face, shapes)
+    expect(batch.changed).toBe(true)
+    expect(batch.pixels).toEqual(folded.pixels)
+    expect(texel(batch.pixels, texture.width, 120, 24)).toEqual(SENTINEL)
+    expect(texel(batch.pixels, texture.width, 96, 24)).toEqual([40, 90, 170, 128])
+  })
   it('paints a clipped diagonal stripe inside one atlas slot', () => {
     const texture = atlasPage()
     const face = quadFace()
