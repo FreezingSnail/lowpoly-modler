@@ -754,6 +754,7 @@ describe('MCP scene tool schema', () => {
     expect((query.oneOf as JsonObject[]).map((entry) => entry.$ref)).toEqual([
       '#/$defs/summaryQuery',
       '#/$defs/groupsQuery',
+      '#/$defs/clipTrackSummaryQuery',
       '#/$defs/clipsQuery',
       '#/$defs/keysQuery',
       '#/$defs/facePaintQuery',
@@ -781,6 +782,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/reliefPagesQuery',
       '#/$defs/spatialQuery',
       '#/$defs/motionAnalysisQuery',
+      '#/$defs/solidPaletteQuery',
       '#/$defs/surfaceAnalysisQuery',
       '#/$defs/colorConsolidationProposalQuery',
       '#/$defs/camerasQuery',
@@ -1084,7 +1086,13 @@ describe('MCP scene tool schema', () => {
     expect(object(object(viewportStatsQuery.properties).kind).const).toBe(
       'viewport-stats',
     )
-    expect(Object.keys(object(viewportStatsQuery.properties))).toEqual(['kind'])
+    expect(object(viewportStatsQuery.properties).playbackWindowMs).toEqual({
+      type: 'integer', minimum: 250, maximum: 5000,
+    })
+    expect(object(definitions.solidPaletteQuery).properties).toMatchObject({
+      kind: { const: 'solid-palette' },
+      cursor: { $ref: '#/$defs/inspectionCursor' },
+    })
     expect(inspect.description).toContain('viewport-stats query')
     expect(inspect.inputSchema.description).toContain('viewport-stats query')
     const nodeMetadataQuery = object(definitions.nodeMetadataQuery)
@@ -1801,6 +1809,7 @@ describe('MCP scene tool schema', () => {
       'captureSharedRig',
       'clearSharedRig',
       'closeLoop',
+      'repeatNodeTracks',
       'setEdgeLength',
       'setFaceShading',
       'cutFace',
@@ -1817,6 +1826,7 @@ describe('MCP scene tool schema', () => {
       'latheProfile',
       'sweepProfile',
       'recolorFaces',
+      'remapSolidPalette',
       'paintGradient',
       'paintStripes',
       'createMaterial',

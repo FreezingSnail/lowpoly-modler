@@ -22,6 +22,7 @@ import {
   MAX_FACE_SELECTOR_IDS,
   MAX_RECOLORED_FACES_PER_COMMAND,
   validateEditBatch,
+  validateEditBatchTransaction,
   type ColorConsolidationProposalResult,
   type FaceSelector,
 } from './editDsl'
@@ -168,11 +169,11 @@ function mappedDocument(): ProjectDocument {
   })
 }
 
-function setup(document: ProjectDocument, lockedPartIds: string[] = []) {
+function setup(document: ProjectDocument, lockedPartIds: string[] = [], hiddenPartIds: string[] = []) {
   const session = new EditorSession(document)
   const api = createLiveEditorApi({
     session,
-    getPartViewState: () => createPartViewState({ lockedPartIds }),
+    getPartViewState: () => createPartViewState({ lockedPartIds, hiddenPartIds }),
   })
   return { session, api }
 }
@@ -633,6 +634,74 @@ describe('recolor-faces planner', () => {
     )
     expect(r2.ok).toBe(true)
     expect(paintState(bulk.session.document)).toEqual(paintState(sequential.session.document))
+  })
+
+  it('remaps exact original solid colors simultaneously and preserves mapped faces', () => {
+    const start = mixedDocument()
+    const { session, api } = setup(start)
+    const result = api.execute(batch(0, [{
+      type: 'remap-solid-palette',
+      selector: { partId: 'part-m' },
+      mappings: [{ from: ORIG, to: NEW }],
+    }]))
+    expect(result.ok).toBe(true)
+    const after = session.document
+    const solid = findPart(after, 'part-m').mesh.faces.find((face) => face.id === 'part-m-face-back')
+    const mapped = findPart(after, 'part-m').mesh.faces.find((face) => face.id === 'part-m-face-front')
+    expect(solid?.baseColor).toEqual(NEW)
+    expect(mapped?.baseColor).toEqual(ORIG)
+    expect(mapped?.textureId).not.toBeNull()
+    expect(session.undo()).toBe(true)
+    expect(session.document).toEqual(start)
+  })
+
+  it('pages original solid palette inventory with stable protected counts', () => {
+    const { api } = setup(mixedDocument())
+    const result = api.inspectDetails({ kind: 'solid-palette', partId: 'part-m' }) as {
+      kind: string
+      examinedFaceCount: number
+      protectedFaceCount: number
+      exclusions: { mapped: number; materialBound: number; alpha: number }
+      colors: Array<{ color: Rgba; eligibleFaceCount: number }>
+      nextCursor: unknown
+    }
+    expect(result.kind).toBe('solid-palette')
+    expect(result.examinedFaceCount).toBe(6)
+    expect(result.exclusions.mapped).toBe(2)
+    expect(result.exclusions.materialBound).toBe(0)
+    expect(result.protectedFaceCount).toBe(2)
+    expect(result.colors.reduce((count, row) => count + row.eligibleFaceCount, 0)).toBe(4)
+    expect(result.nextCursor).toBeNull()
+  })
+
+  it('rejects overlapping palette ranges across transaction chunks', () => {
+    const issues = validateEditBatchTransaction({
+      dslVersion: 1,
+      baseRevision: 0,
+      chunks: [
+        { commands: [{ type: 'remap-solid-palette', selector: { partId: 'p', faceIndexRange: { start: 0, end: 10 } }, mappings: [{ from: ORIG, to: NEW }] }] },
+        { commands: [{ type: 'remap-solid-palette', selector: { partId: 'p', faceIndexRange: { start: 10, end: 20 } }, mappings: [{ from: NEW, to: ORIG }] }] },
+      ],
+    })
+    expect(issues).toContainEqual(expect.objectContaining({ code: 'overlapping-palette-ranges' }))
+  })
+
+  it('keeps palette identity as a no-op and aborts hidden selections', () => {
+    const start = mixedDocument()
+    const identity = setup(start)
+    const noOp = identity.api.execute(batch(0, [{
+      type: 'remap-solid-palette', selector: { partId: 'part-m' }, mappings: [{ from: ORIG, to: ORIG }],
+    }]))
+    expect(noOp.ok).toBe(true)
+    expect(identity.session.document).toBe(start)
+    expect(identity.session.canUndo).toBe(false)
+    const hidden = setup(start, [], ['part-m'])
+    const rejected = hidden.api.execute(batch(0, [{
+      type: 'remap-solid-palette', selector: { partId: 'part-m' }, mappings: [{ from: ORIG, to: NEW }],
+    }]))
+    expect(rejected.ok).toBe(false)
+    expect(hidden.session.document).toBe(start)
+    expect(hidden.session.canUndo).toBe(false)
   })
 
   it('stale explicit id rejects the whole batch untouched (even after an earlier good command)', () => {

@@ -159,7 +159,7 @@ export function countEditBatchPreflightDocument(
 
 /** Totals of the ids an applied batch would report as affected. */
 export function countEditBatchPreflightAffected(
-  affected: Required<EditBatchAffectedIds>,
+  affected: Required<Omit<EditBatchAffectedIds, 'paletteSkips'>> & Pick<EditBatchAffectedIds, 'paletteSkips'>,
 ): EditBatchPreflightAffectedCounts {
   return {
     partCount: affected.partIds.length,
@@ -204,7 +204,7 @@ export interface EditBatchPreflightCosts {
 export function buildEditBatchPreflightCosts(
   before: ProjectDocument,
   planned: ProjectDocument,
-  affected: Required<EditBatchAffectedIds>,
+  affected: Required<Omit<EditBatchAffectedIds, 'paletteSkips'>> & Pick<EditBatchAffectedIds, 'paletteSkips'>,
   expansion: {
     generatedParts: number
     generatedFaces: number

@@ -961,6 +961,42 @@
       }
     },
     {
+      "name": "recipe-solid-palette-example",
+      "query": {
+        "kind": "solid-palette",
+        "partId": "part-sign"
+      }
+    },
+    {
+      "name": "recipe-solid-palette-next-page",
+      "query": {
+        "kind": "solid-palette",
+        "partId": "part-sign",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-clip-track-summary-example",
+      "query": {
+        "kind": "clip-track-summary",
+        "clipId": "clip-idle"
+      }
+    },
+    {
+      "name": "recipe-clip-track-summary-next-page",
+      "query": {
+        "kind": "clip-track-summary",
+        "clipId": "clip-idle",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
       "name": "recipe-surface-analysis-example",
       "query": {
         "kind": "surface-analysis",

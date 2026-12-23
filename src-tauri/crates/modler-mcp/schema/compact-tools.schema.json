@@ -48,6 +48,11 @@
                 "type": "string",
                 "minLength": 1
               },
+              "playbackWindowMs": {
+                "type": "integer",
+                "minimum": 250,
+                "maximum": 5000
+              },
               "cameraId": {
                 "type": "string",
                 "minLength": 1,
@@ -131,9 +136,9 @@
         "additionalProperties": false,
         "required": [
           "dslVersion",
-          "baseRevision",
-          "commands"
+          "baseRevision"
         ],
+        "description": "Supply exactly one of commands or chunks. Chunks share one revision, atomic result and undo step.",
         "properties": {
           "dslVersion": {
             "type": "integer",
@@ -206,6 +211,7 @@
                     "capture-shared-rig",
                     "clear-shared-rig",
                     "close-loop",
+                    "repeat-node-tracks",
                     "set-edge-length",
                     "set-face-shading",
                     "cut-face",
@@ -222,6 +228,7 @@
                     "lathe-profile",
                     "sweep-profile",
                     "recolor-faces",
+                    "remap-solid-palette",
                     "paint-gradient",
                     "paint-stripes",
                     "create-material",

@@ -630,15 +630,15 @@ describe('generated MCP apply_edits schema', () => {
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
     const commands = apply.inputSchema.properties as Record<string, any>
-    expect(commands.commands.items.properties.type.enum).toHaveLength(129)
+    expect(commands.commands.items.properties.type.enum).toHaveLength(131)
     expect(commands.commands.items.properties.type.enum).toContain(
       'create-shape',
     )
     expect(apply.inputSchema.required).toEqual([
       'dslVersion',
       'baseRevision',
-      'commands',
     ])
+    expect(commands.chunks.maxItems).toBe(4)
 
     const dir = mkdtempSync(join(tmpdir(), 'lowpoly-modler-compact-'))
     tempDirs.push(dir)
@@ -731,6 +731,7 @@ describe('generated MCP apply_edits schema', () => {
       'capture-shared-rig',
       'clear-shared-rig',
       'close-loop',
+      'repeat-node-tracks',
       'set-edge-length',
       'set-face-shading',
       'cut-face',
@@ -747,6 +748,7 @@ describe('generated MCP apply_edits schema', () => {
       'lathe-profile',
       'sweep-profile',
       'recolor-faces',
+      'remap-solid-palette',
       'paint-gradient',
       'paint-stripes',
       'create-material',
@@ -1582,6 +1584,7 @@ describe('generated MCP apply_edits schema', () => {
         },
         { type: 'clear-shared-rig' },
         { type: 'close-loop', clipId: 'clip-wave' },
+        { type: 'repeat-node-tracks', sourceClipId: 'clip-wave', clipId: 'clip-long', cycles: 4, nodeIds: ['part-planet'] },
         {
           type: 'set-edge-length',
           partId: 'part-awning',
@@ -1728,6 +1731,11 @@ describe('generated MCP apply_edits schema', () => {
             orientation: { axis: 'y', sign: 'positive' },
           },
           color: [200, 100, 50, 255],
+        },
+        {
+          type: 'remap-solid-palette',
+          selector: { partId: 'part-planet' },
+          mappings: [{ from: [31, 35, 43, 255], to: [60, 66, 75, 255] }],
         },
         {
           type: 'paint-gradient',
@@ -2416,7 +2424,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 129
+    // The generated catalog describes the same batch: the demo covers all 131
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

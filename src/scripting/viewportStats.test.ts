@@ -107,11 +107,17 @@ function expectInspectionError(fn: () => unknown, code: string): void {
 describe('viewport-stats inspection query', () => {
   it('validates the exact record only', () => {
     expect(validateInspectionQuery({ kind: 'viewport-stats' })).toEqual([])
+    expect(validateInspectionQuery({ kind: 'viewport-stats', playbackWindowMs: 2000 })).toEqual([])
     const invalid: unknown[] = [
       { kind: 'viewport-stats', cursor: { revision: 0, offset: 1 } },
       { kind: 'viewport-stats', groupId: 'group-1' },
       { kind: 'viewport-stats', includeDescendants: true },
       { kind: 'viewport-stats', baseRevision: 0 },
+      { kind: 'viewport-stats', playbackWindowMs: 249 },
+      { kind: 'viewport-stats', playbackWindowMs: 5001 },
+      { kind: 'viewport-stats', playbackWindowMs: 250.5 },
+      { kind: 'viewport-stats', playbackWindowMs: '2000' },
+      { kind: 'viewport-stats', playbackWindowMs: 2000, cursor: null },
     ]
     const { api } = setup()
     for (const query of invalid) {
@@ -285,4 +291,30 @@ describe('viewport-stats inspection query', () => {
       receipt: null,
     })
   })
+})
+
+it('reads opt-in playback through the live API and suppresses paused and outdated observations', () => {
+  let playing = true
+  let revision = 0
+  const { api, session } = setup({
+    getViewportStats: () => observation(receipt(revision, session.generation), {
+      playbackActive: playing,
+      playbackFrames: [0, 10, 30, 60].map((monotonicMs, frame) => ({
+        monotonicMs, revision, generation: session.generation, clipId: 'storm',
+        frame, calls: 12, triangles: 120, viewportWidth: 640, viewportHeight: 480,
+      })),
+    }),
+  })
+  const query = { kind: 'viewport-stats', playbackWindowMs: 500 }
+  expect(stats(api)).not.toHaveProperty('playback')
+  expect(stats(api, query).playback).toMatchObject({
+    completedFrameHz: 50, sampleCount: 4, observedDurationMs: 60,
+    medianIntervalMs: 20, p95IntervalMs: 30, meanCalls: 12, meanTriangles: 120,
+  })
+  playing = false
+  expect(stats(api, query).playback).toMatchObject({ reason: 'not-playing', completedFrameHz: null })
+  playing = true
+  revision++
+  expect(stats(api, query).playback).toMatchObject({ reason: 'stale', completedFrameHz: null })
+  expect(session.revision).toBe(0)
 })

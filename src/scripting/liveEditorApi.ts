@@ -558,6 +558,7 @@ import { insetFaceWithPaint } from '../editor/insetFacePaint'
 import { setFaceSmoothShading } from '../editor/faceShading'
 import { faceNormal, triangulateFace } from '../editor/faceGeometry'
 import { measureSurfaceEvidence } from './surfaceEvidence'
+import { inspectSolidPalette, solidPaletteLookup } from './solidPalette'
 import { measureWorldSurface, roundSurfaceValue } from './worldSurfaceArea'
 import { cutFace } from '../editor/cutFace'
 import { bevelEdge } from '../editor/bevelEdge'
@@ -635,6 +636,7 @@ import {
   moveCameraKey,
   moveKey,
   renameClip,
+  repeatNodeTracks,
   replaceCameraKeysInRange,
   setCameraKey,
   setClipLength,
@@ -1617,7 +1619,7 @@ class EditPlanError extends Error {
 
 interface PlannedBatch {
   document: ProjectDocument
-  affected: Required<EditBatchAffectedIds>
+  affected: Required<Omit<EditBatchAffectedIds, 'paletteSkips'>> & Pick<EditBatchAffectedIds, 'paletteSkips'>
   /** Gross generated expansion charged across this batch (preflight cost). */
   expansion: {
     generatedParts: number
@@ -1640,6 +1642,7 @@ interface MutableAffected {
   cameraEdits: CameraEditReceipt[]
   vertexIds: Set<string>
   sharedRigChanged: boolean
+  paletteSkips?: { mapped: number; materialBound: number; alpha: number; missingSource: number }
   /**
    * Gross generated totals across the commands planned so far in this
    * batch (new part/face/vertex ids per command, summed). Expansion
@@ -2417,6 +2420,42 @@ function inspectReliefPages(
     nextCursor:
       nextOffset < rows.length ? { revision, offset: nextOffset } : null,
   }
+}
+
+function inspectClipTrackSummary(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'clip-track-summary' }>,
+): Extract<SceneInspectionQueryResult, { kind: 'clip-track-summary' }> {
+  requireCursorRevision(query.cursor, revision)
+  const clip = resolveSpatialClip(document, query.clipId)
+  const offset = pageOffset(query.cursor, clip.tracks.length)
+  const result: Extract<SceneInspectionQueryResult, { kind: 'clip-track-summary' }> = {
+    kind: query.kind, revision, clipId: clip.id, endFrame: clip.endFrame, loop: clip.loop,
+    lanes: {
+      model: clip.tracks.length, camera: clip.cameraTracks?.length ?? 0,
+      cuts: clip.cameraCuts?.length ?? 0, markers: clip.markers?.length ?? 0,
+      texture: clip.textureKeys?.length ?? 0,
+    },
+    items: [], nextCursor: null,
+  }
+  for (let i = offset; i < clip.tracks.length && result.items.length < MAX_INSPECTION_PAGE_ROWS; i++) {
+    const track = clip.tracks[i]
+    result.items.push({
+      nodeId: track.nodeId, keyCount: track.keys.length,
+      hasStart: track.keys.some(key => key.frame === 0),
+      hasEnd: track.keys.some(key => key.frame === clip.endFrame),
+      closed: evaluateLoopClosure(document, { ...clip, tracks: [track] }).closed,
+    })
+    result.nextCursor = i + 1 < clip.tracks.length ? { revision, offset: i + 1 } : null
+    if (utf8ByteLength(JSON.stringify(result)) > MAX_PARTS_FACES_PAGE_BYTES) {
+      if (i === offset) failInspection('invalid-arguments', 'track summary row exceeds page budget')
+      result.items.pop()
+      result.nextCursor = { revision, offset: i }
+      break
+    }
+  }
+  return result
 }
 
 /** Stored clip page. Clip ordering is the document order. */
@@ -3464,6 +3503,51 @@ function resolveScopedParts(
     return document.parts.filter((part) => part.parentGroupId === query.groupId)
   }
   return [...document.parts]
+}
+
+function inspectSolidPalettePage(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'solid-palette' }>,
+): Extract<SceneInspectionQueryResult, { kind: 'solid-palette' }> {
+  requireCursorRevision(query.cursor, revision)
+  const parts = resolveScopedParts(document, query)
+  const inventory = inspectSolidPalette({ ...document, parts })
+  // One cursor covers both lists. Even a single color may span thousands of parts.
+  const count = inventory.colors.length + inventory.partTotals.length
+  const offset = pageOffset(query.cursor, count)
+  const colors: Array<(typeof inventory.colors)[number] & { omittedPartCount?: number }> = []
+  const partTotals: typeof inventory.partTotals = []
+  const result = {
+    kind: 'solid-palette' as const,
+    revision,
+    scope: scopedEcho(query),
+    examinedFaceCount: inventory.examinedFaceCount,
+    protectedFaceCount: inventory.protectedFaceCount,
+    exclusions: inventory.exclusions,
+    partTotals,
+    colors,
+    nextCursor: null as SceneInspectionCursor | null,
+  }
+  for (let i = offset; i < count && i - offset < MAX_INSPECTION_PAGE_ROWS; i++) {
+    const color = inventory.colors[i]
+    if (color) {
+      const partIds = color.partIds.slice(0, 8)
+      const omitted = color.partIds.length - partIds.length
+      colors.push({ ...color, partIds, ...(omitted ? { omittedPartCount: omitted } : {}) })
+    } else {
+      partTotals.push(inventory.partTotals[i - inventory.colors.length])
+    }
+    result.nextCursor = i + 1 < count ? { revision, offset: i + 1 } : null
+    if (utf8ByteLength(JSON.stringify(result)) > MAX_PARTS_FACES_PAGE_BYTES) {
+      if (i === offset) failInspection('invalid-arguments', 'palette row exceeds page budget, use a smaller part scope')
+      if (color) colors.pop()
+      else partTotals.pop()
+      result.nextCursor = { revision, offset: i }
+      break
+    }
+  }
+  return result
 }
 
 /** Normalized scope echoed on scoped parts and faces results. */
@@ -7280,7 +7364,41 @@ function inspectEditBatchPreflight(
     ])
   }
 
+  const repeats = addressed.flatMap(({ command }) =>
+    command.type === 'repeat-node-tracks' ? [command] : [],
+  )
+  let repeat
+  if (repeats.length) {
+    const { sourceClipId, clipId, cycles } = repeats[0]
+    const source = resolveSpatialClip(document, sourceClipId)
+    const selected = new Set(repeats.flatMap(command => command.nodeIds))
+    const animated = new Set(source.tracks.map(track => track.nodeId))
+    const parents = new Map([...document.groups, ...document.parts].map(node => [node.id, node.parentGroupId]))
+    const missing = new Set<string>()
+    for (const id of selected) {
+      for (let parent = parents.get(id); parent; parent = parents.get(parent)) {
+        if (animated.has(parent) && !selected.has(parent)) missing.add(parent)
+      }
+    }
+    repeat = {
+      sourceClipId, clipId, selectedTrackCount: selected.size,
+      generatedKeyCount: resolveClipTracks(document, source).reduce((total, track) =>
+        total + (selected.has(track.nodeId) ? cycles * (track.keys.length - 1) + 1 : 0), 0),
+      endFrame: source.endFrame * cycles,
+      omitted: {
+        model: source.tracks.length - selected.size,
+        camera: source.cameraTracks?.length ?? 0,
+        cuts: source.cameraCuts?.length ?? 0,
+        markers: source.markers?.length ?? 0,
+        texture: source.textureKeys?.length ?? 0,
+      },
+      unselectedAnimatedParentIds: [...missing].slice(0, 32),
+      omittedParentCount: Math.max(0, missing.size - 32),
+    }
+  }
   return {
+    ...(repeat ? { repeat } : {}),
+    ...(planned.affected.paletteSkips ? { paletteSkips: planned.affected.paletteSkips } : {}),
     kind: 'edit-batch-preflight',
     ok: true,
     complete: true,
@@ -8357,7 +8475,7 @@ function recordAffected(
 }
 
 /** Emit optional ID families only when the commit changed at least one. */
-function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffectedIds {
+function affectedIds(affected: Required<Omit<EditBatchAffectedIds, 'paletteSkips'>> & Pick<EditBatchAffectedIds, 'paletteSkips'>): EditBatchAffectedIds {
   const result: EditBatchAffectedIds = {
     partIds: affected.partIds,
     faceIds: affected.faceIds,
@@ -8385,6 +8503,9 @@ function affectedIds(affected: Required<EditBatchAffectedIds>): EditBatchAffecte
   }
   if (affected.sharedRigChanged) {
     result.sharedRigChanged = true
+  }
+  if ('paletteSkips' in affected && affected.paletteSkips !== undefined) {
+    result.paletteSkips = affected.paletteSkips
   }
   return result
 }
@@ -18767,6 +18888,56 @@ function applyRecolorFaces(
   )
 }
 
+function applyRemapSolidPalette(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'remap-solid-palette' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const path = `commands[${index}]`
+  const resolved = resolveSelectorCapped(working, command.selector, path, index)
+  const mappings = solidPaletteLookup(command.mappings)
+  const { partId } = command.selector
+  if (isPartHidden(partId, viewState)) {
+    fail(issue('part-hidden', `${path}.selector`, index, 'selector', `part "${partId}" is hidden`))
+  }
+  // The exact one-part selector already resolved its owner. Looking the
+  // owner up again per face would scan the mesh quadratically.
+  requireUnlocked(partLockedBlock(working, partId, viewState), path, index, 'selector')
+  const changes = new Map<number, Rgba>()
+  const skipped = { mapped: 0, materialBound: 0, alpha: 0, missingSource: 0 }
+  for (const match of resolved) {
+    const face = working.parts[match.partIndex].mesh.faces[match.faceIndex]
+    if (face.textureId !== null) { skipped.mapped += 1; continue }
+    if (face.materialId != null) { skipped.materialBound += 1; continue }
+    if (face.baseColor[3] !== 255) { skipped.alpha += 1; continue }
+    const target = mappings.get(face.baseColor.join(','))
+    if (target === undefined) { skipped.missingSource += 1; continue }
+    if (rgbaEqual(face.baseColor, target)) continue
+    changes.set(match.faceIndex, target)
+  }
+  const previousSkips = affected.paletteSkips
+  affected.paletteSkips = previousSkips === undefined ? skipped : {
+    mapped: previousSkips.mapped + skipped.mapped,
+    materialBound: previousSkips.materialBound + skipped.materialBound,
+    alpha: previousSkips.alpha + skipped.alpha,
+    missingSource: previousSkips.missingSource + skipped.missingSource,
+  }
+  if (changes.size === 0) return working
+  const parts = working.parts.slice()
+  const partIndex = resolved[0].partIndex
+  const part = parts[partIndex]
+  const faces = part.mesh.faces.slice()
+  for (const [faceIndex, color] of changes) {
+    const face = faces[faceIndex]
+    recordAffected(affected, 'face', face.id)
+    faces[faceIndex] = { ...face, baseColor: cloneRgba(color) }
+  }
+  parts[partIndex] = { ...part, mesh: { ...part.mesh, faces } }
+  return { ...working, parts }
+}
+
 /** One selector match paired with its computed flat colour. */
 interface BulkPaintTarget {
   match: ResolvedFaceSelectorFace
@@ -21861,6 +22032,16 @@ function applySetKey(
   })
   recordAffected(affected, 'clip', clip.id)
   return next
+}
+
+function applyRepeatNodeTracks(working: ProjectDocument, command: Extract<EditCommand, { type: 'repeat-node-tracks' }>, index: number, affected: MutableAffected, allowDisjointAppend = false): ProjectDocument {
+  try {
+    const next = repeatNodeTracks(working, command.sourceClipId, command.clipId, command.nodeIds, command.cycles, allowDisjointAppend)
+    recordAffected(affected, 'clip', command.clipId)
+    return next
+  } catch (error) {
+    return fail(issue('edit-failed', `commands[${index}]`, index, 'nodeIds', error instanceof Error ? error.message : 'Cannot repeat node tracks'))
+  }
 }
 
 function applyMoveKey(
@@ -30271,6 +30452,8 @@ function applyPlannedCommand(
       return applyDeleteClip(working, command, index, affected)
     case 'set-key':
       return applySetKey(working, command, index, affected)
+    case 'repeat-node-tracks':
+      return applyRepeatNodeTracks(working, command, index, affected, true)
     case 'move-key':
       return applyMoveKey(working, command, index, affected)
     case 'delete-key':
@@ -30431,6 +30614,8 @@ function applyPlannedCommand(
       return applySetAssetProfile(working, command, index, viewState, affected)
     case 'recolor-faces':
       return applyRecolorFaces(working, command, index, viewState, affected)
+    case 'remap-solid-palette':
+      return applyRemapSolidPalette(working, command, index, viewState, affected)
     case 'paint-gradient':
       return applyPaintGradient(working, command, index, viewState, affected)
     case 'paint-stripes':
@@ -30690,6 +30875,7 @@ function finishPlannedBatch(
   return {
     document: working,
     affected: {
+      ...(affected.paletteSkips ? { paletteSkips: affected.paletteSkips } : {}),
       partIds: [...affected.partIds],
       faceIds: [...affected.faceIds],
       groupIds: [...affected.groupIds],
@@ -30753,6 +30939,7 @@ function planAddressedBatch(
   ) => void,
   generatedProfile = false,
 ): PlannedBatch {
+  const checkRepeat = validateRepeatTransactionLedger(document, addressed)
   const affected = newMutableAffected()
   let working = document
   for (const entry of addressed) {
@@ -30767,6 +30954,7 @@ function planAddressedBatch(
         affected,
         generatedProfile,
       )
+      checkRepeat?.(before, working, entry.command, entry.index, entry.path)
       accountGeneratedExpansion(
         before,
         working,
@@ -30798,6 +30986,76 @@ function planAddressedBatch(
     layout?.index ?? 0,
     layout?.path ?? addressed[0]?.path ?? `commands[0]`,
   )
+}
+
+/** Shared cross-command repeat accounting used by sync, async and preflight planning. */
+function validateRepeatTransactionLedger(
+  document: ProjectDocument,
+  addressed: readonly AddressedEditBatchCommand[],
+) {
+  const repeats = addressed.flatMap(({ command }) => command.type === 'repeat-node-tracks' ? [command] : [])
+  if (!repeats.length) return
+  const { sourceClipId, clipId } = repeats[0]
+  const source = document.clips.find(clip => clip.id === sourceClipId)
+  const resolved = new Map(source ? resolveClipTracks(document, source).map(track => [track.nodeId, track.keys.length]) : [])
+  const occupied = document.clips.some(clip => clip.id === clipId)
+  let created = false
+  let total = addressed.filter(({ command }) => command.type === 'set-key' && command.clipId === clipId).length
+  const used = new Set<string>()
+  for (const { command, path, index } of addressed) {
+    if (command.type === 'create-clip' && command.clipId === clipId) created = true
+    if ('clipId' in command && (command.clipId === sourceClipId ||
+      (command.clipId === clipId && ['delete-clip', 'update-clip', 'close-loop'].includes(command.type)))) {
+      fail(issue('edit-failed', path, index, 'clipId', 'Cannot modify the repeat source or change the destination lifecycle'))
+    }
+    if (command.type !== 'repeat-node-tracks') continue
+    if (!source || !created || occupied || command.sourceClipId !== sourceClipId || command.clipId !== clipId) {
+      fail(issue('edit-failed', path, index, 'clipId', 'Use one pre-existing source and one fresh target created earlier in this transaction'))
+    }
+    let count = 0
+    for (const id of command.nodeIds) {
+      const length = resolved.get(id)
+      if (used.has(id) || length === undefined) {
+        fail(issue('edit-failed', path, index, 'nodeIds', 'Duplicate selection or missing source track for ' + id))
+      }
+      used.add(id)
+      count += command.cycles * (length - 1) + 1
+    }
+    total += count
+    if (!Number.isSafeInteger(total) || count > 8192 || total > 16384) {
+      fail(issue('edit-failed', path, index, 'nodeIds', 'Select fewer tracks. Limit 8192 generated keys per command and 16384 target keys per transaction'))
+    }
+  }
+
+  // Check actual immutable planner results, including indirect group edits.
+  const nodes = new Map([...document.groups, ...document.parts].map(node => [node.id, node]))
+  for (const id of used) {
+    const parent = nodes.get(id)?.parentGroupId
+    if (parent) used.add(parent)
+  }
+  return (before: ProjectDocument, after: ProjectDocument, command: EditCommand, index: number, path: string) => {
+    if (after.clips.find(clip => clip.id === sourceClipId) !== source) {
+      fail(issue('edit-failed', path, index, 'clipId', 'Cannot replace the source clip during repeat'))
+    }
+    if (command.type !== 'repeat-node-tracks' && command.type !== 'set-key' && command.type !== 'create-clip') {
+      const previous = before.clips.find(clip => clip.id === clipId)?.tracks
+      if (previous !== after.clips.find(clip => clip.id === clipId)?.tracks) {
+        fail(issue('edit-failed', path, index, 'clipId', 'Use explicit set-key edits for variations during repeat'))
+      }
+    }
+    if (before.parts === after.parts && before.groups === after.groups) return
+    const current = new Map([...after.groups, ...after.parts].map(node => [node.id, node]))
+    for (const id of used) {
+      const old = nodes.get(id)
+      const next = current.get(id)
+      if (!old || !next || old.parentGroupId !== next.parentGroupId ||
+          (old !== next && (!vec3Equal(old.position, next.position) ||
+            !vec3Equal(old.scale, next.scale) || !vec3Equal(old.pivot, next.pivot) ||
+            !quaternionEqual(old.rotation, next.rotation)))) {
+        fail(issue('edit-failed', path, index, 'nodeIds', 'Cannot change the rest transform or parent of ' + id + ' during repeat'))
+      }
+    }
+  }
 }
 
 /** Plan the entire resulting document without touching the session. */
@@ -30846,6 +31104,7 @@ async function planBatchAsync(
     onWeldCandidate?: (index: number, candidate: PreparedWeldCandidate) => void
   },
 ): Promise<PlannedBatch> {
+  const checkRepeat = validateRepeatTransactionLedger(document, addressEditBatchCommands(commands))
   const affected = newMutableAffected()
   let working = document
   for (let index = 0; index < commands.length; index += 1) {
@@ -30883,6 +31142,7 @@ async function planBatchAsync(
         affected,
       )
     }
+    checkRepeat?.(before, working, command, index, `commands[${index}]`)
     accountGeneratedExpansion(before, working, command, index, affected)
     observers?.onCommandPlanned?.(before, command, index)
   }
@@ -32644,6 +32904,7 @@ export function createLiveEditorApi(
               options.getViewportStats === undefined
                 ? undefined
                 : options.getViewportStats(),
+            playbackWindowMs: query.playbackWindowMs,
           })
         case 'node-metadata':
           return inspectNodeMetadata(document, revision, query)
@@ -32673,6 +32934,8 @@ export function createLiveEditorApi(
             options.getProjectGeneration,
             sheetEvidenceCache,
           )
+        case 'solid-palette':
+          return inspectSolidPalettePage(document, revision, query)
         case 'color-consolidation-proposal':
           return inspectColorConsolidationProposal(
             session,
@@ -32807,6 +33070,8 @@ export function createLiveEditorApi(
           )
         case 'changes':
           return inspectChanges(query, revision, document)
+        case 'clip-track-summary':
+          return inspectClipTrackSummary(document, revision, query)
         case 'clips':
           return inspectClips(document, revision, query)
         case 'cameras':

@@ -902,7 +902,10 @@ function applyEditsSchema(commandTypes) {
   return {
     type: 'object',
     additionalProperties: false,
-    required: ['dslVersion', 'baseRevision', 'commands'],
+    // Compact hosts can discard combinators. Require the common envelope
+    // and let native validation enforce the commands/chunks exclusive choice.
+    required: ['dslVersion', 'baseRevision'],
+    description: 'Supply exactly one of commands or chunks. Chunks share one revision, atomic result and undo step.',
     properties: {
       dslVersion: { type: 'integer', const: 1 },
       baseRevision: int({
@@ -996,6 +999,7 @@ function inspectSceneSchema() {
           },
           groupId: string(),
           partId: string(),
+          playbackWindowMs: { type: 'integer', minimum: 250, maximum: 5000 },
           cameraId: string({
             description:
               'Saved camera id scope (cameras) or required target (camera-keys).',

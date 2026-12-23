@@ -632,6 +632,7 @@ const ROLE_SURFACE_COMMANDS: &[&str] = &[
     "paint-stripes",
     "project-uv",
     "recolor-faces",
+    "remap-solid-palette",
     "remove-relief",
     "set-face-shading",
     "set-instance-material-override",
@@ -655,6 +656,7 @@ const ROLE_ANIMATION_COMMANDS: &[&str] = &[
     "delete-clip",
     "delete-key",
     "move-key",
+    "repeat-node-tracks",
     "set-key",
     "set-pivot",
     "update-clip",
@@ -2894,8 +2896,8 @@ fn animation_recipes() -> Value {
             },
             {
                 "id": "keying",
-                "commands": ["set-key", "move-key", "delete-key", "close-loop"],
-                "guidance": "Key absolute parent-space poses at distinct frames; close open tracks only when frame-zero is the intended loop endpoint.",
+                "commands": ["set-key", "move-key", "delete-key", "close-loop", "repeat-node-tracks"],
+                "guidance": "Key absolute parent-space poses at distinct frames; close open tracks only when frame-zero is the intended loop endpoint. Repeat only selected closed local tracks into a fresh looping clip created earlier in the batch.",
             },
             {
                 "id": "motion-bake",

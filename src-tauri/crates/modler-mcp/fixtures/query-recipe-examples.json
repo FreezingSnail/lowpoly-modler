@@ -947,6 +947,80 @@
         }
       }
     },
+    "solid-palette": {
+      "query": {
+        "kind": "solid-palette",
+        "partId": "part-sign"
+      },
+      "result": {
+        "kind": "solid-palette",
+        "revision": 3,
+        "scope": {
+          "groupId": null,
+          "partId": "part-sign",
+          "includeDescendants": false
+        },
+        "examinedFaceCount": 2,
+        "protectedFaceCount": 0,
+        "exclusions": {
+          "mapped": 0,
+          "materialBound": 0,
+          "alpha": 0
+        },
+        "partTotals": [
+          {
+            "partId": "part-sign",
+            "eligible": 2,
+            "protected": 0
+          }
+        ],
+        "colors": [
+          {
+            "color": [
+              31,
+              35,
+              43,
+              255
+            ],
+            "eligibleFaceCount": 2,
+            "partIds": [
+              "part-sign"
+            ]
+          }
+        ],
+        "nextCursor": null
+      }
+    },
+    "clip-track-summary": {
+      "query": {
+        "kind": "clip-track-summary",
+        "clipId": "clip-idle"
+      },
+      "result": {
+        "kind": "clip-track-summary",
+        "revision": 3,
+        "clipId": "clip-idle",
+        "endFrame": 24,
+        "loop": false,
+        "lanes": {
+          "model": 1,
+          "camera": 1,
+          "cuts": 0,
+          "markers": 0,
+          "texture": 0
+        },
+        "items": [
+          {
+            "nodeId": "part-sign",
+            "keyCount": 1,
+            "hasStart": true,
+            "hasEnd": false,
+            "closed": true
+          }
+        ],
+        "nextCursor": null
+      }
+    },
     "surface-analysis": {
       "query": {
         "kind": "surface-analysis",

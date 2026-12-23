@@ -680,6 +680,9 @@ export type EditFieldSchemaKind =
   | 'partScope'
   | 'faceRef'
   | 'gradientStopList'
+  | 'paletteMappingList'
+  | 'paletteSelector'
+  | 'repeatNodeIds'
   | 'colorList'
   | 'scalarRange'
   | 'positiveScale'
@@ -2882,6 +2885,20 @@ export const CLOSE_LOOP_DECLARATION: EditCommandDeclaration = {
     'For a clip with loop enabled, copies the resolved frame-zero pose to the end frame of each open track. Already-closed and empty looping clips are no-ops; a one-shot clip rejects with clip-not-looping. Enable looping first through update-clip.',
 }
 
+/** `repeat-node-tracks`: bake selected closed tracks into a new clip. */
+export const REPEAT_NODE_TRACKS_DECLARATION: EditCommandDeclaration = {
+  type: 'repeat-node-tracks',
+  schemaName: 'repeatNodeTracks',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'repeat-node-tracks' },
+    { name: 'sourceClipId', required: true, kind: 'referenceId' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'cycles', required: true, kind: 'integer', minimum: 2, maximum: 32 },
+    { name: 'nodeIds', required: true, kind: 'repeatNodeIds' },
+  ],
+  description: 'Copies 1–32 distinct closed node tracks from a looping source into a new looping clip whose duration is cycles times the source duration.',
+}
+
 /** `set-edge-length`: one part edge resized symmetrically about its midpoint. */
 export const SET_EDGE_LENGTH_DECLARATION: EditCommandDeclaration = {
   type: 'set-edge-length',
@@ -4406,6 +4423,18 @@ export const RECOLOR_FACES_DECLARATION: EditCommandDeclaration = {
   ],
   description:
     'Recolours every selected face in one atomic command with fill-face/set-part per-face semantics: solid faces take the colour as baseColor; mapped faces are filled exactly like fill-face (texels inside the face UV polygon clipped to its slot, baseColor untouched; no slot is ever allocated). Resolution is bounded (at most 4096 matched faces, face-selector-too-large) and preflighted: unknown explicit faces (unknown-face), unknown scopes (unknown-group/unknown-part) and any locked matched part (part-locked) reject the whole batch untouched. An empty scope match is a successful no-op. The whole recolor is one undo step.',
+}
+
+/** C1 simultaneous lookup over eligible original solid colors. */
+export const REMAP_SOLID_PALETTE_DECLARATION: EditCommandDeclaration = {
+  type: 'remap-solid-palette',
+  schemaName: 'remapSolidPalette',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'remap-solid-palette' },
+    { name: 'selector', required: true, kind: 'paletteSelector', description: 'One stored part selector, optionally restricted by an inclusive faceIndexRange.' },
+    { name: 'mappings', required: true, kind: 'paletteMappingList', description: '1-64 exact opaque RGBA {from,to} mappings, applied simultaneously to original face colors.' },
+  ],
+  description: 'Atomically remaps only eligible unmapped, unbound opaque solid faces. Mapped, alpha and material-bound faces are protected and counted. No client face ids or texture allocation.',
 }
 
 /**
@@ -6256,6 +6285,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   CAPTURE_SHARED_RIG_DECLARATION,
   CLEAR_SHARED_RIG_DECLARATION,
   CLOSE_LOOP_DECLARATION,
+  REPEAT_NODE_TRACKS_DECLARATION,
   SET_EDGE_LENGTH_DECLARATION,
   SET_FACE_SHADING_DECLARATION,
   CUT_FACE_DECLARATION,
@@ -6272,6 +6302,7 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
   RECOLOR_FACES_DECLARATION,
+  REMAP_SOLID_PALETTE_DECLARATION,
   PAINT_GRADIENT_DECLARATION,
   PAINT_STRIPES_DECLARATION,
   CREATE_MATERIAL_DECLARATION,
@@ -6544,6 +6575,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
     rule: 'clipId must name an existing clip (unknown-clip) whose working-document loop flag is enabled (clip-not-looping), so an earlier update-clip in the batch counts; already-closed and empty looping clips are no-ops.',
   },
   {
+    command: 'repeat-node-tracks',
+    rule: 'Require a pre-existing looping source, a fresh looped target created in this transaction and distinct closed local tracks. Enforce safe duration, 2048 keys per track and 8192 per command.',
+  },
+  {
     command: 'set-edge-length',
     rule: 'partId must name an existing part (unknown-part); locked parts reject with part-locked and hidden parts with part-hidden, mirroring the editor Edge Length action; both vertexIds must exist on the part (unknown-vertex) and form one edge (unknown-edge); length must be finite and positive (invalid-edge-length), and a length collapsing or flipping a neighbour also rejects with invalid-edge-length. Resizing to the current length is a no-op.',
   },
@@ -6634,6 +6669,10 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'recolor-faces',
     rule: 'selector is an exact record: explicit faceIds (nonempty, duplicate-free, at most MAX_FACE_SELECTOR_IDS stored ids; invalid-face-selector, invalid-id per entry) XOR scope/filter fields — groupId and partId are mutually exclusive (invalid-face-selector on selector.partId), includeDescendants requires a groupId and a boolean value (invalid-face-selector), faceIndexRange is an exact {start, end?} record of safe-integer indices with start <= end (invalid-face-selector; missing start is missing-field), orientation is an exact {axis: x|y|z, sign: positive|negative} record (invalid-face-selector; missing axis/sign is missing-field); unknown fields at any selector level reject with unknown-field. Resolution against the working document, in stable order (explicit list order verbatim; scopes in document part/mesh order): unknown explicit face ids reject with unknown-face on selector.faceIds[i], unknown group/part scopes with unknown-group/unknown-part (a part id as groupId is unknown-group and vice versa), ranges clamp to existing faces, and orientation matches the dominant axis (largest absolute component, ties keep the earliest x/y/z axis) of the LOCAL Newell face normal with the requested sign — degenerate faces with no normal never match an orientation criterion. More than MAX_RECOLORED_FACES_PER_COMMAND matched faces rejects with face-selector-too-large on selector before anything is painted. Per-face semantics are exactly fill-face (mapped: fill the UV polygon clipped to its slot, baseColor untouched, never allocate) and set-part (solid: set baseColor, stay unmapped); any matched face on a locked part rejects with part-locked on selector. An empty match is a successful no-op; already-colored faces record no affected ids.',
+  },
+  {
+    command: 'remap-solid-palette',
+    rule: 'Use disjoint one-part selectors and distinct opaque source colors. Inspect up to 4096 faces per command. Protected appearances are skipped, and replacements never cascade.',
   },
   {
     command: 'paint-gradient',
@@ -7775,6 +7814,36 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'taperRegion':
         schema = taperRegionSchema()
+        break
+      case 'repeatNodeIds':
+        schema = {
+          type: 'array', minItems: 1, maxItems: 32, uniqueItems: true,
+          items: refSchema('referenceId'),
+        }
+        break
+      case 'paletteSelector': {
+        const properties = faceSelectorSchema().properties as Record<string, unknown>
+        schema = {
+          type: 'object', additionalProperties: false, required: ['partId'],
+          properties: { partId: properties.partId, faceIndexRange: properties.faceIndexRange },
+        }
+        break
+      }
+      case 'paletteMappingList':
+        schema = {
+          type: 'array',
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['from', 'to'],
+            properties: {
+              from: { $ref: '#/$defs/color' },
+              to: { $ref: '#/$defs/color' },
+            },
+          },
+        }
         break
       case 'faceSelector':
         schema = faceSelectorSchema()

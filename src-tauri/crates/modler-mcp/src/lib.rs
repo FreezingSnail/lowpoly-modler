@@ -1312,6 +1312,7 @@ fn reference_category(name: &str) -> &'static str {
         | "bind-camera"
         | "detach-camera"
         | "close-loop"
+        | "repeat-node-tracks"
         | "animate-rotation"
         | "animate-orbit"
         | "animate-oscillate"
@@ -1324,6 +1325,7 @@ fn reference_category(name: &str) -> &'static str {
         | "industrial-panels"
         | "allocate-face-region"
         | "recolor-faces"
+        | "remap-solid-palette"
         | "paint-gradient"
         | "paint-stripes"
         | "create-paint-sheet"
@@ -2279,6 +2281,15 @@ const REFERENCE_INTENTS: &[ReferenceIntent] = &[
         prerequisites: REFERENCE_PREREQ_MAKE_PAINTABLE,
     },
     ReferenceIntent {
+        command: "remap-solid-palette",
+        phrases: &["remap solid palette", "lighten selected swatches"],
+        keywords: &["palette", "swatches", "remap", "brightness"],
+        when: "Read solid-palette first. Replace original opaque swatches simultaneously in one stored part, skipping mapped and bound surfaces.",
+        minimal: r#"{"type":"remap-solid-palette","selector":{"partId":"part-1"},"mappings":[{"from":[31,35,43,255],"to":[60,66,75,255]}]}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
         command: "recolor-faces",
         phrases: &[
             "recolor faces",
@@ -2565,6 +2576,19 @@ const REFERENCE_INTENTS: &[ReferenceIntent] = &[
         minimal: r#"{"type":"update-clip","clipId":"clip-1","loop":true}"#,
         example: None,
         prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "repeat-node-tracks",
+        phrases: &["repeat node tracks", "extend a looping clip"],
+        keywords: &["cycles", "repeat", "looping", "tracks"],
+        when: "Inspect clip-track-summary first. Bake closed local tracks into a fresh looped clip in this transaction. Author camera and event variations separately.",
+        minimal: r#"{"type":"repeat-node-tracks","sourceClipId":"short","clipId":"long","cycles":4,"nodeIds":["hull"]}"#,
+        example: None,
+        prerequisites: &[ReferencePrerequisite {
+            command: "create-clip",
+            when: "Create a destination with endFrame equal to source endFrame times cycles. This example assumes a 120-frame source.",
+            minimal: r#"{"type":"create-clip","clipId":"long","name":"Long flight","endFrame":480,"loop":true}"#,
+        }],
     },
     ReferenceIntent {
         command: "set-key",
@@ -3327,6 +3351,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         ],
     },
     ReferenceQueryIntent {
+        kind: "clip-track-summary",
+        phrases: &["track summary", "loop closure"],
+        keywords: &["tracks", "cycles", "repeat"],
+    },
+    ReferenceQueryIntent {
         kind: "clips",
         phrases: &["list clips", "animation clips", "clip list"],
         keywords: &["clip", "clips", "animation", "list", "library"],
@@ -3594,6 +3623,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
             "contact",
             "penetration",
         ],
+    },
+    ReferenceQueryIntent {
+        kind: "solid-palette",
+        phrases: &["solid palette", "eligible swatches"],
+        keywords: &["palette", "swatches", "remap"],
     },
     ReferenceQueryIntent {
         kind: "surface-analysis",
@@ -5349,6 +5383,9 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "nextCursor",
         ],
         "groups" => vec!["kind", "revision", "scope", "items", "nextCursor"],
+        "clip-track-summary" => vec![
+            "kind", "revision", "clipId", "endFrame", "loop", "lanes", "items", "nextCursor",
+        ],
         "clips" => vec!["kind", "revision", "fps", "items", "nextCursor"],
         "keys" => vec!["kind", "revision", "clipId", "items", "nextCursor"],
         "face-paint" => vec![
@@ -5548,6 +5585,7 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "textureBytes",
         ],
         "viewport-stats" => vec![
+            "playback",
             "kind",
             "revision",
             "generation",
@@ -5624,6 +5662,10 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "returnedPairCount",
             "unmeasuredPairIds",
             "work",
+        ],
+        "solid-palette" => vec![
+            "kind", "revision", "scope", "examinedFaceCount", "protectedFaceCount",
+            "exclusions", "partTotals", "colors", "nextCursor",
         ],
         "surface-analysis" => vec![
             "kind",
@@ -5823,6 +5865,15 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
                 "Read-only; rows clone local transforms and pivot and never mutate the document or selection.",
                 "No limit or field-projection fields are accepted; out-of-range cursor offsets reject invalid-arguments.",
             ],
+            paginated: true,
+            projection: None,
+        },
+        "clip-track-summary" => ReferenceQueryMeta {
+            title: "Discover local tracks suitable for repetition",
+            units: "Frames and integer key and lane counts.",
+            scope: "One stored clipId in document track order. No pose or transform arrays.",
+            continuation: "Reuse nextCursor verbatim with the same clipId until null.",
+            notes: &["Closed tracks of looping clips can be selected for repeat-node-tracks."],
             paginated: true,
             projection: None,
         },
@@ -6064,7 +6115,7 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
         "viewport-stats" => ReferenceQueryMeta {
             title: "Read the last completed live viewport frame receipt",
             units: "calls counts WebGL draw submissions (not FPS and not export-budget primitives); triangles/lines/points follow renderer.info.render semantics; viewport dimensions are CSS pixels plus device pixel ratio and drawing-buffer pixels; camera pose positions/targets are world meters; timestamp is epoch milliseconds; revision/generation are host integers.",
-            scope: "Whole live viewport; exact query {kind:\"viewport-stats\"} only with no scope, cursor or extra fields. status is observed, stale, transient, context-lost or unavailable; reason names the cause (revision-changed, generation-changed, revision-and-generation-changed, no-completed-render, webgl-context-lost, host-hook-omitted, viewport-unavailable or renderer-unavailable). receipt is the immutable last completed frame (frame number, timestamp, revision, generation, viewport CSS/pixel dimensions, camera identity and pose, animation clipId/frame or null, pass scope/coverage, calls, triangles, lines, points) and is null when none completed. stale carries receipt/current revision and generation mismatch flags.",
+            scope: "Whole live viewport; optional playbackWindowMs (250..5000) adds monotonic completed frame intervals, no scope or cursor. status is observed, stale, transient, context-lost or unavailable; reason names the cause (revision-changed, generation-changed, revision-and-generation-changed, no-completed-render, webgl-context-lost, host-hook-omitted, viewport-unavailable or renderer-unavailable). receipt is the immutable last completed frame (frame number, timestamp, revision, generation, viewport CSS/pixel dimensions, camera identity and pose, animation clipId/frame or null, pass scope/coverage, calls, triangles, lines, points) and is null when none completed. stale carries receipt/current revision and generation mismatch flags.",
             continuation: "Not paginated; no cursor. One-shot read-only observation of the last completed live frame; it never forces a redraw.",
             notes: &[
                 "Read-only: never changes revision, selection, playhead, history, dirty state or renderer state. Use export-budget for decoded model-only GLB counts; live submissions differ.",
@@ -6135,6 +6186,15 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
                 "work reports poseBudget 256, vertexSampleBudget 250000, resultByteBudget 12288, pairBudget 16, pairCount, surfaceCheckBudget 250000, surfaceChecks, pairFramesEvaluated, pairFramesPruned and transformEvaluations. truncation.reason is pose-budget, vertex-budget, work-budget, result-budget, no-surface or cancelled; unmeasuredFrames describes remaining requested frames and unmeasuredTargetIds/unmeasuredPairIds list rows omitted by the result-byte cap.",
             ],
             paginated: false,
+            projection: None,
+        },
+        "solid-palette" => ReferenceQueryMeta {
+            title: "Inspect eligible solid palette swatches",
+            units: "Original sRGB RGBA bytes and face counts.",
+            scope: "Whole scene, partId, or groupId with optional includeDescendants.",
+            continuation: "Reuse nextCursor verbatim as cursor with identical scope until null.",
+            notes: &["Read-only. Use original swatches for remap-solid-palette."],
+            paginated: true,
             projection: None,
         },
         "surface-analysis" => ReferenceQueryMeta {
@@ -10110,6 +10170,7 @@ mod tests {
             vec![
                 "#/$defs/summaryQuery",
                 "#/$defs/groupsQuery",
+                "#/$defs/clipTrackSummaryQuery",
                 "#/$defs/clipsQuery",
                 "#/$defs/keysQuery",
                 "#/$defs/facePaintQuery",
@@ -10137,6 +10198,7 @@ mod tests {
                 "#/$defs/reliefPagesQuery",
                 "#/$defs/spatialQuery",
                 "#/$defs/motionAnalysisQuery",
+                "#/$defs/solidPaletteQuery",
                 "#/$defs/surfaceAnalysisQuery",
                 "#/$defs/colorConsolidationProposalQuery",
                 "#/$defs/camerasQuery",
@@ -10434,7 +10496,7 @@ mod tests {
                 .unwrap()
                 .keys()
                 .collect::<Vec<_>>(),
-            vec!["kind"]
+            vec!["kind", "playbackWindowMs"]
         );
         assert!(inspect["description"]
             .as_str()
@@ -10871,6 +10933,7 @@ mod tests {
                 "capture-shared-rig",
                 "clear-shared-rig",
                 "close-loop",
+                "repeat-node-tracks",
                 "set-edge-length",
                 "set-face-shading",
                 "cut-face",
@@ -10887,6 +10950,7 @@ mod tests {
                 "lathe-profile",
                 "sweep-profile",
                 "recolor-faces",
+                "remap-solid-palette",
                 "paint-gradient",
                 "paint-stripes",
                 "create-material",
@@ -10981,13 +11045,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 129 commands (141 $defs entries).
+        // envelope and all 131 commands (143 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 141);
+        assert_eq!(generated_defs.len(), 143);
 
         // Bounded relief commands (7t3.8): generation scope, height
         // shapes, strength/enabled/remove on one page; no PNG fields.
@@ -14297,7 +14361,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 129);
+        assert_eq!(expected.len(), 131);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -14991,7 +15055,7 @@ mod tests {
         let available = catalog_available_query_kinds();
         assert_eq!(
             available.len(),
-            43,
+            45,
             "every advertised query kind is covered"
         );
         let examples_registry: Value = serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
@@ -16742,7 +16806,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 43);
+        assert_eq!(query_rows.len(), 45);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),
@@ -17878,7 +17942,8 @@ mod tests {
             .iter()
             .map(|value| value.as_str().unwrap())
             .collect();
-        assert_eq!(required, ["dslVersion", "baseRevision", "commands"]);
+        assert_eq!(required, ["dslVersion", "baseRevision"]);
+        assert_eq!(stripped["properties"]["chunks"]["maxItems"], 4);
         let command_required: Vec<_> = stripped["properties"]["commands"]["items"]["required"]
             .as_array()
             .unwrap()
@@ -17897,7 +17962,7 @@ mod tests {
         let compact_caps = diagnose::extract_capabilities(apply_schema);
         assert_eq!(compact_caps.command_types, full_caps.command_types);
         assert_eq!(compact_caps.command_count, full_caps.command_count);
-        assert_eq!(full_caps.command_count, 129);
+        assert_eq!(full_caps.command_count, 131);
     }
 
     #[test]

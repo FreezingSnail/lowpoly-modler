@@ -328,6 +328,7 @@ import {
   CAPTURE_SHARED_RIG_DECLARATION,
   CLEAR_SHARED_RIG_DECLARATION,
   CLOSE_LOOP_DECLARATION,
+  REPEAT_NODE_TRACKS_DECLARATION,
   CUT_FACE_DECLARATION,
   CUT_FACE_MAX_FRACTION,
   CUT_FACE_MIN_FRACTION,
@@ -385,6 +386,7 @@ import {
   PAINT_GRADIENT_DECLARATION,
   PAINT_STRIPES_DECLARATION,
   RECOLOR_FACES_DECLARATION,
+  REMAP_SOLID_PALETTE_DECLARATION,
   LATHE_PROFILE_DECLARATION,
   SWEEP_PROFILE_DECLARATION,
   MAX_SPLINE_SWEEP_STEPS,
@@ -1779,6 +1781,15 @@ export interface DeleteClipCommand {
   type: 'delete-clip'
   /** Exact stored clip id from inspection. */
   clipId: string
+}
+
+/** Repeat selected source tracks into a freshly-created looping clip. */
+export interface RepeatNodeTracksCommand {
+  type: 'repeat-node-tracks'
+  sourceClipId: string
+  clipId: string
+  cycles: number
+  nodeIds: string[]
 }
 
 /**
@@ -4545,6 +4556,12 @@ export interface RecolorFacesCommand {
   color: Rgba
 }
 
+export interface RemapSolidPaletteCommand {
+  type: 'remap-solid-palette'
+  selector: { partId: string; faceIndexRange?: FaceIndexRange }
+  mappings: Array<{ from: Rgba; to: Rgba }>
+}
+
 /**
  * One `paint-gradient` stop: a parameter offset in [0,1] and its exact
  * RGBA colour. Stops are strictly increasing in offset.
@@ -4889,6 +4906,7 @@ export type EditCommand =
   | CreateClipCommand
   | UpdateClipCommand
   | DeleteClipCommand
+  | RepeatNodeTracksCommand
   | SetKeyCommand
   | MoveKeyCommand
   | DeleteKeyCommand
@@ -4941,6 +4959,7 @@ export type EditCommand =
   | LoftProfileCommand
   | AddMeshCommand
   | RecolorFacesCommand
+  | RemapSolidPaletteCommand
   | PaintGradientCommand
   | PaintStripesCommand
   | CreateMaterialCommand
@@ -5054,6 +5073,8 @@ export type ProjectRevision = number
 export interface EditBatchAffectedIds {
   partIds: string[]
   faceIds: string[]
+  /** Stable protected-face counts from remap-solid-palette, when used. */
+  paletteSkips?: { mapped: number; materialBound: number; alpha: number; missingSource: number }
   /** Group ids created or edited, or whose child links changed. */
   groupIds?: string[]
   /** Clip ids touched by an animation command, omitted when none changed. */
@@ -5764,6 +5785,8 @@ export interface ExportBudgetInspectionQuery {
  */
 export interface ViewportStatsInspectionQuery {
   kind: 'viewport-stats'
+  /** Optional live playback sample window, in integer milliseconds [250, 5000]. */
+  playbackWindowMs?: number
 }
 
 /** Read one node's semantic extras by stable id (B5). Exact record. */
@@ -5990,6 +6013,14 @@ export interface SurfaceAnalysisInspectionQuery {
    */
   includeSheetEvidence?: boolean
   /** Pages unique referenced sheet rows; pinned to revision. */
+  cursor?: SceneInspectionCursor
+}
+
+export interface SolidPaletteInspectionQuery {
+  kind: 'solid-palette'
+  groupId?: string
+  partId?: string
+  includeDescendants?: boolean
   cursor?: SceneInspectionCursor
 }
 
@@ -6819,6 +6850,17 @@ export interface EditBatchPreflightUnsupportedCommand {
 
 /** Successful preflight with complete cost estimates. */
 export interface EditBatchPreflightSuccess {
+  paletteSkips?: EditBatchAffectedIds['paletteSkips']
+  repeat?: {
+    sourceClipId: string
+    clipId: string
+    selectedTrackCount: number
+    generatedKeyCount: number
+    endFrame: number
+    omitted: { model: number; camera: number; cuts: number; markers: number; texture: number }
+    unselectedAnimatedParentIds: string[]
+    omittedParentCount: number
+  }
   kind: 'edit-batch-preflight'
   ok: true
   /** Current committed revision the query was pinned to. */
@@ -7521,6 +7563,7 @@ export type SceneInspectionQuery =
   | SpatialInspectionQuery
   | MotionAnalysisInspectionQuery
   | SurfaceAnalysisInspectionQuery
+  | SolidPaletteInspectionQuery
   | ColorConsolidationProposalQuery
   | ScreenLayoutInspectionQuery
   | MaterialsInspectionQuery
@@ -7536,6 +7579,7 @@ export type SceneInspectionQuery =
   | PrimitiveSegmentsPreviewQuery
   | ChangesInspectionQuery
   | ClipsInspectionQuery
+  | { kind: 'clip-track-summary'; clipId: string; cursor?: SceneInspectionCursor }
   | CamerasInspectionQuery
   | CameraKeysInspectionQuery
   | LightingInspectionQuery
@@ -7550,6 +7594,23 @@ export type SceneInspectionQuery =
   | PartTopologyInspectionQuery
   | AnimationPreviewQuery
   | ShotPlanInspectionQuery
+
+export interface ClipTrackSummaryResult {
+  kind: 'clip-track-summary'
+  revision: ProjectRevision
+  clipId: string
+  endFrame: number
+  loop: boolean
+  lanes: { model: number; camera: number; cuts: number; markers: number; texture: number }
+  items: Array<{
+    nodeId: string
+    keyCount: number
+    hasStart: boolean
+    hasEnd: boolean
+    closed: boolean
+  }>
+  nextCursor: SceneInspectionCursor | null
+}
 
 /** Result of a clips inspection query. */
 export interface ClipsInspectionResult {
@@ -8522,6 +8583,18 @@ export interface SurfaceAnalysisInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+export interface SolidPaletteInspectionResult {
+  kind: 'solid-palette'
+  revision: ProjectRevision
+  scope: ScopedInspectionScope
+  examinedFaceCount: number
+  protectedFaceCount: number
+  exclusions: { mapped: number; materialBound: number; alpha: number }
+  partTotals: Array<{ partId: string; eligible: number; protected: number }>
+  colors: Array<{ color: Rgba; eligibleFaceCount: number; partIds: string[]; omittedPartCount?: number }>
+  nextCursor: SceneInspectionCursor | null
+}
+
 /**
  * One candidate-color mapping row in a consolidation proposal. `color` is the
  * original eligible sRGB RGBA; `target` is the chosen original representative.
@@ -8966,6 +9039,7 @@ export type SceneInspectionQueryResult =
   | SpatialRowsInspectionResult
   | MotionAnalysisInspectionResult
   | SurfaceAnalysisInspectionResult
+  | SolidPaletteInspectionResult
   | ColorConsolidationProposalResult
   | MaterialsInspectionResult
   | InstancesInspectionResult
@@ -8980,6 +9054,7 @@ export type SceneInspectionQueryResult =
   | PrimitiveSegmentsPreviewResult
   | ChangesInspectionResult
   | ClipsInspectionResult
+  | ClipTrackSummaryResult
   | CamerasInspectionResult
   | CameraKeysInspectionResult
   | LightingInspectionResult
@@ -9075,6 +9150,12 @@ export type EditDslIssueCode =
   | 'empty-batch'
   | 'batch-too-large'
   | 'invalid-command'
+  | 'invalid-selector'
+  | 'invalid-palette-mappings'
+  | 'invalid-palette-mapping'
+  | 'invalid-palette-alpha'
+  | 'duplicate-palette-source'
+  | 'overlapping-palette-ranges'
   | 'unknown-command'
   | 'invalid-id'
   | 'invalid-axis'
@@ -9959,6 +10040,7 @@ const CLEAR_SHARED_RIG_FIELDS = CLEAR_SHARED_RIG_DECLARATION.fields.map(
 const CLOSE_LOOP_FIELDS = CLOSE_LOOP_DECLARATION.fields.map(
   (field) => field.name,
 )
+const REPEAT_NODE_TRACKS_FIELDS = REPEAT_NODE_TRACKS_DECLARATION.fields.map(field => field.name)
 const SET_EDGE_LENGTH_FIELDS = SET_EDGE_LENGTH_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -10049,6 +10131,9 @@ const SWEEP_PROFILE_FIELDS = SWEEP_PROFILE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const RECOLOR_FACES_FIELDS = RECOLOR_FACES_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const REMAP_SOLID_PALETTE_FIELDS = REMAP_SOLID_PALETTE_DECLARATION.fields.map(
   (field) => field.name,
 )
 const PAINT_GRADIENT_FIELDS = PAINT_GRADIENT_DECLARATION.fields.map(
@@ -16690,6 +16775,21 @@ function validateCloseLoop(
   validateKnownFields(command, CLOSE_LOOP_FIELDS, path, commandIndex, issues)
 
   validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+}
+
+function validateRepeatNodeTracks(command: Record<string, unknown>, path: string, commandIndex: number, issues: EditDslIssue[]): void {
+  validateKnownFields(command, REPEAT_NODE_TRACKS_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'sourceClipId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  if (!Number.isSafeInteger(command.cycles) || (command.cycles as number) < 2 || (command.cycles as number) > 32) {
+    issues.push(issue('invalid-command', `${path}.cycles`, commandIndex, 'cycles', 'expected a safe integer from 2 through 32'))
+  }
+  const ids = command.nodeIds
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 32 || ids.some(id => typeof id !== 'string' || id.trim().length === 0)) {
+    issues.push(issue('invalid-node-ids', `${path}.nodeIds`, commandIndex, 'nodeIds', 'expected 1–32 non-empty node ids'))
+  } else if (new Set(ids).size !== ids.length) {
+    issues.push(issue('invalid-command', `${path}.nodeIds`, commandIndex, 'nodeIds', 'nodeIds must be distinct'))
+  }
 }
 
 /** Exactly two distinct stored vertex ids naming one edge's endpoints. */
@@ -25429,6 +25529,9 @@ function validateCommand(
     case 'close-loop':
       validateCloseLoop(value, path, index, issues)
       return
+    case 'repeat-node-tracks':
+      validateRepeatNodeTracks(value, path, index, issues)
+      return
     case 'set-edge-length':
       validateSetEdgeLength(value, path, index, issues)
       return
@@ -25515,6 +25618,30 @@ function validateCommand(
       return
     case 'recolor-faces':
       validateRecolorFaces(value, path, index, issues)
+      return
+    case 'remap-solid-palette':
+      validateKnownFields(value, REMAP_SOLID_PALETTE_FIELDS, path, index, issues)
+      if (!('selector' in value)) issues.push(issue('missing-field', `${path}.selector`, index, 'selector', 'missing selector'))
+      else {
+        validateFaceSelector(value.selector, `${path}.selector`, index, issues)
+        if (!isRecord(value.selector) || typeof value.selector.partId !== 'string' || Object.keys(value.selector).some(field => !['partId', 'faceIndexRange'].includes(field))) issues.push(issue('invalid-selector', `${path}.selector`, index, 'selector', 'remap requires one partId selector with optional faceIndexRange'))
+      }
+      if (!Array.isArray(value.mappings) || value.mappings.length < 1 || value.mappings.length > 64) issues.push(issue('invalid-palette-mappings', `${path}.mappings`, index, 'mappings', 'expected 1-64 mappings'))
+      else {
+        const seen = new Set<string>()
+        value.mappings.forEach((mapping: unknown, mappingIndex: number) => {
+          if (!isRecord(mapping)) { issues.push(issue('invalid-palette-mapping', `${path}.mappings[${mappingIndex}]`, index, 'mappings', 'expected {from,to}')); return }
+          validateKnownFields(mapping, ['from', 'to'], `${path}.mappings[${mappingIndex}]`, index, issues)
+          for (const key of ['from', 'to'] as const) {
+            if (!(key in mapping)) issues.push(issue('missing-field', `${path}.mappings[${mappingIndex}].${key}`, index, key, `missing ${key}`))
+            else {
+              validateColor(mapping[key], `${path}.mappings[${mappingIndex}].${key}`, index, issues)
+              if (Array.isArray(mapping[key]) && mapping[key][3] !== 255) issues.push(issue('invalid-palette-alpha', `${path}.mappings[${mappingIndex}].${key}`, index, key, 'palette colors must be opaque'))
+            }
+          }
+          if (Array.isArray(mapping.from)) { const source = mapping.from.join(','); if (seen.has(source)) issues.push(issue('duplicate-palette-source', `${path}.mappings[${mappingIndex}].from`, index, 'from', 'duplicate source color')); seen.add(source) }
+        })
+      }
       return
     case 'paint-gradient':
       validatePaintGradient(value, path, index, issues)
@@ -25624,8 +25751,23 @@ export function validateEditBatch(value: unknown): EditDslIssue[] {
   value.commands.forEach((command, index) => {
     validateCommand(command, index, issues)
   })
+  validateDisjointPaletteRanges(value.commands.map((command, index) => ({ command, index, path: `commands[${index}]` })), issues)
 
   return issues
+}
+
+function validateDisjointPaletteRanges(commands: Array<{ command: unknown; path: string; index: number }>, issues: EditDslIssue[]): void {
+  const claimed: Array<{ partId: string; start: number; end: number; path: string }> = []
+  commands.forEach(({ command: raw, path, index }) => {
+    if (!isRecord(raw) || raw.type !== 'remap-solid-palette' || !isRecord(raw.selector) || typeof raw.selector.partId !== 'string') return
+    const partId = raw.selector.partId
+    const range = isRecord(raw.selector.faceIndexRange) ? raw.selector.faceIndexRange : null
+    const start = range !== null && Number.isSafeInteger(range.start) ? range.start as number : 0
+    const end = range !== null && Number.isSafeInteger(range.end) ? range.end as number : Number.MAX_SAFE_INTEGER
+    const overlap = claimed.find((prior) => prior.partId === partId && start <= prior.end && prior.start <= end)
+    if (overlap !== undefined) issues.push(issue('overlapping-palette-ranges', `${path}.selector`, index, 'selector', `palette selector overlaps ${overlap.path}`))
+    else claimed.push({ partId, start, end, path })
+  })
 }
 
 /**
@@ -25762,6 +25904,7 @@ export function validateEditBatchTransaction(value: unknown): EditDslIssue[] {
   }
 
   let commandOffset = 0
+  const paletteCommands: Array<{ command: unknown; path: string; index: number }> = []
   value.chunks.forEach((chunkValue, chunkIndex) => {
     const chunkPath = `chunks[${chunkIndex}]`
     if (!isRecord(chunkValue)) {
@@ -25827,6 +25970,7 @@ export function validateEditBatchTransaction(value: unknown): EditDslIssue[] {
       return
     }
     chunkCommands.forEach((command, localIndex) => {
+      paletteCommands.push({ command, path: `${chunkPath}.commands[${localIndex}]`, index: chunkOffset + localIndex })
       validateCommand(
         command,
         chunkOffset + localIndex,
@@ -25835,6 +25979,8 @@ export function validateEditBatchTransaction(value: unknown): EditDslIssue[] {
       )
     })
   })
+
+  validateDisjointPaletteRanges(paletteCommands, issues)
 
   return issues
 }
@@ -26602,7 +26748,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     case 'export-budget':
     case 'viewport-stats': {
       for (const field of Object.keys(value)) {
-        if (field !== 'kind') {
+        if (field !== 'kind' && !(value.kind === 'viewport-stats' && field === 'playbackWindowMs')) {
           issues.push(
             inspectionQueryIssue(
               `${field}`,
@@ -26611,6 +26757,10 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             ),
           )
         }
+      }
+      if (value.kind === 'viewport-stats' && 'playbackWindowMs' in value &&
+          (!Number.isSafeInteger(value.playbackWindowMs) || (value.playbackWindowMs as number) < 250 || (value.playbackWindowMs as number) > 5000)) {
+        issues.push(inspectionQueryIssue('playbackWindowMs', String(value.playbackWindowMs), 'playbackWindowMs must be an integer from 250 through 5000'))
       }
       return issues
     }
@@ -26850,6 +27000,10 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           ),
         )
       }
+      return issues
+    }
+    case 'solid-palette': {
+      validateScopedInspectionQuery(value, null, issues, [])
       return issues
     }
     case 'color-consolidation-proposal': {
@@ -27626,6 +27780,16 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       if ('cursor' in value) {
         validateInspectionCursor(value.cursor, 'cursor', issues)
       }
+      return issues
+    }
+    case 'clip-track-summary': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'clipId', 'cursor'].includes(field)) {
+          issues.push(inspectionQueryIssue(field, field, 'unknown track summary field'))
+        }
+      }
+      validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      if ('cursor' in value) validateInspectionCursor(value.cursor, 'cursor', issues)
       return issues
     }
     case 'clips': {
@@ -28942,6 +29106,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
 > = {
   summary: ['kind', 'cursor'],
   groups: ['kind', 'parentGroupId', 'includeDescendants', 'cursor'],
+  'clip-track-summary': ['kind', 'clipId', 'cursor'],
   clips: ['kind', 'cursor', 'includeLibraryEligibility'],
   cameras: ['kind', 'cameraId', 'cursor'],
   'camera-keys': ['kind', 'cameraId', 'clipId', 'frame', 'cursor'],
@@ -28975,6 +29140,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'includeSheetEvidence',
     'cursor',
   ],
+  'solid-palette': ['kind', 'groupId', 'partId', 'includeDescendants', 'cursor'],
   'color-consolidation-proposal': [
     'kind',
     'groupId',
@@ -29035,7 +29201,7 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'cursor',
   ],
   'export-budget': ['kind'],
-  'viewport-stats': ['kind'],
+  'viewport-stats': ['kind', 'playbackWindowMs'],
   'node-metadata': ['kind', 'nodeId'],
   spatial: ['kind', 'nodeId', 'includeDescendants'],
   'motion-analysis': [
