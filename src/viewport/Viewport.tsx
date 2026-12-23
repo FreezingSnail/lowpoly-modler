@@ -148,7 +148,10 @@ import {
   translateCameraTargetDrag,
 } from './editorRenderer'
 import {
+  captureGestureSnapSteps,
   gestureSnapSteps,
+  type GestureSnapSteps,
+  type SnapBounds,
   type SnapSettings,
 } from './snapSettings'
 import {
@@ -333,6 +336,8 @@ export interface ViewportHandle {
    * context-loss state. Never forces a redraw or mutates scene state.
    */
   getViewportStats: () => ViewportStatsObservation | null
+  /** X4: union world bounds of the current selection (or primary part), read-only. */
+  getSelectionBounds?: () => SnapBounds | null
 }
 
 export interface ViewportProps {
@@ -709,6 +714,7 @@ interface ViewportRuntime {
   syncViewportDisplay: () => void
   syncRigOverlay: () => void
   restoreXrayMaterials: () => void
+  getSelectionBounds: () => SnapBounds | null
 }
 
 function applyClearColor(
@@ -3036,6 +3042,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     const onPointDraggingChanged = (event: { value: unknown }): void => {
       if (Boolean(event.value)) {
+        // X4/MOD-2: capture+apply the snap step at drag start (was only set
+        // at attach, so a settings edit between attach and drag start went
+        // stale). Mid-drag syncs stay frozen via the !dragging guard.
+        pointControls.setTranslationSnap(
+          captureGestureSnapSteps(
+            snapEnabledRef.current,
+            snapSettingsRef.current,
+          ).translation,
+        )
         clearShapeHover()
         // Freeze model actions: the point drag owns the canvas now.
         transformControls.detach()
@@ -3087,6 +3102,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     let multiMoveStartCenter: THREE.Vector3 | null = null
     let multiMoveStartMatrix: THREE.Matrix4 | null = null
     let multiMoveTool: TransformTool = 'move'
+    // X4: snap steps frozen at drag start; syncs during the gesture reuse
+    // them so a mid-drag field edit cannot alter the in-flight gesture.
+    let frozenTransformSnap: GestureSnapSteps | null = null
     // Outcome of the most recent pointer sample: only a release whose last
     // sample planned successfully may commit; a rejected sample cancels.
     let multiMovePreviewState: 'none' | 'valid' | 'rejected' = 'none'
@@ -3399,10 +3417,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               : 'scale',
         )
         transformControls.setSpace('world')
-        const sharedSteps = gestureSnapSteps(
-          snapEnabledRef.current,
-          snapSettingsRef.current,
-        )
+        const sharedSteps =
+          transformControls.dragging && frozenTransformSnap !== null
+            ? frozenTransformSnap
+            : gestureSnapSteps(
+                snapEnabledRef.current,
+                snapSettingsRef.current,
+              )
         transformControls.setTranslationSnap(sharedSteps.translation)
         transformControls.setRotationSnap(sharedSteps.rotation)
         transformControls.setScaleSnap(sharedSteps.scale)
@@ -3505,7 +3526,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
               : 'local',
       )
       const snap = snapEnabledRef.current
-      const steps = gestureSnapSteps(snap, snapSettingsRef.current)
+      const steps =
+        transformControls.dragging && frozenTransformSnap !== null
+          ? frozenTransformSnap
+          : gestureSnapSteps(snap, snapSettingsRef.current)
       transformControls.setTranslationSnap(steps.translation)
       transformControls.setRotationSnap(steps.rotation)
       transformControls.setScaleSnap(steps.scale)
@@ -3603,6 +3627,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }): void => {
       invalidatePivot()
       if (Boolean(event.value)) {
+        frozenTransformSnap = captureGestureSnapSteps(
+          snapEnabledRef.current,
+          snapSettingsRef.current,
+        )
+        transformControls.setTranslationSnap(frozenTransformSnap.translation)
+        transformControls.setRotationSnap(frozenTransformSnap.rotation)
+        transformControls.setScaleSnap(frozenTransformSnap.scale)
         clearShapeHover()
         if (pivotEditActive && attachedNodeId !== null) {
           const node = findNode(documentRef.current, attachedNodeId)
@@ -3652,6 +3683,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           addSingleCancelListeners()
         }
       } else {
+        frozenTransformSnap = null
         removeMultiCancelListeners()
         removeSingleCancelListeners()
         if (pivotEditActive) {
@@ -4248,6 +4280,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         onShapeDragStartRef.current?.(
           data.kind === 'pull' ? 'pull' : 'corners',
         ) ?? undefined
+      // X4: frozen at gesture start (was re-read from refs on every move).
+      const frozenSnap = snapEnabledRef.current
+        ? snapSettingsRef.current.distance
+        : null
 
       if (element.setPointerCapture !== undefined) {
         element.setPointerCapture(pointerId)
@@ -4276,9 +4312,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
         const deltaX = moveEvent.clientX - startX
         const deltaY = moveEvent.clientY - startY
-        const snap = snapEnabledRef.current
-          ? snapSettingsRef.current.distance
-          : null
+        const snap = frozenSnap
 
         if (data.kind === 'axis' && data.axis !== null) {
           const amount = axisDragAmount(
@@ -5833,6 +5867,29 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       invalidateCamera()
     }
 
+    // X4: read-only union bounds of the visible selection targets.
+    const getSelectionBoundsNow = (): SnapBounds | null => {
+      const groupId = selectedGroupIdRef.current
+      const groupPartIds =
+        groupId === null
+          ? []
+          : collectGroupPartIds(documentRef.current, groupId)
+      const partIds = frameSelectionPartIds({
+        groupId,
+        groupPartIds,
+        selectedPartIds: selectedPartIdsRef.current,
+        primaryPartId: selectedPartIdRef.current,
+      })
+      const box = combinePartBounds(partIds, (partId) =>
+        documentScene.getPartWorldBounds(partId),
+      )
+      if (box === null || box.isEmpty()) return null
+      return {
+        min: { x: box.min.x, y: box.min.y, z: box.min.z },
+        max: { x: box.max.x, y: box.max.y, z: box.max.z },
+      }
+    }
+
     const isTextInputTarget = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false
       const tag = target.tagName
@@ -6294,6 +6351,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       restoreXrayMaterials(): void {
         xrayOverride.restore()
       },
+      getSelectionBounds: getSelectionBoundsNow,
     }
     setMotionReview(props.motionReview ?? null)
     syncViewportDisplayNow()
@@ -6986,6 +7044,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       },
       getViewportStats(): ViewportStatsObservation | null {
         return viewportStatsRef.current?.() ?? null
+      },
+      getSelectionBounds(): SnapBounds | null {
+        return runtimeRef.current?.getSelectionBounds() ?? null
       },
     }),
     [],

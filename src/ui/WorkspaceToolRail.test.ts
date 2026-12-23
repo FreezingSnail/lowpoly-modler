@@ -152,6 +152,51 @@ describe('WorkspaceToolRail', () => {
     expect(section(markup, 'paint')).toContain('hidden=""')
   })
 
+  it('X4: shows tool-specific snap step, explicit Off, and suggestion button', () => {
+    const move = section(renderRail(), 'transform')
+    expect(move).toContain('data-snap-active-step=""')
+    expect(move).toContain('Move snap step: 0.25 m')
+    expect(move).toContain('data-snap-suggest=""')
+    expect(move).toContain('Snap Off stays Off')
+
+    const rotate = section(
+      renderRail({
+        transformTool: 'rotate',
+        snapSuggestionAvailable: true,
+        onSuggestPrecisionStep: vi.fn(),
+      }),
+      'transform',
+    )
+    expect(rotate).toContain('Rotate snap step: 15°')
+    expect(rotate).toContain('data-snap-step-key="angleDegrees"')
+    expect(rotate).not.toContain('disabled=""')
+
+    const off = section(renderRail({ snapEnabled: false }), 'transform')
+    expect(off).toContain('Snap Off — select Snap to enable')
+
+    const resize = section(
+      renderRail({ transformTool: 'resize' }),
+      'transform',
+    )
+    expect(resize).toContain('Resize snap step: 10%')
+    // Minors: Move clamp disclosed, resize excluded from %-of-dimension claim,
+    // union-bounds hint present.
+    expect(move).toContain('[0.1 mm, 1 m]')
+    expect(resize).toContain('flat 1% multiplier step')
+    expect(resize).not.toContain('~1% of the smallest selected dimension')
+    expect(move).toContain('union bounds (spread parts → coarser step)')
+    // MOD-1 rail side: animate rotate wins over model move.
+    const animateRotate = section(
+      renderRail({
+        workspace: { workspace: 'animate', modelSubmode: 'object', renderReturn: null },
+        animateTool: 'rotate',
+        transformTool: 'move',
+      }),
+      'transform',
+    )
+    expect(animateRotate).toContain('Rotate snap step: 15°')
+  })
+
   it('shows Animate tools in the rail with timeline dock hints', () => {
     const markup = renderRail({
       workspace: { workspace: 'animate', modelSubmode: 'object', renderReturn: null },

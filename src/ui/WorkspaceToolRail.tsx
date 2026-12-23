@@ -17,7 +17,12 @@ import type { ChangeEvent, ComponentProps } from 'react'
 import type { AnimateTool } from '../viewport/animateTool'
 import type { PaintTool, TransformTool } from '../viewport/Viewport'
 import type { PaintSurfaceChannel } from '../paint/heightMap'
-import type { SnapSettingKey, SnapSettings } from '../viewport/snapSettings'
+import {
+  resolveActiveSnapTool,
+  toolSnapStep,
+  type SnapSettingKey,
+  type SnapSettings,
+} from '../viewport/snapSettings'
 import {
   workspaceEditorMode,
   type WorkspaceState,
@@ -39,6 +44,9 @@ export interface WorkspaceToolRailProps {
   readonly onToggleSnap: () => void
   readonly onCommitSnapSetting: (key: SnapSettingKey, value: number) => void
   readonly onRestoreSnapDefaults: () => void
+  /** X4 trial: explicit-request precision suggestion from selection bounds. */
+  readonly onSuggestPrecisionStep?: () => void
+  readonly snapSuggestionAvailable?: boolean
 
   readonly surfaceChannel: PaintSurfaceChannel
   readonly paintColor: string
@@ -99,6 +107,8 @@ export default function WorkspaceToolRail({
   onToggleSnap,
   onCommitSnapSetting,
   onRestoreSnapDefaults,
+  onSuggestPrecisionStep,
+  snapSuggestionAvailable = false,
   surfaceChannel,
   paintColor,
   heightValue,
@@ -128,6 +138,24 @@ export default function WorkspaceToolRail({
   onBackgroundColorChange,
 }: WorkspaceToolRailProps) {
   const editorMode = workspaceEditorMode(workspace)
+  const activeSnapTool = resolveActiveSnapTool(
+    editorMode,
+    animateTool,
+    transformTool,
+  )
+  const activeSnapStep = toolSnapStep(snapEnabled, snapSettings, activeSnapTool)
+  const activeSnapToolLabel =
+    activeSnapTool === 'rotate'
+      ? 'Rotate'
+      : activeSnapTool === 'resize'
+        ? 'Resize'
+        : 'Move'
+  const suggestTitle =
+    activeSnapTool === 'resize'
+      ? 'Set the Resize step to a flat 1% multiplier step (independent of target size). Settings only: no document edit, no undo entry, and Snap Off stays Off.'
+      : activeSnapTool === 'rotate'
+        ? "Set the Rotate step from the selected target's bounds (arc ≈1% of its smallest dimension at its radius; effective range 0.5°–0.573°). Settings only: no document edit, no undo entry, and Snap Off stays Off."
+        : "Set the Move step to ~1% of the smallest selected dimension, clamped to [0.1 mm, 1 m]. Settings only: no document edit, no undo entry, and Snap Off stays Off."
   const showTransform =
     workspace.workspace === 'model' || workspace.workspace === 'animate'
   const showPaint = workspace.workspace === 'paint'
@@ -187,6 +215,31 @@ export default function WorkspaceToolRail({
         >
           Snap
         </button>
+        <p
+          className="tool-rail-hint"
+          data-snap-active-step=""
+          data-snap-step-key={activeSnapStep.key}
+        >
+          {snapEnabled
+            ? `${activeSnapToolLabel} snap step: ${activeSnapStep.label}`
+            : 'Snap Off — select Snap to enable the step below'}
+          {' · Step only (no live drag delta in this trial) · frozen at drag start'}
+        </p>
+        <button
+          type="button"
+          className="tool-rail-button"
+          data-snap-suggest=""
+          disabled={!snapSuggestionAvailable || onSuggestPrecisionStep === undefined}
+          title={suggestTitle}
+          onClick={onSuggestPrecisionStep}
+        >
+          Suggest precision step
+        </button>
+        <p className="tool-rail-hint">
+          Suggestion sets the step value only — Snap Off stays Off until you
+          press Snap. Sized from union bounds (spread parts → coarser step).
+          Edit fields in Snap settings to set exact values.
+        </p>
         <details className="tool-rail-disclosure" data-snap-settings-disclosure="">
           <summary>Snap settings</summary>
           <SnapSettingsPanel

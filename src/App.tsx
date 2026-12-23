@@ -646,7 +646,11 @@ import {
   propSocketAttachEdit,
 } from './viewport/propPlacementSockets'
 import {
+  applySuggestedPrecisionStep,
   defaultSnapSettings,
+  resolveActiveSnapTool,
+  suggestPrecisionStep,
+  toolSnapStep,
   updateSnapSetting,
   type SnapSettingKey,
 } from './viewport/snapSettings'
@@ -11176,6 +11180,32 @@ export default function App() {
     setSnapSettings(defaultSnapSettings())
   }
 
+  // X4 trial: settings-only suggestion from visible selection bounds.
+  // Never touches the document/session, so no undo entry; Snap on/off and
+  // the other tools' steps are preserved.
+  const handleSuggestPrecisionStep = (): void => {
+    const bounds = viewportRef.current?.getSelectionBounds?.() ?? null
+    // Same shared derivation as the rail display (MOD-1): animate tool in
+    // Animate mode, model transform tool otherwise.
+    const tool = resolveActiveSnapTool(
+      workspaceEditorMode(workspaceState),
+      animateTool,
+      transformTool,
+    )
+    const step = bounds === null ? null : suggestPrecisionStep(tool, [bounds])
+    if (bounds === null || step === null) {
+      setStatus('No measurable selection bounds — select visible geometry')
+      return
+    }
+    const next = applySuggestedPrecisionStep(snapSettings, tool, [bounds])
+    setSnapSettings(next)
+    const toolLabel = tool === 'rotate' ? 'Rotate' : tool === 'resize' ? 'Resize' : 'Move'
+    setStatus(
+      `Suggested ${toolLabel} step ${toolSnapStep(true, next, tool).label}` +
+        (snapEnabled ? '' : ' (Snap still Off)'),
+    )
+  }
+
   const handleToggleVertexSnap = (): void => {
     const next = !vertexSnapEnabled
     setVertexSnapEnabled(next)
@@ -13772,6 +13802,10 @@ export default function App() {
               onToggleSnap={() => setSnapEnabled((enabled) => !enabled)}
               onCommitSnapSetting={handleSnapSettingCommit}
               onRestoreSnapDefaults={handleRestoreSnapDefaults}
+              onSuggestPrecisionStep={handleSuggestPrecisionStep}
+              snapSuggestionAvailable={
+                selectedPartIds.length > 0 || selectedGroupId !== null
+              }
               surfaceChannel={surfaceChannel}
               paintColor={paintColor}
               heightValue={heightValue}
