@@ -15,6 +15,7 @@ export interface PropBrowserEntry {
   readonly category: string
   readonly tags: readonly string[]
   readonly thumbnail?: string
+  readonly motionDescription?: string
   readonly provider?: 'built-in' | 'my-prop'
   readonly favorite?: boolean
   readonly recent?: boolean
@@ -53,6 +54,8 @@ export interface PropBrowserProps {
   readonly recentlyAddedName?: string | null
   readonly onFrameAddedProp?: () => void
   readonly visible?: boolean
+  readonly previewRevision?: string
+  readonly onLoadThumbnail?: (entry: PropBrowserEntry) => Promise<string | null> | string | null
 }
 
 export function filterPropBrowserEntries(entries: ReadonlyArray<PropBrowserEntry>, category: string, needle: string): PropBrowserEntry[] {
@@ -67,9 +70,20 @@ export function filterPropBrowserEntries(entries: ReadonlyArray<PropBrowserEntry
   )
 }
 
+export function thumbnailFallbackAfterError(
+  currentSrc: string | null,
+  fallbackSrc: string | undefined,
+  alreadyUsedFallback: boolean,
+): string | null {
+  return fallbackSrc && !alreadyUsedFallback && currentSrc !== fallbackSrc ? fallbackSrc : null
+}
+
 export default function PropBrowser(props: PropBrowserProps) {
   const [localQuery, setLocalQuery] = useState('')
   const [localCategory, setLocalCategory] = useState('All')
+  const [thumbnailOverrides, setThumbnailOverrides] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const thumbnailOverridesRef = useRef(thumbnailOverrides)
+  thumbnailOverridesRef.current = thumbnailOverrides
   const query = props.query ?? localQuery
   const category = props.category ?? localCategory
   const setQuery = props.onQueryChange ?? setLocalQuery
@@ -92,6 +106,53 @@ export default function PropBrowser(props: PropBrowserProps) {
       target?.focus()
     }
   }, [props.visible, props.focusKey])
+  useLayoutEffect(() => {
+    const grid = gridRef.current
+    const load = props.onLoadThumbnail
+    if (!grid || !load) return
+    let active = true
+    let running = 0
+    const queue: PropBrowserEntry[] = []
+    const requested = new Set<string>()
+    const revision = props.previewRevision ?? '0'
+    const requestKey = (entry: PropBrowserEntry) => `${entry.provider ?? 'built-in'}:${entry.id}:${revision}`
+    const pump = () => {
+      while (active && running < 2 && queue.length > 0) {
+        const entry = queue.shift()!
+        const key = requestKey(entry)
+        running += 1
+        Promise.resolve(load(entry)).then((thumbnail) => {
+          if (active && thumbnail) setThumbnailOverrides((current) => new Map(current).set(key, thumbnail))
+        }).catch(() => { /* Catalog fallback stays available when a preview fails. */ })
+          .finally(() => { running -= 1; pump() })
+      }
+    }
+    const request = (entry: PropBrowserEntry) => {
+      const key = requestKey(entry)
+      if (requested.has(key) || thumbnailOverridesRef.current.has(key)) return
+      requested.add(key)
+      queue.push(entry)
+      pump()
+    }
+    const cards = [...grid.querySelectorAll<HTMLElement>('[data-prop-card]')]
+    if (typeof IntersectionObserver === 'undefined') {
+      for (const card of cards.slice(0, 16)) {
+        const entry = props.entries?.find((candidate) => candidate.id === card.dataset.propCard && (candidate.provider ?? 'built-in') === card.dataset.propProvider)
+        if (entry) request(entry)
+      }
+      return () => { active = false }
+    }
+    const observer = new IntersectionObserver((records) => {
+      for (const record of records) {
+        if (!record.isIntersecting) continue
+        const card = record.target as HTMLElement
+        const entry = props.entries?.find((candidate) => candidate.id === card.dataset.propCard && (candidate.provider ?? 'built-in') === card.dataset.propProvider)
+        if (entry) request(entry)
+      }
+    }, { root: grid, rootMargin: '80px' })
+    cards.forEach((card) => observer.observe(card))
+    return () => { active = false; observer.disconnect(); queue.length = 0 }
+  }, [props.entries, props.onLoadThumbnail, props.previewRevision])
   const clearFilters = () => { setQuery(''); setCategory('All') }
   return <section className="prop-browser" role="dialog" aria-label={props.browseOnly ? 'Browse props' : 'Add to scene'} data-prop-browser="">
     <header className="prop-browser__header"><h2>{props.browseOnly ? 'Browse props' : 'Add to scene'}</h2><button type="button" aria-label="Close Add browser" onClick={props.onClose}>Close</button></header>
@@ -107,13 +168,31 @@ export default function PropBrowser(props: PropBrowserProps) {
     </details>}
     <div ref={gridRef} className="prop-browser__grid" aria-live="polite" onScroll={(event) => props.onGridScrollChange?.(event.currentTarget.scrollTop)}>
       {primitives.map(({ kind, label }) => <button className="prop-browser__card" key={kind} type="button" data-prop-key={`primitive:${kind}`} onFocus={() => props.onFocusKeyChange?.(`primitive:${kind}`)} disabled={props.browseOnly} title={props.browseOnly ? 'Switch to Build to add basic shapes' : undefined} onClick={() => props.handleAdd(kind, label)}><span className={`prop-browser__silhouette prop-browser__silhouette--${kind}`} aria-hidden="true" />{label}</button>)}
-      {entries.map((entry) => <div className="prop-browser__card" key={`${entry.provider ?? 'built-in'}:${entry.id}`} data-prop-card={entry.id} data-prop-provider={entry.provider ?? 'built-in'}>
-        <button type="button" data-prop-key={`${entry.provider ?? 'built-in'}:${entry.id}`} onFocus={() => props.onFocusKeyChange?.(`${entry.provider ?? 'built-in'}:${entry.id}`)} className={`prop-browser__card-add${(props.selectedBrowseKey ?? props.selectedBrowseId) === `${entry.provider ?? 'built-in'}:${entry.id}` || props.selectedBrowseId === entry.id ? ' prop-browser__card-add--selected' : ''}`} aria-pressed={props.browseOnly ? (props.selectedBrowseKey ?? props.selectedBrowseId) === `${entry.provider ?? 'built-in'}:${entry.id}` || props.selectedBrowseId === entry.id : undefined} onClick={() => props.browseOnly ? props.onChooseForBuild?.(entry) : props.onInsertEntry ? props.onInsertEntry(entry) : props.onInsert?.(entry.id)}>
-          {entry.thumbnail ? <img src={entry.thumbnail} alt="" /> : <span className="prop-browser__silhouette" aria-hidden="true" />}{entry.name}{entry.favorite && <span aria-label="Favorite">★</span>}
-        </button>
-        {(props.onPlaceEntry || props.onPlace) && !props.browseOnly && <button type="button" className="prop-browser__card-place" onClick={() => props.onPlaceEntry ? props.onPlaceEntry(entry) : props.onPlace?.(entry.id)}>Place</button>}
-        {!props.browseOnly && entry.provider === 'built-in' && entry.id === 'wheel' && <WheelOptionsPanel onPlaceWheel={props.onPlaceWheel} />}
-      </div>)}
+      {entries.map((entry) => {
+        const key = `${entry.provider ?? 'built-in'}:${entry.id}`
+        const thumbnail = thumbnailOverrides.get(`${key}:${props.previewRevision ?? '0'}`) ?? entry.thumbnail
+        const selected = (props.selectedBrowseKey ?? props.selectedBrowseId) === key || props.selectedBrowseId === entry.id
+        return <div className="prop-browser__card" key={key} data-prop-card={entry.id} data-prop-provider={entry.provider ?? 'built-in'}>
+          <button type="button" data-prop-key={key} onFocus={() => props.onFocusKeyChange?.(key)} className={`prop-browser__card-add${selected ? ' prop-browser__card-add--selected' : ''}`} aria-pressed={props.browseOnly ? selected : undefined} onClick={() => props.browseOnly ? props.onChooseForBuild?.(entry) : props.onInsertEntry ? props.onInsertEntry(entry) : props.onInsert?.(entry.id)}>
+            {thumbnail && <img src={thumbnail} alt="" onError={(event) => {
+              const image = event.currentTarget
+              const fallback = thumbnailFallbackAfterError(image.getAttribute('src'), entry.thumbnail, image.dataset.usedFallback === 'true')
+              if (fallback) {
+                image.dataset.usedFallback = 'true'
+                image.src = fallback
+              } else {
+                image.hidden = true
+                const silhouette = image.nextElementSibling
+                if (silhouette instanceof HTMLElement) silhouette.hidden = false
+              }
+            }} />}
+            <span className="prop-browser__silhouette" aria-hidden="true" hidden={Boolean(thumbnail)} />
+            <span className="prop-browser__card-copy"><span>{entry.name}{entry.favorite && <span aria-label="Favorite"> ★</span>}</span>{entry.motionDescription && <small>{entry.motionDescription}</small>}</span>
+          </button>
+          {(props.onPlaceEntry || props.onPlace) && !props.browseOnly && <button type="button" className="prop-browser__card-place" onClick={() => props.onPlaceEntry ? props.onPlaceEntry(entry) : props.onPlace?.(entry.id)}>Place</button>}
+          {!props.browseOnly && entry.provider === 'built-in' && entry.id === 'wheel' && <WheelOptionsPanel onPlaceWheel={props.onPlaceWheel} />}
+        </div>
+      })}
       {!primitives.length && !entries.length && <p role="status">No shapes or props found.</p>}
     </div>
     {props.onKeepOpenChange && <label className="prop-browser__keep-open"><input type="checkbox" checked={props.keepOpen === true} onChange={(event) => props.onKeepOpenChange?.(event.target.checked)} /> Keep open for quick copies</label>}

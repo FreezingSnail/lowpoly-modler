@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import PropBrowser, { filterPropBrowserEntries, type PropBrowserProps } from './PropBrowser'
+import PropBrowser, { filterPropBrowserEntries, thumbnailFallbackAfterError, type PropBrowserProps } from './PropBrowser'
 
 const base: PropBrowserProps = {
   primitiveOptions: [
@@ -90,7 +90,7 @@ describe('PropBrowser', () => {
   it('keeps quick-copy controls and an optional frame action available', () => {
     const html = renderToStaticMarkup(createElement(PropBrowser, {
       ...base,
-      entries: [{ id: 'wheel', name: 'Wheel', category: 'Transport', tags: [], provider: 'built-in' }],
+      entries: [{ id: 'wheel', name: 'Wheel', category: 'Transport', tags: [], provider: 'built-in', motionDescription: 'The wheel turns at its axle.' }],
       query: 'wheel',
       category: 'Transport',
       keepOpen: true,
@@ -102,5 +102,12 @@ describe('PropBrowser', () => {
     expect(html).toContain('Keep open for quick copies')
     expect(html).toContain('Frame added prop · Wheel')
     expect(html).toContain('data-prop-key="built-in:wheel"')
+    expect(html).toContain('The wheel turns at its axle.')
+  })
+
+  it('falls back from failed generated art to the catalog thumbnail and then to a silhouette', () => {
+    expect(thumbnailFallbackAfterError('data:image/svg+xml,generated', 'data:image/svg+xml,fallback', false)).toBe('data:image/svg+xml,fallback')
+    expect(thumbnailFallbackAfterError('data:image/svg+xml,fallback', 'data:image/svg+xml,fallback', true)).toBeNull()
+    expect(thumbnailFallbackAfterError('data:image/svg+xml,generated', undefined, false)).toBeNull()
   })
 })
