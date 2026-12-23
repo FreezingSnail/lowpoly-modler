@@ -16,11 +16,103 @@ catalog.
 
 ## Character workflow
 
-For character briefs, the director records the strongest available reference for each view, proportions in head heights or crown-to-sole fractions, silhouette landmarks, attachment roots, surface decisions and motion/contact needs. Exclude horns, hair ornaments and weapons from body-height measurement; note footwear and perspective. Continue on visible evidence and label inferred depth; request another view only when it could materially change the work. Keep user assets local unless instructed otherwise.
+For each character task, keep a short handoff record with source and decision per view. State which variant wins when references conflict; list exclusions so rejected details cannot silently return. Measure from crown to sole, excluding horns, hair ornaments and weapons, and note footwear and perspective. Use head heights or fractions of body height for landmarks. Label inferred depth and request another view only when it could change the shape, attachment or motion decision. Keep user assets local unless instructed otherwise.
 
-Blockout compares neutral front/profile/rear views at consistent scale, including shoulder, waist, hip, knee and ankle levels, negative spaces and attachment roots. Geometry preserves the approved outline while making thickness, profile changes and moving parts explicit. Surface decides whether small details follow a surface as paint, maps only intended targets, and checks transparency from both sides where relevant. Animation records rest, support, release, landing and final hold, then checks planted points, bend direction, grips and prop tips through the loop. Cinematography verifies the requested aspect, full silhouette, limb and prop extremes, gesture readability and first/last displayed frames. Review compares close changed regions and whole-figure views and names missing or unsampled evidence.
+The following synthetic example shows the record passed to an ordinary worker in its instructions. It is deliberately concise but pins sides to the character, separates geometry from paint, and identifies what is still unknown:
 
-At each correction, preserve unrelated IDs, rest pose, tracks and destination; inspect revision conflicts before rebuilding affected edits. Check the live catalog for supported operations and report unavailable views or unsampled intervals. These are internal checks and do not add approval steps. The workflow is discoverable via [the desktop MCP guide](desktop-mcp.md#character-workflow) and `get_modeling_reference` `intent` search for `character silhouette attachment proportions`.
+```text
+CHARACTER HANDOFF — “Harbor courier”, synthetic
+Director / writer: Mira (one geometry writer); review owner: Sol
+Project baseline: courier-demo, generation g1, revision 12
+Chosen outfit: Variant B (short split coat, paired rear satchels). Variant A’s
+  long cape conflicts with the side reference and is excluded. Also excluded:
+  hat, shoulder badge, weapon, and any markings on the rear coat panel.
+Views: front=ref-front-B.png; profile=ref-side-B.png; rear=ref-back-B.png.
+  Profile resolves the coat hem; rear resolves satchel spacing. No perspective
+  correction is available; compare all views at matched shoulder width.
+Sides: “character-left/right” always mean the wearer’s sides. Front view is
+  mirrored relative to the viewer; satchel L is on the wearer’s left.
+Scale/landmarks (sole to crown = 1.00; head height = 0.18): shoulder .82,
+  waist .60, hip .49, knee .25, ankle .08. Boots included; hair excluded.
+  Crown-to-shoulder ratio is measured; profile depth is inferred, not measured.
+Geometry: head contour, fitted torso, split coat panels and satchel volumes.
+Paint: eye/cheek marks, coat piping and satchel emblem; no raised layered
+  geometry for markings. Preserve existing face and boot shapes.
+Attachments: satchel_L parent=torso, pivot at wearer-left rear hip; satchel_R
+  parent=torso, pivot at wearer-right rear hip. Profile depth and exact strap
+  contact remain unresolved.
+Protected IDs: head, face, boot_L, boot_R, pelvis, root, all existing tracks.
+Scope: create/edit coat and satchel parts only; no rig, pose, material or export
+  changes. Inspect returned affected IDs before any follow-up.
+Evidence: matched neutral front/profile/rear silhouette plus close attachment
+  view. Whole-figure review checks combined head/profile, leg negative spaces,
+  and both satchel roots before surface detail.
+Open questions: confirm strap contact from another angle if available; otherwise
+  report inferred depth. If profile evidence changes, pause and refresh record.
+```
+
+In specialist mode, do not add custom keys to the strict JSON contract. Put
+the same character record in the host-owned brief’s `userIntent` and
+`objective`; represent approved references with `viewReferences`, stable and
+protected IDs with `stableIds` and `protectedLandmarks`, and pin identity with
+`baseline`. Return changes and unresolved checks through `changes` and
+`outstandingFindings`. These fields do not grant write access. `nextRole` and
+the trusted configured role do not expand the role’s permissions.
+
+A returned geometry handoff can carry the scoped outcome and unresolved
+evidence using the existing strict fields:
+
+```json
+{
+  "version": 1,
+  "fromRole": "geometry",
+  "nextRole": "director",
+  "baseline": { "projectName": "courier-demo", "generation": "g1", "revision": 12 },
+  "changes": [
+    { "targetId": "coat_panel_L", "kind": "created", "summary": "Variant B split coat panel; wearer-left side." },
+    { "targetId": "satchel_L", "kind": "updated", "summary": "Kept torso parent and rear-hip pivot; contact depth inferred." },
+    { "targetId": "face", "kind": "preserved", "summary": "Protected face and paint targets unchanged." }
+  ],
+  "outstandingFindings": [
+    { "code": "profile-depth-inferred", "severity": "warning", "subjectId": "satchel_L", "summary": "No perspective-corrected profile evidence; verify attachment contact in the combined profile review." }
+  ]
+}
+```
+
+Use one writer for the scoped geometry pass. The director compares the
+combined head/profile, negative spaces and attachments before surface detail;
+the writer reports unavailable views or unsampled evidence instead of
+claiming a pass. After a correction, keep call/correction rounds in the
+handoff change history and keep new art direction in the brief record.
+
+Blockout compares neutral front/profile/rear views at consistent scale,
+including shoulder, waist, hip, knee and ankle levels, negative spaces and
+attachment roots. Geometry preserves the approved outline while making
+thickness, profile changes and moving parts explicit. Surface decides whether
+small details follow a surface as paint, maps only intended targets, and checks
+transparency from both sides where relevant. Animation records rest, support,
+release, landing and final hold, then checks planted points, bend direction,
+grips and prop tips through the loop. Cinematography verifies the requested
+aspect, full silhouette, limb and prop extremes, gesture readability and
+first/last displayed frames. Review compares close changed regions and
+whole-figure views and names missing or unsampled evidence.
+
+**Stale handoff example (reject):** the director brief and writer both cite
+revision 12, but `inspect_scene` now reports revision 13 after the side view
+was replaced. Do not apply the revision-12 batch or mix Variant A’s cape into
+the Variant B record. Refresh the summary and changed reference, inspect the
+affected IDs and intervening changes, update the decision record, then run
+`edit-batch-preflight` once against the refreshed revision. One writer submits
+one scoped transaction. A stale apply result means discard and rebuild that
+transaction; it is not permission to retry the old batch.
+
+At each correction, preserve unrelated IDs, rest pose, tracks and destination;
+inspect revision conflicts before rebuilding affected edits. Check the live
+catalog for supported operations and report unavailable views or unsampled
+intervals. These are internal checks and do not add approval steps. The
+workflow is discoverable via [the desktop MCP guide](desktop-mcp.md#character-workflow)
+and `get_modeling_reference` `intent` search for
+`character silhouette attachment proportions`.
 
 ## Choose the level of guidance
 

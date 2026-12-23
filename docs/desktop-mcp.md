@@ -260,7 +260,7 @@ development path see [local-bridge.md](./local-bridge.md).
 
 ## Character workflow
 
-Start with a scene summary and use the actual IDs and revision from the editor. For role-specific checks see [the specialist workflow](specialist-workflow.md#character-workflow). In either helper profile, request `get_modeling_reference` with `{"topic":"intent","intent":"character silhouette attachment proportions"}`. Check the query index for the installed version before using the examples below.
+Start with a scene summary and use the actual IDs and revision from the editor. For role-specific checks see [the specialist workflow](specialist-workflow.md#character-workflow), which includes a filled synthetic multi-view outfit handoff and stale-revision recovery case. For an ordinary session, pass that record in the worker instructions; no specialist tools or fields are required. In either helper profile, request `get_modeling_reference` with `{"topic":"intent","intent":"character silhouette attachment proportions"}`. Check the query index for the installed version before using the examples below.
 
 | Pass | Check before proceeding |
 | --- | --- |
