@@ -50,7 +50,7 @@ export async function measureEditor(browser, host, archive, reviewQuery, extras 
     assert(recorderSnapshot?.enabled === true,
       'MODLER_PERF_DIAGNOSTICS=1 but playback recorder is disabled in-page (missing ?runwayDiagnostics=1)')
   }
-  const captureIdentity = mode => browser.execute((modeValue, dirtyChanges) => ({
+  const captureIdentity = mode => browser.execute((modeValue, dirtyChanges, fixture) => ({
     dirtyChanges: dirtyChanges ?? 'unknown-not-injected-by-host',
     browserOrWebview: navigator.userAgent,
     userAgent: navigator.userAgent,
@@ -63,12 +63,56 @@ export async function measureEditor(browser, host, archive, reviewQuery, extras 
       modelDisplayMode: document.querySelector('[data-model-display-mode]')?.dataset.modelDisplayMode ?? null,
     },
     timeline: document.querySelector('[data-animation-scrub]')?.value ?? null,
-    fixture: 'runway-synthetic-305',
-  }), mode, extras.dirtyChanges ?? null)
+    fixture,
+  }), mode, extras.dirtyChanges ?? null, extras.fixture ?? 'runway-synthetic-305')
   const report = {
     host, ...info, modes: {}, reviews: [],
     diagnostics: { enabled: recorderSnapshot?.enabled ?? false, requested: diagnosticsEnabled },
   }
+  // G1 GPU-timer support probe (disposable session only): async
+  // EXT_disjoint_timer_query_webgl2 sample around a 1x1 clear on the app's own
+  // context. Polls QUERY_RESULT_AVAILABLE across RAFs; never finish()/readback
+  // blocking. This proves support only — it is NOT a fixture GPU duration.
+  report.gpuTimerProbe = await browser.execute(async () => {
+    try {
+      const canvas = document.querySelector('canvas[aria-label="3D viewport"]')
+      if (!canvas) return { supported: false, reason: 'no viewport canvas', probeElapsedMs: null }
+      const gl = canvas.getContext('webgl2')
+      if (!gl) return { supported: false, reason: 'app context is not webgl2', probeElapsedMs: null }
+      const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2')
+      if (!ext) return { supported: false, reason: 'EXT_disjoint_timer_query_webgl2 unavailable', probeElapsedMs: null }
+      const query = gl.createQuery()
+      const prevScissor = gl.isEnabled(gl.SCISSOR_TEST)
+      const prevScissorBox = Array.from(gl.getParameter(gl.SCISSOR_BOX))
+      const prevClear = gl.getParameter(gl.COLOR_CLEAR_VALUE)
+      gl.enable(gl.SCISSOR_TEST)
+      gl.scissor(0, 0, 1, 1)
+      gl.beginQuery(ext.TIME_ELAPSED_EXT, query)
+      gl.clearColor(0, 0, 0, 1)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      gl.endQuery(ext.TIME_ELAPSED_EXT)
+      gl.scissor(...prevScissorBox)
+      if (prevScissor) gl.enable(gl.SCISSOR_TEST); else gl.disable(gl.SCISSOR_TEST)
+      gl.clearColor(...prevClear)
+      const deadline = performance.now() + 2000
+      let available = false
+      while (performance.now() < deadline) {
+        if (gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) { available = true; break }
+        await new Promise(resolve => requestAnimationFrame(resolve))
+      }
+      const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT)
+      const elapsedNs = available ? gl.getQueryParameter(query, gl.QUERY_RESULT) : null
+      gl.deleteQuery(query)
+      return {
+        supported: true, resultAvailable: available, disjoint,
+        // A disjoint occurrence invalidates the sample; never report its elapsed.
+        probeElapsedMs: available && !disjoint && typeof elapsedNs === 'number' ? elapsedNs / 1e6 : null,
+        renderer: gl.getParameter(gl.RENDERER), version: gl.getParameter(gl.VERSION),
+      }
+    } catch (e) {
+      return { supported: false, reason: String(e?.message ?? e), probeElapsedMs: null }
+    }
+  })
   const stats = () => browser.execute(ms => window.lowpolyEditorApi.inspectDetails({
     kind: 'viewport-stats', playbackWindowMs: ms,
   }), windowMs)
@@ -153,6 +197,15 @@ export async function measureEditor(browser, host, archive, reviewQuery, extras 
       report.modes[mode] = {
         viewport: initial.receipt.viewport, camera: initial.receipt.camera,
         medianCompletedHz: hz, reached24Hz: hz >= 24, pauseMs, samples,
+        // G1: last completed frame's renderer counters (info.reset() runs
+        // before each render) plus DocumentScene batching snapshot.
+        g1: await browser.execute(() => {
+          const dbg = window.__lowpolyL5j1ViewportDebug
+          return {
+            rendererInfo: dbg?.rendererInfo?.() ?? null,
+            renderBatching: dbg?.renderBatching?.() ?? null,
+          }
+        }),
         ...(diagnosticsEnabled ? { diagnostics: diagnosticSummary, longTasks, buildIdentity: modeIdentity } : {}),
       }
     } finally {

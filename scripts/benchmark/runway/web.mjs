@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { preview } from 'vite'
 import { remote } from 'webdriverio'
-import { archive, reviewQuery } from './archive.mjs'
+import { archive, fixtureName, reviewQuery } from './archive.mjs'
 import { measureEditor } from './editor.mjs'
 
 // Use the production web bundle in dist and an isolated Chrome profile.
@@ -24,7 +24,7 @@ try {
     },
   })
   await browser.url(url.href)
-  await measureEditor(browser, 'web-production', archive(), reviewQuery, { dirtyChanges })
+  await measureEditor(browser, 'web-production', archive(), reviewQuery, { dirtyChanges, fixture: fixtureName })
 } finally {
   try { await browser?.deleteSession() } finally { await server.close() }
 }

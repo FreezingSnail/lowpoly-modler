@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { decodeProjectArchive, encodeProjectArchive } from '../../../src/storage/projectArchive.ts'
 import { runwayFixture } from './fixture.mjs'
+import { MIXED_CATEGORIES, mixedFixture, mixedSummary } from './mixed.mjs'
+import { DocumentScene } from '../../../src/viewport/sceneObjects.ts'
 import {
   buildIdentity, compareReports, diagnosticSnapshotOverhead, diagnosticsOverhead, distribution,
   playbackSample, summarizeDiagnosticTrace, validateDiagnosticTrace,
@@ -57,6 +59,63 @@ describe('runway performance reports', () => {
     expect(doc.groups).toHaveLength(27)
     expect(doc.clips[0].tracks.flatMap(t => t.keys)).toHaveLength(2326)
     expect(doc.clips[0].cameraTracks[0].keys).toHaveLength(1)
+  })
+  it('G1 mixed fixture: equal scale, deterministic ineligibility mix', () => {
+    const doc = mixedFixture()
+    const summary = mixedSummary(doc)
+    expect(summary).toMatchObject({
+      parts: 305, faces: 19840, texturedFaces: 15026, transparentParts: 33,
+      mirroredParts: 8, distinctMaterialIds: 2, textures: 8, groups: 27,
+      keys: 2326, cameraKeys: 1,
+    })
+    expect(summary.byKind).toEqual(MIXED_CATEGORIES)
+    expect(mixedSummary(mixedFixture())).toEqual(summary) // deterministic
+    const roundTripped = decodeProjectArchive(encodeProjectArchive(doc))
+    expect(mixedSummary(roundTripped)).toEqual(summary)
+
+    // Control: every part instanced (2 batches, 2 submissions).
+    const control = new DocumentScene()
+    control.sync(runwayFixture())
+    expect(control.instanceBatchViews().map(b => b.instanceCount).sort((a, b) => b - a)).toEqual([200, 105])
+    expect(control.renderSubmissionCount()).toBe(2)
+    control.dispose()
+
+    // Mixed: only the seeded eligible subsets batch (40 sphere8 + 9 box);
+    // textured / multi-material / transparent / mirrored / singleton-colour
+    // parts stay ordinary. Transparent parts keep document order.
+    const scene = new DocumentScene()
+    scene.sync(doc)
+    const batches = scene.instanceBatchViews()
+    expect(batches.map(b => b.instanceCount).sort((a, b) => b - a)).toEqual([40, 9])
+    const report = scene.renderBatchingReport()
+    expect(report).toMatchObject({
+      parts: 305, instanceBatches: 2, groupedParts: 0, identityParts: 290,
+      fallbackParts: 15, submissions: 513, rootChildren: 258,
+      canonicalTriangles: 35500,
+    })
+    expect(report.fallbackReasons).toEqual({
+      transparent: 0, cutout: 0, 'unsupported-material': 15,
+      'coplanar-tie': 0, 'incomplete-spans': 0,
+    })
+    const instanced = new Set(batches.flatMap(b => b.partIds))
+    expect(instanced.size).toBe(49)
+    for (const part of doc.parts) {
+      const kind = part.name.replace(/^Mixed \d+ /, '')
+      if (kind === 'sphere8Eligible' || kind === 'boxEligible') {
+        expect(instanced.has(part.id)).toBe(true)
+      } else {
+        expect(instanced.has(part.id)).toBe(false)
+      }
+    }
+    const transparentOrder = doc.parts
+      .filter(p => p.mesh.faces.some(f => f.baseColor[3] < 255)).map(p => p.id)
+    expect(transparentOrder).toHaveLength(33)
+    const transparentIds = new Set(transparentOrder)
+    for (const id of transparentIds) { // transparent parts never instanced/grouped
+      expect(instanced.has(id)).toBe(false)
+      expect(scene.instanceSlotForPart(id)).toBeNull()
+    }
+    scene.dispose()
   })
   it('uses nearest ranks, rejects missing or invalid observations and retains order', () => {
     const values = Array.from({ length: 20 }, (_, i) => 20 - i)
