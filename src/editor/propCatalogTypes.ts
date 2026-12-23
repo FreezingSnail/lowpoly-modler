@@ -4,6 +4,6 @@ export type PropEntry = {
   category: string
   tags: string[]
   thumbnail?: string
-  source: 'original' | 'project-template'
-  permission: 'original' | 'project-template'
+  source: 'original' | 'project-template' | 'user-approved'
+  permission: 'original' | 'project-template' | 'user-approved'
 }

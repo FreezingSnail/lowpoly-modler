@@ -22,14 +22,14 @@ describe('built-in prop catalog pilot', () => {
       'shop-wall', 'window', 'door', 'awning', 'hanging-sign', 'planter',
       'helmet', 'boot', 'backpack', 'torso', 'forearm', 'fist', 'gear',
       'pipe-elbow', 'vent', 'thruster', 'hinge', 'control-lever', 'rock',
-      'tree', 'barrel', 'fence-segment',
+      'tree', 'barrel', 'fence-segment', 'detailed-right-grip', 'detailed-left-support',
     ])
-    expect(new Set(builtInProps.map(({ name }) => name)).size).toBe(40)
+    expect(new Set(builtInProps.map(({ name }) => name)).size).toBe(42)
     for (const entry of builtInProps) {
       expect(entry.category).not.toBe('')
       expect(entry.tags.length).toBeGreaterThan(0)
       expect(entry.thumbnail).toMatch(/^data:image\/svg\+xml,/)
-      expect(['original','project-template']).toContain(entry.source)
+      expect(['original','project-template','user-approved']).toContain(entry.source)
       expect(entry.permission).toBe(entry.source)
     }
   })

@@ -1,3 +1,4 @@
+import { detailedHand, detailedHands } from './detailedHands'
 /** Editable, deterministic built-in props for the beginner Add library. */
 import { createGroup, type ProjectDocument } from './document'
 import { makeEntry, makeProp, palette as c, qX90 } from './propCatalogAssets'
@@ -24,6 +25,7 @@ export const builtInProps: PropEntry[] = [
   ...b3BuiltInProps,
   ...c4BuiltInProps,
   ...d3BuiltInProps,
+  ...detailedHands,
 ]
 
 function stool(): ProjectDocument {
@@ -61,6 +63,7 @@ function wheel(): ProjectDocument {
 /** Build a fresh editable project document for one built-in catalog id. */
 export function buildPropSource(id: string): ProjectDocument {
   let document: ProjectDocument
+  if (detailedHands.some(hand=>hand.id===id)) return detailedHand(id)
   switch (id) {
     case 'stool': document = stool(); break
     case 'crate': document = crate(); break

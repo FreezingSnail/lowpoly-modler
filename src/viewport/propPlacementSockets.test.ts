@@ -8,9 +8,9 @@ import { planSocketFit } from '../scene/socketFit'
 import { applyPropSocketAttachment, findPropSocketAttachments } from './propPlacementSockets'
 
 describe('transient prop socket attachments', () => {
-  it('finds a compatible grip fit and applies the shared socket-fit pose', () => {
+  it.each(['right-grip-hand', 'detailed-right-grip', 'detailed-left-support'])('fits %s to a handle using the shared socket pose', (hand) => {
     const base = buildProp('handle')
-    const plan = planPropInsert(base, buildProp('right-grip-hand'), 'hand')
+    const plan = planPropInsert(base, buildProp(hand), 'hand')
     const result = findPropSocketAttachments(plan)
     expect(result.unavailable).toEqual([])
     expect(result.attachments).toHaveLength(1)
