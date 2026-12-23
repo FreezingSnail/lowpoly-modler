@@ -1,0 +1,29 @@
+import { expect, it } from 'vitest'
+import { createPart, createProject } from './document'
+import { createBoxMesh } from './primitives'
+import { bodyFit, bonePlan, rigBody, straightChain } from './autoBone'
+import { EditorSession } from './session'
+import { computeNodesBounds } from './groupNodes'
+
+const ids = ['a','b','c','d']
+const doc = createProject({parts:ids.map((id,i)=>{
+  const part = createPart({id,name:id,mesh:createBoxMesh({idPrefix:id})})
+  part.position.x = 10+i
+  return part
+})})
+it('fits a reversible chain and preserves every rest position in one undo step',()=>{
+  const fit = bodyFit(doc,ids)
+  const plan = bonePlan(fit,straightChain(fit,4,false,fit.axis))
+  expect(plan.flatMap(b=>b.members)).toEqual(ids)
+  expect(bonePlan(fit,straightChain(fit,4,true,fit.axis)).flatMap(b=>b.members)).toEqual([...ids].reverse())
+  const session = new EditorSession(doc)
+  session.apply(current=>rigBody(current,'auto-bone-test',plan))
+  const rig = session.committedDocument
+  expect(rig.groups).toHaveLength(5)
+  expect(computeNodesBounds(rig,['auto-bone-test'])).toEqual(computeNodesBounds(doc,ids))
+  expect(()=>bodyFit(rig,ids)).toThrow()
+  session.undo()
+  expect(session.committedDocument.groups).toHaveLength(0)
+  session.redo()
+  expect(session.committedDocument.groups).toHaveLength(5)
+})
