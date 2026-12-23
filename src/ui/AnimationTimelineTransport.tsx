@@ -5,6 +5,7 @@ import {
   scaleKeyStateLabel,
   type AnimationTimelineController,
 } from './animationTimelineController'
+import AnimationTimelineRepeat from './AnimationTimelineRepeat'
 
 export interface AnimationTimelineTransportProps {
   readonly controller: AnimationTimelineController
@@ -112,6 +113,16 @@ export default function AnimationTimelineTransport({
           Delete Clip
         </button>
       </div>
+
+      {activeClip !== null && props.onRepeatNodeTracks !== undefined && (
+        <AnimationTimelineRepeat
+          document={props.document}
+          source={activeClip}
+          selectedNodeIds={props.repeatSelectedNodeIds ?? []}
+          playing={props.playing}
+          onApply={props.onRepeatNodeTracks}
+        />
+      )}
 
       <div className="timeline-transport" role="group" aria-label="Playback">
         <button

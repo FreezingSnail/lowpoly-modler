@@ -3970,6 +3970,67 @@
   flex: none;
 }
 
+.timeline-repeat {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 7px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 9px;
+}
+
+.timeline-repeat header,
+.timeline-repeat-fields {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.timeline-repeat-fields label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.timeline-repeat-fields input {
+  width: 100%;
+  min-width: 0;
+}
+
+.timeline-repeat-node-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  max-height: 120px;
+  overflow: auto;
+}
+
+.timeline-repeat-node-list label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-repeat-counts {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+}
+
+.timeline-repeat-counts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.timeline-repeat-counts dd {
+  margin: 0;
+  text-align: right;
+}
+
 .timeline-hint {
   margin: 0;
   color: var(--putty-dark);

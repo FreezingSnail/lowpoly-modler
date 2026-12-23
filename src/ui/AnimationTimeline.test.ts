@@ -111,6 +111,7 @@ function renderTimeline(
     onEditMarker?: (id: string | null, name: string | null, frame: number) => void
     applyTextureEdit?: (edit: unknown) => void
     geometryReview?: ReactNode
+    onRepeatNodeTracks?: AnimationTimelineProps['onRepeatNodeTracks']
   } = {},
 ): string {
   return renderToStaticMarkup(
@@ -144,6 +145,10 @@ function renderTimeline(
       onSetKey: vi.fn(),
       onMoveKey: vi.fn(),
       onDeleteKey: vi.fn(),
+      ...(options.onRepeatNodeTracks === undefined ? {} : {
+        repeatSelectedNodeIds: ['part-door'],
+        onRepeatNodeTracks: options.onRepeatNodeTracks,
+      }),
       ...(options.selectedCameraId === undefined
         ? {}
         : { selectedCameraId: options.selectedCameraId }),
@@ -301,6 +306,22 @@ describe('AnimationTimeline scale state', () => {
     expect(renderTimeline(document, clip)).toContain(
       'Move, rotate or resize the selected target',
     )
+  })
+
+  it('shows a repeat action only when native repeat apply is available', () => {
+    const { document, clip } = documentWithClip(true, [key(0, 0), key(24, 0)])
+    const markup = renderToStaticMarkup(createElement(AnimationTimeline, timelineProps(document, clip, {
+      onRepeatNodeTracks: vi.fn(() => null),
+    })))
+    expect(markup).toContain('data-animation-repeat-open=""')
+    expect(markup).not.toContain('data-animation-repeat-apply=""')
+    const playing = renderToStaticMarkup(createElement(AnimationTimeline, timelineProps(document, clip, {
+      playing: true,
+      onRepeatNodeTracks: vi.fn(() => null),
+    })))
+    expect(playing).toContain('data-animation-repeat-open="" disabled=""')
+    const unavailable = renderToStaticMarkup(createElement(AnimationTimeline, timelineProps(document, clip)))
+    expect(unavailable).not.toContain('data-animation-repeat-panel=""')
   })
 })
 

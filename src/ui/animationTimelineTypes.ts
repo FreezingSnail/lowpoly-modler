@@ -15,6 +15,10 @@ export interface AnimationTimelineProps {
   activeClip: AnimationClip | null
   selectedNodeId: string | null
   selectedNodeName: string | null
+  /** Current model selection offered as the default repeat-track scope. */
+  repeatSelectedNodeIds?: readonly string[]
+  /** Commit a preflighted native repeat as one editor transaction. */
+  onRepeatNodeTracks?: (sourceClipId: string, targetName: string, cycles: number, nodeIds: readonly string[]) => string | null
   /** Whether the selected node can be transformed (editable) right now. */
   selectedNodeEditable: boolean
   /** Current sampled or staged scale of the selected target, when available. */
