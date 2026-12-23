@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   flyMovementFromKeys,
+  isShiftOrbitTarget,
   pinchStep,
   resolveCameraDrag,
   resolveCameraKeyCommand,
   selectDragConvertsToOrbit,
+  shiftOrbitThresholdReached,
   type CameraGestureInput,
 } from './cameraGesture'
 import { ZOOM_SPEED } from './cameraControls'
@@ -104,6 +106,32 @@ describe('resolveCameraDrag (8kv precedence matrix)', () => {
     expect(
       resolveCameraDrag(input({ editorMode: 'shape', partHit: false })),
     ).toBe('orbit')
+  })
+})
+
+describe('Shift orbit reservation policy', () => {
+  const target = (...selectors: string[]) => ({
+    matches: (selector: string) => selectors.includes(selector),
+  })
+  it('reserves only shifted primary presses whose composed path is in the viewport', () => {
+    const viewport = target('.viewport-host')
+    const handle = target('.model-handle')
+    expect(isShiftOrbitTarget([handle, viewport], true, 0)).toBe(true)
+    expect(isShiftOrbitTarget([handle, viewport], false, 0)).toBe(false)
+    expect(isShiftOrbitTarget([handle, viewport], true, 2)).toBe(false)
+  })
+
+  it('excludes text controls and non-viewport canvases', () => {
+    const viewport = target('.viewport-host')
+    const field = target('input, textarea, select, [contenteditable="true"], [role="dialog"], [data-viewport-exclude-shift-orbit]')
+    expect(isShiftOrbitTarget([field, viewport], true, 0)).toBe(false)
+    const paint = target('canvas')
+    expect(isShiftOrbitTarget([paint, viewport], true, 0)).toBe(false)
+  })
+
+  it('uses the inclusive four CSS pixel threshold', () => {
+    expect(shiftOrbitThresholdReached(3.99)).toBe(false)
+    expect(shiftOrbitThresholdReached(4)).toBe(true)
   })
 })
 

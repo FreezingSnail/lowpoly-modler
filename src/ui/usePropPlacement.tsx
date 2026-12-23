@@ -4,6 +4,7 @@ import { positionProp, type PlacementHit } from '../viewport/propPlacement'
 import type { EditorSession } from '../editor/session'
 import type { PropInsertPlan } from '../editor/propInsert'
 import { applyPropSocketAttachment, findPropSocketAttachments } from '../viewport/propPlacementSockets'
+import { isShiftOrbitTarget } from '../viewport/cameraGesture'
 
 interface Draft {
   plan: PropInsertPlan
@@ -62,6 +63,7 @@ export function usePropPlacement(session: EditorSession, enabled: boolean,
     }
     const point = (event: PointerEvent) => {
       if (!(event.target instanceof HTMLCanvasElement) || !event.target.closest('[data-workspace-stage]')) return
+      if (isShiftOrbitTarget(event.composedPath(), event.shiftKey, event.button)) return
       if (event.buttons > 0 && event.type === 'pointermove') return
       if (event.type === 'pointerdown' && (event.button !== 0 || event.altKey)) return
       const hit = viewport.current?.placementHit?.(event.clientX, event.clientY, active.excluded) ?? null

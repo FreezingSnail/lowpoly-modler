@@ -25,6 +25,30 @@ import { ZOOM_SPEED, type CameraInteractionMode } from './cameraControls'
 
 export type CameraDragKind = 'orbit' | 'pan' | 'look' | 'select'
 
+/** Shift navigation owns primary presses only inside the 3D stage. */
+export function isShiftOrbitTarget(
+  path: readonly unknown[],
+  shiftKey: boolean,
+  button: number,
+): boolean {
+  if (!shiftKey || button !== 0) return false
+  let inStage = false
+  for (const target of path) {
+    if (typeof target !== 'object' || target === null || !('matches' in target)) continue
+    const matches = (selector: string): boolean =>
+      typeof (target as { matches?: unknown }).matches === 'function' &&
+      (target as { matches: (value: string) => boolean }).matches(selector)
+    if (matches('input, textarea, select, [contenteditable="true"], [role="dialog"], [data-viewport-exclude-shift-orbit]')) return false
+    if (matches('canvas') && !matches('.viewport-host canvas')) return false
+    if (matches('.viewport-host')) inStage = true
+  }
+  return inStage
+}
+
+export function shiftOrbitThresholdReached(distance: number): boolean {
+  return Number.isFinite(distance) && distance >= 4
+}
+
 /** Mirrors the viewport EditorMode union without a circular import. */
 export type CameraGestureEditorMode = 'object' | 'shape' | 'paint' | 'animate'
 

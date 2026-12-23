@@ -58,10 +58,12 @@ import {
 } from './cameraControls'
 import {
   flyMovementFromKeys,
+  isShiftOrbitTarget,
   pinchStep,
   resolveCameraDrag,
   resolveCameraKeyCommand,
   selectDragConvertsToOrbit,
+  shiftOrbitThresholdReached,
   type PinchPose,
 } from './cameraGesture'
 import {
@@ -600,7 +602,7 @@ interface DragState {
   startY: number
   lastX: number
   lastY: number
-  mode: 'orbit' | 'pan' | 'look' | 'select' | 'paint' | 'eyedropper' | 'fill'
+  mode: 'orbit' | 'pan' | 'look' | 'select' | 'shift-orbit' | 'paint' | 'eyedropper' | 'fill'
   partId: string | null
   /** Stable rig joint id when the select gesture started on a bone (vxdf.7). */
   rigJointId: string | null
@@ -959,7 +961,6 @@ export function renderViewportDisplayFrame(
   }
 }
 
-const DRAG_THRESHOLD_PX = 4
 const CONTEXT_RESTORE_GRACE_MS = 2000
 const AUTOMATIC_RESTART_COOLDOWN_MS = 30000
 const EMPTY_POSE_OVERRIDES: PoseOverrideMap = new Map()
@@ -4859,6 +4860,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      renderer.domElement.removeEventListener('lostpointercapture', onPointerCancel)
       if (renderer.domElement.hasPointerCapture(drag.pointerId)) {
         renderer.domElement.releasePointerCapture(drag.pointerId)
       }
@@ -5085,10 +5087,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       if (
         !drag.moved &&
-        Math.hypot(
+        shiftOrbitThresholdReached(Math.hypot(
           event.clientX - drag.startX,
           event.clientY - drag.startY,
-        ) >= DRAG_THRESHOLD_PX
+        ))
       ) {
         drag.moved = true
       }
@@ -5099,6 +5101,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       // Grabbing a part in object mode orbits the camera once the drag is
       // confirmed (8kv); a sub-threshold release still counts as a click.
+      if (drag.mode === 'shift-orbit') drag.mode = 'orbit'
       if (drag.mode === 'select' && drag.convertibleToOrbit) {
         drag.mode = 'orbit'
       }
@@ -5156,6 +5159,17 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           const sample = paintSampleAt(finished.startX, finished.startY)
           if (sample !== null) {
             onFillFaceRef.current?.(sample)
+          }
+        }
+        return
+      }
+
+      if (finished.mode === 'shift-orbit') {
+        if (modeRef.current === 'object') {
+          if (finished.rigJointId !== null) {
+            onSelectRigJointRef.current?.(finished.rigJointId, true)
+          } else if (finished.partId !== null) {
+            onSelectRef.current(finished.partId, true)
           }
         }
         return
@@ -5224,7 +5238,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
     }
 
-    const onPointerDown = (event: PointerEvent): void => {
+    const onPointerDown = (event: PointerEvent, reservedShift = false): void => {
       // Pinch entry (8kv): a second touch during a touch orbit/pan drag
       // takes over as a pinch instead of being dropped. Tool and gizmo
       // drags never convert — their pointer keeps the drag.
@@ -5268,6 +5282,34 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         transformControls.dragging ||
         pointControls.dragging
       ) {
+        return
+      }
+
+      if (reservedShift) {
+        const rigHit = pickRigAt(event.clientX, event.clientY)
+        const partId = rigHit === null ? pickPartAt(event.clientX, event.clientY) : null
+        drag = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          lastX: event.clientX,
+          lastY: event.clientY,
+          mode: 'shift-orbit',
+          partId,
+          rigJointId: rigHit?.jointId ?? null,
+          additive: true,
+          moved: false,
+          pointerType: event.pointerType,
+          convertibleToOrbit: false,
+          button: event.button,
+        }
+        event.preventDefault()
+        renderer.domElement.setPointerCapture(event.pointerId)
+        renderer.domElement.style.cursor = 'grabbing'
+        window.addEventListener('pointermove', onPointerMove)
+        window.addEventListener('pointerup', onPointerUp)
+        window.addEventListener('pointercancel', onPointerCancel)
+        renderer.domElement.addEventListener('lostpointercapture', onPointerCancel)
         return
       }
 
@@ -5459,6 +5501,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       event.preventDefault()
     }
 
+    const onShiftOrbitCapture = (event: PointerEvent): void => {
+      if (!isShiftOrbitTarget(event.composedPath(), event.shiftKey, event.button)) return
+      if (drag !== null || pinch !== null || event.isPrimary === false) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      onPointerDown(event, true)
+    }
+
     const onMouseDown = (event: MouseEvent): void => {
       if (event.button === 1) {
         event.preventDefault()
@@ -5619,6 +5669,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
     const onCameraWindowBlur = (): void => {
       stopFlyMotion()
+      if (drag?.mode === 'shift-orbit') endDrag()
       if (pivotPickArmed) {
         setPivotPickArmed(false)
         onOrbitPivotPickRef.current?.(null, null)
@@ -5859,6 +5910,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
     }
 
+    window.addEventListener('pointerdown', onShiftOrbitCapture, true)
     renderer.domElement.addEventListener('pointerdown', onPointerDown)
     renderer.domElement.addEventListener('pointermove', onHoverPointerMove)
     renderer.domElement.addEventListener('pointerleave', onHoverPointerLeave)
@@ -5975,6 +6027,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       renderer.domElement.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('pointerdown', onShiftOrbitCapture, true)
       renderer.domElement.removeEventListener(
         'pointermove',
         onHoverPointerMove,
