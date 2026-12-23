@@ -15,32 +15,27 @@ const joint = (id: string, name: string, pivot: [number, number, number], member
   id, name, pivot: { x: pivot[0], y: pivot[1], z: pivot[2] }, members, ...(parent ? { parent } : {}),
 })
 
-/** Provisional controls; later catalog batches extend this single registry. */
+function curledHand(side: -1 | 1) {
+  const reach = side === 1 ? .22 : .155
+  const fingers = ['Index', 'Middle', 'Ring', 'Little'].flatMap((name, i) => {
+    const key = name.toLowerCase()
+    const x = (1.5 - i) * .095 * side
+    return [
+      joint(key+'-base', name+' finger', [x, .45, .018], ['finger-'+i]),
+      joint(key+'-knuckle', name+' knuckle', [x, .558, .018], ['knuckle-'+i], key+'-base'),
+      joint(key+'-tip', name+' tip', [x, .558, reach], ['tip-'+i], key+'-knuckle'),
+    ]
+  })
+  return [
+    ...fingers,
+    joint('thumb-base', 'Thumb', [side*.202, .30, .08], ['thumb']),
+    joint('thumb-tip', 'Thumb tip', [side*.153, .34, .16], ['thumb-tip'], 'thumb-base'),
+  ]
+}
+
 export const catalogJointDefinitions: Readonly<Record<string, readonly CatalogJointDefinition[]>> = {
-  'left-support-hand': [
-    joint('index-base', 'Index finger', [-.1425, .51, .018], ['finger-0']),
-    joint('index-knuckle', 'Index knuckle', [-.1425, .558, .018], ['knuckle-0', 'tip-0'], 'index-base'),
-    joint('middle-base', 'Middle finger', [-.0475, .51, .018], ['finger-1']),
-    joint('middle-knuckle', 'Middle knuckle', [-.0475, .558, .018], ['knuckle-1', 'tip-1'], 'middle-base'),
-    joint('ring-base', 'Ring finger', [.0475, .51, .018], ['finger-2']),
-    joint('ring-knuckle', 'Ring knuckle', [.0475, .558, .018], ['knuckle-2', 'tip-2'], 'ring-base'),
-    joint('little-base', 'Little finger', [.1425, .51, .018], ['finger-3']),
-    joint('little-knuckle', 'Little knuckle', [.1425, .558, .018], ['knuckle-3', 'tip-3'], 'little-base'),
-    joint('thumb-base', 'Thumb', [-.202, .30, .08], ['thumb']),
-    joint('thumb-tip', 'Thumb tip', [-.153, .34, .16], ['thumb-tip'], 'thumb-base'),
-  ],
-  'right-grip-hand': [
-    joint('index-base', 'Index finger', [.1425, .51, .018], ['finger-0']),
-    joint('index-knuckle', 'Index knuckle', [.1425, .558, .018], ['knuckle-0', 'tip-0'], 'index-base'),
-    joint('middle-base', 'Middle finger', [.0475, .51, .018], ['finger-1']),
-    joint('middle-knuckle', 'Middle knuckle', [.0475, .558, .018], ['knuckle-1', 'tip-1'], 'middle-base'),
-    joint('ring-base', 'Ring finger', [-.0475, .51, .018], ['finger-2']),
-    joint('ring-knuckle', 'Ring knuckle', [-.0475, .558, .018], ['knuckle-2', 'tip-2'], 'ring-base'),
-    joint('little-base', 'Little finger', [-.1425, .51, .018], ['finger-3']),
-    joint('little-knuckle', 'Little knuckle', [-.1425, .558, .018], ['knuckle-3', 'tip-3'], 'little-base'),
-    joint('thumb-base', 'Thumb', [.202, .30, .08], ['thumb']),
-    joint('thumb-tip', 'Thumb tip', [.153, .34, .16], ['thumb-tip'], 'thumb-base'),
-  ],
+  'left-support-hand': curledHand(-1),
+  'right-grip-hand': curledHand(1),
   'open-hand': [
     joint('index-base', 'Index finger', [.1425, .45, 0], ['finger-0']),
     joint('middle-base', 'Middle finger', [.0475, .45, 0], ['finger-1']),
@@ -111,6 +106,8 @@ export const catalogJointDefinitions: Readonly<Record<string, readonly CatalogJo
 
 /** A compact browser caption describing the authored moving controls. */
 export function catalogMotionDescription(id: string): string | null {
+  if (id === 'detailed-right-grip') return 'Pose wrist, thumb and four fingers'
+  if (id === 'detailed-left-support') return 'Pose wrist, thumb, knuckles and finger pads'
   const definitions = catalogJointDefinitions[id]
   if (definitions === undefined || definitions.length === 0) return null
   const names = definitions.map((definition) => definition.name)
@@ -169,6 +166,6 @@ export function planCatalogRig(
 
 export function rigBuiltInProp(id: string, document: ProjectDocument): ProjectDocument {
   const definitions = catalogJointDefinitions[id]
-  const rootId = id === 'stool' ? 'group-prop-stool' : `group-prop-${id}`
+  const rootId = `group-prop-${id}`
   return definitions ? planCatalogRig(document, definitions, rootId) : document
 }

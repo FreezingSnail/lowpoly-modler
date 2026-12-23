@@ -18,10 +18,10 @@ describe('built-in prop catalog pilot', () => {
   it('describes the catalog controls that move before insertion', () => {
     expect(catalogMotionDescription('crate')).toBe('Move Crate handle as a unit')
     expect(catalogMotionDescription('left-support-hand')).toContain('Index finger')
-    expect(catalogMotionDescription('left-support-hand')).toContain('and 7 more')
+    expect(catalogMotionDescription('left-support-hand')).toContain('and 11 more')
     expect(catalogMotionDescription('unknown')).toBeNull()
   })
-  it('publishes forty distinct editable props with searchable metadata and SVG thumbnails', () => {
+  it('publishes forty-two distinct editable props with searchable metadata and SVG thumbnails', () => {
     expect(builtInProps.map(({ id }) => id)).toEqual([
       'stool', 'crate', 'wheel', 'right-grip-hand', 'left-support-hand',
       'open-hand', 'handle', 'cart-chassis', 'axle', 'seat', 'bolt', 'headlamp',
@@ -131,6 +131,14 @@ describe('built-in prop catalog pilot', () => {
     expect(worldMatrices(buildProp(id))).toEqual(worldMatrices(buildPropSource(id)))
     const output = buildProp(id)
     expect(output.groups.filter(group => group.id.includes('-joint-')).length).toBeGreaterThan(0)
+  })
+
+  it.each(['left-support-hand', 'right-grip-hand'])('lets a fingertip follow its knuckle on %s', id => {
+    const hand = buildProp(id)
+    const tip = hand.parts.find(part => part.id === id+'-tip-3')!
+    const joint = hand.groups.find(group => group.id === tip.parentGroupId)!
+    expect(joint.name).toBe('Little tip')
+    expect(hand.groups.find(group => group.id === joint.parentGroupId)?.name).toBe('Little knuckle')
   })
 
   it('gives every finger a base and articulated grip knuckle, keeps open fingers solid, and preserves the palm socket', () => {
