@@ -27,6 +27,12 @@
 .prop-browser__card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 100px !important; text-align: center; }
 .prop-browser__card-add { display: flex; flex: 1; width: 100%; min-height: 72px !important; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
 .prop-browser__card-place { width: 100%; min-height: 30px !important; padding: 2px 6px !important; }
+.prop-browser__card-add--selected { outline: 3px solid var(--focus-ring, #315fa8); outline-offset: 1px; }
+.prop-browser__browse-note { margin: 0; font-size: 12px; line-height: 1.4; }
+.prop-browser__browse-actions { display: flex; flex-direction: column; gap: 4px; position: sticky; bottom: 0; padding-top: 6px; background: var(--putty-0, #e5dfcd); }
+.prop-browser__browse-actions > button { min-height: 40px; font-weight: 700; }
+.prop-browser__browse-actions > button:disabled { opacity: .55; cursor: not-allowed; }
+.prop-browser__browse-actions p { margin: 0; font-size: 11px; }
 .prop-browser__card img, .prop-browser__silhouette { width: 52px; height: 48px; object-fit: contain; }
 .prop-browser__silhouette { display: block; background: var(--navy, #202b40); clip-path: polygon(20% 10%, 80% 10%, 95% 50%, 80% 90%, 20% 90%, 5% 50%); }
 @media (max-width: 480px) { .prop-browser { width: calc(100vw - 16px); padding: 10px; } .prop-browser__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

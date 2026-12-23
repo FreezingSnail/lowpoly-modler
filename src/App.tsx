@@ -452,7 +452,7 @@ import WorkspaceBar, {
 import { builtInProps, buildProp } from './editor/propCatalog'
 import { applyPropPalette, propPalettePartIds, PROP_PALETTES, type PropPaletteId } from './editor/propPalette'
 import { commitPropInsert, planPropInsert, propRootFor } from './editor/propInsert'
-import PropBrowser from './ui/PropBrowser'
+import PropBrowser, { type PropBrowserEntry } from './ui/PropBrowser'
 import { createConfiguredWheel } from './editor/configurableWheel'
 import { usePropPlacement } from './ui/usePropPlacement'
 import { GUIDE_SKIP_KEY, STARTER_SKIP_KEY, StarterGuide, StarterSurface, readSavedSkip, saveSkip } from './ui/StarterExperience'
@@ -2375,6 +2375,9 @@ export default function App() {
 
   const [addOpen, setAddOpen] = useState(false)
   const addOpenerRef = useRef<HTMLElement | null>(null)
+  const [browserBrowseSelection, setBrowserBrowseSelection] = useState<Pick<PropBrowserEntry, 'id' | 'provider'> & { generation: number } | null>(null)
+  const [browserTransitionActive, setBrowserTransitionActive] = useState(false)
+  const pendingBrowserSwitchRef = useRef<(Pick<PropBrowserEntry, 'id' | 'provider'> & { generation: number }) | null>(null)
   const [addSegments, setAddSegments] =
     useState<RoundPrimitiveSegments>(DEFAULT_ROUND_PRIMITIVE_SEGMENTS)
   const [addSmoothShading, setAddSmoothShading] = useState(false)
@@ -11472,16 +11475,64 @@ export default function App() {
     })),
   ]
 
-  const handleBrowserPropInsert = (id: string): void => {
-    const builtIn = builtInProps.find((entry) => entry.id === id)
-    if (builtIn !== undefined) {
-      insertProp(buildProp(id), { provider: 'built-in', id })
+  const browserBrowseOnly = workspaceState.workspace !== 'model' || editorMode !== 'object'
+  const beginBrowserWorkspaceSwitch = (): void => {
+    if (browserBrowseSelection === null) return
+    pendingBrowserSwitchRef.current = browserBrowseSelection
+    setBrowserTransitionActive(true)
+    setAddOpen(false)
+  }
+
+  useEffect(() => {
+    if (addOpen || pendingBrowserSwitchRef.current === null) return
+    const pending = pendingBrowserSwitchRef.current
+    pendingBrowserSwitchRef.current = null
+    if (pending.generation !== projectLifecycle.generation) {
+      setBrowserTransitionActive(false)
+      setStatus('The project changed while browsing. Choose the prop again in the current project.')
+      setBrowserBrowseSelection(null)
       return
     }
-    void myProps.load(id).then((source) => {
-      insertProp(source, { provider: 'my-prop', id })
+    const result = applyWorkspaceAction({ type: 'select-model-submode', submode: 'object' })
+    if (!result.ok) {
+      setStatus(result.reason)
+      setBrowserBrowseSelection(pending)
+      setBrowserTransitionActive(false)
+      setAddOpen(true)
+      return
+    }
+    if (pending.generation !== projectLifecycle.generation || session.isEditing) {
+      setBrowserTransitionActive(false)
+      setStatus('The project or active edit changed. Choose the prop again after finishing the current edit.')
+      setBrowserBrowseSelection(null)
+      return
+    }
+    setBrowserBrowseSelection(pending)
+    setBrowserTransitionActive(false)
+    setAddOpen(true)
+  }, [addOpen, applyWorkspaceAction, editorMode, projectLifecycle.generation, session])
+
+  const chooseBrowserEntryForBuild = (entry: PropBrowserEntry): void => {
+    setBrowserBrowseSelection({
+      id: entry.id,
+      provider: entry.provider,
+      generation: projectLifecycle.generation,
+    })
+  }
+
+  const handleBrowserEntryInsert = (entry: PropBrowserEntry): void => {
+    const generation = projectLifecycle.generation
+    if (entry.provider !== 'my-prop') {
+      insertProp(buildProp(entry.id), { provider: 'built-in', id: entry.id })
+      return
+    }
+    void myProps.load(entry.id).then((source) => {
+      if (!projectLifecycle.isGenerationCurrent(generation)) return
+      insertProp(source, { provider: 'my-prop', id: entry.id })
     }).catch((error: unknown) => {
-      setStatus(error instanceof Error ? error.message : 'Could not load this prop.')
+      if (projectLifecycle.isGenerationCurrent(generation)) {
+        setStatus(error instanceof Error ? error.message : 'Could not load this prop.')
+      }
     })
   }
 
@@ -11550,14 +11601,18 @@ export default function App() {
     setAddOpen(false)
   }
 
-  const handleBrowserPropPlace = (id: string): void => {
-    const builtIn = builtInProps.find((entry) => entry.id === id)
-    if (builtIn !== undefined) {
-      beginPlacement(buildProp(id))
+  const handleBrowserEntryPlace = (entry: PropBrowserEntry): void => {
+    const generation = projectLifecycle.generation
+    if (entry.provider !== 'my-prop') {
+      beginPlacement(buildProp(entry.id))
       return
     }
-    void myProps.load(id).then(beginPlacement).catch((error: unknown) => {
-      setStatus(error instanceof Error ? error.message : 'Could not load this prop.')
+    void myProps.load(entry.id).then((source) => {
+      if (projectLifecycle.isGenerationCurrent(generation)) beginPlacement(source)
+    }).catch((error: unknown) => {
+      if (projectLifecycle.isGenerationCurrent(generation)) {
+        setStatus(error instanceof Error ? error.message : 'Could not load this prop.')
+      }
     })
   }
 
@@ -12515,7 +12570,6 @@ export default function App() {
             data-toolbar-add=""
             data-open-add-browser=""
             aria-label="Add"
-            disabled={editorMode !== 'object' || workspaceState.workspace !== 'model'}
             aria-haspopup="dialog"
             aria-expanded={addOpen}
             title="Add a shape or prop"
@@ -12525,12 +12579,12 @@ export default function App() {
           </button>
         </div>
 
-        {addOpen && (
+        {(addOpen || browserTransitionActive) && (
           <div ref={addMenuRef} className="add-drawer">
             <PropBrowser
               entries={browserPropEntries}
-              onInsert={handleBrowserPropInsert}
-              onPlace={handleBrowserPropPlace}
+              onInsertEntry={handleBrowserEntryInsert}
+              onPlaceEntry={browserBrowseOnly ? undefined : handleBrowserEntryPlace}
               onPlaceWheel={(options) => beginPlacement(createConfiguredWheel(options))}
               primitiveOptions={primitiveOptions}
               addSegments={addSegments}
@@ -12538,6 +12592,11 @@ export default function App() {
               setAddSegments={setAddSegments}
               setAddSmoothShading={setAddSmoothShading}
               handleAdd={handleAdd}
+              browseOnly={browserBrowseOnly}
+              selectedBrowseId={browserBrowseSelection?.id ?? null}
+              selectedBrowseKey={browserBrowseSelection?.provider ? `${browserBrowseSelection.provider}:${browserBrowseSelection.id}` : null}
+              onChooseForBuild={chooseBrowserEntryForBuild}
+              onSwitchToBuild={beginBrowserWorkspaceSwitch}
               onClose={() => setAddOpen(false)}
             />
           </div>

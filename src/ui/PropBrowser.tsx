@@ -31,7 +31,15 @@ export interface PropBrowserProps {
   readonly entries?: ReadonlyArray<PropBrowserEntry>
   readonly onInsert?: (id: string) => void
   readonly onPlace?: (id: string) => void
+  readonly onInsertEntry?: (entry: PropBrowserEntry) => void
+  readonly onPlaceEntry?: (entry: PropBrowserEntry) => void
   readonly onPlaceWheel?: (options: WheelOptions) => void
+  readonly browseOnly?: boolean
+  readonly selectedBrowseId?: string | null
+  readonly selectedBrowseKey?: string | null
+  readonly onChooseForBuild?: (entry: PropBrowserEntry) => void
+  readonly onSwitchToBuild?: () => void
+  readonly switchBlockedReason?: string | null
 }
 
 export function filterPropBrowserEntries(entries: ReadonlyArray<PropBrowserEntry>, category: string, needle: string): PropBrowserEntry[] {
@@ -55,8 +63,9 @@ export default function PropBrowser(props: PropBrowserProps) {
   const primitives = props.primitiveOptions.filter(({ kind, label }) =>
     (!needle || `${label} ${kind}`.toLocaleLowerCase().includes(needle)) && (category === 'All' || category === 'Basic shapes'),
   )
-  return <section className="prop-browser" role="dialog" aria-label="Add to scene" data-prop-browser="">
-    <header className="prop-browser__header"><h2>Add to scene</h2><button type="button" aria-label="Close Add browser" onClick={props.onClose}>Close</button></header>
+  return <section className="prop-browser" role="dialog" aria-label={props.browseOnly ? 'Browse props' : 'Add to scene'} data-prop-browser="">
+    <header className="prop-browser__header"><h2>{props.browseOnly ? 'Browse props' : 'Add to scene'}</h2><button type="button" aria-label="Close Add browser" onClick={props.onClose}>Close</button></header>
+    {props.browseOnly && <p className="prop-browser__browse-note">Browsing does not change the scene. Choose an item, then switch to Build to add or place it.</p>}
     <label className="prop-browser__search">Search<input type="search" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search shapes and props" /></label>
     <div className="prop-browser__categories" aria-label="Categories">{categories.map((item) => <button key={item} type="button" aria-pressed={category === item} onClick={() => setCategory(item)}>{item}</button>)}</div>
     {primitives.some(({ kind }) => isRoundPrimitiveKind(kind)) && <details className="prop-browser__options"><summary>Round shape options</summary>
@@ -64,15 +73,19 @@ export default function PropBrowser(props: PropBrowserProps) {
       <label><input type="checkbox" checked={props.addSmoothShading} onChange={(event) => props.setAddSmoothShading(event.target.checked)} /> Smooth shading</label>
     </details>}
     <div className="prop-browser__grid" aria-live="polite">
-      {primitives.map(({ kind, label }) => <button className="prop-browser__card" key={kind} type="button" onClick={() => props.handleAdd(kind, label)}><span className={`prop-browser__silhouette prop-browser__silhouette--${kind}`} aria-hidden="true" />{label}</button>)}
-      {entries.map((entry) => <div className="prop-browser__card" key={entry.id} data-prop-card={entry.id}>
-        <button type="button" className="prop-browser__card-add" onClick={() => props.onInsert?.(entry.id)}>
+      {primitives.map(({ kind, label }) => <button className="prop-browser__card" key={kind} type="button" disabled={props.browseOnly} title={props.browseOnly ? 'Switch to Build to add basic shapes' : undefined} onClick={() => props.handleAdd(kind, label)}><span className={`prop-browser__silhouette prop-browser__silhouette--${kind}`} aria-hidden="true" />{label}</button>)}
+      {entries.map((entry) => <div className="prop-browser__card" key={`${entry.provider ?? 'built-in'}:${entry.id}`} data-prop-card={entry.id} data-prop-provider={entry.provider ?? 'built-in'}>
+        <button type="button" className={`prop-browser__card-add${(props.selectedBrowseKey ?? props.selectedBrowseId) === `${entry.provider ?? 'built-in'}:${entry.id}` || props.selectedBrowseId === entry.id ? ' prop-browser__card-add--selected' : ''}`} aria-pressed={props.browseOnly ? (props.selectedBrowseKey ?? props.selectedBrowseId) === `${entry.provider ?? 'built-in'}:${entry.id}` || props.selectedBrowseId === entry.id : undefined} onClick={() => props.browseOnly ? props.onChooseForBuild?.(entry) : props.onInsertEntry ? props.onInsertEntry(entry) : props.onInsert?.(entry.id)}>
           {entry.thumbnail ? <img src={entry.thumbnail} alt="" /> : <span className="prop-browser__silhouette" aria-hidden="true" />}{entry.name}{entry.favorite && <span aria-label="Favorite">★</span>}
         </button>
-        {props.onPlace && <button type="button" className="prop-browser__card-place" onClick={() => props.onPlace?.(entry.id)}>Place</button>}
-        {entry.provider === 'built-in' && entry.id === 'wheel' && <WheelOptionsPanel onPlaceWheel={props.onPlaceWheel} />}
+        {(props.onPlaceEntry || props.onPlace) && !props.browseOnly && <button type="button" className="prop-browser__card-place" onClick={() => props.onPlaceEntry ? props.onPlaceEntry(entry) : props.onPlace?.(entry.id)}>Place</button>}
+        {!props.browseOnly && entry.provider === 'built-in' && entry.id === 'wheel' && <WheelOptionsPanel onPlaceWheel={props.onPlaceWheel} />}
       </div>)}
       {!primitives.length && !entries.length && <p role="status">No shapes or props found. <button type="button" onClick={() => { setQuery(''); setCategory('All') }}>Clear filters</button></p>}
     </div>
+    {props.browseOnly && <div className="prop-browser__browse-actions">
+      <button type="button" disabled={!props.selectedBrowseId || Boolean(props.switchBlockedReason)} title={props.switchBlockedReason ?? undefined} onClick={props.onSwitchToBuild}>Switch to Build</button>
+      {props.switchBlockedReason && <p role="status">{props.switchBlockedReason}</p>}
+    </div>}
   </section>
 }

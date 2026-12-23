@@ -15,14 +15,25 @@ describe('My Props workspace integration', () => {
     expect(app).toContain('onClose={() => setAddOpen(false)}')
   })
 
+  it('browses other workspaces without writing and resumes only after a guarded Build transition', () => {
+    expect(app).toContain('const browserBrowseOnly = workspaceState.workspace !== \'model\' || editorMode !== \'object\'')
+    expect(app).toContain('pendingBrowserSwitchRef.current = browserBrowseSelection')
+    expect(app).toContain('(addOpen || browserTransitionActive)')
+    expect(app).toContain("applyWorkspaceAction({ type: 'select-model-submode', submode: 'object' })")
+    expect(app).toContain('pending.generation !== projectLifecycle.generation')
+    expect(app).toContain('session.isEditing')
+    expect(app).toContain('onChooseForBuild={chooseBrowserEntryForBuild}')
+  })
+
   it('loads personal entries into Add and records successful browser insertions', () => {
     expect(app).toContain('const myProps = useMyProps()')
     expect(app).toContain('entries={browserPropEntries}')
-    expect(app).toContain('onInsert={handleBrowserPropInsert}')
-    expect(app).toContain("provider: 'built-in', id })")
-    expect(app).toContain("provider: 'my-prop', id })")
+    expect(app).toContain('onInsertEntry={handleBrowserEntryInsert}')
+    expect(app).toContain("provider: 'built-in', id: entry.id })")
+    expect(app).toContain("provider: 'my-prop', id: entry.id })")
     expect(app).toContain('rememberProp(recent.provider, recent.id)')
     expect(app).toContain("lowpoly-modler.add-recent-props.v1")
+    expect(app).toContain('projectLifecycle.isGenerationCurrent(generation)')
   })
 
   it('offers Save as Prop from Properties for the current selection', () => {

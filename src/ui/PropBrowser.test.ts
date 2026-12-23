@@ -70,4 +70,20 @@ describe('PropBrowser', () => {
     expect(html).toContain('Place')
     expect(html).toContain('prop-browser__card-add')
   })
+
+  it('browses without committing and requires an explicit Build transition', () => {
+    const html = renderToStaticMarkup(createElement(PropBrowser, {
+      ...base,
+      entries: [{ id: 'wheel', name: 'Wheel', category: 'Transport', tags: ['cart'] }],
+      browseOnly: true,
+      selectedBrowseId: 'wheel',
+      onChooseForBuild: vi.fn(),
+      onSwitchToBuild: vi.fn(),
+    }))
+    expect(html).toContain('Browse props')
+    expect(html).toContain('Switch to Build')
+    expect(html).toContain('aria-pressed="true"')
+    expect(html).not.toContain('>Place</button>')
+    expect(html).toContain('disabled=""')
+  })
 })
