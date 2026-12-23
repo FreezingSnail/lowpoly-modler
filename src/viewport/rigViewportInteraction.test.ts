@@ -353,6 +353,187 @@ describe('rig viewport masks and selection mapping', () => {
     expect(masks.lockedJointIds).not.toContain('character-hand-left')
   })
 
+  it('memoizes locked-descendant masks with parity across repeated calls and fresh collections', () => {
+    const document = createRigDisplayBranchingCharacterDocument()
+    const baseline = resolveRigViewportMasks({
+      document,
+      model,
+      lockedPartIds: new Set(['character-pad-left']),
+    })
+    for (let round = 0; round < 5; round += 1) {
+      expect(
+        resolveRigViewportMasks({
+          document,
+          model,
+          lockedPartIds: new Set(['character-pad-left']),
+        }),
+      ).toEqual(baseline)
+      expect(
+        resolveRigViewportMasks({
+          document,
+          model,
+          lockedPartIds: ['character-pad-left'],
+        }),
+      ).toEqual(baseline)
+    }
+    const unlocked = resolveRigViewportMasks({ document, model })
+    expect(unlocked.lockedJointIds).toEqual([])
+    expect(
+      resolveRigViewportMasks({
+        document,
+        model,
+        lockedPartIds: new Set(['character-pad-left']),
+      }),
+    ).toEqual(baseline)
+  })
+
+  it('invalidates memoized masks on lock/unlock set mutation and replacement', () => {
+    const document = createRigDisplayBranchingCharacterDocument()
+    const lockedSet = new Set<string>(['character-pad-left'])
+    const locked = resolveRigViewportMasks({ document, model, lockedPartIds: lockedSet })
+    expect(locked.lockedJointIds).toContain('character-shoulder-left')
+    lockedSet.delete('character-pad-left')
+    expect(
+      resolveRigViewportMasks({ document, model, lockedPartIds: lockedSet }).lockedJointIds,
+    ).toEqual([])
+    lockedSet.add('character-hand-mesh-right')
+    const relocked = resolveRigViewportMasks({ document, model, lockedPartIds: lockedSet })
+    expect(relocked.lockedJointIds).toContain('character-hand-right')
+    expect(relocked.lockedJointIds).not.toContain('character-shoulder-left')
+    // Replacement collection with the original contents restores the answer.
+    expect(
+      resolveRigViewportMasks({
+        document,
+        model,
+        lockedPartIds: ['character-pad-left'],
+      }).lockedJointIds,
+    ).toEqual(locked.lockedJointIds)
+  })
+
+  it('invalidates memoized masks on in-place hierarchy mutation and document replacement', () => {
+    const document = createRigDisplayBranchingCharacterDocument()
+    const before = resolveRigViewportMasks({
+      document,
+      model,
+      lockedPartIds: new Set(['character-pad-left']),
+    })
+    expect(before.lockedJointIds).toContain('character-shoulder-left')
+    expect(before.lockedJointIds).not.toContain('character-shoulder-right')
+    const pad = document.parts.find((part) => part.id === 'character-pad-left')!
+    ;(pad as { parentGroupId: string | null }).parentGroupId = 'character-shoulder-right'
+    const afterMutation = resolveRigViewportMasks({
+      document,
+      model,
+      lockedPartIds: new Set(['character-pad-left']),
+    })
+    expect(afterMutation.lockedJointIds).not.toContain('character-shoulder-left')
+    expect(afterMutation.lockedJointIds).toContain('character-shoulder-right')
+    expect(afterMutation.lockedJointIds).not.toContain('character-elbow-right')
+    // A replacement document object never inherits the mutated document's
+    // cache, and interleaving stays correct for both identities.
+    const replacement = {
+      ...document,
+      parts: document.parts.map((part) =>
+        part.id === 'character-pad-left'
+          ? { ...part, parentGroupId: 'character-shoulder-left' }
+          : part,
+      ),
+    }
+    expect(
+      resolveRigViewportMasks({
+        document: replacement,
+        model,
+        lockedPartIds: new Set(['character-pad-left']),
+      }).lockedJointIds,
+    ).toEqual(before.lockedJointIds)
+    expect(
+      resolveRigViewportMasks({
+        document,
+        model,
+        lockedPartIds: new Set(['character-pad-left']),
+      }).lockedJointIds,
+    ).toEqual(afterMutation.lockedJointIds)
+  })
+
+  it('keeps hidden and locked profiles independent under memoization', () => {
+    const document = createRigDisplayBranchingCharacterDocument()
+    const hiddenFirst = resolveRigViewportMasks({
+      document,
+      model,
+      hiddenPartIds: new Set(['character-hand-mesh-right']),
+      lockedPartIds: new Set(['character-pad-left']),
+    })
+    expect(hiddenFirst.hiddenJointIds).toEqual(['character-hand-mesh-right'])
+    expect(hiddenFirst.lockedJointIds).toContain('character-shoulder-left')
+    const unhidden = resolveRigViewportMasks({
+      document,
+      model,
+      lockedPartIds: new Set(['character-pad-left']),
+    })
+    expect(unhidden.hiddenJointIds).toEqual([])
+    expect(unhidden.lockedJointIds).toEqual(hiddenFirst.lockedJointIds)
+    const hiddenRelocked = resolveRigViewportMasks({
+      document,
+      model,
+      hiddenJointIds: ['character-spine'],
+    })
+    expect(hiddenRelocked.hiddenJointIds).toContain('character-hand-left')
+    expect(hiddenRelocked.lockedJointIds).toEqual([])
+  })
+
+  it('keeps isolation and displayScope masks stable while locked state toggles', () => {
+    const document = createRigDisplayBranchingCharacterDocument()
+    const base = {
+      document,
+      model,
+      isolatedJointId: 'character-shoulder-right',
+    } as const
+    const locked = resolveRigViewportMasks({
+      ...base,
+      lockedPartIds: new Set(['character-hand-mesh-right']),
+    })
+    expect(locked.visibleJointIds).toEqual([
+      'character-shoulder-right',
+      'character-elbow-right',
+      'character-hand-right',
+      'character-hand-mesh-right',
+    ])
+    expect(locked.lockedJointIds).toContain('character-hand-right')
+    const unlocked = resolveRigViewportMasks(base)
+    expect(unlocked.visibleJointIds).toEqual(locked.visibleJointIds)
+    expect(unlocked.lockedJointIds).toEqual([])
+    const scoped = resolveRigViewportMasks({
+      document,
+      model,
+      displayScope: {
+        kind: 'hierarchy',
+        rootJointId: 'rig-character',
+        excludeRootPivot: true,
+      },
+      lockedPartIds: new Set(['character-hand-mesh-right']),
+    })
+    expect(scoped.visibleJointIds).not.toContain('rig-character')
+    expect(scoped.lockedJointIds).toContain('rig-character')
+    const scopedUnlocked = resolveRigViewportMasks({
+      document,
+      model,
+      displayScope: {
+        kind: 'hierarchy',
+        rootJointId: 'rig-character',
+        excludeRootPivot: true,
+      },
+    })
+    expect(scopedUnlocked.visibleJointIds).toEqual(scoped.visibleJointIds)
+    expect(scopedUnlocked.lockedJointIds).toEqual([])
+    // Re-locking after the unlocked calls restores the original masks.
+    expect(
+      resolveRigViewportMasks({
+        ...base,
+        lockedPartIds: new Set(['character-hand-mesh-right']),
+      }),
+    ).toEqual(locked)
+  })
+
   it('isolates an inclusive branch allowlist while hidden ids still win', () => {
     const masks = resolveRigViewportMasks({
       document: createRigDisplayBranchingCharacterDocument(),
@@ -675,6 +856,79 @@ describe('rig viewport picking priority and states (vxdf.7)', () => {
     } finally {
       overlay.dispose()
     }
+  })
+
+  it('preserves picking parity when memoized locked masks toggle to unlocked', () => {
+    const document = createRigDisplayBranchingCharacterDocument()
+    const partJoint = model.joints.find(
+      (candidate) => candidate.id === 'character-hand-mesh-right',
+    )!
+    const partCamera = aimCamera(
+      new THREE.PerspectiveCamera(45, 800 / 600, 0.1, 100),
+      [
+        partJoint.worldPosition.x,
+        partJoint.worldPosition.y,
+        partJoint.worldPosition.z + 3,
+      ],
+      [
+        partJoint.worldPosition.x,
+        partJoint.worldPosition.y,
+        partJoint.worldPosition.z,
+      ],
+    )
+    const pickOptions = pickOptionsAt(partCamera, partJoint.worldPosition)
+    const gate = resolveRigViewportGate({
+      mode: 'animate',
+      display: displayWith({ bones: true }),
+    })
+    const lockedMasks = resolveRigViewportMasks({
+      document,
+      model,
+      lockedPartIds: new Set(['character-hand-mesh-right']),
+    })
+    const lockedOverlay = overlayFor(model, { lockedJointIds: lockedMasks.lockedJointIds })
+    try {
+      // Locked descendant locks ancestor joints and the part joint itself:
+      // visible targets, but unpickable.
+      expect(lockedOverlay.hitTargets.find((t) => t.id === 'character-spine')?.locked).toBe(true)
+      expect(lockedOverlay.hitTargets.find((t) => t.id === partJoint.id)?.locked).toBe(true)
+      expect(
+        pickRigViewportTarget({
+          gate,
+          clickButton: true,
+          targets: lockedOverlay.hitTargets,
+          pickOptions,
+        }),
+      ).toBeNull()
+    } finally {
+      lockedOverlay.dispose()
+    }
+    // Unlocked (same document identity, new empty profile): pickable again.
+    const unlockedMasks = resolveRigViewportMasks({ document, model })
+    expect(unlockedMasks.lockedJointIds).toEqual([])
+    const unlockedOverlay = overlayFor(model, { lockedJointIds: unlockedMasks.lockedJointIds })
+    try {
+      expect(unlockedOverlay.hitTargets.find((t) => t.id === 'character-spine')?.locked).toBe(false)
+      expect(unlockedOverlay.hitTargets.find((t) => t.id === partJoint.id)?.locked).toBe(false)
+      expect(
+        pickRigViewportTarget({
+          gate,
+          clickButton: true,
+          targets: unlockedOverlay.hitTargets,
+          pickOptions,
+        })?.jointId,
+      ).toBe(partJoint.id)
+    } finally {
+      unlockedOverlay.dispose()
+    }
+    // Re-locking with a fresh set reproduces the locked masks exactly.
+    expect(
+      resolveRigViewportMasks({
+        document,
+        model,
+        lockedPartIds: new Set(['character-hand-mesh-right']),
+      }),
+    ).toEqual(lockedMasks)
   })
 
   it('renders distinct selected, hover, parent, child, lock and IK states', () => {

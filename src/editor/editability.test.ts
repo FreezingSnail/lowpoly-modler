@@ -11,6 +11,7 @@ import {
   editableBlockReason,
   findPartContainingFace,
   groupHasLockedPart,
+  groupIdsWithLockedDescendantParts,
   isFacePaintable,
   isPartEditable,
   isPartHidden,
@@ -137,6 +138,152 @@ describe('group and transform rules', () => {
     expect(groupHasLockedPart(document, group.id, hidden)).toBe(false)
     expect(canTransformNode(document, group.id, hidden)).toBe(true)
     expect(canTransformNode(document, part.id, hidden)).toBe(false)
+  })
+})
+
+describe('memoized locked-descendant scan', () => {
+  function hierarchyDocument() {
+    const root = createGroup({
+      id: 'memo-root',
+      name: 'Memo Root',
+      transform: createIdentityTransform(),
+    })
+    const left = createGroup({
+      id: 'memo-left',
+      name: 'Memo Left',
+      parentGroupId: root.id,
+      transform: createIdentityTransform(),
+    })
+    const right = createGroup({
+      id: 'memo-right',
+      name: 'Memo Right',
+      parentGroupId: root.id,
+      transform: createIdentityTransform(),
+    })
+    const leftPart = createPart({
+      id: 'memo-part-left',
+      name: 'Left Part',
+      parentGroupId: left.id,
+      mesh: createBoxMesh({ idPrefix: 'memo-left' }),
+    })
+    const rightPart = createPart({
+      id: 'memo-part-right',
+      name: 'Right Part',
+      parentGroupId: right.id,
+      mesh: createBoxMesh({ idPrefix: 'memo-right' }),
+    })
+    return {
+      document: createProject({
+        groups: [root, left, right],
+        parts: [leftPart, rightPart],
+      }),
+      root,
+      left,
+      right,
+      leftPart,
+      rightPart,
+    }
+  }
+
+  it('returns identical results across repeated calls and fresh equal sets', () => {
+    const { document, root, left, right, leftPart } = hierarchyDocument()
+    const first = groupIdsWithLockedDescendantParts(
+      document,
+      new Set([leftPart.id]),
+    )
+    expect([...first].sort()).toEqual(['memo-left', 'memo-root'])
+    // Fresh Set object, same contents: cache hit, same answer.
+    expect(groupIdsWithLockedDescendantParts(document, new Set([leftPart.id]))).toBe(first)
+    expect(groupHasLockedPart(document, root.id, createPartViewState({ lockedPartIds: [leftPart.id] }))).toBe(true)
+    expect(groupHasLockedPart(document, left.id, createPartViewState({ lockedPartIds: [leftPart.id] }))).toBe(true)
+    expect(groupHasLockedPart(document, right.id, createPartViewState({ lockedPartIds: [leftPart.id] }))).toBe(false)
+    expect(canTransformNode(document, right.id, createPartViewState({ lockedPartIds: [leftPart.id] }))).toBe(true)
+  })
+
+  it('invalidates when the locked set contents change in place or by replacement', () => {
+    const { document, left, rightPart } = hierarchyDocument()
+    const locked = new Set<string>(['memo-part-left'])
+    expect(groupIdsWithLockedDescendantParts(document, locked).has(left.id)).toBe(true)
+    locked.delete('memo-part-left')
+    locked.add(rightPart.id)
+    const after = groupIdsWithLockedDescendantParts(document, locked)
+    expect(after.has(left.id)).toBe(false)
+    expect(after.has('memo-right')).toBe(true)
+    // Replacement set with previous contents returns to the old answer.
+    expect(
+      groupIdsWithLockedDescendantParts(document, new Set(['memo-part-left'])).has(left.id),
+    ).toBe(true)
+    // Hidden ids are not part of the locked profile and never lock a group.
+    expect(
+      groupHasLockedPart(document, left.id, createPartViewState({ hiddenPartIds: ['memo-part-left'] })),
+    ).toBe(false)
+  })
+
+  it('invalidates on in-place hierarchy mutation of the same document object', () => {
+    const { document, left, right, leftPart } = hierarchyDocument()
+    expect(groupIdsWithLockedDescendantParts(document, new Set([leftPart.id])).has(left.id)).toBe(true)
+    // Reparent in place: same document object, same arrays, changed parent.
+    ;(leftPart as { parentGroupId: string | null }).parentGroupId = right.id
+    const after = groupIdsWithLockedDescendantParts(document, new Set([leftPart.id]))
+    expect(after.has(left.id)).toBe(false)
+    expect(after.has(right.id)).toBe(true)
+    expect(groupHasLockedPart(document, left.id, createPartViewState({ lockedPartIds: [leftPart.id] }))).toBe(false)
+  })
+
+  it('does not leak results across document identity replacement', () => {
+    const first = hierarchyDocument()
+    const second = hierarchyDocument()
+    // Same ids, different document object and different hierarchy: move the
+    // left part under the right group in the second document only.
+    ;(second.leftPart as { parentGroupId: string | null }).parentGroupId = second.right.id
+    const locked = new Set([first.leftPart.id])
+    expect(groupIdsWithLockedDescendantParts(first.document, locked).has('memo-left')).toBe(true)
+    expect(groupIdsWithLockedDescendantParts(second.document, locked).has('memo-left')).toBe(false)
+    expect(groupIdsWithLockedDescendantParts(second.document, locked).has('memo-right')).toBe(true)
+    // Interleaving back to the first document still yields its own answer.
+    expect(groupIdsWithLockedDescendantParts(first.document, locked).has('memo-left')).toBe(true)
+  })
+
+  it('matches collectGroupPartIds semantics for missing, cyclic and empty groups', () => {
+    const { document, left, leftPart } = hierarchyDocument()
+    const lockedState = createPartViewState({ lockedPartIds: [leftPart.id] })
+    expect(groupHasLockedPart(document, 'memo-missing', lockedState)).toBe(false)
+    expect(groupHasLockedPart(document, left.id, createPartViewState())).toBe(false)
+    // A part whose ancestor chain names a missing group id counts for it,
+    // exactly as collectGroupPartIds does.
+    const orphanPart = createPart({
+      id: 'memo-part-orphan',
+      name: 'Orphan',
+      parentGroupId: 'memo-ghost',
+      mesh: createBoxMesh({ idPrefix: 'memo-orphan' }),
+    })
+    const orphanDoc = createProject({ parts: [orphanPart] })
+    expect(groupHasLockedPart(orphanDoc, 'memo-ghost', createPartViewState({ lockedPartIds: [orphanPart.id] }))).toBe(true)
+    expect(groupHasLockedPart(orphanDoc, 'memo-ghost', createPartViewState())).toBe(false)
+    // Parent cycle terminates and still reports the locked descendant.
+    const cycleA = createGroup({
+      id: 'memo-cycle-a',
+      name: 'Cycle A',
+      parentGroupId: 'memo-cycle-b',
+      transform: createIdentityTransform(),
+    })
+    const cycleB = createGroup({
+      id: 'memo-cycle-b',
+      name: 'Cycle B',
+      parentGroupId: cycleA.id,
+      transform: createIdentityTransform(),
+    })
+    const cyclePart = createPart({
+      id: 'memo-part-cycle',
+      name: 'Cycle Part',
+      parentGroupId: cycleA.id,
+      mesh: createBoxMesh({ idPrefix: 'memo-cycle' }),
+    })
+    const cycleDoc = createProject({ groups: [cycleA, cycleB], parts: [cyclePart] })
+    const cycleState = createPartViewState({ lockedPartIds: [cyclePart.id] })
+    expect(groupHasLockedPart(cycleDoc, cycleA.id, cycleState)).toBe(true)
+    expect(groupHasLockedPart(cycleDoc, cycleB.id, cycleState)).toBe(true)
+    expect(groupHasLockedPart(cycleDoc, cycleA.id, cycleState)).toBe(true)
   })
 })
 

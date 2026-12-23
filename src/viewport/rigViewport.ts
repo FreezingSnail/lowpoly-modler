@@ -9,7 +9,7 @@
  */
 
 import type { ProjectDocument } from '../editor/document'
-import { groupHasLockedPart, type PartViewState } from '../editor/editability'
+import { groupIdsWithLockedDescendantParts } from '../editor/editability'
 import type { EffectiveViewportDisplay } from '../ui/viewportDisplay'
 import type { RigDisplayModel } from './rigDisplayModel'
 import type { RigBoneStyle, RigHitTarget } from './rigOverlay'
@@ -274,7 +274,14 @@ export function resolveRigViewportMasks(
     }
   }
 
-  const viewState: PartViewState = { hiddenPartIds, lockedPartIds }
+  // A group bone is locked by any locked part in its full descendant
+  // hierarchy (document group tree), so ancestors match group edit policy.
+  // Computed once per call (memoized by document + locked profile in
+  // editability) instead of rescanning descendants per group joint.
+  const lockedGroupIds = groupIdsWithLockedDescendantParts(
+    input.document,
+    lockedPartIds,
+  )
   const lockedSet = new Set<string>()
   for (const joint of model.joints) {
     if (explicitLocked.has(joint.id)) {
@@ -287,9 +294,7 @@ export function resolveRigViewportMasks(
       }
       continue
     }
-    // A group bone is locked by any locked part in its full descendant
-    // hierarchy (document group tree), so ancestors match group edit policy.
-    if (groupHasLockedPart(input.document, joint.id, viewState)) {
+    if (lockedGroupIds.has(joint.id)) {
       lockedSet.add(joint.id)
     }
   }
