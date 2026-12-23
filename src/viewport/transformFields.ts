@@ -67,20 +67,31 @@ function formatNumber(value: number, precision: number): string {
   return String(Number(value.toFixed(precision)))
 }
 
+/**
+ * Unrounded current field value: raw position, or fixed-XYZ Euler degrees
+ * straight from the quaternion. Recorder/executor pairs must share this
+ * source so a recorded delta equals typed − actual without display
+ * rounding (3dp position / 2dp rotation) drifting the repeat.
+ */
+export function readRawTransformField(
+  node: NodeRecord,
+  field: TransformField,
+): number {
+  const { kind, axis } = splitTransformField(field)
+  return kind === 'position'
+    ? node.position[axis]
+    : quaternionToEulerDegrees(node.rotation)[axis]
+}
+
 /** Text shown in one field, with the unit-appropriate precision. */
 export function readTransformField(
   node: NodeRecord,
   field: TransformField,
 ): string {
-  const { kind, axis } = splitTransformField(field)
-
-  if (kind === 'position') {
-    return formatNumber(node.position[axis], POSITION_PRECISION)
-  }
-
+  const { kind } = splitTransformField(field)
   return formatNumber(
-    quaternionToEulerDegrees(node.rotation)[axis],
-    ROTATION_PRECISION,
+    readRawTransformField(node, field),
+    kind === 'position' ? POSITION_PRECISION : ROTATION_PRECISION,
   )
 }
 

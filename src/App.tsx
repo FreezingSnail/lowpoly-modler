@@ -50,6 +50,15 @@ import {
   mirrorCounterpart,
   type MirrorAxis,
 } from './editor/copyPart'
+import {
+  describeRepeatAvailability,
+  executeRepeatAction,
+  initialRepeatState,
+  recordRepeatAction,
+  repeatCommandEntry,
+  syncRepeatGeneration,
+  type RepeatRecordState,
+} from './editor/repeatLastAction'
 import { confirmDeleteGroupImpact } from './editor/deleteGroupPrompt'
 import {
   deleteGroupInventory,
@@ -339,6 +348,7 @@ import {
 } from './viewport/alignParts'
 import {
   describeTransformField,
+  readRawTransformField,
   setNodeTransformField,
   type TransformField,
 } from './viewport/transformFields'
@@ -2172,6 +2182,11 @@ export default function App() {
   const [duplicateRowAxis, setDuplicateRowAxis] = useState<MirrorAxis>('x')
   const [duplicateRowCount, setDuplicateRowCount] = useState('3')
   const [duplicateRowSpacing, setDuplicateRowSpacing] = useState('1')
+  // X6 trial: last allowlisted action (duplicate / numeric move) for
+  // Repeat via Find. Generation-scoped; cleared on project replacement.
+  const [repeatRecord, setRepeatRecord] = useState<RepeatRecordState>(() =>
+    initialRepeatState(projectLifecycle.generation),
+  )
   const [joinDestinationId, setJoinDestinationId] = useState<string | null>(
     null,
   )
@@ -3150,6 +3165,9 @@ export default function App() {
     const generation = projectLifecycle.generation
     const projectReplaced = generation !== projectGenerationRef.current
     projectGenerationRef.current = generation
+    if (projectReplaced) {
+      setRepeatRecord((record) => syncRepeatGeneration(record, generation))
+    }
     animationWorkspace.syncDocument(document, session.revision, {
       projectReplaced,
     })
@@ -6624,12 +6642,39 @@ export default function App() {
       return false
     }
 
+    const previousPart = document.parts.find((part) => part.id === nodeId)
+    // Raw (unrounded) actual: delta = typed − actual, matching the source
+    // the repeat executor reads. Zero delta below records nothing.
+    const previousValue =
+      previousPart === undefined
+        ? null
+        : readRawTransformField(previousPart, field)
     const applied = session.apply((current) => ({
       ...current,
       parts: current.parts.map((part) =>
         part.id === nodeId ? setNodeTransformField(part, field, value) : part,
       ),
     }))
+
+    if (
+      applied &&
+      previousValue !== null &&
+      Number.isFinite(previousValue) &&
+      value - previousValue !== 0
+    ) {
+      setRepeatRecord((record) =>
+        recordRepeatAction(
+          record,
+          {
+            kind: 'numeric-move',
+            nodeId,
+            field,
+            delta: value - previousValue,
+          },
+          projectLifecycle.generation,
+        ),
+      )
+    }
 
     setStatus(
       applied
@@ -10064,6 +10109,13 @@ export default function App() {
       })
 
       if (applied && newPartId !== null) {
+        setRepeatRecord((record) =>
+          recordRepeatAction(
+            record,
+            { kind: 'duplicate-part', nodeId: primaryPartId },
+            projectLifecycle.generation,
+          ),
+        )
         setSelectedPartIds([newPartId])
         setSelectedFaceIds([])
         setStatus('Duplicated part')
@@ -10136,6 +10188,22 @@ export default function App() {
       })
       if (applied && firstCopyId !== null) {
         const copyId = firstCopyId
+        setRepeatRecord((record) =>
+          recordRepeatAction(
+            record,
+            {
+              kind: 'duplicate-along-axis',
+              nodeId: duplicateTargetId,
+              nodeKind: document.parts.some((part) => part.id === duplicateTargetId)
+                ? 'part'
+                : 'group',
+              axis: duplicateRowAxis,
+              spacing,
+              count,
+            },
+            projectLifecycle.generation,
+          ),
+        )
         if (document.parts.some((part) => part.id === duplicateTargetId)) {
           setSelectedPartIds([copyId])
         } else {
@@ -10145,6 +10213,53 @@ export default function App() {
         setStatus(
           `Duplicated along ${duplicateRowAxis.toUpperCase()}: ${count} total (${count - 1} new)`,
         )
+      }
+    })
+  }
+
+  // X6 trial: repeat the recorded allowlisted action on the current
+  // selection via the same guards/executors as the original actions.
+  // One session.apply per repeat = one undo step. No keyboard shortcut.
+  const handleRepeatLast = (): void => {
+    const availability = describeRepeatAvailability(repeatRecord, document, {
+      selectionNodeId: selectedNodeId,
+      viewState: partViewState,
+      gestureActive:
+        session.isEditing ||
+        bevelPreview !== null ||
+        transformPosePreview !== null,
+    })
+    if (!availability.available) {
+      setStatus(availability.reason)
+      return
+    }
+    const { targetId, targetKind } = availability
+    const action = repeatRecord.action
+    if (action === null) {
+      return
+    }
+    applyAction(() => {
+      let newNodeId: string | null = null
+      const applied = session.apply((current) => {
+        const result = executeRepeatAction(
+          current,
+          action,
+          targetId,
+          partViewState,
+        )
+        newNodeId = result.newNodeId
+        return result.document
+      })
+      if (applied && newNodeId !== null) {
+        if (action.kind !== 'numeric-move') {
+          if (targetKind === 'part') {
+            setSelectedPartIds([newNodeId])
+          } else {
+            setSelectedGroupId(newNodeId)
+          }
+          setSelectedFaceIds([])
+        }
+        setStatus(`${availability.label} · Cmd/Ctrl+Z to undo`)
       }
     })
   }
@@ -13229,6 +13344,20 @@ export default function App() {
             { id: 'repeat-around', label: 'Adjust repeat around', aliases: ['repeat around', 'radial repeat', 'change count around'], title: recipePanelTarget?.kind === 'radial' ? 'Focus the selected radial assembly controls' : 'Select a radial assembly group to change its repeat count', disabled: recipePanelTarget?.kind !== 'radial', unavailableReason: 'Select a radial assembly group first', run: () => { setSidebarTab('parts'); requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLElement>('[data-recipe-panel]')?.scrollIntoView({ block: 'center' })) } },
             { id: 'group', label: 'Group selected parts', aliases: ['combine selection', 'organize parts'], title: groupBlockReason ?? 'Group two or more sibling parts', disabled: !canGroup, unavailableReason: groupBlockReason ?? 'Select two or more editable sibling parts', run: handleGroup },
             { id: 'duplicate', label: 'Duplicate selected part', aliases: ['copy part', 'make a copy'], title: primaryPartEditable ? 'Create an independent copy' : primaryPartBlockReason ?? 'Select an editable part first', disabled: editorMode !== 'object' || !primaryPartEditable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : primaryPartBlockReason ?? 'Select an editable part first', run: handleDuplicate },
+            ...(() => {
+              const availability = describeRepeatAvailability(repeatRecord, document, {
+                selectionNodeId: selectedNodeId,
+                viewState: partViewState,
+                gestureActive: session.isEditing || bevelPreview !== null || transformPosePreview !== null,
+              })
+              const entry = repeatCommandEntry(availability)
+              return [{
+                ...entry,
+                disabled: entry.disabled || editorMode !== 'object',
+                unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : entry.unavailableReason,
+                run: handleRepeatLast,
+              }]
+            })(),
             { id: 'mirror-x', label: 'Mirror selected part or group across X', aliases: ['flip part', 'reflect left right', 'mirrored counterpart'], title: duplicateTargetId !== null ? 'Create a guarded mirrored counterpart through the parent origin' : 'Select a part or group first', disabled: editorMode !== 'object' || duplicateTargetId === null, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select a part or group first', run: () => handleMirror('x') },
             { id: 'drop-ground', label: 'Place selection on the ground', aliases: ['ground', 'drop to ground', 'sit on floor'], title: 'Move selected editable parts or group to the ground', detail: selectedNode?.name ? `${selectedNode.name} · rests on Y = 0 · distances in metres` : 'Selected roots rest on Y = 0 · distances in metres', disabled: editorMode !== 'object' || !selectedNodeTransformable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select an editable part or group first', run: handleDropToGround },
             { id: 'bevel', label: 'Round selected edges', aliases: ['bevel', 'round edges', 'soften corners'], title: 'Open the reversible bevel preview for selected corners', detail: bevelPreview !== null ? 'Preview open · cancel or apply from Shape properties' : 'Select corners on one editable part · width in metres · preview before applying', disabled: editorMode !== 'shape' || bevelEdgeControl.disabled || bevelPreview !== null, unavailableReason: editorMode === 'shape' ? bevelEdgeControl.hint : 'Switch to Edit shape and select corners first', run: handleOpenBevelPreview },
