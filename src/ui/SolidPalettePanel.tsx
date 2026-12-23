@@ -146,6 +146,8 @@ export function SolidPalettePanel({ api, document, revision, partIds, onApplied 
     onApplied()
   }
   return <details className="solid-palette-panel" data-solid-palette-panel=""
+    data-solid-palette-scope="assembly-theme-solid-faces"
+    data-solid-palette-scope-label="Solid palette · assembly theme (solid faces, selection-wide)"
     data-solid-palette-selection-count={partIds.length} open={open}
     onToggle={event => event.currentTarget.open ? setOpen(true) : cancel(true)}>
     <summary>Solid palette</summary>

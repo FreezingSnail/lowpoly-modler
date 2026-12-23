@@ -95,6 +95,53 @@ describe('paint panel header (nvk)', () => {
     expect(html).not.toContain('Add a primitive to allocate one')
   })
 
+  it('X11: header explains texture scope, page owner and affected counts before painting', () => {
+    const { mappedFaceId } = fixture()
+    const html = renderPanel({ selectedFaceId: mappedFaceId })
+    expect(html).toContain('data-paint-scope-readout')
+    expect(html).toContain('data-paint-scope-kind="texture"')
+    expect(html).toContain('Texture painting')
+    expect(html).toContain('owned by Mapped Hull')
+    expect(html).toContain('Page &#x27;')
+    expect(html).toContain('data-paint-scope-owner-is-current-part="true"')
+    expect(html).toContain('data-paint-scope-affected-parts="1"')
+  })
+
+  it('X11: header distinguishes the solid-palette scope and keeps Make paintable contextual', () => {
+    const { solidFaceId } = fixture()
+    const html = renderPanel({
+      partId: 'solid',
+      selectedFaceId: solidFaceId,
+      canMakeFacePaintable: true,
+      onMakeFacePaintable: () => undefined,
+    })
+    expect(html).toContain('data-paint-scope-kind="solid"')
+    expect(html).toContain('Solid palette recolor')
+    expect(html).toContain('Solid palette scope')
+    expect(html).toContain('Solid Palette panel applies selection-wide')
+    expect(html).toContain('data-paint-make-paintable')
+    expect(html).toContain('data-paint-reveal-page')
+    expect(html).toContain('data-paint-scope-solid-eligible="')
+    expect(html).not.toContain('data-paint-scope-kind="texture"')
+  })
+
+  it('X11: height channel readout names the Height texture scope', () => {
+    const { mappedFaceId } = fixture()
+    const html = renderPanel({
+      selectedFaceId: mappedFaceId,
+      surfaceChannel: 'height',
+      onCreateHeightMap: () => null,
+    })
+    expect(html).toContain('Texture painting · Height')
+    expect(html).toContain('data-surface-channel="height"')
+  })
+
+  it('X11: invalidated target (deleted part) renders a safe empty readout', () => {
+    const html = renderPanel({ partId: 'deleted-part', selectedFaceId: 'gone' })
+    expect(html).toContain('data-paint-scope-kind="invalid"')
+    expect(html).toContain('no longer exists')
+  })
+
   it('keeps the colour channel label explicit in height mode', () => {
     const html = renderPanel({
       surfaceChannel: 'height',

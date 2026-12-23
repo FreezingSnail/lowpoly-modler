@@ -2186,6 +2186,14 @@
   line-height: 1.4;
 }
 
+.paint-panel-scope-readout {
+  margin: 2px 0 0;
+  color: var(--cream);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
 .paint-panel-target [data-paint-target-face-label=''] {
   overflow: hidden;
   max-width: 100%;

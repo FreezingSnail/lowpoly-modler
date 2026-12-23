@@ -52,11 +52,15 @@ import MaterialInspector from './MaterialInspector'
 import {
   clampPaintPanelWidth,
   describePaintScope,
+  describePaintScopeReadout,
   describePaintTarget,
   filterPaintPages,
   isSolidFace,
+  paintDraftDiscardReason,
+  pinPaintDraft,
   PAINT_PANEL_DEFAULT_WIDTH,
   textureIdForFace,
+  type PaintDraftPin,
 } from './paintPanelModel'
 import {
   clampTextureZoom,
@@ -84,6 +88,8 @@ interface ShapePreview {
   partId: string
   faceId: string
   textureId: string
+  /** Channel the preview was started on; a channel switch discards it (X11). */
+  channel: PaintSurfaceChannel
   start: { x: number; y: number }
 }
 
@@ -311,6 +317,8 @@ export default function TextureCanvas({
     fileName: string
     bytes: Uint8Array
     pin: NormalMapCommitPin
+    /** Part/page/channel at staging time (X11 draft pin). */
+    draftPin: PaintDraftPin
   } | null>(null)
   const [directXInput, setDirectXInput] = useState(false)
   /**
@@ -325,6 +333,8 @@ export default function TextureCanvas({
     request: HeightSeedRequest
     summary: HeightSeedSummary
     pixels: Uint8Array
+    /** Part/page/channel at staging time (X11 draft pin). */
+    draftPin: PaintDraftPin
   } | null>(null)
   const [strengthDraft, setStrengthDraft] = useState<string | null>(null)
   const shapePreviewRef = useRef<ShapePreview | null>(shapePreview)
@@ -389,32 +399,47 @@ export default function TextureCanvas({
   }, [activeTexture?.id])
 
   // A staged file selection is pinned to one page of one part: switching
-  // either discards it (with an explanation) instead of ever applying it
-  // to a different target. Revision/generation drift is caught at Apply.
+  // part, page or channel discards it (X11 draft pin) instead of ever
+  // applying it to a different target. Revision/generation drift is
+  // caught at Apply. Discarding is local state only — the document and
+  // session revision are never touched by a switch.
   const stagedTextureId = stagedNormal?.pin.textureId ?? null
   useEffect(() => {
-    if (stagedNormal !== null && activeTexture?.id !== stagedTextureId) {
+    if (stagedNormal === null) return
+    const reason = paintDraftDiscardReason(stagedNormal.draftPin, {
+      partId,
+      textureId: activeTexture?.id ?? null,
+      channel: surfaceChannel,
+    }) ?? (activeTexture?.id !== stagedTextureId
+      ? 'Draft discarded: the paint page changed before it was applied.'
+      : null)
+    if (reason !== null) {
       setStagedNormal(null)
       setDirectXInput(false)
-      setNormalMapError(
-        'Staged normal map discarded: the paint page changed before it was applied.',
-      )
+      setNormalMapError(`Staged normal map discarded: ${reason.replace(/^Draft discarded: /, '')}`)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTexture?.id, partId])
+  }, [activeTexture?.id, partId, surfaceChannel])
 
-  // Same discipline for a staged seed preview: page/part switches discard
-  // it instead of ever applying it to a different target.
+  // Same discipline for a staged seed preview: part/page/channel switches
+  // discard it instead of ever applying it to a different target.
   const stagedSeedTextureId = stagedSeed?.pin.textureId ?? null
   useEffect(() => {
-    if (stagedSeed !== null && activeTexture?.id !== stagedSeedTextureId) {
+    if (stagedSeed === null) return
+    const reason = paintDraftDiscardReason(stagedSeed.draftPin, {
+      partId,
+      textureId: activeTexture?.id ?? null,
+      channel: surfaceChannel,
+      faceId: selectedFaceId,
+    }) ?? (activeTexture?.id !== stagedSeedTextureId
+      ? 'Draft discarded: the paint page changed before it was applied.'
+      : null)
+    if (reason !== null) {
       setStagedSeed(null)
-      setNormalMapError(
-        'Staged height seed discarded: the paint page changed before it was applied.',
-      )
+      setNormalMapError(`Staged height seed discarded: ${reason.replace(/^Draft discarded: /, '')}`)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTexture?.id, partId])
+  }, [activeTexture?.id, partId, selectedFaceId, surfaceChannel])
 
   const committedStrength = activeTexture?.normalMap?.strength
   useEffect(() => {
@@ -465,6 +490,8 @@ export default function TextureCanvas({
     }
     if (
       tool !== shapePreview.kind ||
+      surfaceChannel !== shapePreview.channel ||
+      partId !== shapePreview.partId ||
       activeTexture?.id !== shapePreview.textureId ||
       selectedFaceId !== shapePreview.faceId ||
       !isPartEditable(shapePreview.partId, { hiddenPartIds, lockedPartIds })
@@ -476,8 +503,10 @@ export default function TextureCanvas({
     activeTexture?.id,
     hiddenPartIds,
     lockedPartIds,
+    partId,
     selectedFaceId,
     shapePreview,
+    surfaceChannel,
     tool,
   ])
 
@@ -660,6 +689,18 @@ export default function TextureCanvas({
     channel: surfaceChannel,
   })
   const sharedScope = describePaintScope(normalReferencedParts)
+  // X11: explicit before-painting scope (target/channel/page owner/
+  // affected counts), distinct texture vs solid-palette scopes.
+  const scopeReadout = describePaintScopeReadout(document, {
+    partId,
+    faceId: selectedFaceId,
+    channel: surfaceChannel,
+    // Painting acts on the active page, not necessarily the face's page (X11 M2).
+    activePageId: activeTexture?.id ?? null,
+    pageLabel: activePageLabel,
+    hiddenPartIds,
+    lockedPartIds,
+  })
   const filteredPages = filterPaintPages(
     pages.map((page, index) => ({
       id: page.id,
@@ -767,6 +808,14 @@ export default function TextureCanvas({
         request,
         summary: preview.summary,
         pixels: preview.pixels,
+        draftPin: pinPaintDraft({
+          partId,
+          textureId: pin.textureId,
+          channel: surfaceChannel,
+          // Seed previews are face-scoped when scope kind is 'face'; pinning
+          // the face discards the preview if the selection moves (X11 M4).
+          faceId: scopeKind === 'face' ? selectedFaceId : undefined,
+        }),
       })
       setNormalMapError(null)
     } catch (error) {
@@ -1033,6 +1082,7 @@ export default function TextureCanvas({
         partId: target.partId,
         faceId: target.face.id,
         textureId: texture.id,
+        channel: surfaceChannel,
         start: point,
       })
       setShapeCursor(point)
@@ -1329,6 +1379,22 @@ export default function TextureCanvas({
       data-paint-target-page-id={activeTexture?.id ?? ''}
       data-paint-face-page-id={facePageId ?? ''}
       data-paint-face-solid={selectedFaceIsSolid ? 'true' : 'false'}
+      data-paint-scope-kind={scopeReadout.kind}
+      data-paint-scope-label={scopeReadout.scopeLabel}
+      data-paint-scope-owner-part-id={scopeReadout.ownerPartId ?? ''}
+      data-paint-scope-owner-is-current-part={scopeReadout.ownerIsCurrentPart ? 'true' : 'false'}
+      data-paint-scope-affected-parts={scopeReadout.affectedPartCount}
+      data-paint-scope-affected-faces={scopeReadout.affectedFaceCount}
+      data-paint-scope-affected-pages={scopeReadout.affectedPageCount}
+      data-paint-scope-protected-faces={scopeReadout.protectedFaceCount}
+      data-paint-scope-blocked-parts={scopeReadout.blockedPartCount}
+      data-paint-scope-page-reach-parts={scopeReadout.pageReachPartCount}
+      data-paint-scope-page-reach-faces={scopeReadout.pageReachFaceCount}
+      data-paint-scope-accessible-parts={scopeReadout.accessiblePartCount}
+      data-paint-scope-accessible-faces={scopeReadout.accessibleFaceCount}
+      data-paint-scope-blocked-faces={scopeReadout.blockedFaceCount}
+      data-paint-scope-solid-eligible={scopeReadout.solid?.eligibleFaceCount ?? ''}
+      data-paint-scope-solid-protected={scopeReadout.solid?.protectedFaceCount ?? ''}
       data-paint-page-search={pageSearch}
       data-texture-canvas=""
       data-texture-id={activeTexture?.id ?? ''}
@@ -1417,6 +1483,14 @@ export default function TextureCanvas({
           </span>
           <span data-paint-target-page-label="">{paintTarget.pageLabel}</span>
         </div>
+        <p
+          className="paint-panel-scope-readout"
+          data-paint-scope-readout=""
+        >
+          <strong data-paint-scope-label-text="">{scopeReadout.scopeLabel}</strong>
+          {' · '}
+          <span data-paint-scope-summary-text="">{scopeReadout.summary}</span>
+        </p>
         <div className="paint-panel-header-row paint-panel-header-controls">
           <span
             className="paint-panel-channel"
@@ -2030,6 +2104,11 @@ export default function TextureCanvas({
                           fileName: file.name,
                           bytes: new Uint8Array(buffer),
                           pin,
+                          draftPin: pinPaintDraft({
+                            partId,
+                            textureId: pin.textureId,
+                            channel: surfaceChannel,
+                          }),
                         })
                         setDirectXInput(false)
                         setNormalMapError(null)
