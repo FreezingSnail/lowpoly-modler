@@ -156,6 +156,35 @@ describe('SocketDockingPanel', () => {
     expect(markup).toContain('blocks the fit')
   })
 
+  it('labels the one-time fit Align and offers Attach to follow when legal', () => {
+    const markup = renderPanel({
+      attach: vi.fn(() => ({ ok: true, message: 'Attached' })),
+    })
+    expect(markup).toContain('Align (one-time)')
+    expect(markup).toContain('does not follow later poses')
+    expect(markup).toContain('data-socket-attach=""')
+    expect(markup).toMatch(/<button[^>]*data-socket-attach=""(?![^>]*disabled)/)
+    expect(markup).not.toContain('data-socket-attach-reason=""')
+  })
+
+  it('disables Attach with a reason when no attach handler is wired', () => {
+    const markup = renderPanel()
+    expect(markup).toMatch(/<button[^>]*data-socket-attach=""[^>]*disabled=""/)
+    expect(markup).toContain('data-socket-attach-reason=""')
+    expect(markup).toContain('Attach unavailable')
+  })
+
+  it('disables Attach with the planner reason for a locked moving assembly', () => {
+    const markup = renderPanel({
+      viewState: createPartViewState({ lockedPartIds: ['part-hull'] }),
+      attach: vi.fn(() => ({ ok: true, message: 'Attached' })),
+    })
+    expect(markup).toMatch(/<button[^>]*data-socket-attach=""[^>]*disabled=""/)
+    expect(markup).toContain('data-socket-attach-reason=""')
+    expect(markup).toContain('Moving assembly part &quot;Hull&quot; is locked.')
+    expect(markup).toContain('Attach refuses locked parts')
+  })
+
   it('renders an honest empty state when no sockets exist', () => {
     const markup = renderPanel({
       document: createProject({ groups: [], parts: [] }),

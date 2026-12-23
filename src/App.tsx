@@ -638,6 +638,10 @@ import {
   type SocketDockOptions,
 } from './ui/socketDocking'
 import {
+  applyPropSocketAttach,
+  propSocketAttachEdit,
+} from './viewport/propPlacementSockets'
+import {
   defaultSnapSettings,
   updateSnapSetting,
   type SnapSettingKey,
@@ -11436,8 +11440,8 @@ export default function App() {
       ok: true,
       message: result.changed
         ? previewing
-          ? 'Previewing · Apply to commit, Cancel to restore'
-          : 'Fit solved · Apply to commit'
+          ? 'Previewing · Align to commit once, Cancel to restore'
+          : 'Fit solved · Align to place once (does not follow)'
         : 'Sockets already mated · nothing to apply',
       distanceM: result.distanceM,
       angleDegrees: result.angleDegrees,
@@ -11551,6 +11555,40 @@ export default function App() {
     }
     setStatus('Docked assembly · Cmd/Ctrl+Z to undo')
     return { ok: true, message: 'Applied · one undo step' }
+  }
+
+  /**
+   * X10 attach: solve the same rest fit, then rigid-reparent under the
+   * target socket group in one session edit (one undo step), so the
+   * assembly follows later posing of that group. The previewed pose stays
+   * in the transient snapshot until cancelled, like Align.
+   */
+  const handleSocketDockAttach = (
+    options: SocketDockOptions,
+  ): SocketDockFeedback => {
+    endSocketDockPreview()
+    const attachOptions = {
+      ...options,
+      offset: socketDockOffset(options.clearanceM),
+      lockedNodeIds: partViewState.lockedPartIds,
+    }
+    const planned = applyPropSocketAttach(session.committedDocument, attachOptions)
+    if (!planned.ok) {
+      setStatus(planned.message)
+      return { ok: false, code: planned.code, message: planned.message }
+    }
+    try {
+      if (!session.apply(propSocketAttachEdit(attachOptions))) {
+        return { ok: false, message: 'Assembly already mated and attached' }
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Socket attach failed'
+      setStatus(message)
+      return { ok: false, message }
+    }
+    setStatus('Attached assembly · follows its socket group · Cmd/Ctrl+Z to undo')
+    return { ok: true, message: 'Attached · one undo step' }
   }
 
   const handleSocketDockCancel = (): void => {
@@ -15376,6 +15414,7 @@ export default function App() {
                 selection={{ partId: primaryPartId, groupId: selectedGroupId }}
                 preview={handleSocketDockPreview}
                 apply={handleSocketDockApply}
+                attach={handleSocketDockAttach}
                 cancel={handleSocketDockCancel}
               />
               </>

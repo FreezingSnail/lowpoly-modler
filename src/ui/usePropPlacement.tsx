@@ -3,7 +3,7 @@ import type { ViewportHandle } from '../viewport/Viewport'
 import { positionProp, type PlacementHit } from '../viewport/propPlacement'
 import type { EditorSession } from '../editor/session'
 import type { PropInsertPlan } from '../editor/propInsert'
-import { applyPropSocketAttachment, findPropSocketAttachments } from '../viewport/propPlacementSockets'
+import { applyPropSocketAttachToPlan, applyPropSocketAttachment, findPropSocketAttachments, propSocketPlacementNotes } from '../viewport/propPlacementSockets'
 import { isShiftOrbitTarget } from '../viewport/cameraGesture'
 
 interface Draft {
@@ -24,7 +24,8 @@ export function usePropPlacement(session: EditorSession, enabled: boolean,
     draft.revision === session.revision && !session.isEditing ? draft : null
   const placed = useMemo(() => active?.hit
     ? positionProp(active.plan, active.hit, active.degrees, active.align) : null, [active])
-  const socketOptions = useMemo(() => active ? findPropSocketAttachments(active.plan, locked).attachments : [], [active, locked])
+  const socketResult = useMemo(() => active ? findPropSocketAttachments(active.plan, locked) : null, [active, locked])
+  const socketOptions = socketResult?.attachments ?? []
   const selectedSocketOption = active?.targetSocketId
     ? socketOptions.find(option => option.targetSocketId === active.targetSocketId) ?? null
     : null
@@ -32,6 +33,25 @@ export function usePropPlacement(session: EditorSession, enabled: boolean,
     ? applyPropSocketAttachment(active.plan, selectedSocketOption)
     : null
   const preview = attached ?? placed
+  // X10: Align above is one-time; Attach also parents under the target
+  // socket group so the prop follows its later posing (one commit).
+  const attachOption = useMemo(() => {
+    if (!active || !selectedSocketOption) return null
+    return applyPropSocketAttachToPlan(active.plan, {
+      movingSocketId: selectedSocketOption.movingSocketId,
+      targetSocketId: selectedSocketOption.targetSocketId,
+    }, locked)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.plan, selectedSocketOption, locked])
+  const socketNotes = active && socketResult
+    ? propSocketPlacementNotes(
+        socketResult,
+        active.targetSocketId,
+        selectedSocketOption && attachOption && !attachOption.ok
+          ? attachOption.message
+          : null,
+      )
+    : []
   const ghost = useMemo(() => preview && ({
     ...preview!.document,
     parts: preview!.document.parts.map((part, index) => index < preview!.base.parts.length ? part : ({
@@ -101,7 +121,10 @@ export function usePropPlacement(session: EditorSession, enabled: boolean,
       {socketOptions.map(option => <option key={option.targetSocketId} value={option.targetSocketId}>{option.targetName} · {option.fit}</option>)}
     </select></label>}
     <button type="button" disabled={!placed} onClick={() => {if(placed){cancel();commit(placed)}}}>Place freely</button>
-    {selectedSocketOption && <button type="button" onClick={confirm}>Attach to {selectedSocketOption.targetName}</button>}
+    {selectedSocketOption && <button type="button" onClick={confirm}>Align to {selectedSocketOption.targetName} (one-time)</button>}
+    {selectedSocketOption && attachOption?.ok && attachOption.plan && <button type="button" onClick={() => {cancel();commit(attachOption.plan!)}}>Attach · follow {selectedSocketOption.targetName}</button>}
+    {selectedSocketOption && attachOption && !attachOption.ok && <button type="button" disabled title={attachOption.message}>Attach · follow {selectedSocketOption.targetName}</button>}
+    {socketNotes.map(note => <span key={note} className="panel-hint" data-prop-socket-note="">{note}</span>)}
     <button type="button" onClick={cancel}>Cancel</button>
   </div>}
 }

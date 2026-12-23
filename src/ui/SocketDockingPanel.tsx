@@ -8,8 +8,9 @@
  * the committed snapshot. Escape cancels.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ProjectDocument } from '../editor/document'
+import { propSocketAttachAvailability } from '../viewport/propPlacementSockets'
 import type { PartViewState } from '../editor/editability'
 import {
   draftFromSocketDock,
@@ -18,6 +19,7 @@ import {
   formatSocketDockSpan,
   optionsFromSocketDockDraft,
   resolveSocketDockSelection,
+  socketDockOffset,
   socketDockOptionsForRoot,
   socketDockTargetForRoot,
   type SocketDockDraft,
@@ -36,6 +38,12 @@ export interface SocketDockingPanelProps {
   preview: (options: SocketDockOptions) => SocketDockFeedback
   /** Commit through snap-sockets (one undo step) and close the preview. */
   apply: (options: SocketDockOptions) => SocketDockFeedback
+  /**
+   * X10 trial: solve the same fit and rigid-reparent under the target
+   * socket group so the assembly follows its posing (one undo step).
+   * Optional; when omitted the Attach button stays disabled with a reason.
+   */
+  attach?: (options: SocketDockOptions) => SocketDockFeedback
   /** Restore the committed snapshot and clear the transient pose. */
   cancel: () => void
   /** Initial status (tests and restored panels); defaults to empty. */
@@ -126,6 +134,7 @@ export default function SocketDockingPanel({
   selection,
   preview,
   apply,
+  attach,
   cancel,
   initialFeedback = null,
 }: SocketDockingPanelProps) {
@@ -195,6 +204,44 @@ export default function SocketDockingPanel({
     setFeedback(null)
   }
 
+  // Attach solves the fit at rest itself, so it does not need a previewed
+  // (keyed-refusing) fit first; availability is the shared planner's verdict.
+  const attachAvailability = useMemo(() => {
+    const parsed = optionsFromSocketDockDraft(draft)
+    if (!parsed.ok) {
+      return { available: false, owningGroupId: null, reason: parsed.message }
+    }
+    return propSocketAttachAvailability(document, {
+      ...parsed.options,
+      offset: socketDockOffset(parsed.options.clearanceM),
+      lockedNodeIds: viewState.lockedPartIds,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    document,
+    draft.movingRootId,
+    draft.movingSocketId,
+    draft.targetSocketId,
+    draft.rollDegrees,
+    draft.clearance,
+    viewState.lockedPartIds,
+  ])
+
+  const handleAttach = (): void => {
+    if (attach === undefined) return
+    const parsed = optionsFromSocketDockDraft(draft)
+    setFeedback(
+      parsed.ok
+        ? attach(parsed.options)
+        : {
+            ok: false,
+            code: 'invalid-input',
+            field: parsed.field,
+            message: parsed.message,
+          },
+    )
+  }
+
   const handleRootChange = (rootId: string): void => {
     const options = socketDockOptionsForRoot(
       document,
@@ -252,6 +299,13 @@ export default function SocketDockingPanel({
           (socket) => !movingRoot.socketIds.includes(socket.id),
         )
   const canApply = feedback?.ok === true && feedback.changed !== false
+  const canAttach = attach !== undefined && attachAvailability.available
+  const attachReason =
+    attach === undefined
+      ? 'Attach is not available for this panel.'
+      : attachAvailability.available
+        ? null
+        : attachAvailability.reason
   const staleMessage =
     resolution.status === 'stale' ? resolution.message : null
   const noTargetMessage =
@@ -429,7 +483,19 @@ export default function SocketDockingPanel({
             disabled={!canApply}
             onClick={handleApply}
           >
-            Apply
+            Align (one-time)
+          </button>
+          <button
+            type="button"
+            data-socket-attach=""
+            disabled={!canAttach}
+            title={attachReason ?? undefined}
+            aria-describedby={
+              attachReason !== null ? 'socket-dock-attach-reason' : undefined
+            }
+            onClick={handleAttach}
+          >
+            Attach · follow
           </button>
           <button
             type="button"
@@ -440,9 +506,20 @@ export default function SocketDockingPanel({
             Cancel
           </button>
         </div>
+        {attachReason !== null && (
+          <p
+            className="panel-hint"
+            id="socket-dock-attach-reason"
+            data-socket-attach-reason=""
+          >
+            Attach unavailable: {attachReason}
+          </p>
+        )}
         <p className="panel-hint socket-dock-hint">
-          Preview moves only the transient snapshot · Apply adds one undo step ·
-          Escape cancels.
+          Preview moves only the transient snapshot · Align places once and
+          does not follow later poses · Attach follows the target socket
+          group · either adds one undo step · Attach refuses locked parts
+          in the moving assembly or target socket · Escape cancels.
         </p>
       </div>
     </section>

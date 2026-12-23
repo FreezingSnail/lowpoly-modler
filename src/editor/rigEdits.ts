@@ -612,14 +612,17 @@ function reparentNodePreservingMotion(
   node: PartRecord | GroupRecord,
   newParent: GroupRecord | null,
   newParentGroupId: string | null,
+  allowAnimatedAncestors = false,
 ): ProjectDocument {
   const nodeId = node.id
   const oldAncestors = collectAncestorGroupIds(document, node.parentGroupId)
   const newAncestors = collectAncestorGroupIds(document, newParent?.id ?? null)
-  const animated = findAnimatedAncestor(document, [
-    ...oldAncestors,
-    ...newAncestors,
-  ])
+  const animated = allowAnimatedAncestors
+    ? null
+    : findAnimatedAncestor(document, [
+        ...oldAncestors,
+        ...newAncestors,
+      ])
   if (animated !== null) {
     throw new Error(
       `Cannot reparent node "${nodeId}" while preserving motion: ancestor group "${animated.groupId}" is time-varying in clip "${animated.clipId}", so no single frame conversion can preserve its world motion`,
@@ -730,6 +733,70 @@ function verifyConvertedMotionKeys(
       }
     }
   }
+}
+
+/**
+ * Reparent a node under `newParentGroupId` so it FOLLOWS that parent's later
+ * posing, while its rest world pose is preserved. This is the attach
+ * counterpart of {@link reparentNode}: an animated new parent is the point,
+ * not a conflict, so the frame conversion is taken between the old and new
+ * parent REST frames.
+ *
+ * The moved root's own authored keys are converted by that constant rest
+ * frame conversion (which must be a positive uniform scale, exactly as for
+ * `preserveMotion`); descendant-local tracks are untouched because their
+ * local frames do not change. A keyed root whose conversion would need a
+ * non-uniform/mirroring/sheared frame, or whose rest rotation is not unit
+ * length, is rejected and the caller must refuse the attach with that
+ * reason. Keyed descendants never block this operation.
+ */
+export function reparentNodeToFollow(
+  document: ProjectDocument,
+  nodeId: string,
+  newParentGroupId: string,
+): ProjectDocument {
+  const node = requireNode(document, nodeId)
+  if (newParentGroupId === node.parentGroupId) {
+    return document
+  }
+  const candidate = document.groups.find(
+    (group) => group.id === newParentGroupId,
+  )
+  if (candidate === undefined) {
+    throw new Error(
+      `Cannot reparent node "${nodeId}": unknown parent group "${newParentGroupId}"`,
+    )
+  }
+  if (!isPart(node)) {
+    const descendants = collectGroupSubtree(document, node.id)
+    if (descendants.has(newParentGroupId)) {
+      throw new Error(
+        `Cannot reparent group "${nodeId}" under its own descendant "${newParentGroupId}"`,
+      )
+    }
+  }
+  if (hasAuthoredKeys(document, nodeId)) {
+    return reparentNodePreservingMotion(
+      document,
+      node,
+      candidate,
+      newParentGroupId,
+      true,
+    )
+  }
+  // Unkeyed root: the legacy rest reparent is exact, and descendant keys
+  // stay valid in their unchanged local frames, so judge representability
+  // on the rest document and restore the authored clips afterwards.
+  const rest = reparentNode({ ...document, clips: [] }, nodeId, newParentGroupId)
+  return rest === document ? document : { ...rest, clips: document.clips }
+}
+
+/** Session-compatible edit for {@link reparentNodeToFollow}. */
+export function reparentNodeToFollowEdit(
+  nodeId: string,
+  newParentGroupId: string,
+): DocumentEdit {
+  return (document) => reparentNodeToFollow(document, nodeId, newParentGroupId)
 }
 
 /** Attach a node to an existing group while preserving its world pose. */
