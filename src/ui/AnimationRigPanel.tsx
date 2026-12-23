@@ -16,6 +16,12 @@ import {
   evaluateSharedRigCompatibility,
   sharedRigBindingNameForLabel,
 } from '../editor/sharedRig'
+import { savedPoses } from '../editor/poseLibrary'
+import {
+  compatibleSavedPoses,
+  deriveCounterpartPairs,
+  sharedRigSetupHelp,
+} from '../editor/poseTrial'
 import {
   DEFAULT_ANIMATION_EDIT_SUBMODE,
   evaluateAnimationEditPolicy,
@@ -144,9 +150,11 @@ export interface AnimationRigPanelProps {
   reusablePoseNames?: readonly { id: string; name: string }[]
   onCapturePose?: (name: string, subset: string) => void
   onRemovePose?: (id: string) => void
-  onPreviewPose?: (id: string) => void
-  onApplyPose?: (id: string) => void
-  onMirrorPose?: (id: string, mapping: string) => void
+  onPreviewPose?: (id: string, subsetBindings?: readonly string[]) => void
+  onApplyPose?: (id: string, subsetBindings?: readonly string[]) => void
+  onMirrorPose?: (id: string, mapping: string, subsetBindings?: readonly string[]) => void
+  /** Session rig-tree locked node ids; locked bindings are excluded from pose plans. */
+  lockedPoseNodeIds?: ReadonlySet<string> | readonly string[]
   targetPreview?: ReactNode
   /** Explicit Rig/Pose choice; defaults to Pose. */
   editSubmode?: AnimationEditSubmode
@@ -220,6 +228,7 @@ export default function AnimationRigPanel({
   onPreviewPose,
   onApplyPose,
   onMirrorPose,
+  lockedPoseNodeIds = [],
   editSubmode = DEFAULT_ANIMATION_EDIT_SUBMODE,
   switchBlockReason = null,
   onSelectEditSubmode,
@@ -238,6 +247,8 @@ export default function AnimationRigPanel({
   const [poseName, setPoseName] = useState('')
   const [poseId, setPoseId] = useState('')
   const [counterpartMap, setCounterpartMap] = useState('left_arm:right_arm')
+  // X14 trial: null means "all bindings of the selected pose".
+  const [subsetSelection, setSubsetSelection] = useState<readonly string[] | null>(null)
   const switchReasonId = useId()
   const poseReasonsId = useId()
   const rigReasonsId = useId()
@@ -245,6 +256,37 @@ export default function AnimationRigPanel({
   const isPart = node !== null && 'mesh' in node
   const sharedRig = document.sharedRig
   const sharedRigCompatibility = evaluateSharedRigCompatibility(document)
+  const poseCompatibility = compatibleSavedPoses(document)
+  const poseSetupHelp = sharedRigSetupHelp(document)
+  const selectedSavedPose =
+    poseCompatibility.compatible.find((pose) => pose.id === poseId) ?? null
+  const selectedPoseBindings = selectedSavedPose?.poses.map((entry) => entry.binding) ?? []
+  const selectedSubset =
+    subsetSelection === null
+      ? selectedPoseBindings
+      : selectedPoseBindings.filter((binding) => subsetSelection.includes(binding))
+  const allCounterpartPairs =
+    selectedSavedPose === null
+      ? []
+      : deriveCounterpartPairs([
+          ...new Set([
+            ...(sharedRig?.controls.map((control) => control.bindingName) ?? []),
+            ...selectedPoseBindings,
+          ]),
+        ]).filter(
+          ([a, b]) =>
+            selectedPoseBindings.includes(a) && selectedPoseBindings.includes(b),
+        )
+  // Subset-aware: only pairs with BOTH sides in the current subset mirror.
+  const matchedCounterpartPairs = allCounterpartPairs.filter(
+    ([a, b]) => selectedSubset.includes(a) && selectedSubset.includes(b),
+  )
+  const unpairedSubsetBindings = selectedSubset.filter((binding) =>
+    allCounterpartPairs.some(([a, b]) =>
+      (a === binding && !selectedSubset.includes(b)) ||
+      (b === binding && !selectedSubset.includes(a))),
+  )
+  const lockedPoseCount = new Set(lockedPoseNodeIds).size
   const selectedIsTopLevelGroup =
     node !== null && !isPart && node.parentGroupId === null
   const sharedRigRootExists =
@@ -523,23 +565,97 @@ export default function AnimationRigPanel({
             >
               Capture current pose
             </button>
+            {poseSetupHelp !== null && (
+              <p className="rig-mode-reason" role="status" data-rig-pose-setup-help="">
+                {poseSetupHelp}
+              </p>
+            )}
             <label>
               Saved pose
               <select
                 aria-label="Saved reusable pose"
                 value={poseId}
-                onChange={(event) => setPoseId(event.target.value)}
+                onChange={(event) => {
+                  const nextId = event.target.value
+                  setPoseId(nextId)
+                  setSubsetSelection(null)
+                  const nextPose = poseCompatibility.compatible.find((pose) => pose.id === nextId)
+                  if (nextPose !== undefined) {
+                    const rigBindings = sharedRig?.controls.map((c) => c.bindingName) ?? []
+                    const poseBindings = nextPose.poses.map((e) => e.binding)
+                    const pairs = deriveCounterpartPairs([...new Set([...rigBindings, ...poseBindings])]).filter(
+                      ([a, b]) => poseBindings.includes(a) && poseBindings.includes(b),
+                    )
+                    if (pairs.length > 0) {
+                      setCounterpartMap(pairs.map(([a, b]) => `${a}:${b}`).join(', '))
+                    }
+                  }
+                }}
               >
                 <option value="">Choose a pose</option>
-                {reusablePoseNames.map((pose) => (
+                {(savedPoses(document).length > 0
+                  ? poseCompatibility.compatible
+                  : reusablePoseNames
+                ).map((pose) => (
                   <option key={pose.id} value={pose.id}>
                     {pose.name}
                   </option>
                 ))}
               </select>
             </label>
+            {poseCompatibility.excluded.length > 0 && (
+              <p className="rig-mode-reason" role="status" data-rig-pose-incompatible="">
+                {poseCompatibility.compatible.length === 0 && savedPoses(document).length > 0
+                  ? 'No saved pose is compatible with this rig. '
+                  : ''}
+                {poseCompatibility.excluded.length} saved pose(s) hidden —{' '}
+                {poseCompatibility.excluded.map((entry) => `"${entry.pose.name}": ${entry.reason}`).join('; ')}
+              </p>
+            )}
+            {selectedSavedPose !== null && (
+              <fieldset data-rig-pose-subset="">
+                <legend>Apply subset</legend>
+                {selectedPoseBindings.map((binding) => (
+                  <label key={binding}>
+                    <input
+                      type="checkbox"
+                      data-rig-pose-subset-binding={binding}
+                      checked={selectedSubset.includes(binding)}
+                      onChange={(event) => {
+                        const next = event.target.checked
+                          ? [...new Set([...selectedSubset, binding])]
+                          : selectedSubset.filter((item) => item !== binding)
+                        setSubsetSelection(next)
+                      }}
+                    />
+                    <span>{binding}</span>
+                  </label>
+                ))}
+                {matchedCounterpartPairs.length > 0 && (
+                  <p data-rig-pose-counterpart-pairs="">
+                    Matched pairs in subset: {matchedCounterpartPairs.map(([a, b]) => `${a} ↔ ${b}`).join(', ')}
+                  </p>
+                )}
+                {unpairedSubsetBindings.length > 0 && (
+                  <p data-rig-pose-counterpart-warning="">
+                    Mirror preview will skip {unpairedSubsetBindings.join(', ')}: counterpart not in subset.
+                  </p>
+                )}
+                {allCounterpartPairs.length === 0 && (
+                  <p data-rig-pose-counterpart-pairs="">
+                    No matched left/right counterpart pairs in this pose.
+                  </p>
+                )}
+                {lockedPoseCount > 0 && (
+                  <p data-rig-pose-locked-note="">
+                    Locked or hidden targets are skipped per binding in pose previews and applies.
+                    If the selected node itself is locked, these buttons stay disabled — unlock it or select another target.
+                  </p>
+                )}
+              </fieldset>
+            )}
             <label>
-              Mirror pairs (binding:left_binding, ...)
+              Mirror pairs (binding:counterpart, ...; empty = derived left/right pairs)
               <input
                 aria-label="Pose mirror binding pairs"
                 value={counterpartMap}
@@ -555,7 +671,7 @@ export default function AnimationRigPanel({
                 aria-describedby={
                   posePreviewReason !== null ? poseReasonsId : undefined
                 }
-                onClick={() => onPreviewPose(poseId)}
+                onClick={() => onPreviewPose(poseId, selectedSubset)}
               >
                 Preview
               </button>
@@ -567,7 +683,7 @@ export default function AnimationRigPanel({
                 aria-describedby={
                   poseApplyReason !== null ? poseReasonsId : undefined
                 }
-                onClick={() => onApplyPose(poseId)}
+                onClick={() => onApplyPose(poseId, selectedSubset)}
               >
                 Apply
               </button>
@@ -583,6 +699,7 @@ export default function AnimationRigPanel({
                   onClick={() => {
                     onRemovePose(poseId)
                     setPoseId('')
+                    setSubsetSelection(null)
                   }}
                 >
                   Remove pose
@@ -596,7 +713,7 @@ export default function AnimationRigPanel({
                 aria-describedby={
                   poseMirrorReason !== null ? poseReasonsId : undefined
                 }
-                onClick={() => onMirrorPose(poseId, counterpartMap)}
+                onClick={() => onMirrorPose(poseId, counterpartMap, selectedSubset)}
               >
                 Mirror preview
               </button>

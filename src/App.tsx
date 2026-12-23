@@ -176,7 +176,8 @@ import {
   isValidSharedRigName,
   sharedRigBindingNameForLabel,
 } from './editor/sharedRig'
-import { resolvePoseBindings, capturePose, mirrorPose, removeSavedPose, savedPoses } from './editor/poseLibrary'
+import { capturePose, removeSavedPose, savedPoses } from './editor/poseLibrary'
+import { planPoseTrial, poseTrialKeyEdit, type PoseTrialPlan } from './editor/poseTrial'
 import { bakeTargetKeysEdit } from './editor/animationTargetEdits'
 import {
   closeLoopEdit,
@@ -6247,94 +6248,160 @@ export default function App() {
   }
 
   const resolveReusablePose = (id: string) => savedPoses(document).find((pose) => pose.id === id)
-  const reusablePosePreviewRef = useRef<{ sourceId: string; pose: ReturnType<typeof savedPoses>[number] } | null>(null)
+  // Preview stores the SOURCE pose plus mirror intent/pairs — never the
+  // subset-truncated preview plan — so Apply re-plans with the current
+  // (possibly widened) subset instead of silently dropping new bindings.
+  const reusablePosePreviewRef = useRef<{
+    sourceId: string
+    sourcePose: ReturnType<typeof savedPoses>[number]
+    mirror: boolean
+    counterpartPairs?: readonly (readonly [string, string])[]
+  } | null>(null)
+  const poseTrialStagedNodeIdsRef = useRef<readonly string[]>([])
   useEffect(() => {
     reusablePosePreviewRef.current = null
+    poseTrialStagedNodeIdsRef.current = []
   }, [projectLifecycle.generation, activeClip?.id, session.revision, animation.frame, editorMode])
-  const previewReusablePose = (
+  // Fuller lock resolution for the planner: per candidate node, the existing
+  // edit-policy target folds rig-tree branch locks (ancestor-resolved),
+  // mesh-mask locks and part-view locks/hidden into one verdict. Blocked
+  // nodes are skipped per binding by the planner.
+  const poseTrialBlockedNodeIds = (
     pose: ReturnType<typeof savedPoses>[number],
+    subsetBindings?: readonly string[],
+  ): ReadonlySet<string> => {
+    const subset = subsetBindings === undefined ? null : new Set(subsetBindings)
+    const blocked = new Set<string>()
+    for (const control of document.sharedRig?.controls ?? []) {
+      if (subset !== null && !subset.has(control.bindingName)) continue
+      if (!pose.poses.some((entry) => entry.binding === control.bindingName)) continue
+      const target = animationEditTargetForNode(control.groupId)
+      if (target.locked === true || target.hidden === true) blocked.add(control.groupId)
+    }
+    return blocked
+  }
+  const poseTrialSkippedSummary = (plan: PoseTrialPlan): string =>
+    plan.skipped.length === 0
+      ? ''
+      : ` · Skipped: ${plan.skipped.map((s) => `${s.binding} (${s.reason})`).join('; ')}`
+  const stagePoseTrialPlan = (
+    plan: PoseTrialPlan,
     intent: 'pose-preview' | 'pose-mirror-preview',
   ): boolean => {
     if (!activeClip) throw new Error('Select an animation clip before previewing a pose')
-    const decision = evaluateAnimationPolicy(
-      intent,
-      animationEditTargetForNode(selectedNodeId),
-    )
-    if (!decision.allowed) {
-      setStatus(decision.reason)
+    // No selected-node veto here: the per-node rigEditBlockReason below
+    // checks every planned node, so a locked SELECTED node does not block a
+    // subset that excludes it (the planner already skipped blocked nodes).
+    if (plan.rejectedReason !== null) {
+      setStatus(plan.rejectedReason)
       return false
     }
-    const updates = resolvePoseBindings(document, pose)
-    const blockReason = rigEditBlockReason(intent, [...updates.keys()])
+    if (plan.updates.size === 0) {
+      setStatus(`Nothing to preview${poseTrialSkippedSummary(plan)}`)
+      return false
+    }
+    const blockReason = rigEditBlockReason(intent, [...plan.updates.keys()])
     if (blockReason !== null) {
       setStatus(blockReason)
       return false
     }
-    for (const [groupId, item] of updates) {
+    // Replace only prior TRIAL-preview staging (scoped by recorded node
+    // ids); manual drag staging on other nodes is left untouched.
+    if (poseTrialStagedNodeIdsRef.current.length > 0) {
+      animationWorkspace.clearStagedNodeIds(poseTrialStagedNodeIdsRef.current)
+      poseTrialStagedNodeIdsRef.current = []
+    }
+    for (const [groupId, item] of plan.updates) {
       animationWorkspace.stagePose(groupId, item)
     }
-    setStatus(`Previewing pose "${pose.name}" at frame ${animationWorkspace.getSnapshot().frame}`)
+    poseTrialStagedNodeIdsRef.current = [...plan.updates.keys()]
+    setStatus(`Previewing pose "${plan.effectivePose.name}" at frame ${animationWorkspace.getSnapshot().frame}${poseTrialSkippedSummary(plan)}`)
     return true
   }
-  const handlePreviewReusablePose = (id: string): void => {
+  const handlePreviewReusablePose = (id: string, subsetBindings?: readonly string[]): void => {
     const pose = resolveReusablePose(id)
     if (pose === undefined) return
     try {
-      if (previewReusablePose(pose, 'pose-preview')) {
-        reusablePosePreviewRef.current = { sourceId: id, pose }
+      const plan = planPoseTrial(document, pose, {
+        subsetBindings,
+        lockedNodeIds: poseTrialBlockedNodeIds(pose, subsetBindings),
+      })
+      if (stagePoseTrialPlan(plan, 'pose-preview')) {
+        reusablePosePreviewRef.current = { sourceId: id, sourcePose: pose, mirror: false }
       } else {
         reusablePosePreviewRef.current = null
       }
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not preview pose') }
   }
-  const handleApplyReusablePose = (id: string): void => {
-    const pose = reusablePosePreviewRef.current?.sourceId === id
-      ? reusablePosePreviewRef.current.pose
-      : resolveReusablePose(id)
+  const handleApplyReusablePose = (id: string, subsetBindings?: readonly string[]): void => {
+    const preview = reusablePosePreviewRef.current?.sourceId === id
+      ? reusablePosePreviewRef.current
+      : null
+    const pose = preview?.sourcePose ?? resolveReusablePose(id)
     if (pose === undefined) return
     if (activeClip === null) {
       setStatus('Select an animation clip before applying a pose at the playhead')
       return
     }
     try {
-      const decision = evaluateAnimationPolicy(
-        'pose-apply',
-        animationEditTargetForNode(selectedNodeId),
-      )
-      if (!decision.allowed) {
-        setStatus(decision.reason)
+      // Re-plan from the SOURCE pose with the CURRENT subset and preview
+      // intent, so widening the subset after Preview applies the widened
+      // set. No selected-node veto: per-node checks below cover planned nodes.
+      const plan = planPoseTrial(document, pose, {
+        subsetBindings,
+        mirror: preview?.mirror ?? false,
+        counterpartPairs: preview?.counterpartPairs,
+        lockedNodeIds: poseTrialBlockedNodeIds(pose, subsetBindings),
+      })
+      if (plan.rejectedReason !== null) {
+        setStatus(plan.rejectedReason)
         return
       }
-      const updates = resolvePoseBindings(document, pose)
-      const blockReason = rigEditBlockReason('pose-apply', [...updates.keys()])
+      if (plan.updates.size === 0) {
+        setStatus(`Nothing to apply${poseTrialSkippedSummary(plan)}`)
+        return
+      }
+      const blockReason = rigEditBlockReason('pose-apply', [...plan.updates.keys()])
       if (blockReason !== null) {
         setStatus(blockReason)
         return
       }
       const appliedFrame = Math.round(animationWorkspace.getSnapshot().frame)
-      const changed = session.apply((current) => Array.from(updates).reduce((next, [nodeId, item]) => {
-        return setKeyEdit(activeClip.id, nodeId, { frame: appliedFrame, position: item.position, rotation: item.rotation, scale: item.scale })(next)
-      }, current))
+      // One session.apply = one undo step for the whole subset.
+      const changed = session.apply(poseTrialKeyEdit(activeClip.id, appliedFrame, plan))
       animationWorkspace.clearStaging()
       reusablePosePreviewRef.current = null
-      setStatus(changed ? `Applied pose "${pose.name}" at frame ${appliedFrame} · Cmd/Ctrl+Z to undo` : 'Pose already applied')
+      poseTrialStagedNodeIdsRef.current = []
+      setStatus(changed ? `Applied pose "${pose.name}"${preview?.mirror === true ? ' (mirrored)' : ''} at frame ${appliedFrame} · Cmd/Ctrl+Z to undo${poseTrialSkippedSummary(plan)}` : 'Pose already applied')
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not apply pose') }
   }
-  const handleMirrorReusablePose = (id: string, mappingText: string): void => {
+  const handleMirrorReusablePose = (id: string, mappingText: string, subsetBindings?: readonly string[]): void => {
     const pose = resolveReusablePose(id)
     if (pose === undefined) return
     try {
-      const mapping: Record<string, string> = Object.create(null)
+      const pairs: Array<readonly [string, string]> = []
       for (const pair of mappingText.split(',').map((value) => value.trim()).filter(Boolean)) {
         const [left, right, ...extra] = pair.split(':').map((value) => value.trim())
         if (!left || !right || extra.length > 0) throw new Error('Mirror pairs must use binding:left_binding entries.')
-        mapping[left] = right
-        mapping[right] = left
+        pairs.push([left, right])
       }
-      const mirrored = mirrorPose(pose, mapping)
-      if (mirrored.poses.length === 0) throw new Error('Add at least one complete counterpart pair before mirroring.')
-      if (previewReusablePose(mirrored, 'pose-mirror-preview')) {
-        reusablePosePreviewRef.current = { sourceId: id, pose: mirrored }
+      const plan = planPoseTrial(document, pose, {
+        mirror: true,
+        subsetBindings,
+        counterpartPairs: pairs.length > 0 ? pairs : undefined,
+        lockedNodeIds: poseTrialBlockedNodeIds(pose, subsetBindings),
+      })
+      if (plan.effectivePose.poses.length === 0 && plan.rejectedReason === null) {
+        setStatus(`Add at least one complete counterpart pair before mirroring.${poseTrialSkippedSummary(plan)}`)
+        return
+      }
+      if (stagePoseTrialPlan(plan, 'pose-mirror-preview')) {
+        reusablePosePreviewRef.current = {
+          sourceId: id,
+          sourcePose: pose,
+          mirror: true,
+          counterpartPairs: pairs.length > 0 ? pairs : undefined,
+        }
       } else {
         reusablePosePreviewRef.current = null
       }
@@ -6363,6 +6430,7 @@ export default function App() {
     animationWorkspace.cancelAutoKeyGesture()
     animationWorkspace.clearStaging()
     reusablePosePreviewRef.current = null
+    poseTrialStagedNodeIdsRef.current = []
     autoKeyGestureRef.current = null
     setBranchResetPlan(null)
     setStatus('Staged pose discarded · no key written')
@@ -15070,6 +15138,7 @@ export default function App() {
               onPreviewPose={handlePreviewReusablePose}
               onApplyPose={handleApplyReusablePose}
               onMirrorPose={handleMirrorReusablePose}
+              lockedPoseNodeIds={new Set([...rigControlsMask.lockedIds, ...rigMeshMask.lockedIds])}
               editSubmode={animationEditSubmode}
               switchBlockReason={animationEditSwitchReason}
               onSelectEditSubmode={selectAnimationEditSubmode}

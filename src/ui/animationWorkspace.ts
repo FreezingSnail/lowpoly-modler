@@ -440,6 +440,20 @@ export class AnimationWorkspaceController {
   }
 
   /**
+   * Remove staging for only the given nodes (e.g. a prior reusable-pose
+   * preview being replaced by a new one), leaving manual drag staging on
+   * other nodes untouched.
+   */
+  clearStagedNodeIds(nodeIds: readonly string[]): void {
+    let changed = false
+    for (const nodeId of nodeIds) {
+      if (this.staging.delete(nodeId)) changed = true
+      if (this.activeGesture?.nodeId === nodeId) this.activeGesture = null
+    }
+    if (changed) this.publish()
+  }
+
+  /**
    * Arm or disarm Auto Key for this Animate session. Toggling mid-gesture
    * invalidates the captured gesture (its release writes nothing) but keeps
    * the staged preview, matching the Auto Key off release behaviour.
