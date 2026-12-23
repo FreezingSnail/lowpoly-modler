@@ -20,6 +20,7 @@ import type { RigDisplayModel } from '../viewport/rigDisplayModel'
 import { rigTargetAssociatedGeometry } from './animationTimelineRows'
 import {
   buildRigTreeView,
+  inspectRigTreeNodes,
   nextRigTreeSelection,
   reduceRigTreeState,
   resolveRigTreeRowKeyEvent,
@@ -92,6 +93,25 @@ export default function RigTree({
     () => buildRigTreeView(model, state, { document }),
     [model, state, document],
   )
+  const diagnosticCatalog = useMemo(
+    () => view.diagnostics.length ? inspectRigTreeNodes(model, { document }) : null,
+    [model, document, view.diagnostics.length],
+  )
+  const describe = (issue: typeof view.diagnostics[number]) => {
+    const key = diagnosticCatalog?.keysById.get(issue.nodeId ?? '')
+    const path = diagnosticCatalog?.entriesByKey.get(key ?? '')?.pathNames.join(' › ')
+    const explanation = {
+      'coincident-pivots': 'Shares the parent pivot. No line is drawn between them.',
+      'missing-parent': 'The parent joint is missing.',
+      'parent-cycle': 'A joint is its own ancestor.',
+      'ambiguous-node-id': 'Several nodes share an identifier.',
+      'missing-animation-target': 'An animation target is missing.',
+      'missing-shared-rig-control': 'A shared control is missing.',
+      'shared-rig-parent-changed': 'The shared control has a different parent.',
+      'shared-rig-rest-changed': 'The shared rest pose changed.',
+    }[issue.kind]
+    return [path || issue.bindingName, explanation].filter(Boolean).join(' — ')
+  }
   const rowsByKey = useMemo(() => {
     const map = new Map<string, RigTreeRow>()
     for (const row of view.rows) map.set(row.key, row)
@@ -421,6 +441,8 @@ export default function RigTree({
       </div>
 
       {view.diagnostics.length > 0 && (
+        <details open={view.diagnostics.some(issue => issue.severity === 'error') || undefined}>
+          <summary>Rig notes ({view.diagnostics.length})</summary>
         <ul
           className="rig-tree__diagnostics"
           aria-label="Rig diagnostics"
@@ -432,10 +454,12 @@ export default function RigTree({
               data-rig-diagnostic-kind={diagnostic.kind}
               data-rig-diagnostic-severity={diagnostic.severity}
             >
-              {diagnostic.message}
+              {describe(diagnostic)}
+              <details><summary>Details</summary>{diagnostic.message}</details>
             </li>
           ))}
         </ul>
+        </details>
       )}
 
       <div
@@ -464,7 +488,7 @@ export default function RigTree({
               ? `Collapse ${row.label}`
               : `Expand ${row.label}`
             const diagnosticText = row.diagnostics
-              .map((diagnostic) => diagnostic.message)
+              .map(describe)
               .join(' ')
             return (
               <div
