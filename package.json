@@ -16,6 +16,11 @@
     "rust:test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "perf": "node --import tsx scripts/benchmark/runway/run.mjs",
+    "perf:test": "vitest run scripts/benchmark/runway src/ui/ViewportDisplayStrip.test.ts src/viewport/rigViewportInteraction.test.ts src/ui/AnimationTimeline.test.ts src/ui/animationWorkspace.test.ts src/viewport/modelDisplay.test.ts src/viewport/viewportFrameReceipt.test.ts src/paint/shapes.test.ts src/scripting/paintSheet.test.ts src/editor/automaticMotionReview.test.ts src/scripting/motionAnalysis.test.ts scripts/benchmark/contact-review.test.mjs scripts/headless/painted-motif-reuse.test.mjs",
+    "perf:web": "node --import tsx scripts/benchmark/runway/web.mjs",
+    "perf:desktop": "MODLER_RUNWAY_PERF=1 MODLER_KEEP_WDIO=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/runway-performance.e2e.mjs",
+    "perf:contact": "node --import tsx scripts/benchmark/contact-review.mjs",
     "test:generated-component": "node --import tsx scripts/headless/generated-component.integration.mjs",
     "test:aseprite": "node test/aseprite/roundtrip.e2e.mjs",
     "desktop:test:aseprite": "LOWPOLY_ASEPRITE_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/aseprite-link.e2e.mjs",
@@ -106,8 +111,10 @@
     "@wdio/tauri-plugin": "^2.0.0-next.1",
     "@wdio/tauri-service": "^2.0.0-next.1",
     "gltf-validator": "^2.0.0-dev.3.10",
+    "tsx": "4.23.15",
     "typescript": "^5.9.0",
     "vite": "^7.2.0",
-    "vitest": "^4.0.0"
+    "vitest": "^4.0.0",
+    "webdriverio": "9.33.1"
   }
 }

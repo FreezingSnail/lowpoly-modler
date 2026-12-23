@@ -124,6 +124,27 @@ export interface ViewportStatsObservation {
   playbackActive?: boolean
 }
 
+/** Keep frame and time out of the key so only comparable draws accumulate. */
+export function playbackContinuityKey(input: {
+  clipId: string | undefined
+  revision: number
+  generation: number
+  epoch: number
+  width: number
+  height: number
+  bufferWidth: number
+  bufferHeight: number
+  meshMode: import('../ui/viewportDisplay').MeshDisplayMode
+  xray: boolean
+  rig: boolean
+}): string {
+  return JSON.stringify([
+    input.clipId, input.revision, input.generation, input.epoch,
+    input.width, input.height, input.bufferWidth, input.bufferHeight,
+    input.meshMode, input.xray, input.rig,
+  ])
+}
+
 export interface PlaybackFrameSample {
   monotonicMs: number
   revision: number

@@ -2,11 +2,29 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyViewportStats,
   createViewportFrameReceipt,
+  playbackContinuityKey,
   summarizePlaybackWindow,
   type ViewportFrameReceipt,
   type ViewportFrameReceiptInput,
   type ViewportStatsObservation,
 } from './viewportFrameReceipt'
+
+it('separates playback samples across display changes without splitting steady ticks', () => {
+  const inputs = {
+    clipId: 'walk', revision: 3, generation: 1, epoch: 2,
+    width: 840, height: 558, bufferWidth: 1680, bufferHeight: 1116,
+    meshMode: 'solid' as const, xray: false, rig: false,
+  }
+  const key = playbackContinuityKey(inputs)
+  expect(playbackContinuityKey({ ...inputs })).toBe(key)
+  for (const change of [
+    { meshMode: 'wireframe' }, { meshMode: 'solid-wireframe' }, { xray: true },
+    { rig: true }, { clipId: 'idle' }, { revision: 4 }, { generation: 2 },
+    { epoch: 3 }, { width: 900 }, { height: 600 }, { bufferWidth: 900 }, { bufferHeight: 600 },
+  ] as const) {
+    expect(playbackContinuityKey({ ...inputs, ...change })).not.toBe(key)
+  }
+})
 
 function receiptInput(
   overrides: Partial<ViewportFrameReceiptInput> = {},

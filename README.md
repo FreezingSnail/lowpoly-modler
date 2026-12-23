@@ -66,6 +66,9 @@ npm run desktop:build
 | Command | Purpose |
 | --- | --- |
 | `npm test` | Run the Vitest suite |
+| `npm run perf:test` | Check playback, paint and motion-review regressions with a synthetic scene |
+| `npm run perf` | Measure CPU costs and compare runs with the [runway performance suite](scripts/benchmark/runway/README.md) |
+| `npm run perf:web` / `npm run perf:desktop` | Measure playback in a fresh Chrome or WDIO desktop build |
 | `npm run typecheck` | Strict TypeScript check |
 | `npm run manual:build` | Build the static manual into `dist/` |
 | `npm run manual:check` | Validate manual metadata, links, anchors, assets and alt text |

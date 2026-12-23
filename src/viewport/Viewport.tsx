@@ -161,6 +161,7 @@ import {
 } from './shapeVisibility'
 import {
   createViewportFrameReceipt,
+  playbackContinuityKey,
   type PlaybackFrameSample,
   type ViewportFrameReceipt,
   type ViewportStatsObservation,
@@ -2526,12 +2527,20 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     let completedFrameCount = 0
     let lastFrameReceipt: ViewportFrameReceipt | null = null
     let playbackFrames: PlaybackFrameSample[] = []
-    let playbackContinuityKey = ''
-    const currentPlaybackKey = () => JSON.stringify([
-      animationSampleRef.current?.clipId, documentRevisionRef.current,
-      projectGenerationRef.current, host.clientWidth, host.clientHeight,
-      renderer.domElement.width, renderer.domElement.height, playbackEpochRef.current,
-    ])
+    let lastPlaybackKey = ''
+    const currentPlaybackKey = () => playbackContinuityKey({
+      clipId: animationSampleRef.current?.clipId,
+      revision: documentRevisionRef.current,
+      generation: projectGenerationRef.current,
+      epoch: playbackEpochRef.current,
+      width: host.clientWidth,
+      height: host.clientHeight,
+      bufferWidth: renderer.domElement.width,
+      bufferHeight: renderer.domElement.height,
+      meshMode: viewportDisplayRef.current.meshMode,
+      xray: viewportDisplayRef.current.xray,
+      rig: viewportDisplayRef.current.bones && viewportDisplayRef.current.overlays.rig,
+    })
     let webglContextLost = false
     let webglContextRestoredCount = 0
     const glContext = renderer.getContext()
@@ -2567,14 +2576,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       webglContextLost = true
       scheduleRecovery()
       playbackFrames = []
-      playbackContinuityKey = ''
+      lastPlaybackKey = ''
     }
     const onWebglContextRestored = (): void => {
       cancelRecovery()
       setRestartNeeded(false)
       webglContextLost = false
       playbackFrames = []
-      playbackContinuityKey = ''
+      lastPlaybackKey = ''
       webglContextRestoredCount += 1
       // Three recreates its GL background state on native restoration.
       applyClearColor(renderer, currentBackground)
@@ -2597,7 +2606,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       contextRestoredCount: webglContextRestoredCount,
       playbackActive: playbackActiveRef.current,
       // A query can arrive after resume or resize but before the first new draw.
-      playbackFrames: playbackContinuityKey === currentPlaybackKey() ? playbackFrames : [],
+      playbackFrames: lastPlaybackKey === currentPlaybackKey() ? playbackFrames : [],
     })
 
     // l5j.1 evidence hook: read-only WebGL submission counts and camera pose
@@ -5723,7 +5732,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         cancelRecovery()
         onCameraWindowBlur()
         playbackFrames = []
-        playbackContinuityKey = ''
+        lastPlaybackKey = ''
       } else if (isWebglContextLost()) {
         scheduleRecovery()
       } else {
@@ -5920,13 +5929,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             const playbackActive = playbackActiveRef.current && animationSample !== null && window.document.visibilityState !== 'hidden'
             if (!playbackActive) {
               playbackFrames = []
-              playbackContinuityKey = ''
+              lastPlaybackKey = ''
             } else {
               const width = host.clientWidth
               const height = host.clientHeight
               const key = currentPlaybackKey()
-              if (key !== playbackContinuityKey) playbackFrames = []
-              playbackContinuityKey = key
+              if (key !== lastPlaybackKey) playbackFrames = []
+              lastPlaybackKey = key
               const monotonicMs = completedMonotonicMs
               playbackFrames.push({
                 monotonicMs,
