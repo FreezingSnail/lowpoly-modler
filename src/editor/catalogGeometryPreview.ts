@@ -45,11 +45,19 @@ export function projectCatalogGeometryPreview(document: ProjectDocument): string
     ...polygon,
     xy: polygon.points.map((point) => [point.dot(right), -point.dot(up)] as const),
   }))
-  const all = projected.flatMap((polygon) => polygon.xy)
-  const minX = Math.min(...all.map(([x]) => x))
-  const maxX = Math.max(...all.map(([x]) => x))
-  const minY = Math.min(...all.map(([, y]) => y))
-  const maxY = Math.max(...all.map(([, y]) => y))
+  // Personal assets may exceed the engine's argument limit for Math.min(...points).
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const polygon of projected) {
+    for (const [x, y] of polygon.xy) {
+      minX = Math.min(minX, x)
+      minY = Math.min(minY, y)
+      maxX = Math.max(maxX, x)
+      maxY = Math.max(maxY, y)
+    }
+  }
   const width = Math.max(maxX - minX, 1e-6)
   const height = Math.max(maxY - minY, 1e-6)
   const scale = Math.min((PREVIEW_WIDTH - 12) / width, (PREVIEW_HEIGHT - 10) / height)
