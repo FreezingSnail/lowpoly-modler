@@ -89,6 +89,8 @@ interface DragSession {
 
 /** Overlay dial radius in CSS pixels (handle offset at elevation 0). */
 const SUN_DIAL_RADIUS_PX = 30
+/** Dial width in px; mirrors `.sun-dial { width: 84px }` in App.css (X3 usable-area accounting). */
+export const SUN_DIAL_WIDTH_PX = 84
 
 export default function SunControl({
   direction,

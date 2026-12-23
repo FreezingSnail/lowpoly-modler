@@ -143,6 +143,13 @@ export interface ViewportDisplayStripProps {
   readonly soloDisabledReason?: string | null
   readonly soloTargetLabel?: string | null
   readonly onToggleSolo?: () => void
+  /** X3: sun-dial disclosure in the View strip; handler-gated like X2. */
+  readonly lightingDialOpen?: boolean
+  readonly onToggleLightingDial?: () => void
+  /** X3: clears stored workspace layout prefs; rendered in Options only. */
+  readonly onResetWorkspaceLayout?: () => void
+  /** X3: why Reset is disabled (e.g. newer-version prefs), if known. */
+  readonly resetWorkspaceLayoutDisabledReason?: string | null
 }
 
 export default function ViewportDisplayStrip({
@@ -164,6 +171,10 @@ export default function ViewportDisplayStrip({
   soloDisabledReason = null,
   soloTargetLabel = null,
   onToggleSolo,
+  lightingDialOpen = true,
+  onToggleLightingDial,
+  onResetWorkspaceLayout,
+  resetWorkspaceLayoutDisabledReason = null,
 }: ViewportDisplayStripProps) {
   const caps: ViewportDisplayCapabilities = {
     ...DEFAULT_VIEWPORT_DISPLAY_CAPABILITIES,
@@ -222,6 +233,13 @@ export default function ViewportDisplayStrip({
       data-wire-mode={state.lastWireMode}
       data-clean-view={state.cleanView ? 'true' : 'false'}
       data-solo={soloActive ? 'true' : 'false'}
+      data-lighting-dial-open={
+        onToggleLightingDial !== undefined
+          ? lightingDialOpen
+            ? 'true'
+            : 'false'
+          : undefined
+      }
       data-capability-xray={caps.xray ? 'true' : 'false'}
       data-capability-grid={caps.grid ? 'true' : 'false'}
       data-capability-edges={caps.edges ? 'true' : 'false'}
@@ -305,6 +323,24 @@ export default function ViewportDisplayStrip({
       >
         {state.cleanView ? 'Exit Clean View' : 'Clean View'}
       </button>
+
+      {onToggleLightingDial !== undefined && (
+        <button
+          type="button"
+          className="viewport-display-strip__button viewport-display-strip__button--lighting"
+          data-viewport-display-lighting=""
+          aria-expanded={lightingDialOpen}
+          title={
+            lightingDialOpen
+              ? 'Hide the sun dial in the viewport corner (monitor stays available)'
+              : 'Show the sun dial in the viewport corner'
+          }
+          onClick={onToggleLightingDial}
+        >
+          <span>Lighting</span>
+          <span aria-hidden="true">{lightingDialOpen ? ' ▾' : ' ▸'}</span>
+        </button>
+      )}
 
       {onFrameSelection !== undefined && (
         <button
@@ -722,6 +758,32 @@ export default function ViewportDisplayStrip({
                 ))}
               </div>
             </fieldset>
+
+            {onResetWorkspaceLayout !== undefined && (
+              <fieldset className="viewport-display-strip__section">
+                <legend>Workspace layout</legend>
+                <button
+                  type="button"
+                  className="viewport-display-strip__toggle"
+                  data-viewport-display-reset-layout=""
+                  disabled={resetWorkspaceLayoutDisabledReason !== null}
+                  title={
+                    resetWorkspaceLayoutDisabledReason ??
+                    'Clear saved panel sizes and collapse states, then restore the default layout'
+                  }
+                  onClick={() => {
+                    onResetWorkspaceLayout()
+                    applyMenuEvent({ type: 'close', menu: 'options' })
+                  }}
+                >
+                  Reset workspace layout
+                </button>
+                <p className="viewport-display-strip__help">
+                  {resetWorkspaceLayoutDisabledReason ??
+                    'Saved panel sizes are local to this browser, never in the project.'}
+                </p>
+              </fieldset>
+            )}
           </div>
         )}
       </span>

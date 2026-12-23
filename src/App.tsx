@@ -534,14 +534,21 @@ import WorkspaceToolRail from './ui/WorkspaceToolRail'
 import WorkspaceRenderBar from './ui/WorkspaceRenderBar'
 import WorkspaceStatusHints from './ui/WorkspaceStatusHints'
 import {
-  DOCK_DEFAULT_HEIGHT,
-  INSPECTOR_DEFAULT_WIDTH,
-  createWorkspacePanelState,
   togglePanelCollapsed,
   type WorkspacePanelChange,
   type WorkspacePanelId,
   type WorkspacePanelState,
 } from './ui/workspaceLayout'
+import {
+  WORKSPACE_LAYOUT_FUTURE_VERSION_WARNING,
+  browserWorkspaceLayoutStorage,
+  clearWorkspaceLayoutPrefs,
+  defaultWorkspaceLayoutPrefs,
+  loadWorkspaceLayoutPrefs,
+  saveWorkspaceLayoutPrefs,
+  serializeWorkspaceLayoutPrefs,
+  shouldPersistWorkspaceLayoutPrefs,
+} from './ui/workspaceLayoutPrefs'
 import {
   activeOperationLabel,
   describeJoinWeldPanel,
@@ -2784,15 +2791,51 @@ export default function App() {
    * collapse preference survive workspace switches while non-Animate
    * workspaces mask it collapsed so the viewport keeps its space.
    */
-  const [panelPreferences, setPanelPreferences] = useState(() => {
-    const full = () => createWorkspacePanelState({
-      leftTools: 176, inspector: INSPECTOR_DEFAULT_WIDTH, dock: DOCK_DEFAULT_HEIGHT,
+  // X3: versioned local panel-layout prefs (never in the project document).
+  // Loaded once; corrupt/unavailable storage falls back to the defaults.
+  // The whole load result is retained: a newer unsupported envelope sets
+  // canPersist=false and must never be overwritten or cleared (M1).
+  const [initialLayoutLoad] = useState(() =>
+    loadWorkspaceLayoutPrefs(browserWorkspaceLayoutStorage()),
+  )
+  const layoutCanPersist = initialLayoutLoad.canPersist
+  const [panelPreferences, setPanelPreferences] = useState(initialLayoutLoad.prefs.workspaces)
+  const [lightingDialOpen, setLightingDialOpen] = useState(initialLayoutLoad.prefs.lightingDialOpen)
+  // Last serialized string known to match storage (loaded prefs at mount;
+  // defaults after a Reset clear). The persist effect writes only on a
+  // real change, so StrictMode effect replay and mount never write.
+  const lastWrittenLayoutRef = useRef<string | null>(
+    serializeWorkspaceLayoutPrefs(initialLayoutLoad.prefs),
+  )
+  useEffect(() => {
+    const serialized = serializeWorkspaceLayoutPrefs({
+      workspaces: panelPreferences,
+      lightingDialOpen,
     })
-    return {
-      model: createWorkspacePanelState({ leftTools: 64, inspector: 280 }),
-      paint: full(), animate: full(), render: full(),
+    if (!shouldPersistWorkspaceLayoutPrefs(lastWrittenLayoutRef.current, serialized)) {
+      return
     }
-  })
+    const result = saveWorkspaceLayoutPrefs(
+      browserWorkspaceLayoutStorage(),
+      { workspaces: panelPreferences, lightingDialOpen },
+      layoutCanPersist,
+    )
+    if (result.ok) lastWrittenLayoutRef.current = serialized
+  }, [panelPreferences, lightingDialOpen, layoutCanPersist])
+  const handleResetWorkspaceLayout = (): void => {
+    if (!layoutCanPersist) {
+      setStatus(WORKSPACE_LAYOUT_FUTURE_VERSION_WARNING)
+      return
+    }
+    const defaults = defaultWorkspaceLayoutPrefs()
+    clearWorkspaceLayoutPrefs(browserWorkspaceLayoutStorage(), layoutCanPersist)
+    // Storage is now empty; pre-record the defaults serialization so the
+    // defaults-installing effect run is a skip, not an immediate rewrite.
+    // The next genuine change differs and persists normally.
+    lastWrittenLayoutRef.current = serializeWorkspaceLayoutPrefs(defaults)
+    setPanelPreferences(defaults.workspaces)
+    setLightingDialOpen(defaults.lightingDialOpen)
+  }
   const workspacePanelState = panelPreferences[workspaceState.workspace]
   const setWorkspacePanelState = (update: (state: WorkspacePanelState) => WorkspacePanelState) => {
     const key = workspaceState.workspace
@@ -13749,6 +13792,7 @@ export default function App() {
             { id: 'build', label: 'Switch to Build', aliases: ['object mode', 'object', 'build mode', 'model', 'modeling', 'move objects', 'part actions'], title: 'Return to whole-part editing and Part actions', run: selectModelObjectFromBar },
             { id: 'shape', label: 'Edit shape', aliases: ['shape mode', 'shape', 'faces', 'edges', 'corners', 'pull face'], title: 'Edit faces, edges and corners', run: toggleShapeMode },
             { id: 'paint', label: 'Open Paint', aliases: ['color', 'texture', 'brush'], title: 'Switch to Paint workspace', run: togglePaintMode },
+            { id: 'reset-workspace-layout', label: 'Reset workspace layout', aliases: ['reset layout', 'panel layout', 'default panels', 'clear saved layout'], title: layoutCanPersist ? 'Clear saved panel sizes and collapse states, then restore the default layout' : WORKSPACE_LAYOUT_FUTURE_VERSION_WARNING, disabled: !layoutCanPersist, unavailableReason: WORKSPACE_LAYOUT_FUTURE_VERSION_WARNING, run: handleResetWorkspaceLayout },
           ] satisfies readonly EditorCommand[]} />
           <span className="titlebar-status">
             <span className="status-led" aria-hidden="true" />
@@ -14406,6 +14450,12 @@ export default function App() {
                   : soloDisplayName(document, effectiveSoloTarget)
               }
               onToggleSolo={handleToggleStripSolo}
+              lightingDialOpen={lightingDialOpen}
+              onToggleLightingDial={() => setLightingDialOpen((v) => !v)}
+              onResetWorkspaceLayout={handleResetWorkspaceLayout}
+              resetWorkspaceLayoutDisabledReason={
+                layoutCanPersist ? null : WORKSPACE_LAYOUT_FUTURE_VERSION_WARNING
+              }
             />
           }
           stage={
@@ -14581,7 +14631,7 @@ export default function App() {
           />
           {propPlacement.controls}
           <div className="viewport-corner-controls">
-            {effectiveViewportHelpersVisible && (
+            {effectiveViewportHelpersVisible && lightingDialOpen && (
               <div className="viewport-sun-overlay" data-sun-overlay="">
                 <SunControl
                   variant="overlay"

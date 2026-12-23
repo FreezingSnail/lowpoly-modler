@@ -467,6 +467,47 @@ describe('ViewportDisplayStrip', () => {
     }
   })
 
+  it('X3: Lighting disclosure sits in permanent row, default expanded, monitor unaffected', () => {
+    const open = renderStrip({ lightingDialOpen: true, onToggleLightingDial: vi.fn() }).markup
+    const btn = tag(open, 'data-viewport-display-lighting')
+    expect(btn).toContain('aria-expanded="true"')
+    expect(btn).not.toContain('aria-pressed')
+    expect(open).toContain('>Lighting<')
+    expect(open).toContain('data-lighting-dial-open="true"')
+    const closed = renderStrip({ lightingDialOpen: false, onToggleLightingDial: vi.fn() }).markup
+    expect(tag(closed, 'data-viewport-display-lighting')).toContain('aria-expanded="false"')
+    expect(closed).toContain('data-lighting-dial-open="false"')
+    // Handler-gated: absent when not supplied (existing tests unchanged).
+    expect(renderStrip().markup).not.toContain('data-viewport-display-lighting')
+    // Disclosure does not fight X2 strip: Lighting before Frame/Solo, before Options.
+    const both = renderStrip({
+      lightingDialOpen: true,
+      onToggleLightingDial: vi.fn(),
+      onFrameSelection: vi.fn(),
+      onToggleSolo: vi.fn(),
+    }).markup
+    expect(both.indexOf('data-viewport-display-lighting')).toBeLessThan(both.indexOf('data-viewport-display-frame-selection'))
+    expect(both.indexOf('data-viewport-display-solo')).toBeLessThan(both.indexOf('data-viewport-display-options-trigger'))
+  })
+
+  it('X3: Reset workspace layout lives in Options menu only', () => {
+    const collapsed = renderStrip({ onResetWorkspaceLayout: vi.fn() }).markup
+    expect(collapsed).not.toContain('data-viewport-display-reset-layout')
+    const open = renderStrip({ onResetWorkspaceLayout: vi.fn(), initiallyOpenMenu: 'options' }).markup
+    expect(open).toContain('data-viewport-display-reset-layout')
+    expect(buttonText(open, 'data-viewport-display-reset-layout')).toBe('Reset workspace layout')
+    expect(tag(open, 'data-viewport-display-reset-layout')).not.toContain('disabled')
+    // M1: newer-version prefs -> Reset disabled with honest reason.
+    const blocked = renderStrip({
+      onResetWorkspaceLayout: vi.fn(),
+      resetWorkspaceLayoutDisabledReason: 'Layout prefs are from a newer version — not modified.',
+      initiallyOpenMenu: 'options',
+    }).markup
+    const blockedBtn = tag(blocked, 'data-viewport-display-reset-layout')
+    expect(blockedBtn).toContain('disabled')
+    expect(blocked).toContain('Layout prefs are from a newer version')
+  })
+
   it('registers no duplicate shortcuts or global document listeners', () => {
     const source = readFileSync(
       new URL('./ViewportDisplayStrip.tsx', import.meta.url),
