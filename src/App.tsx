@@ -437,6 +437,7 @@ import {
   DEFAULT_RIG_VIEWPORT_PREFERENCES,
   mergeRigViewportPreferences,
   resolveRigViewportMasks,
+  selectedHierarchyScope,
   type RigDisplayScope,
   type RigViewportPreferences,
   type RigViewportPreferencesPatch,
@@ -3477,6 +3478,10 @@ export default function App() {
   const rigDisplayModel = useMemo(
     () => buildRigDisplay(document),
     [document],
+  )
+  const selectedRigScope = useMemo(
+    () => selectedHierarchyScope(rigDisplayModel, selectedGroupId, primaryPartId),
+    [rigDisplayModel, selectedGroupId, primaryPartId],
   )
   const rigDisplayScopeGenerationRef = useRef(projectLifecycle.generation)
   useEffect(() => {
@@ -13343,12 +13348,7 @@ export default function App() {
               rigPreferences={rigViewportPreferences}
               onRigPreferencesChange={applyRigViewportPreferences}
               rigDisplayScope={rigDisplayScope}
-              selectedRigRootId={
-                [selectedGroupId, primaryPartId].find(
-                  (id): id is string =>
-                    id !== null && rigDisplayModel.jointIds.includes(id),
-                ) ?? null
-              }
+              selectedRigScope={selectedRigScope}
               onRigDisplayScopeChange={setRigDisplayScope}
             />
           }

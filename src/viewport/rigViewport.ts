@@ -145,6 +145,22 @@ export type RigDisplayScope =
       readonly excludeRootPivot: boolean
     }
 
+export function selectedHierarchyScope(
+  model: RigDisplayModel,
+  groupId: string | null,
+  partId: string | null,
+): Extract<RigDisplayScope, { kind: 'hierarchy' }> | null {
+  for (const id of [groupId, partId]) {
+    if (id === null) continue
+    const joint = model.joints.find(candidate => candidate.id === id)
+    if (joint) {
+      // A leaf has no descendant to display if its own pivot is excluded.
+      return { kind: 'hierarchy', rootJointId: id, excludeRootPivot: !joint.isTerminal }
+    }
+  }
+  return null
+}
+
 function toIdSet(
   ids: RigViewportIdCollection | null | undefined,
 ): ReadonlySet<string> {

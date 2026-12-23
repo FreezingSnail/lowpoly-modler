@@ -129,7 +129,7 @@ export interface ViewportDisplayStripProps {
     patch: RigViewportPreferencesPatch,
   ) => void
   readonly rigDisplayScope?: RigDisplayScope
-  readonly selectedRigRootId?: string | null
+  readonly selectedRigScope?: Extract<RigDisplayScope, { kind: 'hierarchy' }> | null
   readonly onRigDisplayScopeChange?: (scope: RigDisplayScope) => void
 }
 
@@ -141,7 +141,7 @@ export default function ViewportDisplayStrip({
   rigPreferences,
   onRigPreferencesChange,
   rigDisplayScope = { kind: 'all' },
-  selectedRigRootId = null,
+  selectedRigScope = null,
   onRigDisplayScopeChange,
 }: ViewportDisplayStripProps) {
   const caps: ViewportDisplayCapabilities = {
@@ -510,17 +510,13 @@ export default function ViewportDisplayStrip({
                   className="viewport-display-strip__toggle"
                   data-viewport-display-rig-scope-selected=""
                   aria-pressed={rigDisplayScope.kind === 'hierarchy'}
-                  disabled={selectedRigRootId === null}
-                  title={selectedRigRootId === null
+                  disabled={selectedRigScope === null}
+                  title={selectedRigScope === null
                     ? 'Select an animated pivot in the hierarchy first'
-                    : `Pin selected hierarchy ${selectedRigRootId}`}
+                    : `Pin selected hierarchy ${selectedRigScope.rootJointId}`}
                   onClick={() => {
-                    if (selectedRigRootId !== null) {
-                      onRigDisplayScopeChange?.({
-                        kind: 'hierarchy',
-                        rootJointId: selectedRigRootId,
-                        excludeRootPivot: true,
-                      })
+                    if (selectedRigScope !== null) {
+                      onRigDisplayScopeChange?.(selectedRigScope)
                     }
                   }}
                 >

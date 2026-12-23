@@ -279,7 +279,7 @@ describe('ViewportDisplayStrip', () => {
         rootJointId: 'rig-character',
         excludeRootPivot: true,
       },
-      selectedRigRootId: 'character-hand-right',
+      selectedRigScope: { kind: 'hierarchy', rootJointId: 'character-hand-right', excludeRootPivot: false },
       onRigDisplayScopeChange: vi.fn(),
     }).markup
     expect(markup).toContain('Animated pivots are limited to hierarchy rig-character.')

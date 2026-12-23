@@ -16,6 +16,7 @@ import {
   mergeRigViewportPreferences,
   pickRigViewportTarget,
   resolveRigSelectedIds,
+  selectedHierarchyScope,
   resolveRigViewportGate,
   resolveRigViewportMasks,
 } from './rigViewport'
@@ -375,6 +376,19 @@ describe('rig viewport masks and selection mapping', () => {
         visibleJointIds: ['character-spine'],
       }).visibleJointIds,
     ).toEqual(['character-spine'])
+  })
+
+  it('keeps a terminal pivot visible when pinning its hierarchy', () => {
+    const document = characterBesideRunwayDocument()
+    const model = buildRigDisplay(document)
+    const leaf = model.joints.find(joint => joint.isTerminal)!
+    const displayScope = selectedHierarchyScope(model, null, leaf.id)!
+    expect(displayScope).toEqual({ kind: 'hierarchy', rootJointId: leaf.id, excludeRootPivot: false })
+    expect(resolveRigViewportMasks({ document, model, displayScope }).visibleJointIds).toEqual([leaf.id])
+    expect(selectedHierarchyScope(model, 'rig-character', leaf.id)).toEqual({
+      kind: 'hierarchy', rootJointId: 'rig-character', excludeRootPivot: true,
+    })
+    expect(selectedHierarchyScope(model, null, null)).toBeNull()
   })
 
   it('omits a placement root and separate animated runway while preserving character chains, masks and picking targets', () => {
