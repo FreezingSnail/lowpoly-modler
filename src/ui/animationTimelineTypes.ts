@@ -10,6 +10,7 @@ import type {
   CameraFollowPresetRequest,
   CameraSplineFlythroughRequest,
 } from '../editor/cameraFlythroughs'
+import type { PoseClipboardEntry } from '../editor/poseClipboardTrial'
 
 export interface AnimationTimelineProps {
   document: ProjectDocument
@@ -51,6 +52,10 @@ export interface AnimationTimelineProps {
   onTogglePlay: () => void
   onToggleLoop: () => void
   onCloseLoop: () => void
+  /** X15 trial: commit a pose-clipboard paste as one session edit; return a refusal reason or null. */
+  onPastePoseClipboard?: (clipId: string, frame: number, entries: readonly PoseClipboardEntry[]) => string | null
+  /** X15 trial: close selected node tracks over a range; return a refusal reason or null. */
+  onCloseRangeLoop?: (clipId: string, nodeIds: readonly string[], start: number, end: number) => string | null
   /** Session-only preview; applies while a selected clip is playing or paused. */
   vertexSnapEnabled: boolean
   onToggleVertexSnap: () => void

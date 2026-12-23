@@ -48,9 +48,29 @@ import {
   submitCameraCutRetime,
 } from './animationTimelineCuts'
 import type { AnimationTimelineProps } from './animationTimelineTypes'
+import {
+  capturePoseClipboard,
+  planPosePaste,
+  type PastePlan,
+  type PoseClipboard,
+} from '../editor/poseClipboardTrial'
 
 export function clampFrame(frame: number, endFrame: number): number {
   return snapFrame(frame, endFrame)
+}
+
+/** Sane range-loop default start: current frame clamped so start < end whenever the clip has length. */
+export function defaultRangeLoopStart(frame: number, endFrame: number): number {
+  if (!Number.isFinite(endFrame) || endFrame <= 0) return 0
+  return Math.min(Math.max(0, Math.round(frame)), endFrame - 1)
+}
+
+/** Strict integer draft parse: Number() based, so "6.9"/"6x"/"" are invalid (no parseInt truncation). */
+export function parseIntegerDraft(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return null
+  const value = Number(trimmed)
+  return Number.isSafeInteger(value) ? value : null
 }
 
 export function frameLabel(frame: number): string {
@@ -225,6 +245,8 @@ export type StringDraftField =
   | 'cutCameraDraft'
   | 'cutRetimeDraft'
   | 'moveTarget'
+  | 'rangeLoopStart'
+  | 'rangeLoopEnd'
   | 'lengthDraft'
   | 'presetStart'
   | 'presetEnd'
@@ -266,6 +288,17 @@ export class AnimationTimelineController {
   cutCameraDraft = ''
   cutRetimeDraft = '0'
   cutError: string | null = null
+
+  // X15 trial: generation-scoped pose clipboard (local UI state only, never
+  // in the document), its staged paste preview, and range-loop drafts.
+  poseClipboard: PoseClipboard | null = null
+  posePastePreview: PastePlan | null = null
+  /** True after scrub/play moved away from a previewed frame; paste stays blocked until re-preview. */
+  posePasteStale = false
+  poseTrialStatus: string | null = null
+  private lastDocument: ProjectDocument | null = null
+  rangeLoopStart = '0'
+  rangeLoopEnd = '0'
 
   // FL8.12 camera motion preset preview controls.
   presetKind: CameraMotionPresetKind = 'orbit'
@@ -319,6 +352,9 @@ export class AnimationTimelineController {
     this.presetEnd = String(endFrame)
     this.followEnd = String(endFrame)
     this.pathEnd = String(endFrame)
+    this.rangeLoopStart = String(defaultRangeLoopStart(props.frame, endFrame))
+    this.rangeLoopEnd = String(endFrame)
+    this.lastDocument = props.document
   }
 
   get timelineProps(): AnimationTimelineProps {
@@ -407,7 +443,18 @@ export class AnimationTimelineController {
     const clipChanged = nextClipId !== this.lastClipId
     const nameChanged = nextClipName !== this.lastClipName
     const endFrameChanged = nextEndFrame !== this.lastEndFrame
+    const documentChanged = this.lastDocument !== null && next.document !== this.lastDocument
+    this.lastDocument = next.document
     this.props = next
+
+    // X15/L1: document identity change (project replacement or any commit
+    // producing a new snapshot) invalidates the local clipboard/preview.
+    if (documentChanged && !clipChanged) {
+      this.scopedClearPoseStaging(this.posePastePreview?.updates.map((u) => u.nodeId) ?? this.poseClipboard?.entries.map((e) => e.nodeId))
+      this.poseClipboard = null
+      this.posePastePreview = null
+      this.posePasteStale = false
+    }
 
     if (clipChanged) {
       this.selectedKey = null
@@ -418,6 +465,25 @@ export class AnimationTimelineController {
       this.cutError = null
       this.cutFrameDraft = String(next.frame)
       this.cutRetimeDraft = '0'
+      // X15: clipboard is generation/clip-scoped local state — a new clip
+      // invalidates both the copied pose and any staged paste preview.
+      this.scopedClearPoseStaging(this.posePastePreview?.updates.map((u) => u.nodeId) ?? this.poseClipboard?.entries.map((e) => e.nodeId))
+      this.poseClipboard = null
+      this.posePastePreview = null
+      this.posePasteStale = false
+      this.poseTrialStatus = null
+      this.rangeLoopStart = String(defaultRangeLoopStart(next.frame, nextEndFrame))
+      this.rangeLoopEnd = String(nextEndFrame)
+    }
+    // X15/M2: scrubbing/playback away from the previewed frame invalidates
+    // the staged paste preview (workspace staging is cleared wholesale by
+    // setFrame; we scoped-clear our ids and block paste until re-preview).
+    if (!clipChanged && !documentChanged && this.posePastePreview !== null
+      && clampFrame(Math.round(next.frame), nextEndFrame) !== this.posePastePreview.frame) {
+      this.scopedClearPoseStaging(this.posePastePreview.updates.map((u) => u.nodeId))
+      this.posePastePreview = null
+      this.posePasteStale = true
+      this.poseTrialStatus = 'Paste preview stale — scrubbing invalidated it. Preview again before applying.'
     }
     if (clipChanged || nameChanged) {
       this.clipNameDraft = nextClipName ?? ''
@@ -1050,6 +1116,225 @@ export class AnimationTimelineController {
 
   closeLoop(): void {
     this.props.onCloseLoop()
+  }
+
+  // ---------------------------------------------------------- X15 pose trial
+
+  /** Node track the trial actions act on: selected node key wins, else selected node. */
+  get poseTrialNodeId(): string | null {
+    if (this.selectedKey?.targetKind === 'node') return this.selectedKey.nodeId
+    return this.props.selectedNodeId ?? null
+  }
+
+  get copyPoseReason(): string | null {
+    if (this.props.activeClip === null) return 'Choose a clip first.'
+    if (this.poseTrialNodeId === null) return 'Select a node target first.'
+    if (this.props.playing) return 'Pause playback to copy a pose.'
+    return null
+  }
+
+  /** Previewing is allowed even when stale (it re-stages); applying is not. */
+  get previewPoseReason(): string | null {
+    if (this.props.activeClip === null) return 'Choose a clip first.'
+    if (this.poseClipboard === null) return 'Copy a pose first.'
+    if (this.props.onPastePoseClipboard === undefined) return 'Paste is unavailable in this shell.'
+    if (this.props.playing) return 'Pause playback to preview a paste.'
+    return null
+  }
+
+  get pastePoseReason(): string | null {
+    const base = this.previewPoseReason
+    if (base !== null) return base
+    if (this.posePasteStale) return 'Paste preview stale — scrubbing invalidated it. Preview again before applying.'
+    return null
+  }
+
+  /** Structural blockers only (selection/clip/handler) — these disable the range inputs. */
+  get closeRangeLoopStructuralReason(): string | null {
+    if (this.props.activeClip === null) return 'Choose a clip first.'
+    if (this.selectedKey?.targetKind === 'camera') return 'Select a node track, not a camera key.'
+    if (this.poseTrialNodeId === null) return 'Select a node track first.'
+    if (this.props.onCloseRangeLoop === undefined) return 'Range loop closure is unavailable in this shell.'
+    if (!this.props.selectedNodeEditable && this.selectedEditableNodeId === null && this.poseTrialNodeId === this.props.selectedNodeId) {
+      return 'Selected node is not editable right now.'
+    }
+    const clip = this.props.activeClip
+    const nodeId = this.poseTrialNodeId
+    if (!clip.tracks.some((t) => t.nodeId === nodeId)) return `Selected node "${nodeId}" has no track to close.`
+    return null
+  }
+
+  /** Draft-validity blockers — inputs stay editable so the user can fix them. */
+  get closeRangeLoopValidityReason(): string | null {
+    if (this.closeRangeLoopStructuralReason !== null) return null
+    const clip = this.props.activeClip!
+    const nodeId = this.poseTrialNodeId!
+    const start = parseIntegerDraft(this.rangeLoopStart)
+    const end = parseIntegerDraft(this.rangeLoopEnd)
+    if (start === null || end === null) return 'Range start and end must be whole-number frames (e.g. 6, not 6.9).'
+    if (end <= start) return 'Range end must be after range start.'
+    if (start < 0 || end > this.endFrame) return `Range must stay within 0-${this.endFrame}.`
+    const track = clip.tracks.find((t) => t.nodeId === nodeId)
+    if (track !== undefined && !track.keys.some((k) => k.frame <= start)) {
+      return `No key at or before frame ${start} on "${nodeId}" — choose a later start.`
+    }
+    return null
+  }
+
+  get closeRangeLoopReason(): string | null {
+    return this.closeRangeLoopStructuralReason ?? this.closeRangeLoopValidityReason
+  }
+
+  /** Disclosure when applying would replace an existing key at the range end. */
+  get closeRangeLoopReplaceNote(): string | null {
+    if (this.closeRangeLoopReason !== null) return null
+    const clip = this.props.activeClip
+    const nodeId = this.poseTrialNodeId
+    const end = parseIntegerDraft(this.rangeLoopEnd)
+    if (clip === null || nodeId === null || end === null) return null
+    return clip.tracks.find((t) => t.nodeId === nodeId)?.keys.some((k) => k.frame === end)
+      ? `Replaces the existing key at frame ${end} on "${nodeId}".`
+      : null
+  }
+
+  /** Scoped staging clear for exactly these node ids; other staged nodes survive. */
+  private scopedClearPoseStaging(nodeIds: readonly string[] | undefined): void {
+    if (nodeIds === undefined || nodeIds.length === 0) return
+    const workspace = this.props.animationWorkspace
+    if (workspace !== undefined && workspace !== null) {
+      workspace.clearStagedNodeIds(nodeIds)
+    }
+  }
+
+  get poseClipboardSummary(): string | null {
+    if (this.poseClipboard === null) return null
+    const ids = this.poseClipboard.entries.map((e) => e.nodeId).join(', ')
+    return `Copied pose from frame ${this.poseClipboard.frame}: ${ids}`
+  }
+
+  copyPose(): void {
+    const reason = this.copyPoseReason
+    if (reason !== null || this.props.activeClip === null || this.poseTrialNodeId === null) {
+      this.poseTrialStatus = reason
+      this.notify()
+      return
+    }
+    try {
+      const frame = clampFrame(Math.round(this.props.frame), this.endFrame)
+      const { clipboard, skipped } = capturePoseClipboard(
+        this.props.document, this.props.activeClip.id, frame, [this.poseTrialNodeId],
+      )
+      // M2c: a new copy supersedes any staged preview — clear its staging first.
+      this.scopedClearPoseStaging(this.posePastePreview?.updates.map((u) => u.nodeId))
+      this.poseClipboard = clipboard
+      this.posePastePreview = null
+      this.posePasteStale = false
+      this.poseTrialStatus = skipped.length > 0
+        ? skipped.map((s) => s.reason).join(' ')
+        : `Copied pose at frame ${frame} for ${clipboard.entries.map((e) => e.nodeId).join(', ')}. Scrub to a destination frame, then preview the paste.`
+    } catch (error) {
+      this.poseTrialStatus = error instanceof Error ? error.message : 'Could not copy pose.'
+    }
+    this.notify()
+  }
+
+  private stagePastePreview(plan: PastePlan): void {
+    const workspace = this.props.animationWorkspace
+    if (workspace === undefined || workspace === null) return
+    this.scopedClearPoseStaging(this.posePastePreview?.updates.map((u) => u.nodeId) ?? this.poseClipboard?.entries.map((e) => e.nodeId))
+    workspace.stagePoses(plan.updates.map((e) => ({ nodeId: e.nodeId, pose: e.pose })))
+  }
+
+  previewPosePaste(): void {
+    const reason = this.previewPoseReason
+    if (reason !== null || this.props.activeClip === null || this.poseClipboard === null) {
+      this.poseTrialStatus = reason
+      this.notify()
+      return
+    }
+    try {
+      const frame = clampFrame(Math.round(this.props.frame), this.endFrame)
+      const plan = planPosePaste(this.props.document, this.poseClipboard, this.props.activeClip.id, frame)
+      this.stagePastePreview(plan)
+      this.posePastePreview = plan
+      this.posePasteStale = false
+      const parts = [`Previewing paste at frame ${frame} for ${plan.updates.map((e) => e.nodeId).join(', ') || 'no valid targets'}.`]
+      if (plan.collisions.length > 0) parts.push(`Existing keys there will be overwritten on apply: ${plan.collisions.join(', ')}.`)
+      if (plan.skipped.length > 0) parts.push(plan.skipped.map((s) => s.reason).join(' '))
+      this.poseTrialStatus = parts.join(' ')
+    } catch (error) {
+      this.poseTrialStatus = error instanceof Error ? error.message : 'Could not preview paste.'
+    }
+    this.notify()
+  }
+
+  discardPosePastePreview(): void {
+    this.scopedClearPoseStaging(this.posePastePreview?.updates.map((u) => u.nodeId) ?? this.poseClipboard?.entries.map((e) => e.nodeId))
+    this.posePastePreview = null
+    this.posePasteStale = false
+    this.poseTrialStatus = 'Paste preview discarded · no key written.'
+    this.notify()
+  }
+
+  applyPosePaste(): void {
+    const frame = clampFrame(Math.round(this.props.frame), this.endFrame)
+    // M2b: never paste past a stale/moved preview — collisions were only
+    // disclosed for the previewed frame. Block, auto-clear, require re-preview.
+    if (this.posePasteStale || (this.posePastePreview !== null && this.posePastePreview.frame !== frame)) {
+      this.scopedClearPoseStaging(this.posePastePreview?.updates.map((u) => u.nodeId))
+      this.posePastePreview = null
+      this.posePasteStale = true
+      this.poseTrialStatus = 'Paste blocked: preview stale — scrubbing invalidated it. Preview again before applying.'
+      this.notify()
+      return
+    }
+    const reason = this.pastePoseReason
+    if (reason !== null || this.props.activeClip === null || this.poseClipboard === null || this.props.onPastePoseClipboard === undefined) {
+      this.poseTrialStatus = reason
+      this.notify()
+      return
+    }
+    try {
+      const refusal = this.props.onPastePoseClipboard(this.props.activeClip.id, frame, this.poseClipboard.entries)
+      if (refusal !== null) {
+        this.poseTrialStatus = refusal
+      } else {
+        this.scopedClearPoseStaging(this.posePastePreview?.updates.map((u) => u.nodeId) ?? this.poseClipboard.entries.map((e) => e.nodeId))
+        this.posePastePreview = null
+        this.posePasteStale = false
+        this.poseTrialStatus = `Pasted pose at frame ${frame} · Cmd/Ctrl+Z to undo.`
+      }
+    } catch (error) {
+      this.poseTrialStatus = error instanceof Error ? error.message : 'Could not paste pose.'
+    }
+    this.notify()
+  }
+
+  closeSelectedRangeLoop(): void {
+    const reason = this.closeRangeLoopReason
+    const nodeId = this.poseTrialNodeId
+    if (reason !== null || this.props.activeClip === null || nodeId === null || this.props.onCloseRangeLoop === undefined) {
+      this.poseTrialStatus = reason
+      this.notify()
+      return
+    }
+    const start = parseIntegerDraft(this.rangeLoopStart)
+    const end = parseIntegerDraft(this.rangeLoopEnd)
+    if (start === null || end === null) {
+      this.poseTrialStatus = 'Range start and end must be whole-number frames (e.g. 6, not 6.9).'
+      this.notify()
+      return
+    }
+    const replaceNote = this.closeRangeLoopReplaceNote
+    try {
+      const refusal = this.props.onCloseRangeLoop(this.props.activeClip.id, [nodeId], start, end)
+      this.poseTrialStatus = refusal ?? (end > start
+        ? `Closed loop on "${nodeId}" over ${start}-${end}${replaceNote !== null ? ` · ${replaceNote}` : ''} · Cmd/Ctrl+Z to undo.`
+        : null)
+    } catch (error) {
+      this.poseTrialStatus = error instanceof Error ? error.message : 'Could not close range loop.'
+    }
+    this.notify()
   }
 
   addKey(): void {

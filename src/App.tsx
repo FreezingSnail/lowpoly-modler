@@ -178,6 +178,12 @@ import {
 } from './editor/sharedRig'
 import { capturePose, removeSavedPose, savedPoses } from './editor/poseLibrary'
 import { planPoseTrial, poseTrialKeyEdit, type PoseTrialPlan } from './editor/poseTrial'
+import {
+  applyPosePasteEdit,
+  closeRangeLoopEdit,
+  planPosePaste as planPosePasteTrial,
+  type PoseClipboardEntry,
+} from './editor/poseClipboardTrial'
 import { bakeTargetKeysEdit } from './editor/animationTargetEdits'
 import {
   closeLoopEdit,
@@ -10908,6 +10914,53 @@ export default function App() {
     })
   }
 
+  // X15 trial handlers: paste/closure are single session edits (one undo);
+  // stale clipboard targets are skipped inside the pure edit, never thrown.
+  const handlePastePoseClipboard = (
+    clipId: string,
+    frame: number,
+    entries: readonly PoseClipboardEntry[],
+  ): string | null => {
+    try {
+      const plan = planPosePasteTrial(document, { clipId, frame, entries }, clipId, frame)
+      const blockReason = rigTargetEditBlockReason(
+        'key-set', plan.updates.map((e) => e.nodeId), animationEditTargetForNode, animationPolicyContextBase,
+      )
+      if (blockReason !== null) return blockReason
+      if (plan.updates.length === 0) {
+        return plan.skipped.map((s) => s.reason).join(' ') || 'No valid paste targets remain.'
+      }
+      const applied = session.apply(applyPosePasteEdit(plan))
+      if (applied) {
+        setStatus(`Pasted pose at frame ${frame} · Cmd/Ctrl+Z to undo`)
+      }
+      return applied ? null : 'Pose already matches at that frame; nothing changed.'
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Could not paste pose.'
+    }
+  }
+
+  const handleCloseRangeLoop = (
+    clipId: string,
+    nodeIds: readonly string[],
+    start: number,
+    end: number,
+  ): string | null => {
+    try {
+      const blockReason = rigTargetEditBlockReason(
+        'key-set', [...nodeIds], animationEditTargetForNode, animationPolicyContextBase,
+      )
+      if (blockReason !== null) return blockReason
+      const applied = session.apply(closeRangeLoopEdit(clipId, nodeIds, start, end))
+      if (applied) {
+        setStatus(`Closed loop on ${nodeIds.join(', ')} over ${start}-${end} · Cmd/Ctrl+Z to undo`)
+      }
+      return applied ? null : 'Selection already closes over that range; nothing changed.'
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Could not close range loop.'
+    }
+  }
+
   const handleSnapSettingCommit = (
     key: SnapSettingKey,
     value: number,
@@ -12661,6 +12714,8 @@ export default function App() {
     onTogglePlay: () => animationWorkspace.togglePlay(),
     onToggleLoop: handleAnimationToggleLoop,
     onCloseLoop: handleAnimationCloseLoop,
+    onPastePoseClipboard: handlePastePoseClipboard,
+    onCloseRangeLoop: handleCloseRangeLoop,
     vertexSnapEnabled: vertexSnapEnabled,
     onToggleVertexSnap: handleToggleVertexSnap,
     onSetLength: handleAnimationSetLength,

@@ -231,6 +231,59 @@ export default function AnimationTimelineTransport({
         </span>
       </div>
 
+      {activeClip !== null && (
+        <div className="timeline-pose-trial" data-animation-pose-trial="">
+          <div role="group" aria-label="Pose clipboard (trial)">
+            {controller.poseClipboardSummary !== null && (
+              <span data-animation-pose-clipboard-summary="">{controller.poseClipboardSummary}</span>
+            )}
+            <button type="button" data-animation-copy-pose="" disabled={controller.copyPoseReason !== null}
+              title={controller.copyPoseReason ?? 'Copy the selected node pose at the current frame'}
+              onClick={() => controller.copyPose()}>Copy pose</button>
+            <button type="button" data-animation-paste-pose-preview="" disabled={controller.previewPoseReason !== null}
+              title={controller.previewPoseReason ?? 'Stage the copied pose at the current frame (no key written)'}
+              onClick={() => controller.previewPosePaste()}>Preview paste</button>
+            <button type="button" data-animation-paste-pose-apply="" disabled={controller.pastePoseReason !== null}
+              title={controller.pastePoseReason ?? 'Write the copied pose as keys at the current frame (one undo step)'}
+              onClick={() => controller.applyPosePaste()}>Paste pose</button>
+            <button type="button" data-animation-discard-pose-preview="" disabled={controller.posePastePreview === null}
+              title="Discard the staged paste preview without writing keys"
+              onClick={() => controller.discardPosePastePreview()}>Discard preview</button>
+          </div>
+          <div role="group" aria-label="Close loop on selection (trial)">
+            <label className="timeline-field"><span>Loop from</span>
+              <input type="number" step={1} aria-label="Range loop start frame" data-animation-range-loop-start=""
+                value={controller.rangeLoopStart} disabled={controller.closeRangeLoopStructuralReason !== null}
+                onChange={(e) => controller.setDraft('rangeLoopStart', e.target.value)} />
+            </label>
+            <label className="timeline-field"><span>to</span>
+              <input type="number" step={1} aria-label="Range loop end frame" data-animation-range-loop-end=""
+                value={controller.rangeLoopEnd} disabled={controller.closeRangeLoopStructuralReason !== null}
+                onChange={(e) => controller.setDraft('rangeLoopEnd', e.target.value)} />
+            </label>
+            <button type="button" data-animation-close-range-loop="" disabled={controller.closeRangeLoopReason !== null}
+              title={controller.closeRangeLoopReason ?? controller.closeRangeLoopReplaceNote ?? 'Write the sampled start pose at the range end on the selected node track only'}
+              onClick={() => controller.closeSelectedRangeLoop()}>Close loop on selection</button>
+            {controller.closeRangeLoopValidityReason !== null && (
+              <span role="status" data-animation-close-range-loop-reason="">{controller.closeRangeLoopValidityReason}</span>
+            )}
+            {controller.closeRangeLoopReplaceNote !== null && (
+              <span data-animation-close-range-loop-replace-note="">{controller.closeRangeLoopReplaceNote}</span>
+            )}
+          </div>
+          {controller.poseTrialStatus !== null && (
+            <span role="status" aria-live="polite" data-animation-pose-trial-status="">{controller.poseTrialStatus}</span>
+          )}
+          {controller.posePastePreview !== null && (
+            <span data-animation-pose-paste-preview="">
+              Paste preview at frame {controller.posePastePreview.frame}
+              {controller.posePastePreview.collisions.length > 0 && <> · overwrites on apply: {controller.posePastePreview.collisions.join(', ')}</>}
+              {controller.posePastePreview.skipped.length > 0 && <> · {controller.posePastePreview.skipped.map((s) => s.reason).join(' ')}</>}
+            </span>
+          )}
+        </div>
+      )}
+
       {loopOpen && loopClosure !== null && (
         <div
           className="timeline-loop-warning"
