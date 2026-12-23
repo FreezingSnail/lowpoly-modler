@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   flyMovementFromKeys,
+  isSocketPickEligible,
   isShiftOrbitTarget,
   pinchStep,
   resolveCameraDrag,
@@ -132,6 +133,20 @@ describe('Shift orbit reservation policy', () => {
   it('uses the inclusive four CSS pixel threshold', () => {
     expect(shiftOrbitThresholdReached(3.99)).toBe(false)
     expect(shiftOrbitThresholdReached(4)).toBe(true)
+  })
+})
+
+describe('socket pick arbitration', () => {
+  it('reserves direct socket picks only during an enabled empty-space attachment click', () => {
+    expect(isSocketPickEligible({ enabled: true, button: 0, altKey: false, partHit: false, rigHit: false })).toBe(true)
+    expect(isSocketPickEligible({ enabled: false, button: 0, altKey: false, partHit: false, rigHit: false })).toBe(false)
+    expect(isSocketPickEligible({ enabled: true, button: 0, altKey: false, partHit: true, rigHit: false })).toBe(false)
+    expect(isSocketPickEligible({ enabled: true, button: 0, altKey: true, partHit: false, rigHit: false })).toBe(false)
+  })
+
+  it('keeps ordinary orbit available over socket guides outside attachment mode', () => {
+    expect(isSocketPickEligible({ enabled: false, button: 0, altKey: false, partHit: false, rigHit: false })).toBe(false)
+    expect(resolveCameraDrag(input({ partHit: false }))).toBe('orbit')
   })
 })
 

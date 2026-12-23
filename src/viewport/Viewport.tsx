@@ -59,6 +59,7 @@ import {
 } from './cameraControls'
 import {
   flyMovementFromKeys,
+  isSocketPickEligible,
   isShiftOrbitTarget,
   pinchStep,
   resolveCameraDrag,
@@ -5381,16 +5382,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         : null
       const partId =
         rigHit === null ? pickPartAt(event.clientX, event.clientY) : null
-      if (
-        clickButton &&
-        partId === null &&
-        rigHit === null &&
-        onSelectSocketGroupRef.current !== undefined &&
-        socketSelectionEnabledRef.current
-      ) {
+      if (isSocketPickEligible({
+        enabled: socketSelectionEnabledRef.current && onSelectSocketGroupRef.current !== undefined,
+        button: event.button,
+        altKey: event.altKey,
+        partHit: partId !== null,
+        rigHit: rigHit !== null,
+      })) {
         const socketGroupId = pickSocketAt(event.clientX, event.clientY)
         if (socketGroupId !== null) {
-          onSelectSocketGroupRef.current(socketGroupId)
+          onSelectSocketGroupRef.current?.(socketGroupId)
           return
         }
       }

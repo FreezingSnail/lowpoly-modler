@@ -49,6 +49,16 @@ export function shiftOrbitThresholdReached(distance: number): boolean {
   return Number.isFinite(distance) && distance >= 4
 }
 
+export function isSocketPickEligible(input: {
+  enabled: boolean
+  button: number
+  altKey: boolean
+  partHit: boolean
+  rigHit: boolean
+}): boolean {
+  return input.enabled && input.button === 0 && !input.altKey && !input.partHit && !input.rigHit
+}
+
 /** Mirrors the viewport EditorMode union without a circular import. */
 export type CameraGestureEditorMode = 'object' | 'shape' | 'paint' | 'animate'
 
