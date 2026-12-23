@@ -208,21 +208,20 @@ async function jumpToSection(target) {
   await pointerClick(selector)
   const state = await evaluate(`(() => {
     const section = document.querySelector(${JSON.stringify(target)})
-    const panel = section?.closest('[role=tabpanel]') ?? null
-    const heading = panel?.querySelector('.panel-heading') ?? null
-    const footer = document.querySelector('.panel-footer')
-    if (!section || !heading || !footer) return { missing: true }
+    const pane = section?.closest('[data-inspector-pane]')
+    const heading = pane?.querySelector(':scope > .panel-heading, :scope > .inspector-pane-heading')
+    if (!section || !heading) return { missing: true }
     const rect = section.getBoundingClientRect()
     return {
       focused: document.activeElement === section,
       activeTag: document.activeElement?.tagName ?? '',
       sectionTop: rect.top,
       headingBottom: heading.getBoundingClientRect().bottom,
-      footerTop: footer.getBoundingClientRect().top,
-      partsScroll: heading.closest('.parts-panel')?.scrollTop ?? null,
+      paneBottom: pane.getBoundingClientRect().bottom,
+      paneScroll: pane.scrollTop,
     }
   })()`)
-  assert(state.focused && state.sectionTop >= state.headingBottom - 1 && state.sectionTop < state.footerTop, `sidebar jump focuses and reveals ${target} ${JSON.stringify(state)}`)
+  assert(state.focused && state.sectionTop >= state.headingBottom - 1 && state.sectionTop < state.paneBottom, `sidebar jump focuses and reveals ${target} ${JSON.stringify(state)}`)
 }
 
 async function pressKey(key, code, vk) {
@@ -401,7 +400,7 @@ async function main() {
       assert(await modeIs('object'), `${w}x${h}: Render exit restores Object`)
     }
 
-    for (const target of ['[data-part-tools]', '[data-session-checkpoints]', '[data-parts-navigation]']) {
+    for (const target of ['[data-part-tools]', '[data-parts-navigation]']) {
       await jumpToSection(target)
     }
 
@@ -413,6 +412,22 @@ async function main() {
     assert(await modeIs('object'), 'Digit2 stays Object')
     const rotatePressed = await evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Rotate')?.getAttribute('aria-pressed')`)
     await pointerClick('[data-mode="shape"]'); assert(await modeIs('shape'), 'Shape button -> shape')
+    await jumpToSection('[data-part-tools]')
+    await jumpToSection('[data-shape-hud]')
+    await jumpToSection('[data-parts-navigation]')
+    for (const open of [false, true]) {
+      const clear = await evaluate(`(() => {
+        const sun = document.querySelector('.viewport-sun-overlay')
+        const handle = sun?.querySelector('[data-sun-handle]')
+        const monitor = document.querySelector('[data-output-monitor-panel]')
+        if (!handle || monitor?.dataset.outputMonitorOpen !== '${open}') return false
+        const r = handle.getBoundingClientRect()
+        return monitor.getBoundingClientRect().top >= sun.getBoundingClientRect().bottom
+          && handle.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+      })()`)
+      assert(clear, `sun handle reachable with monitor open=${open}`)
+      await pointerClick('[data-output-monitor-toggle]')
+    }
     await measure('1024 shape'); await screenshot('1024x700-shape.png'); evidence.screenshots.push('1024x700-shape.png')
     await pointerClick('[data-mode="object"]'); assert(await modeIs('object'), 'Object button -> object from shape')
     const rotateAfter = await evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Rotate')?.getAttribute('aria-pressed')`)

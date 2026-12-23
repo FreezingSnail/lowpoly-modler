@@ -65,3 +65,9 @@
 
 .inspector-scene-pane .panel-heading { top: 0; }
 .inspector-scene-pane .parts-list-scroll { max-height: none; overflow: visible; }
+
+/* Give pointer jumps the same visible destination as keyboard jumps. */
+[data-inspector-pane] [tabindex="-1"]:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}

@@ -13204,8 +13204,11 @@ export default function App() {
             lightGesture={lightGesture}
             onLightingPatch={patchPresentation}
             pointLightGizmoDisabled={session.isEditing}
-            sunOverlay={
-              effectiveViewportHelpersVisible ? (
+          />
+          {propPlacement.controls}
+          <div className="viewport-corner-controls">
+            {effectiveViewportHelpersVisible && (
+              <div className="viewport-sun-overlay" data-sun-overlay="">
                 <SunControl
                   variant="overlay"
                   direction={lightingValues.directional.direction}
@@ -13220,28 +13223,27 @@ export default function App() {
                     patchPresentation({ directional: null, directionSpace: null })
                   }
                 />
-              ) : null
-            }
-          />
-          {propPlacement.controls}
-          <OutputMonitorPanel
-            key={projectLifecycle.generation}
-            open={outputMonitorOpen}
-            onToggle={handleToggleOutputMonitor}
-            document={renderedDocument}
-            activeClip={activeClip}
-            hiddenPartIds={hiddenPartIds}
-            outputCameraId={selectedOutputCameraId}
-            viewportPose={outputMonitorViewportPose}
-            onCaptureCurrentView={handleCaptureOutputMonitorView}
-            revision={session.revision}
-            generation={projectLifecycle.generation}
-            playheadClipId={animation.activeClipId}
-            playheadFrame={animation.frame}
-            ditheredLighting={ditheredLighting}
-            cameraHelpersMode={cameraHelpersMode}
-            onToggleCameraHelpers={() => setCameraHelpersMode((v) => !v)}
-          />
+              </div>
+            )}
+            <OutputMonitorPanel
+              key={projectLifecycle.generation}
+              open={outputMonitorOpen}
+              onToggle={handleToggleOutputMonitor}
+              document={renderedDocument}
+              activeClip={activeClip}
+              hiddenPartIds={hiddenPartIds}
+              outputCameraId={selectedOutputCameraId}
+              viewportPose={outputMonitorViewportPose}
+              onCaptureCurrentView={handleCaptureOutputMonitorView}
+              revision={session.revision}
+              generation={projectLifecycle.generation}
+              playheadClipId={animation.activeClipId}
+              playheadFrame={animation.frame}
+              ditheredLighting={ditheredLighting}
+              cameraHelpersMode={cameraHelpersMode}
+              onToggleCameraHelpers={() => setCameraHelpersMode((v) => !v)}
+            />
+          </div>
           {cameraPilot !== null && (
             <div
               className="viewport-camera-pilot-banner"
@@ -14934,16 +14936,15 @@ function SidebarJump({ target, children }: { target: string; children: string })
       type="button"
       data-sidebar-jump={target}
       onClick={(event) => {
-        const heading = event.currentTarget.closest('.panel-heading')
-        const panel = heading?.closest('.parts-panel')
+        const panel = event.currentTarget.closest('[data-sidebar-panel="parts"]')
         const section = panel?.querySelector<HTMLElement>(target)
-        if (!heading || !panel || !section) return
+        const pane = section?.closest<HTMLElement>('[data-inspector-pane]')
+        const heading = pane?.querySelector(':scope > .panel-heading, :scope > .inspector-pane-heading')
+        if (!section || !pane || !heading) return
         if (section instanceof HTMLDetailsElement) section.open = true
         section.tabIndex = -1
         section.focus({ preventScroll: true })
-        const tabs = panel.querySelector('.sidebar-tabs')
-        const top = tabs?.getBoundingClientRect().bottom ?? panel.getBoundingClientRect().top
-        panel.scrollTop += section.getBoundingClientRect().top - top - heading.getBoundingClientRect().height
+        pane.scrollTop += section.getBoundingClientRect().top - heading.getBoundingClientRect().bottom
       }}
     >
       {children}

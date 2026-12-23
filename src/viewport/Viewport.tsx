@@ -21,7 +21,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from 'react'
 import * as THREE from 'three'
 import { ReferenceLayer, type ReferenceHandle } from '../ui/ReferenceLayer'
@@ -515,13 +514,6 @@ export interface ViewportProps {
   antialias?: boolean
   /** Saved presentation (R13): R11 edge-outline overlay. Omitted = false. */
   outlines?: boolean
-  /**
-   * DOM-only helper overlay mounted above the canvas (L03 sun handle).
-   * Rendered as a plain React sibling — never added to the Three scene —
-   * so it cannot enter scene bounds, canvas screenshots or exports, and
-   * its pointer events never reach the canvas gestures. Omitted = none.
-   */
-  sunOverlay?: ReactNode
   /**
    * Point lights for the viewport gizmo (L04). World positions from the
    * committed presentation; omitted = no point helpers. The overlay is
@@ -6738,11 +6730,6 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           >
             Exit lighting preview
           </button>
-        </div>
-      ) : null}
-      {props.sunOverlay ? (
-        <div className="viewport-sun-overlay" data-sun-overlay="">
-          {props.sunOverlay}
         </div>
       ) : null}
       <details className="viewport-help" data-viewport-help>
