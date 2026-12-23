@@ -571,6 +571,15 @@ export interface RecoveryHealthInput {
   lastPersistedAt?: number | null
   /** Epoch-ms of the last failed recovery persist finish, when known (X13 F1). */
   lastFailureAt?: number | null
+  /**
+   * Monotonic outcome sequence of the last successful persist, when known.
+   * Compared against {@link lastFailureSequence} (not timestamps) so a
+   * success and a failure landing in the same millisecond still order
+   * deterministically by completion order.
+   */
+  lastPersistedSequence?: number | null
+  /** Monotonic outcome sequence of the last failed persist, when known. */
+  lastFailureSequence?: number | null
 }
 
 export interface RecoveryHealth {
@@ -601,11 +610,15 @@ function recoveryHealthStamp(at: number | null | undefined): string {
  *  2. pending while a write is queued/in flight — even when storage is
  *     unavailable or the latest settled outcome failed (transient: the
  *     in-flight write may still succeed);
- *  3. unavailable when the latest settled outcome failed
- *     (`lastFailureAt > lastPersistedAt`, even if an older persisted
- *     snapshot exists) or storage is known unavailable;
- *  4. current only when a persisted state exists and no later failure
- *     (`lastPersistedAt >= lastFailureAt`, or no failure recorded);
+ *  3. unavailable when the latest settled outcome failed, even if an older
+ *     persisted snapshot exists, or storage is known unavailable. Latest
+ *     is decided by outcome sequence (`lastFailureSequence` vs
+ *     `lastPersistedSequence`) when either is known — completion order,
+ *     immune to same-millisecond timestamp ties; only when neither
+ *     sequence is known does it fall back to timestamps
+ *     (`lastFailureAt > lastPersistedAt`, so an exact timestamp tie with
+ *     no sequences reports the success, the pre-sequence behavior);
+ *  4. current only when a persisted state exists and no later failure;
  *  5. unavailable on recorded failures with nothing persisted;
  *  6. otherwise pending (debounce window before the first write settles).
  */
@@ -624,8 +637,20 @@ export function describeRecoveryHealth(input: RecoveryHealthInput): RecoveryHeal
     typeof input.lastFailureAt === 'number' && Number.isFinite(input.lastFailureAt)
       ? input.lastFailureAt
       : null
+  const persistedSeq =
+    typeof input.lastPersistedSequence === 'number' &&
+    Number.isFinite(input.lastPersistedSequence)
+      ? input.lastPersistedSequence
+      : null
+  const failureSeq =
+    typeof input.lastFailureSequence === 'number' &&
+    Number.isFinite(input.lastFailureSequence)
+      ? input.lastFailureSequence
+      : null
   const latestFailed =
-    failureAt !== null && (persistedAt === null || failureAt > persistedAt)
+    persistedSeq !== null || failureSeq !== null
+      ? failureSeq !== null && (persistedSeq === null || failureSeq > persistedSeq)
+      : failureAt !== null && (persistedAt === null || failureAt > persistedAt)
   if (latestFailed || input.storageAvailable === false) {
     return { state: 'unavailable', label: 'Recovery unavailable (storage)' }
   }
@@ -818,9 +843,21 @@ export class UnsavedRecoveryCoordinator {
   private persistedStateValue: PersistedRecoveryState | null = null
   private lastPersistedAtValue: number | null = null
   private lastFailureAtValue: number | null = null
+  /** Monotonic completion counter shared by success/failure notes (X13). */
+  private persistOutcomeSequenceValue = 0
+  private lastPersistedSequenceValue: number | null = null
+  private lastFailureSequenceValue: number | null = null
   private asyncEncodeCountValue = 0
   private storageWriteCountValue = 0
+  /**
+   * Consecutive persist failures since the last successful persist (X13
+   * health semantics): reset to 0 by every success and by a
+   * clear-persisted invalidation. Lifetime diagnostics live in
+   * {@link lifetimeStorageFailureCount} instead.
+   */
   private storageFailureCountValue = 0
+  /** Lifetime persist failures since the last clear-persisted reset (X13). */
+  private lifetimeStorageFailureCountValue = 0
   private lastTimingValue: UnsavedRecoveryWriteTiming | null = null
   private onTimingValue: ((timing: UnsavedRecoveryWriteTiming) => void) | null
   private onWriteValue:
@@ -872,8 +909,35 @@ export class UnsavedRecoveryCoordinator {
     return this.storageWriteCountValue
   }
 
+  /**
+   * Consecutive persist failures since the last successful persist (or the
+   * last clear-persisted reset). This is the count health projections
+   * should read as "currently failing"; use
+   * {@link lifetimeStorageFailureCount} for cumulative diagnostics.
+   */
   get storageFailureCount(): number {
     return this.storageFailureCountValue
+  }
+
+  /**
+   * Lifetime persist failures since the last clear-persisted reset
+   * (`clear`/`dispose`/`invalidate({clearPersisted:true})`). Successes do
+   * not reset it; it is diagnostics only and never drives health alone.
+   */
+  get lifetimeStorageFailureCount(): number {
+    return this.lifetimeStorageFailureCountValue
+  }
+
+  /** Outcome sequence of the last successful persist, or null (X13). */
+  get lastPersistedSequence(): number | null {
+    return this.persistedStateValue === null
+      ? null
+      : this.lastPersistedSequenceValue
+  }
+
+  /** Outcome sequence of the last failed persist finish, or null (X13). */
+  get lastFailureSequence(): number | null {
+    return this.lastFailureSequenceValue
   }
 
   get pendingCount(): number {
@@ -904,12 +968,29 @@ export class UnsavedRecoveryCoordinator {
 
   private notePersistSuccess(): void {
     this.lastPersistedAtValue = this.timestamp()
+    this.lastPersistedSequenceValue = ++this.persistOutcomeSequenceValue
+    // Health semantics (X13): a success clears the consecutive-failure
+    // streak; the lifetime diagnostic counter is untouched.
+    this.storageFailureCountValue = 0
   }
 
   /** Stamp + count one failed persist finish (single accounting point, F1). */
   private notePersistFailure(): void {
     this.lastFailureAtValue = this.timestamp()
+    this.lastFailureSequenceValue = ++this.persistOutcomeSequenceValue
     this.storageFailureCountValue += 1
+    this.lifetimeStorageFailureCountValue += 1
+  }
+
+  /** Reset outcome stamps/sequences/counts with a clear-persisted wipe (X13). */
+  private resetPersistOutcomeState(): void {
+    this.lastPersistedAtValue = null
+    this.lastFailureAtValue = null
+    this.persistOutcomeSequenceValue = 0
+    this.lastPersistedSequenceValue = null
+    this.lastFailureSequenceValue = null
+    this.storageFailureCountValue = 0
+    this.lifetimeStorageFailureCountValue = 0
   }
 
   setListeners(listeners: {
@@ -981,8 +1062,7 @@ export class UnsavedRecoveryCoordinator {
     }
     if (options.clearPersisted === true) {
       this.persistedStateValue = null
-      this.lastPersistedAtValue = null
-      this.lastFailureAtValue = null
+      this.resetPersistOutcomeState()
     }
   }
 

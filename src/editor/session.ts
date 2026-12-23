@@ -307,6 +307,31 @@ export class EditorSession {
     this.pendingHistoryLabel = null
   }
 
+  /**
+   * Run `action` with `label` scoped to its first successful
+   * `apply`/`commit` attempt (X13 nested semantics, used by App's
+   * `applyAction`): the outer pending label (if any) is shielded for the
+   * whole inner action — an inner labeled call never inherits or leaks
+   * it, and the outer label is restored intact when the inner action
+   * exits, whether it consumed its own label, never attempted an edit,
+   * no-opped, or threw. An inner label that is never consumed is
+   * discarded with the scope, never leaked to the next edit. Passing
+   * `undefined` runs an unlabeled scope that shields the outer label
+   * (inner edits record the default label unless explicitly labeled).
+   * Gesture pairs fully inside the scope keep their own begin/commit
+   * labels (explicit commit label > begin label > scoped label).
+   */
+  withHistoryLabel<T>(label: string | undefined, action: () => T): T {
+    const outerLabel = this.pendingHistoryLabel
+    this.pendingHistoryLabel =
+      label !== undefined ? sanitizeHistoryLabel(label) : null
+    try {
+      return action()
+    } finally {
+      this.pendingHistoryLabel = outerLabel
+    }
+  }
+
   private takePendingLabel(): string | null {
     const label = this.pendingHistoryLabel
     this.pendingHistoryLabel = null
@@ -539,7 +564,10 @@ export class EditorSession {
 
     this.history.push({
       document: active.baseline,
-      label: sanitizeHistoryLabel(label ?? armedLabel ?? active.label),
+      // Precedence: explicit commit label > gesture begin label > armed
+      // one-shot label, so a direct begin/commit gesture label is never
+      // overwritten by an outer armed/scoped label (X13 nested rules).
+      label: sanitizeHistoryLabel(label ?? active.label ?? armedLabel),
     })
     this.current = next
     this.revisionCounter += 1

@@ -513,6 +513,238 @@ describe('X13 recovery health', () => {
     ).toBe('unavailable')
   })
 
+  it('X13 nested: inner labeled scope wins, outer armed label survives and applies next', () => {
+    const session = new EditorSession(createSampleDocument())
+    session.labelNextEdit('Outer action')
+    session.withHistoryLabel('Inner action', () => {
+      session.apply((d) => rename(d, ' I'))
+    })
+    session.apply((d) => rename(d, ' O'))
+    expect(session.listHistoryEntries().map((e) => e.label)).toEqual([
+      'Inner action',
+      'Outer action',
+    ])
+  })
+
+  it('X13 nested: unlabeled inner scope shields the outer label (inner edits default)', () => {
+    const session = new EditorSession(createSampleDocument())
+    session.labelNextEdit('Outer action')
+    session.withHistoryLabel(undefined, () => {
+      session.apply((d) => rename(d, ' I'))
+    })
+    session.apply((d) => rename(d, ' O'))
+    expect(session.listHistoryEntries().map((e) => e.label)).toEqual([
+      DEFAULT_HISTORY_LABEL,
+      'Outer action',
+    ])
+  })
+
+  it('X13 nested: no-op, throw and never-attempted inner scopes discard inner label, keep outer', () => {
+    const session = new EditorSession(createSampleDocument())
+    session.labelNextEdit('Outer action')
+    session.withHistoryLabel('Inner no-op', () => {
+      expect(session.apply((d) => d)).toBe(false)
+    })
+    expect(() =>
+      session.withHistoryLabel('Inner throw', () => {
+        session.apply(() => {
+          throw new Error('boom')
+        })
+      }),
+    ).toThrow('boom')
+    session.withHistoryLabel('Inner never', () => undefined)
+    session.apply((d) => rename(d, ' O'))
+    expect(session.listHistoryEntries().map((e) => e.label)).toEqual([
+      'Outer action',
+    ])
+  })
+
+  it('X13 nested: three levels restore in order; consumed scope labels do not leak to siblings', () => {
+    const session = new EditorSession(createSampleDocument())
+    session.labelNextEdit('Level 0')
+    session.withHistoryLabel('Level 1', () => {
+      session.apply((d) => rename(d, ' A'))
+      session.withHistoryLabel('Level 2', () => {
+        session.apply((d) => rename(d, ' B'))
+      })
+      // Level 1 already consumed by A: sibling edit is default, not Level 1/2.
+      session.apply((d) => rename(d, ' C'))
+    })
+    session.apply((d) => rename(d, ' D'))
+    expect(session.listHistoryEntries().map((e) => e.label)).toEqual([
+      'Level 1',
+      'Level 2',
+      DEFAULT_HISTORY_LABEL,
+      'Level 0',
+    ])
+  })
+
+  it('X13 nested: gesture begin label beats scoped label; explicit commit beats begin; cancel restores outer', () => {
+    const session = new EditorSession(createSampleDocument())
+    session.labelNextEdit('Outer action')
+    session.withHistoryLabel('Scoped action', () => {
+      session.begin('Drag part')
+      session.preview((d) => rename(d, ' G'))
+      expect(session.commit()).toBe(true)
+      session.begin('Drag part')
+      session.preview((d) => rename(d, ' H'))
+      expect(session.commit('Dropped part')).toBe(true)
+      session.begin('Abandoned drag')
+      session.preview((d) => rename(d, ' X'))
+      session.cancel()
+      // No-op gesture records nothing and its begin label never sticks.
+      session.begin('No-op drag')
+      expect(session.commit()).toBe(false)
+    })
+    session.apply((d) => rename(d, ' O'))
+    expect(session.listHistoryEntries().map((e) => e.label)).toEqual([
+      'Drag part',
+      'Dropped part',
+      'Outer action',
+    ])
+  })
+
+  it('X13 ordering: outcome sequences decide same-millisecond success/failure both ways', () => {
+    const stamp = 1_700_000_000_000
+    const baseInput = {
+      ...base,
+      isDirty: true,
+      hasPersistedState: true,
+      lastPersistedAt: stamp,
+      lastFailureAt: stamp,
+    }
+    // Success completed last (higher sequence) at the same ms → current.
+    expect(
+      describeRecoveryHealth({
+        ...baseInput,
+        lastPersistedSequence: 2,
+        lastFailureSequence: 1,
+      }).state,
+    ).toBe('current')
+    // Failure completed last at the same ms → unavailable.
+    expect(
+      describeRecoveryHealth({
+        ...baseInput,
+        lastPersistedSequence: 1,
+        lastFailureSequence: 2,
+      }).state,
+    ).toBe('unavailable')
+    // Pending/in-flight still dominates a latest-failure sequence, and a
+    // clean (explicitly saved) state dominates every outcome.
+    expect(
+      describeRecoveryHealth({
+        ...baseInput,
+        pendingCount: 1,
+        lastPersistedSequence: 1,
+        lastFailureSequence: 2,
+      }).state,
+    ).toBe('pending')
+    expect(
+      describeRecoveryHealth({
+        ...baseInput,
+        isDirty: false,
+        lastPersistedSequence: 1,
+        lastFailureSequence: 2,
+      }).state,
+    ).toBe('clean')
+  })
+
+  it('X13 ordering+counts via coordinator: same-ms outcomes, consecutive vs lifetime failures, reset rules', () => {
+    let failing = false
+    const store = new Map<string, string>()
+    const switchable: UnsavedRecoveryStorage = {
+      getItem: (key) => store.get(key) ?? null,
+      setItem: (key, value) => {
+        if (failing) throw new Error('quota')
+        store.set(key, value)
+      },
+      removeItem: (key) => {
+        store.delete(key)
+      },
+    }
+    // Constant timestamp: every outcome lands in the same millisecond.
+    const coordinator = new UnsavedRecoveryCoordinator({
+      supportsWorker: false,
+      storage: switchable,
+      timestamp: () => 1_700_000_000_000,
+    })
+    const savedDocument = createSampleDocument()
+    const inputAt = (suffix: string, revision: number): UnsavedRecoveryInput => ({
+      document: rename(savedDocument, suffix),
+      savedDocument,
+      revision,
+      generation: 2,
+      lifecycleGeneration: 3,
+      savedRevision: 1,
+      selection: { partIds: [], groupIds: [], faceIds: [] },
+    })
+    const healthOf = () =>
+      describeRecoveryHealth({
+        isDirty: true,
+        hasPersistedState: coordinator.hasPersistedState,
+        pendingCount: coordinator.pendingCount,
+        inFlight: coordinator.inFlight,
+        storageFailureCount: coordinator.storageFailureCount,
+        lastPersistedAt: coordinator.lastPersistedAt,
+        lastFailureAt: coordinator.lastFailureAt,
+        lastPersistedSequence: coordinator.lastPersistedSequence,
+        lastFailureSequence: coordinator.lastFailureSequence,
+      })
+
+    // Success first (seq 1) → current despite the equal failure stamp-to-be.
+    expect(coordinator.flushSync(inputAt(' v1', 1))).toBe(true)
+    expect(healthOf().state).toBe('current')
+    expect(coordinator.storageFailureCount).toBe(0)
+    expect(coordinator.lifetimeStorageFailureCount).toBe(0)
+
+    // Failure at the same ms (seq 2) → unavailable; consecutive=1, lifetime=1.
+    failing = true
+    expect(coordinator.flushSync(inputAt(' v2', 2))).toBe(false)
+    expect(healthOf().state).toBe('unavailable')
+    expect(coordinator.storageFailureCount).toBe(1)
+    expect(coordinator.lifetimeStorageFailureCount).toBe(1)
+    expect(coordinator.flushSync(inputAt(' v3', 3))).toBe(false)
+    expect(coordinator.storageFailureCount).toBe(2)
+    expect(coordinator.lifetimeStorageFailureCount).toBe(2)
+
+    // Yielding to an explicit save preserves counts, stamps and sequences.
+    coordinator.yieldToExplicitSave()
+    expect(coordinator.storageFailureCount).toBe(2)
+    expect(coordinator.lifetimeStorageFailureCount).toBe(2)
+    expect(coordinator.lastFailureSequence).toBe(3)
+    expect(healthOf().state).toBe('unavailable')
+
+    // Later success at the same ms (seq 4) → current; consecutive resets,
+    // lifetime diagnostic keeps the history.
+    failing = false
+    expect(coordinator.flushSync(inputAt(' v4', 4))).toBe(true)
+    expect(healthOf().state).toBe('current')
+    expect(coordinator.lastPersistedSequence).toBe(4)
+    expect(coordinator.storageFailureCount).toBe(0)
+    expect(coordinator.lifetimeStorageFailureCount).toBe(2)
+
+    // Clear-persisted invalidation resets everything; next success is seq 1.
+    coordinator.invalidate({ clearPersisted: true })
+    expect(coordinator.storageFailureCount).toBe(0)
+    expect(coordinator.lifetimeStorageFailureCount).toBe(0)
+    expect(coordinator.lastPersistedSequence).toBeNull()
+    expect(coordinator.lastFailureSequence).toBeNull()
+    expect(coordinator.lastPersistedAt).toBeNull()
+    expect(coordinator.lastFailureAt).toBeNull()
+    expect(coordinator.flushSync(inputAt(' v5', 5))).toBe(true)
+    expect(coordinator.lastPersistedSequence).toBe(1)
+    expect(healthOf().state).toBe('current')
+
+    // clear() also resets both counters.
+    failing = true
+    expect(coordinator.flushSync(inputAt(' v6', 6))).toBe(false)
+    expect(coordinator.storageFailureCount).toBe(1)
+    coordinator.clear(switchable)
+    expect(coordinator.storageFailureCount).toBe(0)
+    expect(coordinator.lifetimeStorageFailureCount).toBe(0)
+    expect(coordinator.hasPersistedState).toBe(false)
+  })
+
   it('F7: invalid timestamps format safely without throwing; wording is "recovery saved"', () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 1e20, -5, 0]) {
       const health = describeRecoveryHealth({

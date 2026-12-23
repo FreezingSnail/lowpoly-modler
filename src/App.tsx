@@ -2578,6 +2578,9 @@ export default function App() {
     root.dataset.recoveryStorageFailures = String(
       recoveryCoordinator.storageFailureCount,
     )
+    root.dataset.recoveryLifetimeStorageFailures = String(
+      recoveryCoordinator.lifetimeStorageFailureCount,
+    )
     root.dataset.recoveryPending = String(recoveryCoordinator.pendingCount)
     root.dataset.recoveryInFlight = recoveryCoordinator.inFlight
       ? 'true'
@@ -4876,12 +4879,10 @@ export default function App() {
 
   const applyAction = (action: () => void, historyLabel?: string): void => {
     try {
-      if (historyLabel !== undefined) session.labelNextEdit(historyLabel)
-      action()
+      // Scoped label (X13): nested calls shield/restore the outer label.
+      session.withHistoryLabel(historyLabel, action)
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Action failed')
-    } finally {
-      session.clearNextEditLabel()
     }
   }
 
@@ -4912,8 +4913,9 @@ export default function App() {
           viewportRef.current?.previewLighting(presentation),
         onCommit: (patch): LightGestureCommitResult => {
           try {
-            const applied = session.apply((current) =>
-              patchProjectPresentation(current, patch),
+            const applied = session.apply(
+              (current) => patchProjectPresentation(current, patch),
+              'Adjust lighting',
             )
             return applied ? 'applied' : 'no-op'
           } catch (error) {
@@ -5194,7 +5196,7 @@ export default function App() {
             : `Added ${part.name} · UV allocation unavailable`,
         )
       }
-    })
+    }, `Add ${label}`)
   }
 
   const selectOnly = (partId: string | null): void => {
@@ -5238,7 +5240,7 @@ export default function App() {
           ? `Attached ${selectedNode?.name ?? 'node'} to ${target.name} · Cmd/Ctrl+Z to undo`
           : 'Attach unchanged · node is already in that pivot',
       )
-    })
+    }, 'Attach node')
   }
 
   const selectGroupOnly = (groupId: string): void => {
@@ -5919,7 +5921,13 @@ export default function App() {
         setStatus(blockReason)
         return
       }
-      session.begin()
+      session.begin(
+        transformTool === 'rotate'
+          ? 'Rotate parts'
+          : transformTool === 'resize'
+            ? 'Resize parts'
+            : 'Move parts',
+      )
       startFastTransformPoseGesture('multi', sharedMovePartIds)
       multiMoveGestureRef.current = {
         partIds: [...sharedMovePartIds],
@@ -5941,7 +5949,13 @@ export default function App() {
       )
       return
     }
-    session.begin()
+    session.begin(
+      transformTool === 'rotate'
+        ? 'Rotate part'
+        : transformTool === 'resize'
+          ? 'Resize part'
+          : 'Move part',
+    )
     startFastTransformPoseGesture(
       'single',
       selectedNodeId === null ? [] : [selectedNodeId],
@@ -6150,7 +6164,7 @@ export default function App() {
               ? `Auto Key set key for ${selectedNode?.name ?? 'target'} at frame ${outcome.frame} · Cmd/Ctrl+Z to undo`
               : 'Auto Key pose unchanged · no key written',
           )
-        })
+        }, 'Set keyframe')
         return
       }
       if (outcome.status === 'unchanged') {
@@ -6404,7 +6418,7 @@ export default function App() {
       )
       return
     }
-    session.begin()
+    session.begin('Move pivot')
     setStatus('Moving pivot · resting placement preserved · release to keep it')
   }
 
@@ -6484,7 +6498,7 @@ export default function App() {
           `Added empty pivot ${name} · attach parts or another pivot from Parts`,
         )
       }
-    })
+    }, 'Add pivot')
   }
 
   const toggleSetPivot = (): void => {
@@ -6575,7 +6589,7 @@ export default function App() {
           ? `Detached ${selectedNode?.name ?? 'node'} to the scene root · Cmd/Ctrl+Z to undo`
           : 'Already at the scene root',
       )
-    })
+    }, 'Detach node')
   }
 
   const handleCreateSharedRig = (): void => {
@@ -6611,7 +6625,7 @@ export default function App() {
           ? `Shared rig "${namespace}" created · bindings: ${next.sharedRig?.controls.map((control) => control.bindingName).join(', ') ?? ''} · Cmd/Ctrl+Z to undo`
           : 'Shared rig unchanged · the selected layout is already declared',
       )
-    })
+    }, 'Create shared rig')
   }
 
   const handleReviseSharedRig = (): void => {
@@ -6655,7 +6669,7 @@ export default function App() {
           ? `Shared rig revised as "${namespace}" · bindings: ${next.sharedRig?.controls.map((control) => control.bindingName).join(', ') ?? ''} · Cmd/Ctrl+Z to undo`
           : 'Shared rig unchanged · the live layout already matches the declaration',
       )
-    })
+    }, 'Revise shared rig')
   }
 
   const handleClearSharedRig = (): void => {
@@ -6674,7 +6688,7 @@ export default function App() {
           ? 'Shared rig removed · pivot groups and clips are kept · Cmd/Ctrl+Z to undo'
           : 'No shared rig declared',
       )
-    })
+    }, 'Remove shared rig')
   }
 
   const handleCaptureReusablePose = (name: string, subset: string): void => {
@@ -6700,7 +6714,10 @@ export default function App() {
           throw new Error(`Unknown rig binding "${binding}"`)
         }
       }
-      const changed = session.apply((current) => capturePose(current, name, local, id, bindings.size ? bindings : undefined))
+      const changed = session.apply(
+        (current) => capturePose(current, name, local, id, bindings.size ? bindings : undefined),
+        'Capture saved pose',
+      )
       setStatus(changed ? `Captured pose "${name.trim() || 'Pose'}"` : 'Pose already captured')
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Could not capture pose')
@@ -6828,7 +6845,7 @@ export default function App() {
       }
       const appliedFrame = Math.round(animationWorkspace.getSnapshot().frame)
       // One session.apply = one undo step for the whole subset.
-      const changed = session.apply(poseTrialKeyEdit(activeClip.id, appliedFrame, plan))
+      const changed = session.apply(poseTrialKeyEdit(activeClip.id, appliedFrame, plan), 'Apply saved pose')
       animationWorkspace.clearStaging()
       reusablePosePreviewRef.current = null
       poseTrialStagedNodeIdsRef.current = []
@@ -6880,7 +6897,7 @@ export default function App() {
           ? 'Removed reusable pose · Cmd/Ctrl+Z to undo'
           : 'Reusable pose not found',
       )
-    })
+    }, 'Remove saved pose')
   }
   const handleDiscardStagedPose = (): void => {
     if (animationWorkspace.getSnapshot().stagedNodeIds.length === 0) {
@@ -6954,10 +6971,14 @@ export default function App() {
       setStatus(blockReason)
       return
     }
-    const applied = session.apply(current => plan.keys.reduce(
-      (next, { nodeId, key }) => setKeyEdit(plan.clipId, nodeId, key)(next),
-      current,
-    ))
+    const applied = session.apply(
+      (current) =>
+        plan.keys.reduce(
+          (next, { nodeId, key }) => setKeyEdit(plan.clipId, nodeId, key)(next),
+          current,
+        ),
+      'Reset pose branch',
+    )
     animationWorkspace.clearStaging()
     setBranchResetPlan(null)
     setStatus(applied
@@ -7057,12 +7078,15 @@ export default function App() {
       previousPart === undefined
         ? null
         : readRawTransformField(previousPart, field)
-    const applied = session.apply((current) => ({
-      ...current,
-      parts: current.parts.map((part) =>
-        part.id === nodeId ? setNodeTransformField(part, field, value) : part,
-      ),
-    }))
+    const applied = session.apply(
+      (current) => ({
+        ...current,
+        parts: current.parts.map((part) =>
+          part.id === nodeId ? setNodeTransformField(part, field, value) : part,
+        ),
+      }),
+      'Set transform value',
+    )
 
     if (
       applied &&
@@ -7126,7 +7150,7 @@ export default function App() {
       setStatus(primaryPartBlockReason ?? 'Select an editable part to reshape')
       return undefined
     }
-    session.begin()
+    session.begin(kind === 'pull' ? 'Pull face' : 'Move corners')
     shapeDragBaselineRef.current = session.document
     shapePullResultRef.current = null
     shapeDragKindRef.current = kind
@@ -7310,7 +7334,7 @@ export default function App() {
       } else {
         setStatus('Faces already form one face')
       }
-    })
+    }, 'Join faces')
   }
 
   const finishSimplifyAction = (action: SimplifyModelActionResult): void => {
@@ -7369,7 +7393,7 @@ export default function App() {
         operation,
       })
       finishSimplifyAction(action)
-    })
+    }, operation === 'geometry' ? 'Simplify model' : 'Pack model')
   }
 
   const handleRetrySimplifyModel = (solidIslandSize: number): void => {
@@ -7381,7 +7405,7 @@ export default function App() {
         operation: 'pack',
       })
       finishSimplifyAction(action)
-    })
+    }, 'Pack model')
   }
 
   const handleCancelSimplifyPreview = (): void => {
@@ -7417,7 +7441,7 @@ export default function App() {
           ? `${action} ×${factor} · Cmd/Ctrl+Z to undo`
           : 'Face size unchanged',
       )
-    })
+    }, factor < 1 ? 'Shrink face' : 'Grow face')
   }
 
   const handleEdgeLengthApply = (): void => {
@@ -7426,25 +7450,25 @@ export default function App() {
       setStatus('Enter a positive edge length')
       return
     }
-    const result = runEdgeLengthAction({
+    const result = session.withHistoryLabel('Set edge length', () => runEdgeLengthAction({
       session,
       partId: primaryPartId,
       vertexIds: effectiveCornerIds,
       length,
       viewState: partViewState,
-    })
+    }))
     // The point selection is deliberately preserved so the resized edge
     // stays selected for a follow-up numeric edit or a corner drag.
     setStatus(result.status)
   }
 
   const handleInsetFace = (): void => {
-    const result = runInsetFaceAction({
+    const result = session.withHistoryLabel('Inset face', () => runInsetFaceAction({
       session,
       partId: primaryPartId,
       faceId: effectiveFaceId,
       viewState: partViewState,
-    })
+    }))
 
     if (
       result.applied &&
@@ -7489,7 +7513,7 @@ export default function App() {
           ? `${smooth ? 'Smooth' : 'Flat'} shading on ${scopeLabel} · Cmd/Ctrl+Z to undo`
           : 'Shading unchanged',
       )
-    })
+    }, smooth ? 'Smooth faces' : 'Flat faces')
   }
 
   const handleOpenCutFacePreview = (): void => {
@@ -7586,7 +7610,7 @@ export default function App() {
       }
       return
     }
-    const result = runCutFaceAction({
+    const result = session.withHistoryLabel('Cut face', () => runCutFaceAction({
       session,
       partId: cutFacePreview.partId,
       faceId: cutFacePreview.faceId,
@@ -7594,7 +7618,7 @@ export default function App() {
       fraction: cutFaceFraction,
       viewState: partViewState,
       expectedRevision: cutFacePreview.revision,
-    })
+    }))
     if (result.applied && result.retainedFaceId !== null) {
       setSelectedPartIds([cutFacePreview.partId])
       setSelectedFaceIds([result.retainedFaceId])
@@ -7652,7 +7676,7 @@ export default function App() {
     if (bevelPreview === null || bevelWidth === null) {
       return
     }
-    const result = runBevelEdgeAction({
+    const result = session.withHistoryLabel('Bevel edge', () => runBevelEdgeAction({
       session,
       partId: bevelPreview.partId,
       vertexIds: bevelPreview.vertexIds,
@@ -7660,7 +7684,7 @@ export default function App() {
       segments: bevelSegments,
       viewState: partViewState,
       expectedRevision: bevelPreview.revision,
-    })
+    }))
     if (result.applied && result.stripFaceIds.length > 0) {
       setSelectedPartIds([bevelPreview.partId])
       setSelectedFaceIds(result.stripFaceIds)
@@ -7700,6 +7724,14 @@ export default function App() {
     let stroke: StrokeTransaction | HeightStrokeTransaction | null = null
     const gestureId = viewportGesture.begin()
     try {
+      // Armed for the stroke commit (X13); session.cancel on cancel clears it.
+      session.labelNextEdit(
+        surfaceChannel === 'height'
+          ? 'Paint height'
+          : paintTool === 'eraser'
+            ? 'Erase paint'
+            : 'Paint stroke',
+      )
       stroke =
         surfaceChannel === 'height'
           ? beginHeightStroke(session, {
@@ -7817,13 +7849,13 @@ export default function App() {
 
     try {
       const recorded =
-        surfaceChannel === 'height'
+        session.withHistoryLabel(surfaceChannel === 'height' ? 'Fill face height' : 'Fill face', () => surfaceChannel === 'height'
           ? fillHeightFaceInSession(session, sample.faceId, heightValue, {
               viewState: partViewState,
             })
           : fillFaceInSession(session, sample.faceId, parseHexColor(paintColor), {
               viewState: partViewState,
-            })
+            }))
       if (recorded) {
         setSelectedFaceIds([sample.faceId])
       }
@@ -7862,7 +7894,7 @@ export default function App() {
     }
 
     try {
-      const applied = session.apply(() => result.document)
+      const applied = session.apply(() => result.document, 'Make faces paintable')
       setStatus(
         applied
           ? `${result.message} Cmd/Ctrl+Z to undo`
@@ -7887,7 +7919,7 @@ export default function App() {
 
     try {
       const resized = resizeProjectTexture(document, width, height)
-      const applied = session.apply(() => resized)
+      const applied = session.apply(() => resized, `Resize texture ${width}×${height}`)
       setStatus(
         applied
           ? `Project texture ${width} × ${height}`
@@ -7950,7 +7982,7 @@ export default function App() {
 
     try {
       const recorded =
-        surfaceChannel === 'height'
+        session.withHistoryLabel(request.kind === 'line' ? 'Draw line' : 'Draw rectangle', () => surfaceChannel === 'height'
           ? drawHeightShapeInSession(
               session,
               { ...request, value: heightValue },
@@ -7960,7 +7992,7 @@ export default function App() {
               session,
               { ...request, color: parseHexColor(paintColor) },
               { viewState: partViewState },
-            )
+            ))
       if (recorded) {
         setSelectedGroupId(null)
         setSelectedPartIds([part.id])
@@ -8006,7 +8038,7 @@ export default function App() {
       asepriteCoordinatorRef.current = createAsepriteCoordinator({
         getDocument: () => session.committedDocument,
         getGeneration: () => projectLifecycle.generation,
-        commit: (next) => session.apply(() => next),
+        commit: (next) => session.apply(() => next, 'Edit in Aseprite'),
         // Hidden parts keep presentation protection through the
         // protected set; locks are enforced by the shared policy's
         // whole-page check against the pinned target.
@@ -8885,11 +8917,11 @@ export default function App() {
       ...(existingId !== null ? { cameraId: existingId } : {}),
       name: namedCameraName,
     })
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel(replace ? 'Replace camera' : 'Capture camera', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [command],
-    })
+    }))
     if (result.ok) {
       setSelectedNamedCameraId(command.cameraId)
       setNamedCameraName('')
@@ -8925,11 +8957,11 @@ export default function App() {
     if (selectedNamedCameraId === null) return
     const isStartup =
       document.presentation?.defaultCameraId === selectedNamedCameraId
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel(isStartup ? 'Clear startup camera' : 'Set startup camera', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [planSetStartupCamera(isStartup ? null : selectedNamedCameraId)],
-    })
+    }))
     if (result.ok) {
       setStatus(isStartup ? 'Cleared startup camera' : 'Set startup camera')
     } else {
@@ -8944,11 +8976,11 @@ export default function App() {
   const handleToggleOutputCamera = (): void => {
     if (selectedNamedCameraId === null) return
     const isOutput = selectedOutputCameraId === selectedNamedCameraId
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel(isOutput ? 'Clear output camera' : 'Set output camera', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [planSetOutputCamera(isOutput ? null : selectedNamedCameraId)],
-    })
+    }))
     if (result.ok) {
       setStatus(isOutput ? 'Cleared output camera' : 'Set output camera')
     } else {
@@ -8960,11 +8992,11 @@ export default function App() {
   const handleToggleCameraLock = (): void => {
     if (selectedNamedCamera === undefined) return
     const locked = selectedNamedCamera.locked === true
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel(locked ? 'Unlock camera' : 'Lock camera', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [planCameraLock(selectedNamedCamera, !locked)],
-    })
+    }))
     if (result.ok) {
       setStatus(
         locked
@@ -8989,11 +9021,11 @@ export default function App() {
       setStatus(planned.error)
       return
     }
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Update camera', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [planned.command],
-    })
+    }))
     if (result.ok) {
       setStatus(`Updated camera ${selectedNamedCamera.name}`)
     } else {
@@ -9030,6 +9062,7 @@ export default function App() {
         ...(activeClip === null ? {} : { clipId: activeClip.id }),
         frame,
       }),
+      'Detach camera binding',
     )
     setStatus(
       applied
@@ -9083,6 +9116,7 @@ export default function App() {
             ...(clipId === undefined ? {} : { clipId }),
             frame,
           }),
+      'Update camera binding',
     )
     setStatus(
       applied
@@ -9195,11 +9229,11 @@ export default function App() {
       setStatus(planned.error)
       return
     }
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Move camera target', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: drag.baselineRevision,
       commands: [planned.command],
-    })
+    }))
     if (!result.ok) {
       setStatus(result.issues[0]?.message ?? 'Camera target edit failed')
       return
@@ -9336,11 +9370,11 @@ export default function App() {
       setStatus(planned.message)
       return
     }
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Apply camera pilot', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: pilot.baselineRevision,
       commands: [planned.command],
-    })
+    }))
     if (!result.ok) {
       setStatus(result.issues[0]?.message ?? 'Camera apply failed')
       return
@@ -9490,11 +9524,11 @@ export default function App() {
   /** R16: remove the selected saved camera (persistent, undoable). */
   const handleRemoveNamedCamera = (): void => {
     if (selectedNamedCameraId === null) return
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Remove camera', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [planCameraRemove(selectedNamedCameraId)],
-    })
+    }))
     if (result.ok) {
       setSelectedNamedCameraId(null)
       setStatus('Removed saved camera')
@@ -10011,7 +10045,7 @@ export default function App() {
   ): boolean => {
     let applied = false
     try {
-      applied = session.apply(() => plan.document)
+      applied = session.apply(() => plan.document, `Import ${model.groups.find((group) => group.id === model.rootGroupId)?.name ?? 'model'}`)
     } catch (error) {
       setImportError(
         error instanceof Error ? error.message : 'Could not import the model',
@@ -10322,7 +10356,7 @@ export default function App() {
     applyAction(() => {
       const applied = session.apply(renameNodeEdit(nodeId, name))
       setStatus(applied ? `Renamed part to ${name}` : 'Part name unchanged')
-    })
+    }, 'Rename node')
   }
 
   const handleGroup = (): void => {
@@ -10362,7 +10396,7 @@ export default function App() {
       } else {
         setStatus('Group unchanged')
       }
-    })
+    }, 'Group parts')
   }
 
   // X7: staged join preview — probing builds and discards the joined
@@ -10397,12 +10431,12 @@ export default function App() {
   }
 
   const handleJoinParts = (): void => {
-    const result = runJoinPartsAction({
+    const result = session.withHistoryLabel('Join parts', () => runJoinPartsAction({
       session,
       partIds: selectedPartIds,
       destinationId: joinDestinationPart?.id ?? null,
       viewState: partViewState,
-    })
+    }))
 
     // 15i: pin the outcome to this selection+destination so a rejection
     // stays beside Join Parts; a success changes the selection, which
@@ -10639,7 +10673,7 @@ export default function App() {
         setSelectedFaceIds([])
         setStatus('Duplicated part')
       }
-    })
+    }, 'Duplicate part')
   }
 
   // X9 trial: selection target for duplicate/mirror — a selected group
@@ -10673,7 +10707,7 @@ export default function App() {
         setSelectedFaceIds([])
         setStatus(`Mirrored counterpart across ${axis.toUpperCase()}`)
       }
-    })
+    }, 'Mirror counterpart')
   }
 
   const handleDuplicateAlongAxis = (): void => {
@@ -10733,7 +10767,7 @@ export default function App() {
           `Duplicated along ${duplicateRowAxis.toUpperCase()}: ${count} total (${count - 1} new)`,
         )
       }
-    })
+    }, 'Duplicate along axis')
   }
 
   // X6 trial: repeat the recorded allowlisted action on the current
@@ -10780,7 +10814,7 @@ export default function App() {
         }
         setStatus(`${availability.label} · Cmd/Ctrl+Z to undo`)
       }
-    })
+    }, 'Repeat last action')
   }
 
   const handleDelete = (): void => {
@@ -10903,7 +10937,7 @@ export default function App() {
           partIds.length === 1 ? 'Deleted part' : `Deleted ${partIds.length} parts`,
         )
       }
-    })
+    }, 'Delete selection')
   }
 
   const handleDropToGround = (): void => {
@@ -10953,7 +10987,7 @@ export default function App() {
       } else {
         setStatus('Selection already rests on the ground')
       }
-    })
+    }, 'Drop to ground')
   }
 
   const handleAlign = (axis: 'x' | 'y' | 'z'): void => {
@@ -10999,7 +11033,7 @@ export default function App() {
           `Already aligned to ${anchor.name} on ${axis.toUpperCase()}`,
         )
       }
-    })
+    }, `Align to ${axis.toUpperCase()} axis`)
   }
 
   // X8 trial: stage an align/distribute preview (read-only plan, no commit).
@@ -11080,7 +11114,7 @@ export default function App() {
           ? `${staged.kind === 'align' ? 'Aligned' : 'Distributed'} on ${staged.axis.toUpperCase()} · Cmd/Ctrl+Z to undo`
           : 'Nothing moved · preview again to check the current placement',
       )
-    })
+    }, 'Apply align/distribute')
   }
 
   const handleAlignDistributeCancel = (): void => {
@@ -11100,7 +11134,7 @@ export default function App() {
       } else {
         setStatus('Clip unchanged')
       }
-    })
+    }, `Create clip ${name}`)
   }
 
   const animationNodeName = (nodeId: string): string =>
@@ -11223,7 +11257,7 @@ export default function App() {
             : 'Two-joint drag rejected · no key written',
         )
       }
-    })
+    }, 'Pose limb keys')
   }
 
   const handleSelectRigJoint = (
@@ -11265,7 +11299,7 @@ export default function App() {
           ? `Renamed clip to ${name} · Cmd/Ctrl+Z to undo`
           : 'Clip name unchanged',
       )
-    })
+    }, 'Rename clip')
   }
 
   const handleDeleteAnimationClip = (): void => {
@@ -11280,7 +11314,7 @@ export default function App() {
           ? `Deleted clip ${clipName} · Cmd/Ctrl+Z to undo`
           : 'Clip unchanged',
       )
-    })
+    }, 'Delete clip')
   }
 
   const handleAnimationToggleAutoKey = (enabled: boolean): void => {
@@ -11340,7 +11374,7 @@ export default function App() {
           ? `Key set for ${selectedNode?.name ?? 'target'} at frame ${frame} · Cmd/Ctrl+Z to undo`
           : 'Key unchanged',
       )
-    })
+    }, 'Add keyframe')
   }
 
   const handleAnimationMoveKey = (
@@ -11369,7 +11403,7 @@ export default function App() {
           ? `Moved key for ${animationNodeName(nodeId)} ${fromFrame} → ${toFrame} · Cmd/Ctrl+Z to undo`
           : 'Key already at that frame',
       )
-    })
+    }, 'Move keyframe')
   }
 
   const handleAnimationDeleteKey = (nodeId: string, frame: number): void => {
@@ -11394,7 +11428,7 @@ export default function App() {
           ? `Deleted key for ${animationNodeName(nodeId)} at frame ${frame} · Cmd/Ctrl+Z to undo`
           : 'Key unchanged',
       )
-    })
+    }, 'Delete keyframe')
   }
 
   const animationCameraName = (cameraId: string): string =>
@@ -11435,7 +11469,7 @@ export default function App() {
           ? `Camera key set for ${selectedNamedCamera.name} at frame ${frame} · Cmd/Ctrl+Z to undo`
           : 'Camera key unchanged',
       )
-    })
+    }, 'Add camera key')
   }
 
   const handleAnimationMoveCameraKey = (
@@ -11456,7 +11490,7 @@ export default function App() {
           ? `Moved camera key for ${animationCameraName(cameraId)} ${fromFrame} → ${toFrame} · Cmd/Ctrl+Z to undo`
           : 'Camera key already at that frame',
       )
-    })
+    }, 'Move camera key')
   }
 
   const handleAnimationDeleteCameraKey = (
@@ -11476,7 +11510,7 @@ export default function App() {
           ? `Deleted camera key for ${animationCameraName(cameraId)} at frame ${frame} · Cmd/Ctrl+Z to undo`
           : 'Camera key unchanged',
       )
-    })
+    }, 'Delete camera key')
   }
 
   const handleAnimationInsertCameraCut = (
@@ -11500,7 +11534,7 @@ export default function App() {
           ? `Added camera cut to ${animationCameraName(cameraId)} at frame ${frame} · Cmd/Ctrl+Z to undo`
           : 'Camera cuts unchanged',
       )
-    })
+    }, 'Add camera cut')
   }
 
   const handleAnimationRetimeCameraCut = (
@@ -11524,7 +11558,7 @@ export default function App() {
           ? `Retimed camera cut ${fromFrame} → ${toFrame} · Cmd/Ctrl+Z to undo`
           : 'Camera cut already at that frame',
       )
-    })
+    }, 'Retime camera cut')
   }
 
   const handleAnimationRemoveCameraCut = (frame: number): void => {
@@ -11545,7 +11579,7 @@ export default function App() {
           ? `Removed camera cut at frame ${frame} · Cmd/Ctrl+Z to undo`
           : 'Camera cuts unchanged',
       )
-    })
+    }, 'Remove camera cut')
   }
 
   const handleAnimationApplyCameraPreset = (
@@ -11590,7 +11624,7 @@ export default function App() {
           ? `Applied ${cameraMotionPresetLabel(request.kind)} camera move: ${plan.keys.length} keys at frames ${plan.keyFrames.join(', ')} · Cmd/Ctrl+Z to undo`
           : 'Camera move unchanged',
       )
-    })
+    }, 'Apply camera move')
   }
 
   const handleAnimationApplyCameraFollow = (
@@ -11635,7 +11669,7 @@ export default function App() {
           ? `Applied camera follow move: ${plan.keys.length} keys at frames ${plan.keyFrames.join(', ')} · Cmd/Ctrl+Z to undo`
           : 'Camera follow move unchanged',
       )
-    })
+    }, 'Apply camera follow')
   }
 
   const handleAnimationApplyCameraFlythrough = (
@@ -11680,7 +11714,7 @@ export default function App() {
           ? `Applied flythrough path: ${plan.keys.length} keys at frames ${plan.keyFrames.join(', ')} · Cmd/Ctrl+Z to undo`
           : 'Flythrough path unchanged',
       )
-    })
+    }, 'Apply flythrough')
   }
 
   const handleToggleCameraPathEditing = (): void => {
@@ -11776,7 +11810,7 @@ export default function App() {
           ? `Clip ${activeClip.name} ends at frame ${endFrame}`
           : 'Clip length unchanged',
       )
-    })
+    }, 'Set clip length')
   }
 
   const handleAnimationToggleLoop = (): void => {
@@ -11792,7 +11826,7 @@ export default function App() {
           ? `Clip ${activeClip.name} ${activeClip.loop ? 'plays once' : 'loops'}`
           : 'Loop preference unchanged',
       )
-    })
+    }, 'Toggle clip loop')
   }
 
   const handleAnimationCloseLoop = (): void => {
@@ -11812,7 +11846,7 @@ export default function App() {
           ? `Closed loop on ${openCount} ${openCount === 1 ? 'track' : 'tracks'} · Cmd/Ctrl+Z to undo`
           : 'Loop closure unchanged',
       )
-    })
+    }, 'Close loop')
   }
 
   // X15 trial handlers: paste/closure are single session edits (one undo);
@@ -11831,7 +11865,7 @@ export default function App() {
       if (plan.updates.length === 0) {
         return plan.skipped.map((s) => s.reason).join(' ') || 'No valid paste targets remain.'
       }
-      const applied = session.apply(applyPosePasteEdit(plan))
+      const applied = session.apply(applyPosePasteEdit(plan), 'Paste pose')
       if (applied) {
         setStatus(`Pasted pose at frame ${frame} · Cmd/Ctrl+Z to undo`)
       }
@@ -11852,7 +11886,7 @@ export default function App() {
         'key-set', [...nodeIds], animationEditTargetForNode, animationPolicyContextBase,
       )
       if (blockReason !== null) return blockReason
-      const applied = session.apply(closeRangeLoopEdit(clipId, nodeIds, start, end))
+      const applied = session.apply(closeRangeLoopEdit(clipId, nodeIds, start, end), 'Close loop range')
       if (applied) {
         setStatus(`Closed loop on ${nodeIds.join(', ')} over ${start}-${end} · Cmd/Ctrl+Z to undo`)
       }
@@ -11876,6 +11910,7 @@ export default function App() {
       if (blockReason !== null) return blockReason
       const applied = session.apply(
         applyMotionPresetEdit(plan, { confirmReplace: options.confirmReplace }),
+        'Apply motion preset',
       )
       if (applied) {
         setStatus(
@@ -12069,7 +12104,7 @@ export default function App() {
     }
     try {
       if (!session.isEditing) {
-        session.begin()
+        session.begin('Edit recipe')
         recipePreviewRevisionRef.current = session.revision
       }
       recipePreviewActiveRef.current = true
@@ -12100,11 +12135,11 @@ export default function App() {
     const pinnedRevision =
       recipePreviewRevisionRef.current ?? session.revision
     endRecipePreview()
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Update recipe', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: pinnedRevision,
       commands: [parsed.command as EditCommand],
-    })
+    }))
     if (!result.ok) {
       const first = result.issues[0]
       const message =
@@ -12143,11 +12178,11 @@ export default function App() {
       return { ok: false, message: 'Select a recipe first' }
     }
     endRecipePreview()
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Bake recipe', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [recipeBakeCommand(target)],
-    })
+    }))
     if (!result.ok) {
       const first = result.issues[0]
       const message =
@@ -12278,7 +12313,7 @@ export default function App() {
     }
     try {
       if (!session.isEditing) {
-        session.begin()
+        session.begin('Align to socket')
         socketDockPreviewRevisionRef.current = session.revision
       }
       socketDockPreviewActiveRef.current = true
@@ -12304,7 +12339,7 @@ export default function App() {
     // transient gesture first so the command sees the committed baseline.
     const pinned = socketDockPreviewRevisionRef.current ?? session.revision
     endSocketDockPreview()
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Align to socket', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: pinned,
       commands: [
@@ -12318,7 +12353,7 @@ export default function App() {
           offset: socketDockOffset(options.clearanceM),
         } as EditCommand,
       ],
-    })
+    }))
     if (!result.ok) {
       const first = result.issues[0]
       const message =
@@ -12359,7 +12394,7 @@ export default function App() {
       return { ok: false, code: planned.code, message: planned.message }
     }
     try {
-      if (!session.apply(propSocketAttachEdit(attachOptions))) {
+      if (!session.apply(propSocketAttachEdit(attachOptions), 'Attach to socket')) {
         return { ok: false, message: 'Assembly already mated and attached' }
       }
     } catch (error) {
@@ -12395,11 +12430,11 @@ export default function App() {
   )
 
   const handleRefreshInstance = (copyRootId: string): void => {
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Refresh linked copy', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [{ type: 'refresh-instances', copyRootId }],
-    })
+    }))
     setStatus(
       result.ok
         ? `Refreshed instance ${copyRootId}`
@@ -12428,7 +12463,7 @@ export default function App() {
       setStatus('Choose a source material first')
       return
     }
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Set instance override', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [{
@@ -12437,7 +12472,7 @@ export default function App() {
         sourceMaterialId: instanceOverrideSourceId,
         replacementMaterialId,
       }],
-    })
+    }))
     setStatus(
       result.ok
         ? replacementMaterialId === null
@@ -12448,11 +12483,11 @@ export default function App() {
   }
 
   const handleDetachInstance = (copyRootId: string): void => {
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Detach linked copy', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [{ type: 'make-unique', copyRootId }],
-    })
+    }))
     setStatus(
       result.ok
         ? `Detached instance ${copyRootId} · edits now apply locally`
@@ -12463,7 +12498,7 @@ export default function App() {
   const handleCreateLinkedCopy = (sourceGroupId: string): void => {
     const source = document.groups.find((group) => group.id === sourceGroupId)
     if (source === undefined) return
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Create linked copy', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [{
@@ -12479,7 +12514,7 @@ export default function App() {
           },
         }],
       }],
-    })
+    }))
     setStatus(
       result.ok
         ? `Linked copy of ${source.name} created`
@@ -12498,7 +12533,7 @@ export default function App() {
     copyRootId: string,
     faceIds: string[],
   ): PaintLinkedFeedback => {
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Mark faces copy-local', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [{
@@ -12506,7 +12541,7 @@ export default function App() {
         copyRootId,
         faceIds,
       }],
-    })
+    }))
     if (!result.ok) {
       const first = result.issues[0]
       const message = first?.message ?? 'Copy-local marking failed'
@@ -12523,7 +12558,7 @@ export default function App() {
     copyRootId: string,
     faceIds?: string[],
   ): PaintLinkedFeedback => {
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Release copy-local marking', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [{
@@ -12531,7 +12566,7 @@ export default function App() {
         copyRootId,
         ...(faceIds === undefined ? {} : { faceIds }),
       }],
-    })
+    }))
     if (!result.ok) {
       const first = result.issues[0]
       const message = first?.message ?? 'Reset marking failed'
@@ -12584,11 +12619,11 @@ export default function App() {
       setStatus(message)
       return { ok: false, code: first?.code ?? preflight.code, message }
     }
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Refresh linked copy', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [{ type: 'refresh-instances', copyRootId }],
-    })
+    }))
     if (!result.ok) {
       const first = result.issues[0]
       const message = first?.message ?? 'Refresh failed'
@@ -12604,11 +12639,11 @@ export default function App() {
   const handleDetachPaintLink = (
     copyRootId: string,
   ): PaintLinkedFeedback => {
-    const result = liveApi.execute({
+    const result = session.withHistoryLabel('Detach linked copy', () => liveApi.execute({
       dslVersion: 1,
       baseRevision: session.revision,
       commands: [{ type: 'make-unique', copyRootId }],
-    })
+    }))
     if (!result.ok) {
       const first = result.issues[0]
       const message = first?.message ?? 'Detach failed'
@@ -12833,7 +12868,7 @@ export default function App() {
     setAddOpen((open) => open && keepAddBrowserOpen)
     setStatus('Added ' + source.name + ' · Edit parts to customize')
     if (recent !== undefined) rememberProp(recent.provider, recent.id)
-  })
+  }, `Add ${source.name}`)
 
   const browserPropEntries = [
     ...builtInProps.map((entry) => ({
@@ -12951,7 +12986,7 @@ export default function App() {
     }
     try {
       if (!palettePreviewActiveRef.current) {
-        session.begin()
+        session.begin(`Apply ${PROP_PALETTES[theme].name}`)
         palettePreviewActiveRef.current = true
       }
       session.preview((baseline) => applyPropPalette(baseline, partIds, theme).document)
@@ -12987,7 +13022,7 @@ export default function App() {
       restoreBrowserAfterPlacementRef.current = false
       setAddOpen(reopenBrowser)
       setStatus(`Placed ${plan.document.groups.find((group) => group.id === plan.rootId)?.name ?? 'prop'} · Edit parts to customize`)
-    }),
+    }, 'Place prop'),
     effectiveHiddenPartIds,
     lockedPartIds,
   )
@@ -13643,7 +13678,7 @@ export default function App() {
       const targetEnd = source.endFrame * cycles
       if (!Number.isSafeInteger(targetEnd)) return 'The repeated duration exceeds the safe frame range.'
       const targetClipId = createNodeId('clip')
-      const result = liveApi.execute({
+      const result = session.withHistoryLabel('Repeat tracks', () => liveApi.execute({
         dslVersion: 1,
         baseRevision: session.revision,
         label: `Repeat ${source.name} tracks`,
@@ -13651,7 +13686,7 @@ export default function App() {
           { type: 'create-clip', clipId: targetClipId, name: targetName, endFrame: targetEnd, loop: true },
           { type: 'repeat-node-tracks', sourceClipId, clipId: targetClipId, cycles, nodeIds: [...nodeIds] },
         ],
-      })
+      }))
       if (!result.ok) {
         const message = result.issues[0]?.message ?? 'Repeat tracks failed preflight.'
         setStatus(message)
@@ -13682,7 +13717,7 @@ export default function App() {
     applyTextureEdit: (edit) => applyAction(() => {
       session.apply(edit)
       setStatus('Updated texture animation')
-    }),
+    }, 'Update texture animation'),
     geometryReview: activeClip && <GeometryReview
       key={JSON.stringify([projectLifecycle.generation, session.revision, activeClip.id])}
       clip={activeClip} parts={document.parts} selected={selectedPartIds}
@@ -13702,7 +13737,7 @@ export default function App() {
       if (!activeClip) return
       session.apply(editMarker(activeClip.id, id ?? createNodeId('marker'), name === null ? null : { name, frame }))
       setStatus(name === null ? 'Removed marker' : 'Saved marker')
-    }),
+    }, name === null ? 'Remove marker' : 'Save marker'),
     onRenameClip: handleRenameAnimationClip,
     onDeleteClip: handleDeleteAnimationClip,
     onSelectNode: handleSelectAnimationNode,
@@ -13951,6 +13986,8 @@ export default function App() {
                 storageAvailable: browserUnsavedRecoveryStorage() !== null,
                 lastPersistedAt: recoveryCoordinator.lastPersistedAt,
                 lastFailureAt: recoveryCoordinator.lastFailureAt,
+                lastPersistedSequence: recoveryCoordinator.lastPersistedSequence,
+                lastFailureSequence: recoveryCoordinator.lastFailureSequence,
               })
               return (
                 <span
@@ -14971,7 +15008,7 @@ export default function App() {
               onActiveTextureChange={setAsepriteTextureId}
               uvSelectionFaceIds={selectedFaceIds}
               uvSelectionPartIds={selectedPartIds}
-              onApplyUvDocument={(next) => session.apply(() => next)}
+              onApplyUvDocument={(next) => session.apply(() => next, 'Edit UVs')}
               {...createNormalMapSessionHandlers(session, () => ({
                 hiddenPartIds,
                 lockedPartIds,
@@ -16536,7 +16573,7 @@ export default function App() {
                       setAnimatePane('Rig tree')
                       setStatus('Added both rigs · choose a bone to pose')
                     }
-                  })
+                  }, 'Add mirrored rigs')
                 }}
                 apply={chain => {
                   const decision = evaluateAnimationPolicy('rig-add-pivot', animationEditTargetForNode(selectedNodeId))
@@ -16548,7 +16585,7 @@ export default function App() {
                       setAnimatePane('Rig tree')
                       setStatus('Added rig · choose a bone to pose')
                     }
-                  })
+                  }, 'Add rig')
                 }}
               />
             )}
@@ -16629,7 +16666,7 @@ export default function App() {
                       ? `Committed ${plan.keys.length} pose keys · Cmd/Ctrl+Z to undo`
                       : 'Bake unchanged · no keys written',
                   )
-                })}
+                }, 'Bake pose keys')}
               />}
             />
             <div
