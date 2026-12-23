@@ -20,7 +20,13 @@ describe('contact review benchmark fixtures', () => {
     expect(() => expect({ ...complete, pairs: [...complete.pairs].reverse() }).toEqual(complete)).toThrow()
 
     const control = contactReviewFixtures[0]
-    expect(reviewMotion(control.document, { ...control.spec, triangleBudget: 0 }).partial).toBe(true)
+    const zeroBudget = reviewMotion(control.document, { ...control.spec, triangleBudget: 0 })
+    expect(zeroBudget.partial).toBe(true)
+    // The deep-equality oracle used by the benchmarks must reject a
+    // zero-budget (truncated) result as it would a native candidate's.
+    const completeControl = reviewMotion(control.document, control.spec)
+    expect(zeroBudget).not.toEqual(completeControl)
+    expect(() => expect(zeroBudget).toEqual(completeControl)).toThrow()
   })
 
   it('records non-intersecting near-coplanar contacts under tolerance', () => {
