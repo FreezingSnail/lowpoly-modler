@@ -106,7 +106,11 @@ export function usePropPlacement(session: EditorSession, enabled: boolean,
       window.removeEventListener('blur', cancel)
     }
   })
-  return { start, ghost, controls: active && <div className="prop-placement" role="group" aria-label="Place prop">
+  // X5 LOW-1: draft-active independent of `ghost` (ghost is null while the
+  // pointer is off-surface / hit is null, but the draft + its capture-phase
+  // Escape handler are still live) so the host Escape router can defer.
+  const placementActive = active !== null
+  return { start, ghost, placementActive, controls: active && <div className="prop-placement" role="group" aria-label="Place prop">
     <label>Rotate ° <input type="number" step={15} value={active.degrees}
       onChange={e => setDraft({...active, degrees:Number(e.target.value)})} /></label>
     <label><input type="checkbox" checked={active.align}

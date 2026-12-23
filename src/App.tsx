@@ -703,6 +703,14 @@ import {
 import './App.css'
 import './InspectorSplit.css'
 import CommandSearch, { type EditorCommand } from './ui/CommandSearch'
+import ViewportContextMenu from './ui/ViewportContextMenu'
+import {
+  anyEscapePreviewOwnerActive,
+  contextCommandsForTarget,
+  isContextMenuKeyboardInvocation,
+  resolveEscapeRoute,
+  type ContextTarget,
+} from './ui/viewportContextMenuModel'
 
 const transformTools: ReadonlyArray<{
   id: TransformTool
@@ -3753,6 +3761,152 @@ export default function App() {
       : document.parts.find((part) => part.id === selectedNodeId) ??
         document.groups.find((group) => group.id === selectedNodeId) ??
         null
+  // X5 trial: viewport context menu (shared EditorCommands), double-click
+  // drill-down into Edit parts, and the Escape cascade below.
+  const [contextMenu, setContextMenu] = useState<
+    { target: ContextTarget; x: number; y: number } | null
+  >(null)
+  const contextMenuTriggerRef = useRef<Element | null>(null)
+  const closeContextMenu = useCallback((): void => {
+    setContextMenu(null)
+    const trigger = contextMenuTriggerRef.current
+    contextMenuTriggerRef.current = null
+    requestAnimationFrame(() => {
+      // MED-4b: body/no-op triggers fall back to the viewport host.
+      if (
+        trigger instanceof HTMLElement &&
+        trigger.isConnected &&
+        trigger !== window.document.body
+      ) trigger.focus()
+      else window.document.querySelector<HTMLElement>('.viewport-host')?.focus()
+    })
+  }, [])
+  const openContextMenu = (target: ContextTarget, x: number, y: number): void => {
+    contextMenuTriggerRef.current =
+      window.document.activeElement ?? window.document.querySelector('.viewport-host')
+    // MED-3: a target already inside the (multi-)selection keeps that
+    // selection — the menu acts on it (e.g. Group). Otherwise route through
+    // the SAME plain-select entry as a left click (prop-child clicks select
+    // the whole prop first), never a raw selectOnly.
+    if (target.kind === 'part' && target.id !== null) {
+      if (!selectedPartIds.includes(target.id)) handleViewportSelectPart(target.id, false)
+    } else if (target.kind === 'joint' && target.id !== null) {
+      if (selectedGroupId !== target.id && primaryPartId !== target.id)
+        handleSelectRigJoint(target.id, false)
+    } else if (target.kind === 'face' && target.partId && target.id !== null) {
+      // MED-2b: preserve an existing face selection containing this face;
+      // otherwise select the clicked face (never collapse to part select).
+      if (!effectiveFaceIds.includes(target.id))
+        handlePickShape(target.partId, target.id, false)
+    }
+    setContextMenu({ target, x, y })
+  }
+  const handleDoubleActivatePart = (partId: string): void => {
+    const root = propRootFor(document, partId)
+    if (root === null) return
+    selectOnly(partId)
+    revealNodeInPartsTree('part', partId)
+    setStatus('Edit parts · Escape returns to the whole prop')
+  }
+  // LOW: subgroup scope (group inside the prop selected, no parts) also
+  // counts as component scope — Escape exits to the whole prop.
+  const contextComponentScope =
+    activeProp !== null &&
+    selectedGroupId !== activeProp &&
+    ((primaryPartId !== null && propRootFor(document, primaryPartId) === activeProp) ||
+      (selectedGroupId !== null && propRootFor(document, selectedGroupId) === activeProp))
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        // HIGH-1: enumerate every App-known Escape owner. When any is
+        // active the router returns 'preview' and does NOTHING (no
+        // preventDefault/stopPropagation) — existing bubble-phase owners
+        // (gizmo, two-bone, point-light, placement capture, shape drag,
+        // TextureCanvas, in-panel drafts) consume exactly once. Viewport-
+        // internal owners are reported via isEscapePreviewActive().
+        const targetEl =
+          event.target instanceof Element ? event.target : null
+        const inPanelDraft =
+          targetEl?.closest('[data-socket-dock-panel], [data-recipe-panel]') !== null &&
+          targetEl !== null
+        const previewActive = anyEscapePreviewOwnerActive({
+          sessionEditing: session.isEditing,
+          stagedGeometryPreview:
+            bevelPreview !== null ||
+            cutFacePreview !== null ||
+            simplifyPreview !== null ||
+            transformPosePreview !== null,
+          lightGesture: lightGesture.activeOwner !== null,
+          cameraPilot: cameraPilot !== null,
+          lightingPreview: normalLitPreview,
+          sidebarResize: sidebarDragRef.current !== null,
+          paintStroke: paintStrokeRef.current !== null,
+          propPlacementDraft: propPlacement.placementActive,
+          viewportInternal: viewportRef.current?.isEscapePreviewActive() ?? false,
+          shapePreview2d:
+            window.document.querySelector('[data-shape-preview]') !== null,
+          inPanelDraft,
+        })
+        const route = resolveEscapeRoute({
+          textFocused: isTextTarget(event.target),
+          overlayOpen:
+            addOpen ||
+            turntableOpen ||
+            gifOpen ||
+            glbExportSnapshot !== null ||
+            dirtyReplacement !== null ||
+            window.document.querySelector('.toolbar-menu[open]') !== null ||
+            window.document.querySelector('dialog[open]') !== null ||
+            window.document.querySelector('.command-search__popover') !== null,
+          menuOpen: contextMenu !== null,
+          previewActive,
+          componentScope: contextComponentScope,
+          hasSelection:
+            selectedGroupId !== null ||
+            selectedPartIds.length > 0 ||
+            selectedFaceIds.length > 0,
+        })
+        // 'preview' delegates to existing gizmo/shape/session Escape
+        // handlers (bubble phase, they check defaultPrevented). 'none'
+        // (text field / overlay) keeps native/existing owners untouched.
+        if (route === 'menu') {
+          event.preventDefault(); event.stopPropagation(); closeContextMenu()
+        } else if (route === 'scope' && activeProp !== null) {
+          event.preventDefault(); event.stopPropagation(); selectGroupOnly(activeProp)
+        } else if (route === 'selection') {
+          event.preventDefault(); event.stopPropagation(); selectOnly(null)
+        }
+        return
+      }
+      if (
+        isContextMenuKeyboardInvocation(event) &&
+        !isTextTarget(event.target) &&
+        !(
+          event.target instanceof Element &&
+          event.target.closest('dialog[open], [role="dialog"]') !== null
+        )
+      ) {
+        event.preventDefault()
+        const rect =
+          window.document.querySelector('.viewport-host')?.getBoundingClientRect()
+        const target: ContextTarget =
+          selectedGroupId !== null
+            ? { kind: 'group', id: selectedGroupId }
+            : effectiveFaceId !== null && primaryPartId !== null
+              ? { kind: 'face', id: effectiveFaceId, partId: primaryPartId }
+              : primaryPartId !== null
+                ? { kind: 'part', id: primaryPartId }
+                : { kind: 'empty', id: null }
+        openContextMenu(
+          target,
+          (rect?.left ?? 0) + (rect?.width ?? 0) / 2,
+          (rect?.top ?? 0) + (rect?.height ?? 0) / 2,
+        )
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  })
   // vxdf.8: derive the rig display projection and session tree view from
   // the live document. Selection stays owned by selectedGroupId/selectedPartIds.
   const rigDisplayModel = useMemo(
@@ -13595,6 +13749,39 @@ export default function App() {
         ? 'no selection'
         : `${selectedPartIds.length} selected`
 
+  const editorCommands = [
+            { id: 'frame-scene', label: 'Frame scene', aliases: ['focus everything', 'show all', 'zoom to fit'], title: 'Center visible geometry in the viewport', disabled: !sceneHasVisibleGeometry, unavailableReason: 'Scene has no visible geometry', run: () => viewportRef.current?.frameScene() },
+            { id: 'frame-selection', label: 'Center selection', aliases: ['focus selected', 'zoom to selection', 'frame selected parts'], title: selectedNodeTransformable ? 'Center the selected part or group in the viewport' : 'Select a visible part or group first', detail: selectedNode?.name ? `Center ${selectedNode.name} without changing the model` : `${selectedPartIds.length} selected`, disabled: selectedGroupId === null && primaryPartId === null, unavailableReason: 'Select a visible part or group first', run: () => viewportRef.current?.frameSelection() },
+            { id: 'repeat-around', label: 'Adjust repeat around', aliases: ['repeat around', 'radial repeat', 'change count around'], title: recipePanelTarget?.kind === 'radial' ? 'Focus the selected radial assembly controls' : 'Select a radial assembly group to change its repeat count', disabled: recipePanelTarget?.kind !== 'radial', unavailableReason: 'Select a radial assembly group first', run: () => { setSidebarTab('parts'); requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLElement>('[data-recipe-panel]')?.scrollIntoView({ block: 'center' })) } },
+            { id: 'group', label: 'Group selected parts', aliases: ['combine selection', 'organize parts'], title: groupBlockReason ?? 'Group two or more sibling parts', disabled: !canGroup, unavailableReason: groupBlockReason ?? 'Select two or more editable sibling parts', run: handleGroup },
+            { id: 'duplicate', label: 'Duplicate selected part', aliases: ['copy part', 'make a copy'], title: primaryPartEditable ? 'Create an independent copy' : primaryPartBlockReason ?? 'Select an editable part first', disabled: editorMode !== 'object' || !primaryPartEditable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : primaryPartBlockReason ?? 'Select an editable part first', run: handleDuplicate },
+            ...(() => {
+              const availability = describeRepeatAvailability(repeatRecord, document, {
+                selectionNodeId: selectedNodeId,
+                viewState: partViewState,
+                gestureActive: session.isEditing || bevelPreview !== null || transformPosePreview !== null,
+              })
+              const entry = repeatCommandEntry(availability)
+              return [{
+                ...entry,
+                disabled: entry.disabled || editorMode !== 'object',
+                unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : entry.unavailableReason,
+                run: handleRepeatLast,
+              }]
+            })(),
+            { id: 'mirror-x', label: 'Mirror selected part or group across X', aliases: ['flip part', 'reflect left right', 'mirrored counterpart'], title: duplicateTargetId !== null ? 'Create a guarded mirrored counterpart through the parent origin' : 'Select a part or group first', disabled: editorMode !== 'object' || duplicateTargetId === null, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select a part or group first', run: () => handleMirror('x') },
+            { id: 'drop-ground', label: 'Place selection on the ground', aliases: ['ground', 'drop to ground', 'sit on floor'], title: 'Move selected editable parts or group to the ground', detail: selectedNode?.name ? `${selectedNode.name} · rests on Y = 0 · distances in metres` : 'Selected roots rest on Y = 0 · distances in metres', disabled: editorMode !== 'object' || !selectedNodeTransformable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select an editable part or group first', run: handleDropToGround },
+            { id: 'bevel', label: 'Round selected edges', aliases: ['bevel', 'round edges', 'soften corners'], title: 'Open the reversible bevel preview for selected corners', detail: bevelPreview !== null ? 'Preview open · cancel or apply from Shape properties' : 'Select corners on one editable part · width in metres · preview before applying', disabled: editorMode !== 'shape' || bevelEdgeControl.disabled || bevelPreview !== null, unavailableReason: editorMode === 'shape' ? bevelEdgeControl.hint : 'Switch to Edit shape and select corners first', run: handleOpenBevelPreview },
+            { id: 'pull-face', label: 'Pull the selected face', aliases: ['extrude face', 'whole face pull', 'lengthen face'], title: 'A whole-face pull starts from its amber viewport arrow', detail: effectiveFaceId === null ? 'Select one editable face in Edit shape first' : `Selected face on ${primaryPart?.name ?? 'part'} · distance in metres · Esc cancels`, disabled: editorMode !== 'shape' || effectiveFaceId === null || !primaryPartEditable, unavailableReason: editorMode !== 'shape' ? 'Switch to Edit shape first' : 'Select one editable face first', run: () => setStatus('Drag the selected face’s amber arrow to preview its pull · release to commit · Esc cancels') },
+            { id: 'snap', label: snapEnabled ? 'Turn snapping off' : 'Turn snapping on', aliases: ['snap', 'grid movement', 'precision'], title: 'Toggle transform snapping', detail: `${snapSettings.distance} m · ${snapSettings.angleDegrees}° · ${snapSettings.scale * 100}%`, run: () => setSnapEnabled((value) => !value) },
+            { id: 'save', label: 'Save project', aliases: ['save', 'write file'], title: projectIsDirty ? 'Save unsaved project changes' : 'Save project', disabled: savingProject, unavailableReason: 'Save is already running', run: () => { void handleSaveProject() } },
+            { id: 'add-prop', label: 'Add a shape or prop', aliases: ['add', 'library', 'props', 'premade', 'compendium'], title: 'Open the prop library and add another item', run: () => { addOpenerRef.current = window.document.querySelector('[data-toolbar-add]'); setAddOpen(true) } },
+            { id: 'build', label: 'Switch to Build', aliases: ['object mode', 'object', 'build mode', 'model', 'modeling', 'move objects', 'part actions'], title: 'Return to whole-part editing and Part actions', run: selectModelObjectFromBar },
+            { id: 'shape', label: 'Edit shape', aliases: ['shape mode', 'shape', 'faces', 'edges', 'corners', 'pull face'], title: 'Edit faces, edges and corners', run: toggleShapeMode },
+            { id: 'paint', label: 'Open Paint', aliases: ['color', 'texture', 'brush'], title: 'Switch to Paint workspace', run: togglePaintMode },
+            { id: 'reset-workspace-layout', label: 'Reset workspace layout', aliases: ['reset layout', 'panel layout', 'default panels', 'clear saved layout'], title: layoutCanPersist ? 'Clear saved panel sizes and collapse states, then restore the default layout' : WORKSPACE_LAYOUT_FUTURE_VERSION_WARNING, disabled: !layoutCanPersist, unavailableReason: WORKSPACE_LAYOUT_FUTURE_VERSION_WARNING, run: handleResetWorkspaceLayout },
+          ] satisfies readonly EditorCommand[]
+
   return (
     <div
       ref={appRootRef}
@@ -13762,38 +13949,15 @@ export default function App() {
                 </span>
               )}
           </span>
-          <CommandSearch commands={[
-            { id: 'frame-scene', label: 'Frame scene', aliases: ['focus everything', 'show all', 'zoom to fit'], title: 'Center visible geometry in the viewport', disabled: !sceneHasVisibleGeometry, unavailableReason: 'Scene has no visible geometry', run: () => viewportRef.current?.frameScene() },
-            { id: 'frame-selection', label: 'Center selection', aliases: ['focus selected', 'zoom to selection', 'frame selected parts'], title: selectedNodeTransformable ? 'Center the selected part or group in the viewport' : 'Select a visible part or group first', detail: selectedNode?.name ? `Center ${selectedNode.name} without changing the model` : `${selectedPartIds.length} selected`, disabled: selectedGroupId === null && primaryPartId === null, unavailableReason: 'Select a visible part or group first', run: () => viewportRef.current?.frameSelection() },
-            { id: 'repeat-around', label: 'Adjust repeat around', aliases: ['repeat around', 'radial repeat', 'change count around'], title: recipePanelTarget?.kind === 'radial' ? 'Focus the selected radial assembly controls' : 'Select a radial assembly group to change its repeat count', disabled: recipePanelTarget?.kind !== 'radial', unavailableReason: 'Select a radial assembly group first', run: () => { setSidebarTab('parts'); requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLElement>('[data-recipe-panel]')?.scrollIntoView({ block: 'center' })) } },
-            { id: 'group', label: 'Group selected parts', aliases: ['combine selection', 'organize parts'], title: groupBlockReason ?? 'Group two or more sibling parts', disabled: !canGroup, unavailableReason: groupBlockReason ?? 'Select two or more editable sibling parts', run: handleGroup },
-            { id: 'duplicate', label: 'Duplicate selected part', aliases: ['copy part', 'make a copy'], title: primaryPartEditable ? 'Create an independent copy' : primaryPartBlockReason ?? 'Select an editable part first', disabled: editorMode !== 'object' || !primaryPartEditable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : primaryPartBlockReason ?? 'Select an editable part first', run: handleDuplicate },
-            ...(() => {
-              const availability = describeRepeatAvailability(repeatRecord, document, {
-                selectionNodeId: selectedNodeId,
-                viewState: partViewState,
-                gestureActive: session.isEditing || bevelPreview !== null || transformPosePreview !== null,
-              })
-              const entry = repeatCommandEntry(availability)
-              return [{
-                ...entry,
-                disabled: entry.disabled || editorMode !== 'object',
-                unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : entry.unavailableReason,
-                run: handleRepeatLast,
-              }]
-            })(),
-            { id: 'mirror-x', label: 'Mirror selected part or group across X', aliases: ['flip part', 'reflect left right', 'mirrored counterpart'], title: duplicateTargetId !== null ? 'Create a guarded mirrored counterpart through the parent origin' : 'Select a part or group first', disabled: editorMode !== 'object' || duplicateTargetId === null, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select a part or group first', run: () => handleMirror('x') },
-            { id: 'drop-ground', label: 'Place selection on the ground', aliases: ['ground', 'drop to ground', 'sit on floor'], title: 'Move selected editable parts or group to the ground', detail: selectedNode?.name ? `${selectedNode.name} · rests on Y = 0 · distances in metres` : 'Selected roots rest on Y = 0 · distances in metres', disabled: editorMode !== 'object' || !selectedNodeTransformable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select an editable part or group first', run: handleDropToGround },
-            { id: 'bevel', label: 'Round selected edges', aliases: ['bevel', 'round edges', 'soften corners'], title: 'Open the reversible bevel preview for selected corners', detail: bevelPreview !== null ? 'Preview open · cancel or apply from Shape properties' : 'Select corners on one editable part · width in metres · preview before applying', disabled: editorMode !== 'shape' || bevelEdgeControl.disabled || bevelPreview !== null, unavailableReason: editorMode === 'shape' ? bevelEdgeControl.hint : 'Switch to Edit shape and select corners first', run: handleOpenBevelPreview },
-            { id: 'pull-face', label: 'Pull the selected face', aliases: ['extrude face', 'whole face pull', 'lengthen face'], title: 'A whole-face pull starts from its amber viewport arrow', detail: effectiveFaceId === null ? 'Select one editable face in Edit shape first' : `Selected face on ${primaryPart?.name ?? 'part'} · distance in metres · Esc cancels`, disabled: editorMode !== 'shape' || effectiveFaceId === null || !primaryPartEditable, unavailableReason: editorMode !== 'shape' ? 'Switch to Edit shape first' : 'Select one editable face first', run: () => setStatus('Drag the selected face’s amber arrow to preview its pull · release to commit · Esc cancels') },
-            { id: 'snap', label: snapEnabled ? 'Turn snapping off' : 'Turn snapping on', aliases: ['snap', 'grid movement', 'precision'], title: 'Toggle transform snapping', detail: `${snapSettings.distance} m · ${snapSettings.angleDegrees}° · ${snapSettings.scale * 100}%`, run: () => setSnapEnabled((value) => !value) },
-            { id: 'save', label: 'Save project', aliases: ['save', 'write file'], title: projectIsDirty ? 'Save unsaved project changes' : 'Save project', disabled: savingProject, unavailableReason: 'Save is already running', run: () => { void handleSaveProject() } },
-            { id: 'add-prop', label: 'Add a shape or prop', aliases: ['add', 'library', 'props', 'premade', 'compendium'], title: 'Open the prop library and add another item', run: () => { addOpenerRef.current = window.document.querySelector('[data-toolbar-add]'); setAddOpen(true) } },
-            { id: 'build', label: 'Switch to Build', aliases: ['object mode', 'object', 'build mode', 'model', 'modeling', 'move objects', 'part actions'], title: 'Return to whole-part editing and Part actions', run: selectModelObjectFromBar },
-            { id: 'shape', label: 'Edit shape', aliases: ['shape mode', 'shape', 'faces', 'edges', 'corners', 'pull face'], title: 'Edit faces, edges and corners', run: toggleShapeMode },
-            { id: 'paint', label: 'Open Paint', aliases: ['color', 'texture', 'brush'], title: 'Switch to Paint workspace', run: togglePaintMode },
-            { id: 'reset-workspace-layout', label: 'Reset workspace layout', aliases: ['reset layout', 'panel layout', 'default panels', 'clear saved layout'], title: layoutCanPersist ? 'Clear saved panel sizes and collapse states, then restore the default layout' : WORKSPACE_LAYOUT_FUTURE_VERSION_WARNING, disabled: !layoutCanPersist, unavailableReason: WORKSPACE_LAYOUT_FUTURE_VERSION_WARNING, run: handleResetWorkspaceLayout },
-          ] satisfies readonly EditorCommand[]} />
+          <CommandSearch commands={editorCommands} />
+          {contextMenu !== null && (
+            <ViewportContextMenu
+              commands={contextCommandsForTarget(editorCommands, contextMenu.target)}
+              x={Math.min(contextMenu.x, window.innerWidth - 340)}
+              y={Math.min(contextMenu.y, window.innerHeight - 320)}
+              onClose={closeContextMenu}
+            />
+          )}
           <span className="titlebar-status">
             <span className="status-led" aria-hidden="true" />
             {desktopRuntime ? 'Desktop' : 'WebGL'}
@@ -14537,6 +14701,8 @@ export default function App() {
             pointEditing={shapePointEditing}
             onTogglePointEditing={toggleShapePointEditing}
             onSelectPart={handleViewportSelectPart}
+            onContextMenuTarget={(target, x, y) => openContextMenu(target, x, y)}
+            onDoubleActivatePart={handleDoubleActivatePart}
             socketSelectionEnabled={pickPropSocket && !session.isEditing}
             onSelectSocketGroup={(groupId) => {
               setPickPropSocket(false)

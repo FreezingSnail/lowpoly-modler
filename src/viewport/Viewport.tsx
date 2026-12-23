@@ -70,6 +70,10 @@ import {
   type PinchPose,
 } from './cameraGesture'
 import {
+  resolveDoubleActivation,
+  resolveRightClickOutcome,
+} from '../ui/viewportContextMenuModel'
+import {
   combinePartBounds,
   frameSelectionPartIds,
 } from './frameSelection'
@@ -273,6 +277,10 @@ export interface ViewportHandle {
   stopCameraFlyMotion: () => void
   /** FL8.5: true while a viewport camera/gizmo pointer drag is active. */
   isCameraInteractionActive: () => boolean
+  /** X5: true while any Viewport-internal Escape owner is active (drag,
+   * gizmo/two-bone drag, point-light drag, pivot pick) so the host Escape
+   * router defers to the existing bubble-phase cancel handlers. */
+  isEscapePreviewActive: () => boolean
   /** FL8.5: current orbit pivot and whether it was explicitly picked. */
   getOrbitPivot: () => ViewportCameraOrbitPivotInfo | null
   setOrbitPivot: (point: Vec3 | null) => void
@@ -612,6 +620,18 @@ export interface ViewportProps {
    */
   onSelectRigJoint?: (jointId: string, additive: boolean) => void
   /**
+   * X5 trial: stationary right-button release (<4px, mouse only) reports the
+   * picked target (existing precedence joint > part > face > empty) for the
+   * host's shared-command context menu. Right-drag pan is unchanged.
+   */
+  onContextMenuTarget?: (
+    target: { kind: 'part' | 'joint' | 'face' | 'empty'; id: string | null; partId?: string | null },
+    x: number,
+    y: number,
+  ) => void
+  /** X5 trial: second left click on the same part within the interval. */
+  onDoubleActivatePart?: (partId: string) => void
+  /**
    * X16 trial: Pose-submode endpoint drag routed through the two-bone
    * solver. Preview stages poses only; commit is the host's single apply;
    * cancel discards staging. Absent handlers disable the trial drag.
@@ -663,6 +683,8 @@ interface DragState {
   convertibleToOrbit: boolean
   /** Pressed button; only button 0 clicks select/clear on release. */
   button: number
+  /** Shift sampled at press time (X5: release-time modifiers must not reclassify). */
+  shiftKey: boolean
   /** Gesture token returned by onPaintStart; late callbacks present it. */
   gestureId?: number
 }
@@ -708,6 +730,7 @@ interface ViewportRuntime {
   isOrbitPivotPickArmed: () => boolean
   stopFlyMotion: () => void
   isCameraInteractionActive: () => boolean
+  isEscapePreviewActive: () => boolean
   syncCameraHelpers: () => void
   setMotionReview: (review: ViewportProps['motionReview']) => void
   syncModelDisplay: () => void
@@ -1202,6 +1225,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useEffect(() => {
     onSelectRigJointRef.current = props.onSelectRigJoint
   }, [props.onSelectRigJoint])
+  const onContextMenuTargetRef = useRef(props.onContextMenuTarget)
+  useEffect(() => {
+    onContextMenuTargetRef.current = props.onContextMenuTarget
+  }, [props.onContextMenuTarget])
+  const onDoubleActivatePartRef = useRef(props.onDoubleActivatePart)
+  useEffect(() => {
+    onDoubleActivatePartRef.current = props.onDoubleActivatePart
+  }, [props.onDoubleActivatePart])
   const onTwoBoneDragPreviewRef = useRef(props.onTwoBoneDragPreview)
   useEffect(() => {
     onTwoBoneDragPreviewRef.current = props.onTwoBoneDragPreview
@@ -4983,6 +5014,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     let drag: DragState | null = null
+    // X5: last completed left click (part id + time) for double-activation.
+    let lastLeftClick: { id: string; time: number } | null = null
     // X16 trial two-bone drag state (session + screen-plane through the tip).
     let twoBoneSession: TwoBoneDragSession | null = null
     let twoBonePlane: THREE.Plane | null = null
@@ -5376,6 +5409,45 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      // X5: stationary right release opens the context menu; crossing the
+      // 4px threshold already panned above (finished.moved). Mouse only —
+      // pen/touch keep existing behaviour, Shift+right (press-time) keeps pan.
+      // Precedence: joint (picked read-only on right-press, MED-2a) > face
+      // in shape mode (MED-2b, never collapsed to a part select) > part in
+      // object/animate > empty. Paint mode reports scene-only ('empty') so
+      // the menu never changes paint-mode selection.
+      if (
+        finished.button === 2 &&
+        resolveRightClickOutcome({
+          button: finished.button,
+          pointerType: finished.pointerType,
+          shiftKey: finished.shiftKey,
+          isPrimary: event.isPrimary,
+          distance: Math.hypot(event.clientX - finished.startX, event.clientY - finished.startY),
+        }) === 'menu' &&
+        onContextMenuTargetRef.current !== undefined
+      ) {
+        const faceHit =
+          modeRef.current === 'shape' && finished.rigJointId === null
+            ? pickShapeFaceAt(finished.startX, finished.startY)
+            : null
+        onContextMenuTargetRef.current(
+          modeRef.current === 'paint'
+            ? { kind: 'empty', id: null }
+            : finished.rigJointId !== null
+              ? { kind: 'joint', id: finished.rigJointId }
+              : faceHit !== null
+                ? { kind: 'face', id: faceHit.faceId, partId: faceHit.partId }
+                : finished.partId !== null &&
+                    (modeRef.current === 'object' || modeRef.current === 'animate')
+                  ? { kind: 'part', id: finished.partId }
+                  : { kind: 'empty', id: null },
+          event.clientX,
+          event.clientY,
+        )
+        return
+      }
+
       // A middle/right-button camera drag that never moved is not a click:
       // it must not clear or change the selection on release (8kv).
       if (finished.button !== 0) {
@@ -5427,7 +5499,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
         onSelectRef.current(finished.partId, finished.additive)
+        // X5: second plain click on the same part drills into Edit parts.
+        // First click kept select-only semantics; no edit transaction here.
+        if (modeRef.current === 'object' && finished.partId !== null && !finished.additive) {
+          if (resolveDoubleActivation(lastLeftClick, finished.partId, event.timeStamp)) {
+            onDoubleActivatePartRef.current?.(finished.partId)
+            lastLeftClick = null
+          } else {
+            lastLeftClick = { id: finished.partId, time: event.timeStamp }
+          }
+        }
       } else if (finished.mode === 'orbit') {
+        lastLeftClick = null
         onSelectRef.current(null, finished.additive)
       }
     }
@@ -5463,6 +5546,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
 
     const onPointerDown = (event: PointerEvent, reservedShift = false): void => {
+      // X5/MED-4: canvas presses focus the host so Shift+F10 routes here;
+      // focus() is side-effect-free for drags already in flight.
+      try { host.focus({ preventScroll: true }) } catch { /* host detached */ }
       // Pinch entry (8kv): a second touch during a touch orbit/pan drag
       // takes over as a pinch instead of being dropped. Tool and gizmo
       // drags never convert — their pointer keeps the drag.
@@ -5526,6 +5612,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           pointerType: event.pointerType,
           convertibleToOrbit: false,
           button: event.button,
+          shiftKey: event.shiftKey,
         }
         event.preventDefault()
         renderer.domElement.setPointerCapture(event.pointerId)
@@ -5588,9 +5675,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       // vxdf.7: active gizmos/camera buttons are already excluded above or
       // by resolveCameraDrag below. Eligible rig controls in Animate win over
       // mesh/shape/paint hits; outside Animate no rig target is returned.
-      const rigHit = clickButton
-        ? pickRigAt(event.clientX, event.clientY)
-        : null
+      const rigHit =
+        clickButton || (event.button === 2 && event.pointerType === 'mouse')
+          ? pickRigAt(event.clientX, event.clientY)
+          : null
       const partId =
         rigHit === null ? pickPartAt(event.clientX, event.clientY) : null
       // X16 trial: endpoint drag in Pose (animateTool is only non-null in
@@ -5662,6 +5750,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             pointerType: event.pointerType,
             convertibleToOrbit: false,
             button: event.button,
+            shiftKey: event.shiftKey,
           }
           twoBoneEscapeHandler = (escapeEvent: KeyboardEvent): void => {
             if (
@@ -5769,6 +5858,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         convertibleToOrbit:
           mode === 'select' && selectDragConvertsToOrbit(modeRef.current),
         button: event.button,
+        shiftKey: event.shiftKey,
       }
 
       if (mode === 'eyedropper') {
@@ -5921,6 +6011,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       pinch !== null ||
       transformControls.dragging ||
       pointControls.dragging
+    const isEscapePreviewActive = (): boolean =>
+      isCameraInteractionActive() || pivotPickArmed
     const flyKeyboardBlocked = (): boolean =>
       cameraNavigationEnabledRef.current === false ||
       isCameraInteractionActive()
@@ -6346,6 +6438,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       },
       stopFlyMotion,
       isCameraInteractionActive,
+      isEscapePreviewActive,
       syncCameraHelpers,
       syncModelDisplay: syncModelDisplayNow,
       syncViewportDisplay: syncViewportDisplayNow,
@@ -6868,6 +6961,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       isCameraInteractionActive(): boolean {
         return runtimeRef.current?.isCameraInteractionActive() ?? false
       },
+      isEscapePreviewActive(): boolean {
+        return runtimeRef.current?.isEscapePreviewActive() ?? false
+      },
       getOrbitPivot(): ViewportCameraOrbitPivotInfo | null {
         return runtimeRef.current?.cameraRig.getOrbitPivot() ?? null
       },
@@ -7084,6 +7180,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     <div
       className="viewport-host"
       ref={hostRef}
+      tabIndex={-1}
       data-interaction-mode={props.interactionMode}
       data-shape-mode={props.mode}
       data-shape-point-editing={props.pointEditing ? 'true' : 'false'}
