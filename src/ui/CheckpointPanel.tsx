@@ -27,6 +27,13 @@ export default function CheckpointPanel({ session }: CheckpointPanelProps) {
   const checkpoints = session.listCheckpoints()
   const capacity = session.checkpointCapacity
   const atCapacity = checkpoints.length >= capacity
+  // X13 trial: last 8 chronological history labels with the current
+  // position marked (tip = historyPosition - 1; later entries are redo).
+  const historyEntries = session.listHistoryEntries()
+  const historyPosition = session.historyPosition
+  const recentHistory = historyEntries
+    .map((entry, index) => ({ ...entry, index }))
+    .slice(-8)
 
   const report = (error: unknown): void => {
     setMessage(
@@ -111,6 +118,32 @@ export default function CheckpointPanel({ session }: CheckpointPanelProps) {
         <p className="panel-status panel-status--error" role="status">
           {message}
         </p>
+      )}
+      <h3>Recent history</h3>
+      {recentHistory.length === 0 ? (
+        <p className="panel-hint" data-history-empty="">
+          No edits yet.
+        </p>
+      ) : (
+        <ul className="history-list" aria-label="Recent history" data-history-labels="">
+          {recentHistory.map((entry) => {
+            const isCurrent = entry.index === historyPosition - 1
+            return (
+              <li
+                key={entry.index}
+                data-history-label=""
+                data-history-position={entry.position}
+                {...(isCurrent ? { 'data-history-current': '' } : {})}
+              >
+                <span className="history-label">{entry.label}</span>
+                {isCurrent && <span className="history-current"> · current</span>}
+                {entry.position === 'future' && (
+                  <span className="history-future"> · redo</span>
+                )}
+              </li>
+            )
+          })}
+        </ul>
       )}
       {checkpoints.length === 0 ? (
         <p className="panel-hint">No checkpoints in this session yet.</p>

@@ -181,6 +181,7 @@ import {
   UnsavedRecoveryCoordinator,
   browserUnsavedRecoveryStorage,
   captureUnsavedRecoveryState,
+  describeRecoveryHealth,
   loadUnsavedRecovery,
   sanitizeUnsavedRecoverySelection,
   shouldBlockUnloadWhileDirty,
@@ -2555,7 +2556,11 @@ export default function App() {
   )
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const appRootRef = useRef<HTMLDivElement | null>(null)
+  // X13: bumped by syncRecoveryDiagnostics so the recovery-health indicator
+  // re-reads coordinator state after writes without new snapshot writes.
+  const [, setRecoveryHealthTick] = useState(0)
   const syncRecoveryDiagnostics = useCallback((): void => {
+    setRecoveryHealthTick((tick) => tick + 1)
     const root = appRootRef.current
     if (root === null) return
     root.dataset.recoveryEncodes = String(
@@ -4869,18 +4874,21 @@ export default function App() {
     busy: importing || exporting,
   })
 
-  const applyAction = (action: () => void): void => {
+  const applyAction = (action: () => void, historyLabel?: string): void => {
     try {
+      if (historyLabel !== undefined) session.labelNextEdit(historyLabel)
       action()
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Action failed')
+    } finally {
+      session.clearNextEditLabel()
     }
   }
 
   const patchPresentation = (patch: ProjectPresentationPatch): void => {
     applyAction(() => {
       session.apply((current) => patchProjectPresentation(current, patch))
-    })
+    }, 'Change appearance')
   }
 
   // P03 continuous-light gestures: one controller snapshots the committed
@@ -13931,6 +13939,29 @@ export default function App() {
             >
               {projectChrome.tone === 'unsaved' ? '● Unsaved' : projectChrome.stateLabel}
             </span>
+            {/* X13: recovery health is separate from explicit Save state and
+                only reads existing coordinator counters (no new writes). */}
+            {(() => {
+              const health = describeRecoveryHealth({
+                isDirty: projectIsDirty,
+                hasPersistedState: recoveryCoordinator.hasPersistedState,
+                pendingCount: recoveryCoordinator.pendingCount,
+                inFlight: recoveryCoordinator.inFlight,
+                storageFailureCount: recoveryCoordinator.storageFailureCount,
+                storageAvailable: browserUnsavedRecoveryStorage() !== null,
+                lastPersistedAt: recoveryCoordinator.lastPersistedAt,
+                lastFailureAt: recoveryCoordinator.lastFailureAt,
+              })
+              return (
+                <span
+                  className="titlebar-recovery-health"
+                  data-recovery-health={health.state}
+                  role="status"
+                >
+                  {health.label}
+                </span>
+              )
+            })()}
             {/* fpi: a project folded back from the recovery snapshot says so
                 and offers the explicit discard; saving or replacing clears
                 both the banner and the stored snapshot. */}

@@ -44,6 +44,41 @@ export interface HistoryTipProof {
   readonly undoDepth: number
 }
 
+/** Maximum history-label length in Unicode code points (X13 trial). */
+export const MAX_HISTORY_LABEL_LENGTH = 48
+
+/** Default label for an unlabeled committed edit. */
+export const DEFAULT_HISTORY_LABEL = 'Edit'
+
+/** One chronological history entry as shown by the X13 trial UI. */
+export interface SessionHistoryEntryView {
+  label: string
+  position: 'applied' | 'future'
+}
+
+/**
+ * Sanitize a history label to one bounded single line (X13): control and
+ * newline characters become spaces, whitespace collapses, the result is
+ * truncated to {@link MAX_HISTORY_LABEL_LENGTH} code points, and an empty
+ * label falls back to {@link DEFAULT_HISTORY_LABEL}. Never throws.
+ */
+export function sanitizeHistoryLabel(label: unknown): string {
+  if (typeof label !== 'string') return DEFAULT_HISTORY_LABEL
+  const cleaned = label
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (cleaned.length === 0) return DEFAULT_HISTORY_LABEL
+  return [...cleaned].slice(0, MAX_HISTORY_LABEL_LENGTH).join('').trim() || DEFAULT_HISTORY_LABEL
+}
+
+interface HistoryEntry {
+  readonly document: ProjectDocument
+  /** Label of the edit that produced the document after this one. */
+  readonly label: string
+}
+
 /** Outcome of {@link EditorSession.replaceHistoryTip}. */
 export interface ReplaceHistoryTipResult {
   replaced: boolean
@@ -142,6 +177,8 @@ interface ActiveTransaction {
    * pointer jitter or repeated previews never accumulate transform drift.
    */
   readonly baseline: ProjectDocument
+  /** Sanitized label for the gesture commit (X13); set at `begin`/`commit`. */
+  label?: string
 }
 
 /**
@@ -154,10 +191,12 @@ export class EditorSession {
   private revisionCounter = 0
   private generationCounter = 0
   private readonly listeners = new Set<SessionListener>()
-  private readonly history: ProjectDocument[] = []
+  private readonly history: HistoryEntry[] = []
   /** Snapshots undone from the tip, newest last, until a new edit branches. */
-  private readonly redoHistory: ProjectDocument[] = []
+  private readonly redoHistory: HistoryEntry[] = []
   private active: ActiveTransaction | null = null
+  /** One-shot label for the next successful apply/commit (X13, via App). */
+  private pendingHistoryLabel: string | null = null
   private editGuard: SessionEditGuard | null = null
   private beforePublishHook: SessionBeforePublishHook | null = null
   /** Named snapshots for the current generation, in creation order. */
@@ -225,6 +264,55 @@ export class EditorSession {
     return this.history.length
   }
 
+  /** Number of redo steps currently retained (X13). */
+  get redoDepth(): number {
+    return this.redoHistory.length
+  }
+
+  /**
+   * Chronological history labels (X13 trial, in-memory only — never written
+   * into the document): applied edits in order, then undone edits in the
+   * order Redo would reapply them. Position `historyPosition` is the count
+   * of applied edits; entry `historyPosition - 1` is the current tip.
+   */
+  listHistoryEntries(): SessionHistoryEntryView[] {
+    const applied = this.history.map((entry) => entry.label)
+    const future = [...this.redoHistory].reverse().map((entry) => entry.label)
+    return [
+      ...applied.map(
+        (label): SessionHistoryEntryView => ({ label, position: 'applied' }),
+      ),
+      ...future.map(
+        (label): SessionHistoryEntryView => ({ label, position: 'future' }),
+      ),
+    ]
+  }
+
+  /** Count of applied edits on the history timeline (X13). */
+  get historyPosition(): number {
+    return this.history.length
+  }
+
+  /**
+   * Arm a one-shot label for the next successful `apply`/`commit` (X13).
+   * Consumed on the next edit attempt: a no-op or failed edit consumes and
+   * discards it without adding a history entry.
+   */
+  labelNextEdit(label: string): void {
+    this.pendingHistoryLabel = sanitizeHistoryLabel(label)
+  }
+
+  /** Discard an armed one-shot label without recording history (X13). */
+  clearNextEditLabel(): void {
+    this.pendingHistoryLabel = null
+  }
+
+  private takePendingLabel(): string | null {
+    const label = this.pendingHistoryLabel
+    this.pendingHistoryLabel = null
+    return label
+  }
+
   /**
    * Capture a {@link HistoryTipProof} for the current tip, or null when there
    * is no undo step to replace yet or a gesture is active.
@@ -237,7 +325,7 @@ export class EditorSession {
       generation: this.generationCounter,
       revision: this.revisionCounter,
       document: this.current,
-      previousDocument: this.history[this.history.length - 1],
+      previousDocument: this.history[this.history.length - 1].document,
       undoDepth: this.history.length,
     }
   }
@@ -250,10 +338,13 @@ export class EditorSession {
    * document), clears redo, and advances the revision by one. Any proof
    * mismatch — later edit, undo/redo, external change, project replacement
    * or recovery — refuses without touching snapshot, revision or history.
+   * X13/F4: an armed one-shot label is consumed by the attempt (explicit
+   * `label` wins); success relabels the tip entry, refusal never relabels.
    */
   replaceHistoryTip(
     proof: unknown,
     editFromBaseline: DocumentEdit,
+    label?: string,
   ): ReplaceHistoryTipResult {
     const refusal = (reason: string): ReplaceHistoryTipResult => ({
       replaced: false,
@@ -264,6 +355,11 @@ export class EditorSession {
     if (this.active !== null) {
       return refusal('Finish the current edit before adjusting the last operation')
     }
+    // F4 parity with apply/commit: an armed one-shot label is consumed by
+    // this attempt (after the active-transaction check, before the proof
+    // check) — a refused replacement still consumes it, and an explicit
+    // `label` argument wins over the armed one.
+    const armedLabel = this.takePendingLabel()
     if (!isHistoryTipProof(proof)) {
       return refusal('Adjustment proof is unavailable · open a fresh preview instead')
     }
@@ -273,7 +369,7 @@ export class EditorSession {
       proof.document !== this.current ||
       proof.undoDepth !== this.history.length ||
       proof.previousDocument !==
-        this.history[this.history.length - 1]
+        this.history[this.history.length - 1]?.document
     ) {
       return refusal(
         'The project changed since that operation · adjustment refused · open a fresh preview instead',
@@ -294,8 +390,16 @@ export class EditorSession {
     }
     this.assertGuardAllows(proof.previousDocument, next)
 
-    // History is deliberately untouched: the existing top entry (the pre-tip
-    // document) stays the single undo step for the replaced result.
+    // History is deliberately untouched except an optional X13 relabel: the
+    // existing top entry (the pre-tip document) stays the single undo step.
+    const effectiveLabel = label ?? armedLabel
+    if (effectiveLabel !== undefined && effectiveLabel !== null && this.history.length > 0) {
+      const top = this.history[this.history.length - 1]
+      this.history[this.history.length - 1] = {
+        document: top.document,
+        label: sanitizeHistoryLabel(effectiveLabel),
+      }
+    }
     this.current = next
     this.revisionCounter += 1
     this.redoHistory.length = 0
@@ -342,10 +446,11 @@ export class EditorSession {
    * Apply a discrete edit and add one undo step when the document changes.
    * Returns whether a history step was recorded.
    */
-  apply(edit: DocumentEdit): boolean {
+  apply(edit: DocumentEdit, label?: string): boolean {
     if (this.active !== null) {
       throw new Error('Cannot apply an edit while a transaction is active')
     }
+    const armedLabel = this.takePendingLabel()
 
     let next = this.runEdit(edit, this.current)
     if (this.beforePublishHook !== null) {
@@ -356,7 +461,10 @@ export class EditorSession {
     }
     this.assertGuardAllows(this.current, next)
 
-    this.history.push(this.current)
+    this.history.push({
+      document: this.current,
+      label: sanitizeHistoryLabel(label ?? armedLabel),
+    })
     this.current = next
     this.revisionCounter += 1
     this.redoHistory.length = 0
@@ -368,12 +476,15 @@ export class EditorSession {
    * Start a continuous edit such as a drag or brush stroke. The current
    * snapshot becomes the gesture baseline.
    */
-  begin(): void {
+  begin(label?: string): void {
     if (this.active !== null) {
       throw new Error('An edit transaction is already active')
     }
 
-    this.active = { baseline: this.current }
+    this.active = {
+      baseline: this.current,
+      ...(label !== undefined ? { label: sanitizeHistoryLabel(label) } : {}),
+    }
   }
 
   /**
@@ -395,8 +506,9 @@ export class EditorSession {
    * exactly one undo step; a no-op gesture records none. Returns whether a
    * step was recorded.
    */
-  commit(): boolean {
+  commit(label?: string): boolean {
     const active = this.requireActive()
+    const armedLabel = this.takePendingLabel()
     let next = this.current
     this.active = null
     if (this.beforePublishHook !== null) {
@@ -425,7 +537,10 @@ export class EditorSession {
       throw error
     }
 
-    this.history.push(active.baseline)
+    this.history.push({
+      document: active.baseline,
+      label: sanitizeHistoryLabel(label ?? armedLabel ?? active.label),
+    })
     this.current = next
     this.revisionCounter += 1
     this.redoHistory.length = 0
@@ -440,6 +555,7 @@ export class EditorSession {
   cancel(): boolean {
     const active = this.requireActive()
     this.active = null
+    this.pendingHistoryLabel = null
 
     if (this.current === active.baseline) {
       return false
@@ -464,8 +580,8 @@ export class EditorSession {
       return false
     }
 
-    this.redoHistory.push(this.current)
-    this.current = previous
+    this.redoHistory.push({ document: this.current, label: previous.label })
+    this.current = previous.document
     this.revisionCounter += 1
     this.emit()
     return true
@@ -485,8 +601,8 @@ export class EditorSession {
       return false
     }
 
-    this.history.push(this.current)
-    this.current = next
+    this.history.push({ document: this.current, label: next.label })
+    this.current = next.document
     this.revisionCounter += 1
     this.emit()
     return true
@@ -575,7 +691,10 @@ export class EditorSession {
       )
     }
     const checkpoint = this.requireCheckpoint(checkpointId)
-    const applied = this.apply(() => checkpoint.document)
+    const applied = this.apply(
+      () => checkpoint.document,
+      `Restore checkpoint ${checkpoint.name}`,
+    )
     return {
       checkpoint: checkpointSummary(checkpoint),
       applied,
@@ -624,6 +743,7 @@ export class EditorSession {
     assertValidProjectDocument(document)
 
     this.active = null
+    this.pendingHistoryLabel = null
     this.history.length = 0
     this.redoHistory.length = 0
     this.checkpoints.clear()
@@ -655,6 +775,7 @@ export class EditorSession {
       throw new Error('Recovered revision/generation must be nonnegative integers')
     }
     this.active = null
+    this.pendingHistoryLabel = null
     this.history.length = 0
     this.redoHistory.length = 0
     this.checkpoints.clear()

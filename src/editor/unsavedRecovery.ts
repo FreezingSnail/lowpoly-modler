@@ -551,6 +551,96 @@ export interface UnsavedRecoveryPersistResult {
   timing?: UnsavedRecoveryWriteTiming
 }
 
+/** X13 trial: honest recovery health, kept distinct from explicit Save. */
+export type RecoveryHealthState =
+  | 'clean'
+  | 'current'
+  | 'pending'
+  | 'unavailable'
+
+export interface RecoveryHealthInput {
+  /** Explicit-save dirty state (project lifecycle), never inferred here. */
+  isDirty: boolean
+  hasPersistedState: boolean
+  pendingCount: number
+  inFlight: boolean
+  storageFailureCount: number
+  /** False only when storage is known unavailable (null adapter). */
+  storageAvailable?: boolean
+  /** Epoch-ms of the last successful recovery persist, when known. */
+  lastPersistedAt?: number | null
+  /** Epoch-ms of the last failed recovery persist finish, when known (X13 F1). */
+  lastFailureAt?: number | null
+}
+
+export interface RecoveryHealth {
+  state: RecoveryHealthState
+  label: string
+}
+
+/** Null-safe ISO stamp (F7): non-finite/out-of-range epochs yield ''. */
+function recoveryHealthStamp(at: number | null | undefined): string {
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return ''
+  try {
+    const date = new Date(at)
+    if (!Number.isFinite(date.getTime())) return ''
+    return ` · recovery saved ${date.toISOString()}`
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Pure read-only health projection (X13): reads coordinator counters only,
+ * performs no writes, and never reports an unsaved-but-recovered change as
+ * saved. `clean` means explicitly saved/no dirty work; `current` means a
+ * recovery snapshot exists but the project is still unsaved.
+ *
+ * Precedence (F1/F3, pinned by tests):
+ *  1. clean when not dirty;
+ *  2. pending while a write is queued/in flight — even when storage is
+ *     unavailable or the latest settled outcome failed (transient: the
+ *     in-flight write may still succeed);
+ *  3. unavailable when the latest settled outcome failed
+ *     (`lastFailureAt > lastPersistedAt`, even if an older persisted
+ *     snapshot exists) or storage is known unavailable;
+ *  4. current only when a persisted state exists and no later failure
+ *     (`lastPersistedAt >= lastFailureAt`, or no failure recorded);
+ *  5. unavailable on recorded failures with nothing persisted;
+ *  6. otherwise pending (debounce window before the first write settles).
+ */
+export function describeRecoveryHealth(input: RecoveryHealthInput): RecoveryHealth {
+  if (!input.isDirty) {
+    return { state: 'clean', label: 'Saved · no recovery snapshot needed' }
+  }
+  if (input.pendingCount > 0 || input.inFlight) {
+    return { state: 'pending', label: 'Recovery pending…' }
+  }
+  const persistedAt =
+    typeof input.lastPersistedAt === 'number' && Number.isFinite(input.lastPersistedAt)
+      ? input.lastPersistedAt
+      : null
+  const failureAt =
+    typeof input.lastFailureAt === 'number' && Number.isFinite(input.lastFailureAt)
+      ? input.lastFailureAt
+      : null
+  const latestFailed =
+    failureAt !== null && (persistedAt === null || failureAt > persistedAt)
+  if (latestFailed || input.storageAvailable === false) {
+    return { state: 'unavailable', label: 'Recovery unavailable (storage)' }
+  }
+  if (input.hasPersistedState) {
+    return {
+      state: 'current',
+      label: `Recovery current${recoveryHealthStamp(persistedAt)} · unsaved`,
+    }
+  }
+  if (input.storageFailureCount > 0) {
+    return { state: 'unavailable', label: 'Recovery unavailable (storage)' }
+  }
+  return { state: 'pending', label: 'Recovery pending…' }
+}
+
 export interface UnsavedRecoveryEncodeHandle {
   /** Worker path returns base64 text; injected/test encoders may return bytes. */
   promise: Promise<Uint8Array | string>
@@ -726,6 +816,8 @@ export class UnsavedRecoveryCoordinator {
   private activeHandle: UnsavedRecoveryEncodeHandle | null = null
   private pending: PendingRecoveryRun | null = null
   private persistedStateValue: PersistedRecoveryState | null = null
+  private lastPersistedAtValue: number | null = null
+  private lastFailureAtValue: number | null = null
   private asyncEncodeCountValue = 0
   private storageWriteCountValue = 0
   private storageFailureCountValue = 0
@@ -800,6 +892,26 @@ export class UnsavedRecoveryCoordinator {
     return this.persistedStateValue !== null
   }
 
+  /** Epoch-ms of the last successful recovery persist, or null (X13). */
+  get lastPersistedAt(): number | null {
+    return this.persistedStateValue === null ? null : this.lastPersistedAtValue
+  }
+
+  /** Epoch-ms of the last failed recovery persist finish, or null (X13 F1). */
+  get lastFailureAt(): number | null {
+    return this.lastFailureAtValue
+  }
+
+  private notePersistSuccess(): void {
+    this.lastPersistedAtValue = this.timestamp()
+  }
+
+  /** Stamp + count one failed persist finish (single accounting point, F1). */
+  private notePersistFailure(): void {
+    this.lastFailureAtValue = this.timestamp()
+    this.storageFailureCountValue += 1
+  }
+
   setListeners(listeners: {
     onTiming?: (timing: UnsavedRecoveryWriteTiming) => void
     onWrite?: (result: UnsavedRecoveryPersistResult) => void
@@ -814,6 +926,7 @@ export class UnsavedRecoveryCoordinator {
    */
   markPersisted(input: UnsavedRecoveryInput): void {
     this.persistedStateValue = stampOf(input)
+    this.notePersistSuccess()
   }
 
   /** Whether the exact supplied state is the last durably persisted one. */
@@ -866,7 +979,11 @@ export class UnsavedRecoveryCoordinator {
       this.cache.invalidate()
       this.defaultEncoder?.reset()
     }
-    if (options.clearPersisted === true) this.persistedStateValue = null
+    if (options.clearPersisted === true) {
+      this.persistedStateValue = null
+      this.lastPersistedAtValue = null
+      this.lastFailureAtValue = null
+    }
   }
 
   /** Yield the async slot to an explicit save without clearing recovery. */
@@ -924,6 +1041,7 @@ export class UnsavedRecoveryCoordinator {
         reason: 'storage-unavailable',
         encodes: 0,
       }
+      this.notePersistFailure()
       this.notifyWrite(result)
       return Promise.resolve(result)
     }
@@ -983,7 +1101,10 @@ export class UnsavedRecoveryCoordinator {
     const storage =
       options.storage !== undefined ? options.storage : this.defaultStorage
     this.invalidate({ clearCache: false, clearPersisted: false })
-    if (storage === null) return false
+    if (storage === null) {
+      this.notePersistFailure()
+      return false
+    }
     const startedAt = this.nowMs()
     const currentRequest: RecoveryArchiveRequest = {
       document: input.document,
@@ -1001,6 +1122,7 @@ export class UnsavedRecoveryCoordinator {
     try {
       archives = this.cache.archivesFor(currentRequest, savedRequest)
     } catch {
+      this.notePersistFailure()
       return false
     }
     const archiveMs = this.nowMs() - archiveStartedAt
@@ -1022,6 +1144,9 @@ export class UnsavedRecoveryCoordinator {
     this.notifyTiming(timing)
     if (attempt.persisted) {
       this.persistedStateValue = stampOf(input)
+      this.notePersistSuccess()
+    } else {
+      this.notePersistFailure()
     }
     const result: UnsavedRecoveryPersistResult = {
       status: attempt.persisted ? 'persisted' : 'failed',
@@ -1271,6 +1396,7 @@ export class UnsavedRecoveryCoordinator {
       this.emitTiming(timing)
       if (attempt.persisted) {
         this.persistedStateValue = stampOf(writeInput)
+        this.notePersistSuccess()
       }
       const result: UnsavedRecoveryPersistResult = {
         status: attempt.persisted ? 'persisted' : 'failed',
@@ -1299,6 +1425,7 @@ export class UnsavedRecoveryCoordinator {
     result: UnsavedRecoveryPersistResult,
   ): void {
     if (this.active !== run) return
+    if (result.status === 'failed') this.notePersistFailure()
     const currentHandle = this.activeHandle
     this.activeHandle = null
     if (currentHandle !== null) {
@@ -1356,7 +1483,6 @@ export class UnsavedRecoveryCoordinator {
     }
     const serializeMs = this.nowMs() - serializeStartedAt
     if (serialized === null) {
-      this.storageFailureCountValue += 1
       return {
         persisted: false,
         reason: 'oversized',
@@ -1372,7 +1498,6 @@ export class UnsavedRecoveryCoordinator {
       return { persisted: true, serializeMs, storageMs }
     } catch {
       const storageMs = this.nowMs() - storageStartedAt
-      this.storageFailureCountValue += 1
       return {
         persisted: false,
         reason: 'storage-refused',
