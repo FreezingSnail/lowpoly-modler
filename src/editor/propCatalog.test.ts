@@ -135,4 +135,20 @@ describe('built-in prop catalog pilot', () => {
     expect(grip.groups.find(group => group.extras?.modlerFit === 'grip')?.position).toEqual({x:0,y:.444,z:.14})
     expect(open.parts.find(part => part.id === 'open-hand-finger-0')?.parentGroupId).not.toBe('group-prop-open-hand')
   })
+
+  it.each(['handle','cart-chassis','axle','seat','bolt','headlamp','gear','pipe-elbow','vent','thruster','control-lever'])('authors R4 mechanical controls for %s while preserving rest geometry', id => {
+    expect(worldMatrices(buildProp(id))).toEqual(worldMatrices(buildPropSource(id)))
+  })
+
+  it('keeps each cart axle hitch attached to its matching axle control', () => {
+    const cart = buildProp('cart-chassis')
+    const joints = cart.groups.filter(group => group.id.includes('-joint-'))
+    const rear = joints.find(group => group.name === 'Rear axle')
+    const front = joints.find(group => group.name === 'Front axle')
+    expect(rear).toBeDefined()
+    expect(front).toBeDefined()
+    expect(cart.groups.filter(group => group.extras?.socket !== undefined).map(group => group.parentGroupId)).toEqual([
+      rear?.id, rear?.id, front?.id, front?.id,
+    ])
+  })
 })

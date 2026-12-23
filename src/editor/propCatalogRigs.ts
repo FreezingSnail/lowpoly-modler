@@ -64,6 +64,27 @@ export const catalogJointDefinitions: Readonly<Record<string, readonly CatalogJo
   boot: [joint('ankle', 'Boot upper', [-.16, .16, 0], ['ankle', 'tongue', 'lace-0', 'lace-1', 'lace-2'])],
   backpack: [joint('flap', 'Backpack flap', [0, 1.26, .04], ['lid'])],
   wheel: [joint('wheel-hub', 'Wheel', [0, 0, 0], ['tire', 'rim', 'hub'])],
+  handle: [
+    joint('left-grip', 'Left end grip', [-.53, .10, 0], ['end-left']),
+    joint('right-grip', 'Right end grip', [.53, .10, 0], ['end-right']),
+  ],
+  'cart-chassis': [
+    joint('rear-axle', 'Rear axle', [-.52, .5, 0], ['axle--1', 'socket-0', 'socket-1']),
+    joint('front-axle', 'Front axle', [.52, .5, 0], ['axle-1', 'socket-2', 'socket-3']),
+  ],
+  axle: [joint('axle-shaft', 'Axle', [0, .1, 0], ['shaft', 'cap-left', 'cap-right'])],
+  seat: [joint('seat-cushion', 'Seat cushion', [0, .55, 0], ['cushion'])],
+  bolt: [joint('bolt-head', 'Bolt head', [0, .55, 0], ['head'])],
+  headlamp: [joint('headlamp-aim', 'Headlamp', [0, .34, -.08], ['housing', 'lens'])],
+  gear: [joint('gear', 'Gear', [0, .5, 0], ['core', 'bore', ...Array.from({ length: 8 }, (_, i) => `tooth-${i}`)])],
+  'pipe-elbow': [joint('pipe', 'Pipe elbow', [0, .52, 0], ['bend', 'inlet', 'outlet'])],
+  vent: Array.from({ length: 5 }, (_, i) => joint(`slat-${i}`, `Vent slat ${i + 1}`, [0, .5 + [-.28, -.14, 0, .14, .28][i], .12], [`slat-${i}`])),
+  thruster: [
+    joint('nozzle', 'Exhaust nozzle', [0, .22, 0], ['nozzle', 'core']),
+    joint('fin-left', 'Left stabilizer fin', [-.38, .62, 0], ['fin-0']),
+    joint('fin-right', 'Right stabilizer fin', [.38, .62, 0], ['fin-1']),
+  ],
+  'control-lever': [joint('lever', 'Lever', [0, .24, 0], ['stem', 'grip'])],
   hinge: [joint('hinge-leaf', 'Left hinge leaf', [-.54, .5, 0], ['leaf-left', 'screw-0-0', 'screw-0-1'])],
   crate: [joint('crate-handle', 'Crate handle', [0, .82, 0], ['handle'])],
 }

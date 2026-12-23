@@ -1,5 +1,6 @@
 import type { ProjectDocument } from './document'
 import { makeProp, palette as c, qX90, type Piece } from './propCatalogAssets'
+import { rigBuiltInProp } from './propCatalogRigs'
 
 export interface WheelOptions {
   /** Overall diameter in scene units. */
@@ -36,7 +37,7 @@ function validate(options: WheelOptions): void {
 }
 
 /** Build a deterministic, editable wheel with stable part ids and an axle socket. */
-export function createConfiguredWheel(options: WheelOptions): ProjectDocument {
+export function createConfiguredWheelSource(options: WheelOptions): ProjectDocument {
   validate(options)
   const radius = options.diameter / 2
   const hubRadius = radius * 0.24
@@ -63,4 +64,8 @@ export function createConfiguredWheel(options: WheelOptions): ProjectDocument {
     name: 'Axle socket', role: 'mount', fit: 'axle', spanM: 0.1,
     position: [0, 0, 0], rotation: qX90,
   })
+}
+
+export function createConfiguredWheel(options: WheelOptions): ProjectDocument {
+  return rigBuiltInProp('wheel', createConfiguredWheelSource(options))
 }
