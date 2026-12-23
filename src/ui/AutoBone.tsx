@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react'
-import { axes, testBend, curvedChain, bodyFit, bonePlan, straightChain, type BoneAxis } from '../editor/autoBone'
+import { axes, resizePins, testBend, curvedChain, bodyFit, bonePlan, straightChain, type BoneAxis } from '../editor/autoBone'
 import type { ProjectDocument } from '../editor/document'
 import type { CatalogJointDefinition } from '../editor/propCatalogRigs'
 
@@ -102,8 +102,11 @@ function Chain({fit,apply,viewport,doc,preview}: Props & {fit: ReturnType<typeof
     <label>Direction <select value={axis} onChange={e => { setOwners(new Map()); setAxis(e.target.value as BoneAxis) }}>
       {axes.map(a => <option key={a} disabled={fit.bounds.size[a]<1e-6}>{a}</option>)}
     </select></label>
-    <label>Segments <input type="number" min={1} max={32} disabled={(!layout && fit.units.length===1) || pins.size>0} title="Clear pins before changing segment count"
-      value={count} onChange={e => { setOwners(new Map()); setCount(Math.min(32,Math.max(1,Math.round(Number(e.target.value))))) }} /></label>
+    <label>Segments <input type="number" min={1} max={32} disabled={!layout && fit.units.length===1}
+      value={count} onChange={e => { const n=Math.min(32,Math.max(1,Math.round(Number(e.target.value))))
+        const next=resizePins(pins,count,n)
+        if (!next) { setBend('Clear interior pins before reducing the segment count.'); return }
+        setPins(next); setOwners(new Map()); setCount(n) }} /></label>
     <button type="button" aria-pressed={reverse} onClick={() => { setPins(new Map([...pins].map(([i,p])=>[count-i,p]))); setReverse(!reverse); setOwners(new Map()) }}>Reverse</button>
     <ol>{chain.map(b => <li key={b.id}>{b.name} {!layout && <button type="button" disabled={invalid}
       onClick={()=>{

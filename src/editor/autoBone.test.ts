@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { createPart, createProject } from './document'
 import { createBoxMesh } from './primitives'
-import { testBend, bodyFit, curvedChain, bonePlan, rigBody, straightChain } from './autoBone'
+import { resizePins, testBend, bodyFit, curvedChain, bonePlan, rigBody, straightChain } from './autoBone'
 import { EditorSession } from './session'
 import { computeNodesBounds } from './groupNodes'
 
@@ -49,4 +49,11 @@ it('bends only the temporary candidate and commits at rest',()=>{
   expect(preview.groups[2].rotation.z).toBeGreaterThan(0)
   expect(doc.groups).toEqual([])
   expect(rigBody(doc,'auto-bone-test',plan).groups[2].rotation.z).toBe(0)
+})
+it('retains pinned locations in order or rejects undersized chains',()=>{
+  const p=straightChain(bodyFit(doc,ids),4,false,'x')
+  const pins=new Map([[0,p[0]],[2,p[2]],[3,p[3]],[4,p[4]]])
+  expect(resizePins(pins,4,2)).toBeNull()
+  expect([...resizePins(pins,4,3)!.values()]).toEqual([...pins.values()])
+  expect(resizePins(pins,4,8)?.get(8)).toEqual(p[4])
 })

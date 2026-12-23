@@ -103,3 +103,18 @@ export function testBend(doc:ProjectDocument, chain:CatalogJointDefinition[], in
   joint.rotation = {x:0,y:0,z:0,w:Math.cos(half),[axis==='x'?'z':'x']:Math.sin(half)}
   return result
 }
+
+/** Keep endpoints fixed and make room for every interior pin in order. */
+export function resizePins(pins: ReadonlyMap<number,Vec3>, previous:number, count:number) {
+  const next = new Map<number,Vec3>()
+  const inside = [...pins.keys()].filter(i=>i>0 && i<previous).sort((a,b)=>a-b)
+  if (inside.length >= count) return null
+  if (pins.has(0)) next.set(0,pins.get(0)!)
+  let prior=0
+  inside.forEach((i,k)=>{
+    prior=Math.min(count-inside.length+k, Math.max(prior+1, Math.round(i*count/previous)))
+    next.set(prior,pins.get(i)!)
+  })
+  if (pins.has(previous)) next.set(count,pins.get(previous)!)
+  return next
+}
