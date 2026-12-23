@@ -30,17 +30,35 @@ function Chain({fit,apply}: Props & {fit: ReturnType<typeof bodyFit>}) {
   const [count,setCount] = useState(Math.min(12,fit.units.length))
   const [reverse,setReverse] = useState(false)
   const [axis,setAxis] = useState<BoneAxis>(fit.axis)
+  const [owners,setOwners] = useState(new Map<string,string>())
   const points = straightChain(fit,count,reverse,axis)
   const chain = bonePlan(fit,points)
+  for (const [id,owner] of owners) {
+    for (const b of chain) b.members = b.members.filter(member => member !== id)
+    const bone = chain.find(b => b.id === owner)
+    if (bone) bone.members = [...bone.members,id]
+  }
   return <>
     {fit.units.length === 1 && <p>One piece moves as a rigid body. Split it into parts to bend it.</p>}
-    <label>Direction <select value={axis} onChange={e => setAxis(e.target.value as BoneAxis)}>
+    <label>Direction <select value={axis} onChange={e => { setOwners(new Map()); setAxis(e.target.value as BoneAxis) }}>
       {axes.map(a => <option key={a} disabled={fit.bounds.size[a]<1e-6}>{a}</option>)}
     </select></label>
     <label>Segments <input type="number" min={1} max={32} disabled={fit.units.length===1}
-      value={count} onChange={e => setCount(Math.min(32,Math.max(1,Math.round(Number(e.target.value)))))} /></label>
-    <button type="button" aria-pressed={reverse} onClick={() => setReverse(!reverse)}>Reverse</button>
+      value={count} onChange={e => { setOwners(new Map()); setCount(Math.min(32,Math.max(1,Math.round(Number(e.target.value))))) }} /></label>
+    <button type="button" aria-pressed={reverse} onClick={() => { setReverse(!reverse); setOwners(new Map()) }}>Reverse</button>
     <ol>{chain.map(b => <li key={b.id}>{b.name} · {b.members.map(id => fit.units.find(u=>u.id===id)?.name).join(', ') || 'Empty'}</li>)}</ol>
-    <button type="button" onClick={() => apply(chain)}>Apply rig</button>
+    {fit.units.length > 1 && <details>
+      <summary>Assign parts</summary>
+      <p>Changing count, direction or order resets assignments.</p>
+      {fit.units.map(unit => <label key={unit.id}>{unit.name}
+        <select value={chain.find(b => b.members.includes(unit.id))?.id ?? ''}
+          onChange={e => setOwners(new Map(owners).set(unit.id,e.target.value))}>
+          <option value="">Leave outside rig</option>
+          {chain.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+        </select>
+      </label>)}
+      <button type="button" onClick={() => setOwners(new Map())}>Reset assignments</button>
+    </details>}
+    <button type="button" disabled={!chain.some(b => b.members.length)} onClick={() => apply(chain)}>Apply rig</button>
   </>
 }
