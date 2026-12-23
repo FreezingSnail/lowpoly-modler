@@ -41,3 +41,14 @@ flowchart LR
 For a four-piece tail, use four movable owners at the starts of four spans. The fifth endpoint defines the last span and has no independent moving geometry. Give its handle to the final owner. A fin follows its chosen segment as a whole. Rotate the second control and compare all descendant samples to the expected rigid transform. Confirm the first segment, unrelated prop and other scene branches retain their baseline transforms.
 
 An unsplit continuous mesh cannot flex just because a skeleton guide is visible. Test the difference between a whole-body root and an empty native chain before promising motion. Splitting geometry, weight painting, deformable skinning and automatic recognition of a branched humanoid are separate research questions. The initial tool uses manual corrections for ambiguous paths.
+
+## Approved detailed hands
+
+The user identified and authorized the hand assemblies in `railgun test.lowpoly` under `Manta / mock-hands`. The two ancestors and the hand roots had identity transforms. The extraction retains native units, the original face colors, all mesh vertices and the left glove’s nested finger controls. The library creates additional digit pivots at the proximal vertex rings and positions the wrist pivots at the palm seams.
+
+| Variant | Source root | Parts | Vertices |
+| --- | --- | --- | --- |
+| Detailed right grip | hand-R | 8 | 392 |
+| Detailed left support | hand-L | 11 | 584 |
+
+[Rest pose checks](../../../../src/editor/detailedHands.test.ts) compare every hand mesh and world matrix. [Socket checks](../../../../src/viewport/propPlacementSockets.test.ts) verify placement at a compatible handle. The socket solver preserves scale. The original 0.04 m grip and the catalog handle’s 0.13 m span differ, so inspect physical clearance and adjust the handle size for a close fit.

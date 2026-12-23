@@ -25,9 +25,13 @@ Keep camera and tool gestures mutually exclusive. Preserve tool focus when selec
 * [Implementation plan](implementation/plan.md) gives the sequence, dependencies, implementation guidance and integrated demos. [Verification guide](research/verification.md) defines the host and human evidence.
 * The [previous desktop review](../2026-12-22-beginner-workspace/design/desktop-usability.md) and [individual bone behaviors](../2026-12-22-beginner-workspace/design/prop-bones.md) remain the visual and asset references.
 
-## Open questions and handoff
+## Implementation handoff
 
-The actual Medusa source remains unverified. R9 is blocked on that source, R3 and L1. The post-insertion camera cause and exact Shape disappearance path require host reproduction. Verify real layouts and novice behavior separately under `lowpoly-modler-l5f1` and `lowpoly-modler-wie7`. A single mesh can move rigidly or receive an empty layout. Smooth skin deformation is outside the basic tool.
+The user confirmed the intended source and approved inclusion of the hands from `railgun test.lowpoly`. The approved assembly is named Manta in that file. Its two variants bring the library to 42 assets. See [the extraction record](research/rigs.md#approved-detailed-hands). Earlier source questions in the design record predate that confirmation.
+
+[Auto Bone instructions](../../../manual/pages/animation/animate-mode-timeline.html) cover rigid chains, temporary bends and continuous meshes. The [navigation guide](../../../manual/pages/getting-started/navigation-selection.html) covers repeat placement and Shift orbit.
+
+For desktop acceptance run `node test/desktop/dom/viewport-camera-flow.mjs --prop-orbit` on a host with localhost and Chrome available. This mode uses a temporary profile and reports camera deltas and scene revisions without captures. The implementation environment denied localhost binds. Host layout and interaction checks are tracked under `lowpoly-modler-l5f1` and novice observations under `lowpoly-modler-wie7`.
 
 Use the live queue when starting an implementation session.
 
