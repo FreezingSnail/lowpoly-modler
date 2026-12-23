@@ -6,7 +6,7 @@ import { Worker } from 'node:worker_threads'
 import { createGroup, createPart, createProject } from '../../../src/editor/document.ts'
 import { createSphereMesh } from '../../../src/editor/primitives.ts'
 import { clipPoseOverrides, resolveClipTracks, sampleClipPose } from '../../../src/editor/animationPose.ts'
-import { reviewMotion } from '../../../src/editor/automaticMotionReview.ts'
+import { packAutomaticMotionReviewDocument, reviewMotion } from '../../../src/editor/automaticMotionReview.ts'
 import { AnimationTimelineController } from '../../../src/ui/animationTimelineController.ts'
 import { DocumentScene } from '../../../src/viewport/sceneObjects.ts'
 import { ModelDisplayController } from '../../../src/viewport/modelDisplay.ts'
@@ -104,17 +104,14 @@ try {
 // Keep every pivot, rest transform and key, but send mesh data only for the
 // requested parts. This experiment covers explicit part IDs, no group queries.
 const spec = { clipId: clip.id, start: 0, end: 96, step: 1, partIds: parts.slice(-24).map(p => p.id) }
-const requested = new Set(spec.partIds)
-const scoped = {
-  ...doc,
-  parts: parts.map(p => requested.has(p.id) ? p : { ...p, mesh: { vertices: [], faces: [] } }),
-}
+const scoped = packAutomaticMotionReviewDocument(doc, spec)
 const reference = reviewMotion(doc, spec)
 assert.deepEqual(reviewMotion(scoped, spec), reference)
 assert.equal(reference.sampledFrameCount, 97)
 assert.equal(reference.partial, false)
 assert.ok(reference.pairs.length > 0)
 console.log('Matching review results', reference.pairs.length, 'pairs, partial', reference.partial)
+measure('Production pack requested review document', () => packAutomaticMotionReviewDocument(doc, spec), 15)
 measure('Automatic review of 24 parts across 97 frames', () => reviewMotion(scoped, spec), 5)
 
 // Reuse one Node worker so that startup and application logic do not enter

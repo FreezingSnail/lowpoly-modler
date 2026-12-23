@@ -33117,14 +33117,18 @@ export function createLiveEditorApi(
         const query = value as MotionAnalysisInspectionQuery
         const document = session.committedDocument
         const revision = session.revision
+        const sessionGeneration = session.generation
         const generation = currentGenerationToken(document)
         const result = api.inspectDetails({ ...query, autoPairs: false }, execution) as MotionAnalysisInspectionResult
+        const stale = () => revision !== session.revision || sessionGeneration !== session.generation ||
+          generation !== currentGenerationToken(session.committedDocument) || execution.isCurrent?.() === false
         const findings = await runMotionReview(document, { clipId: query.clipId, ...query.frameRange,
           partIds: query.targetIds, intendedPairs: query.pairs?.map(pair => pair.partIds),
-          tolerance: query.tolerance, maxPairs: 64 }, execution.signal).catch(() =>
-            failInspection('invalid-arguments', 'Review interrupted or too large. Narrow the clip range or targets.'))
-        if (revision !== session.revision || generation !== currentGenerationToken(session.committedDocument) ||
-            execution.isCurrent?.() === false) failInspection('stale-revision', 'Inspect the current scene again')
+          tolerance: query.tolerance, maxPairs: 64 }, execution.signal).catch(() => {
+            if (stale()) failInspection('stale-revision', 'Inspect the current scene again')
+            failInspection('invalid-arguments', 'Review interrupted or too large. Narrow the clip range or targets.')
+          })
+        if (stale()) failInspection('stale-revision', 'Inspect the current scene again')
         return withMotionFindings(result, findings)
       }
       if (

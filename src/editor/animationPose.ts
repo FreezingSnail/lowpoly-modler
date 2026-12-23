@@ -465,8 +465,9 @@ export function localPosesEqual(
 export function evaluateLoopClosure(
   document: ProjectDocument,
   clip: AnimationClip,
+  resolvedTracks: readonly ResolvedClipTrack[] = resolveClipTracks(document, clip),
 ): LoopClosureReport {
-  const tracks = resolveClipTracks(document, clip)
+  const tracks = resolvedTracks
   const mismatches: LoopClosureMismatch[] = []
 
   for (const track of tracks) {

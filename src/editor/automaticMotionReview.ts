@@ -1,5 +1,5 @@
 import type { ProjectDocument, PartRecord } from './document'
-import { clipPoseOverrides, evaluateLoopClosure } from './animationPose'
+import { evaluateLoopClosure, resolveClipTracks, sampleClipPose } from './animationPose'
 import { createNodeWorldMatrix } from '../scene/sceneMath'
 import { collectGroupPartIds } from './groupNodes'
 import {
@@ -48,6 +48,36 @@ export interface AutomaticMotionReview {
   unsampledFrameCount: number
   loopClosed: boolean
   minimumGroundY: number | null
+}
+
+/** Pack a worker document without sending texture pixels or unrelated meshes.
+ * All node metadata and clip tracks remain so sampled ancestors, rest poses,
+ * and whole-clip closure keep the same semantics in the worker.
+ */
+export function packAutomaticMotionReviewDocument(
+  document: ProjectDocument,
+  spec: Pick<AutomaticMotionReviewSpec, 'partIds'>,
+): ProjectDocument {
+  const requested = spec.partIds
+  if (requested === undefined) {
+    return { ...document, textures: [], materials: [] }
+  }
+  const geometryIds = new Set<string>()
+  for (const id of requested) {
+    if (document.parts.some((part) => part.id === id)) geometryIds.add(id)
+    if (document.groups.some((group) => group.id === id)) {
+      for (const partId of collectGroupPartIds(document, id)) geometryIds.add(partId)
+    }
+  }
+  const emptyMesh: PartRecord['mesh'] = { vertices: [], faces: [] }
+  return {
+    ...document,
+    textures: [],
+    materials: [],
+    parts: document.parts.map((part) =>
+      geometryIds.has(part.id) ? part : { ...part, mesh: emptyMesh },
+    ),
+  }
 }
 
 function overlaps(a: SurfaceBounds, b: SurfaceBounds): boolean {
@@ -100,6 +130,8 @@ export function reviewMotion(
   }
   parts.sort((a, b) => a.id.localeCompare(b.id))
   if (parts.length > 128) throw Error('Narrow the review to 128 parts')
+  const resolvedTracks = resolveClipTracks(document, clip)
+  const loopClosed = evaluateLoopClosure(document, clip, resolvedTracks).closed
   const frames: number[] = []
   for (let frame = spec.start; frame <= spec.end; frame += spec.step) frames.push(frame)
   if (frames.at(-1) !== spec.end) frames.push(spec.end)
@@ -115,7 +147,7 @@ export function reviewMotion(
 
   sampling: for (const frame of frames) {
     sampledFrameCount++
-    const overrides = clipPoseOverrides(document, clip, frame)
+    const overrides = sampleClipPose(resolvedTracks, frame)
     const geometry = new Map(parts.map((part) => [part.id, createSurfaceGeometryNode(
       part.mesh,
       createNodeWorldMatrix(part, document, overrides, groups),
@@ -168,7 +200,7 @@ export function reviewMotion(
     skipped,
     partial,
     sampledFrameCount, unsampledFrameCount: spec.end - spec.start + 1 - sampledFrameCount,
-    loopClosed: evaluateLoopClosure(document, clip).closed,
+    loopClosed,
     minimumGroundY: Number.isFinite(minimumGroundY) ? minimumGroundY : null,
   }
 }

@@ -1,9 +1,10 @@
 import { reviewMotion } from './automaticMotionReview'
 
 self.onmessage = ({ data }) => {
+  const { requestId } = data
   try {
-    self.postMessage({ result: reviewMotion(data.document, data.spec) })
-  } catch {
-    self.postMessage({ error: 'Automatic review requires at most 128 parts and 256 samples.' })
+    self.postMessage({ requestId, result: reviewMotion(data.document, data.spec) })
+  } catch (error) {
+    self.postMessage({ requestId, error: error instanceof Error ? error.message : 'Automatic motion review failed.' })
   }
 }
