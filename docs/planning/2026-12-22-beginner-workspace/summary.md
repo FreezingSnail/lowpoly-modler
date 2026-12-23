@@ -15,6 +15,8 @@
 
 ## Reading order
 
+For the next UI review, start with the [desktop usability proposal](design/desktop-usability.md). It follows one hand from Add through editing and animation, records the Shift-drag decision and distinguishes feedback from experiments. The original rollout remains paused.
+
 1. [Implementation plan](implementation/plan.md) maps all 19 Beads, dependencies, release cuts, tests and demos.
 2. [Detailed design](design/detailed-design.md) covers navigation, placement, storage, data isolation and error handling.
 3. [Catalog brief](implementation/catalog.md) defines 12, 24 and 40 item milestones and hand sourcing.
