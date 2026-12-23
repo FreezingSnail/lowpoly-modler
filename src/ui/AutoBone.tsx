@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react'
-import { axes, bodyFit, bonePlan, straightChain, type BoneAxis } from '../editor/autoBone'
+import { axes, curvedChain, bodyFit, bonePlan, straightChain, type BoneAxis } from '../editor/autoBone'
 import type { ProjectDocument } from '../editor/document'
 import type { CatalogJointDefinition } from '../editor/propCatalogRigs'
 
@@ -47,7 +47,10 @@ function Chain({fit,apply,viewport}: Props & {fit: ReturnType<typeof bodyFit>}) 
   const [owners,setOwners] = useState(new Map<string,string>())
   const [pins,setPins] = useState(new Map<number,Vec3>())
   const [constraint,setConstraint] = useState<BoneAxis | ''>('')
-  const points = straightChain(fit,count,reverse,axis).map((p,i)=>pins.get(i) ?? p)
+  const [curve,setCurve] = useState(false)
+  const fitted = useMemo(()=>curvedChain(fit,count,axis),[fit,count,axis])
+  const path = curve ? fitted.points : straightChain(fit,count,false,axis)
+  const points = (reverse ? [...path].reverse() : path).map((p,i)=>pins.get(i) ?? p)
   function pin(i:number,point:Vec3) {
     setPins(new Map(pins).set(i, constraint ? {...points[i],[constraint]:point[constraint]} : point))
   }
@@ -86,6 +89,9 @@ function Chain({fit,apply,viewport}: Props & {fit: ReturnType<typeof bodyFit>}) 
       </label>
       {layout && <p>The mesh stays in place. Attach separate parts to these pivots in Rig.</p>}
     </>}
+    {fit.units.length > 1 && <label><input type="checkbox" checked={curve}
+      onChange={e=>setCurve(e.target.checked)}/>Follow curve</label>}
+    {curve && fitted.uncertain && <p role="status">Check for gaps or separate limbs. Adjust joints or select a single branch.</p>}
     <label>Direction <select value={axis} onChange={e => { setOwners(new Map()); setAxis(e.target.value as BoneAxis) }}>
       {axes.map(a => <option key={a} disabled={fit.bounds.size[a]<1e-6}>{a}</option>)}
     </select></label>

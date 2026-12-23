@@ -51,3 +51,46 @@ export function rigBody(doc: ProjectDocument, rootId: string, chain: CatalogJoin
   if (validateProjectDocument(result).length) throw Error('Invalid rig. Adjust the chain before applying.')
   return result
 }
+
+/** Give each part one vote per slice so dense meshes cannot bias the center. */
+export function curvedChain(fit: ReturnType<typeof bodyFit>, count:number, axis:BoneAxis) {
+  const sorted = [...fit.units].sort((a,b)=>a.center[axis]-b.center[axis])
+  const slices: Vec3[] = []
+  const tolerance = fit.bounds.size[axis]/(count*4)
+  let uncertain = axes.some(a=>a!==axis && fit.bounds.size[a]>=fit.bounds.size[axis]*.85)
+  for (let i=0;i<sorted.length;) {
+    const start=i++
+    while (i<sorted.length && sorted[i].center[axis]-sorted[start].center[axis]<tolerance) i++
+    const slice=sorted.slice(start,i)
+    const p={...slice[0].center}
+    for (const a of axes) {
+      const values=slice.map(u=>u.center[a]).sort((x,y)=>x-y)
+      p[a]=(values[Math.floor((values.length-1)/2)]+values[Math.floor(values.length/2)])/2
+      if (values.at(-1)!-values[0]>tolerance*2) uncertain=true
+    }
+    if (start && slice[0].min[axis]-sorted[start-1].max[axis]>2*tolerance) uncertain=true
+    slices.push(p)
+  }
+  const path = [{...slices[0],[axis]:fit.bounds.min[axis]}, ...slices.map((p,i)=>{
+    const q={...p}
+    for (const a of axes) if (i && i<slices.length-1 && a!==axis)
+      q[a]=(slices[i-1][a]+2*p[a]+slices[i+1][a])/4
+    return q
+  }),{...slices.at(-1)!,[axis]:fit.bounds.max[axis]}]
+  const lengths=[0]
+  for (let i=1;i<path.length;i++) lengths.push(lengths[i-1]+Math.hypot(...axes.map(a=>path[i][a]-path[i-1][a])))
+  const points = Array.from({length:count+1},(_,i)=>{
+    if (!i) return path[0]
+    if (i===count) return path.at(-1)!
+    const d=lengths.at(-1)!*i/count
+    const j=lengths.findIndex(length=>length>=d)
+    const t=(d-lengths[j-1])/(lengths[j]-lengths[j-1])
+    const p={...path[j-1]}
+    for (const a of axes) p[a]+=t*(path[j][a]-p[a])
+    const seam=sorted.slice(1).map((u,k)=>(u.min[axis]+sorted[k].max[axis])/2)
+      .find(v=>Math.abs(v-p[axis])<tolerance*.5)
+    if (seam!==undefined) p[axis]=seam
+    return p
+  })
+  return {points, uncertain}
+}
