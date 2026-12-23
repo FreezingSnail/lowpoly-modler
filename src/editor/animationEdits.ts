@@ -455,6 +455,58 @@ export function closeLoop(
   return replaceClip(document, clipId, () => ({ ...clip, tracks }))
 }
 
+/** Copy selected closed local tracks into an empty destination clip. */
+export function repeatNodeTracks(
+  document: ProjectDocument,
+  sourceClipId: string,
+  targetClipId: string,
+  nodeIds: readonly string[],
+  cycles: number,
+  allowDisjointAppend = false,
+): ProjectDocument {
+  const source = findClip(document, sourceClipId)
+  const target = findClip(document, targetClipId)
+  if (source.id === target.id) throw new Error('source and target clips must differ')
+  if (!source.loop || !target.loop) throw new Error('source and target clips must loop')
+  if (!Number.isSafeInteger(cycles) || cycles < 2 || cycles > 32) throw new Error('cycles must be a safe integer from 2 through 32')
+  const endFrame = source.endFrame * cycles
+  if (!Number.isSafeInteger(endFrame) || target.endFrame !== endFrame) throw new Error('target duration must equal cycles × source endFrame using safe integer arithmetic')
+  if (nodeIds.length < 1 || nodeIds.length > 32 || new Set(nodeIds).size !== nodeIds.length) throw new Error('nodeIds must contain 1–32 distinct ids')
+  if ((!allowDisjointAppend && target.tracks.length) || (target.cameraTracks?.length ?? 0) || (target.cameraCuts?.length ?? 0) || (target.markers?.length ?? 0) || (target.textureKeys?.length ?? 0)) throw new Error('target clip must have no existing tracks or unrelated lanes')
+  if (nodeIds.some(nodeId => target.tracks.some(track => track.nodeId === nodeId))) throw new Error('target already contains a selected node track')
+  const resolved = new Map(resolveClipTracks(document, source).map(track => [track.nodeId, track]))
+  const selected = nodeIds.map(nodeId => {
+    const original = source.tracks.find(track => track.nodeId === nodeId)
+    const track = resolved.get(nodeId)
+    const node = document.parts.find(item => item.id === nodeId) ?? document.groups.find(item => item.id === nodeId)
+    if (!original || !track || !node) throw new Error(`source has no track for node "${nodeId}"`)
+    const closure = evaluateLoopClosure(document, { ...source, tracks: [original] })
+    if (!closure.closed) throw new Error(`source track for node "${nodeId}" does not close`)
+    const count = cycles * (track.keys.length - 1) + 1
+    if (count > 2048) throw new Error(`repeated track for node "${nodeId}" exceeds 2048 keys`)
+    return { nodeId, track, original, count }
+  })
+  const generatedCount = selected.reduce((sum, item) => sum + item.count, 0)
+  if (!Number.isSafeInteger(generatedCount) || generatedCount > 8192) throw new Error('repeat command exceeds 8192 generated keys')
+  const tracks = selected.map(({ nodeId, track, original }) => {
+    // Preserve authored quaternion signs and optional scale. The evaluator
+    // supplies only implicit rest and held endpoint keys.
+    const authored = new Map(original.keys.map(key => [key.frame, key]))
+    const keys: PoseKey[] = []
+    for (let cycle = 0; cycle < cycles; cycle += 1) {
+      const limit = cycle === cycles - 1 ? track.keys.length : track.keys.length - 1
+      for (let index = 0; index < limit; index += 1) {
+        const key = authored.get(track.keys[index].frame) ?? track.keys[index]
+        keys.push({ ...key, frame: key.frame + cycle * source.endFrame,
+          position: { ...key.position }, rotation: { ...key.rotation },
+          ...(key.scale === undefined ? {} : { scale: { ...key.scale } }) })
+      }
+    }
+    return { nodeId, keys }
+  })
+  return replaceClip(document, targetClipId, clip => ({ ...clip, tracks: [...clip.tracks, ...tracks] }))
+}
+
 function requireCamera(
   document: ProjectDocument,
   cameraId: string,

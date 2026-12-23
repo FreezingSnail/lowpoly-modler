@@ -32,6 +32,7 @@ import {
   moveKey,
   moveKeyEdit,
   renameClip,
+  repeatNodeTracks,
   renameClipEdit,
   setCameraKey,
   setCameraKeyEdit,
@@ -48,6 +49,9 @@ import { deleteNode, deleteNodeEdit, renameNodeEdit } from './partEdits'
 import { duplicatePart } from './copyPart'
 import { createBoxMesh } from './primitives'
 import { EditorSession } from './session'
+import { createAnimationFixture } from './animationFixtures'
+import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
+import { sampleClipPose, resolveClipTracks } from './animationPose'
 
 const IDENTITY: Quaternion = { x: 0, y: 0, z: 0, w: 1 }
 
@@ -235,6 +239,60 @@ describe('clip edits', () => {
     expect(() => setClipLoop(document, 'clip-missing', true)).toThrow(
       'Cannot find',
     )
+  })
+
+  it('repeats closed selected tracks into one independent destination track', () => {
+    let doc = createClip(makeDocument(), { id: 'source', name: 'Source', endFrame: 24, loop: true })
+    doc = setKey(doc, 'source', 'part-door', key(0, { x: 0, y: 0, z: 0 }))
+    doc = setKey(doc, 'source', 'part-door', key(12, { x: 1, y: 0, z: 0 }, rotationY(90)))
+    doc = setKey(doc, 'source', 'part-door', key(24, { x: 0, y: 0, z: 0 }, { x: 0, y: -0, z: 0, w: -1 }))
+    doc = createClip(doc, { id: 'target', name: 'Target', endFrame: 48, loop: true })
+    const sourceSnapshot = doc.clips[0]
+    const result = repeatNodeTracks(doc, 'source', 'target', ['part-door'], 2)
+    expect(doc.clips[0]).toBe(sourceSnapshot)
+    expect(result.clips[0]).toBe(sourceSnapshot)
+    expect(result.clips[1].tracks[0].keys.map(k => k.frame)).toEqual([0, 12, 24, 36, 48])
+    expect(result.clips[1].tracks[0].keys[3].position.x).toBe(1)
+    expect(result.clips[1].tracks[0].keys[3].scale).toBeUndefined()
+    expect(result.clips[1].tracks[0].keys[4].rotation).toEqual(sourceSnapshot.tracks[0].keys[2].rotation)
+    expect(result.clips[1].tracks[0].keys[0]).not.toBe(result.clips[0].tracks[0].keys[0])
+  })
+
+  it('keeps repeat output through session undo/redo and archive round trip', () => {
+    const fixture = createAnimationFixture()
+    const source = { ...fixture.clips[0], loop: true }
+    const document: ProjectDocument = { ...fixture.project, clips: [source] }
+    const session = new EditorSession(document)
+    expect(session.apply(current => createClip(current, { id: 'long', name: 'Long', endFrame: 48, loop: true }))).toBe(true)
+    const beforeRepeat = session.document
+    expect(session.apply(current => repeatNodeTracks(current, source.id, 'long', ['left-foot'], 2))).toBe(true)
+    const expanded = session.document
+    expect(expanded.clips[0]).toEqual(beforeRepeat.clips[0])
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(beforeRepeat)
+    expect(session.redo()).toBe(true)
+    expect(session.document).toEqual(expanded)
+    const reopened = decodeProjectArchive(encodeProjectArchive(expanded))
+    const repeated = reopened.clips.find(clip => clip.id === 'long')!
+    const sourceResolved = resolveClipTracks(reopened, reopened.clips.find(clip => clip.id === source.id)!)
+    const expandedResolved = resolveClipTracks(reopened, repeated)
+    for (const frame of [0, 23.5, 24, 24.5, 48]) {
+      expect(sampleClipPose(expandedResolved, frame).get('left-foot')).toEqual(
+        sampleClipPose(sourceResolved, frame % 24).get('left-foot'),
+      )
+    }
+  })
+
+  it('rejects duplicate nodes, nonclosed seams and occupied destinations without mutation', () => {
+    let doc = createClip(makeDocument(), { id: 'source', name: 'Source', endFrame: 24, loop: true })
+    doc = setKey(doc, 'source', 'part-door', key(0))
+    doc = setKey(doc, 'source', 'part-door', key(24, { x: 1, y: 0, z: 0 }))
+    doc = createClip(doc, { id: 'target', name: 'Target', endFrame: 48, loop: true })
+    expect(() => repeatNodeTracks(doc, 'source', 'target', ['part-door', 'part-door'], 2)).toThrow(/distinct/)
+    expect(() => repeatNodeTracks(doc, 'source', 'target', ['part-door'], 2)).toThrow(/does not close/)
+    const occupied = setKey(doc, 'target', 'part-door', key(0))
+    expect(() => repeatNodeTracks(occupied, 'source', 'target', ['part-door'], 2)).toThrow(/no existing tracks/)
+    expect(doc.clips[1].tracks).toEqual([])
   })
 })
 
