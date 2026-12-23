@@ -125,3 +125,9 @@ bd prime                # Refresh Beads context
 
 **Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/SYNC_CONCEPTS.md for details and anti-patterns.
 <!-- END BEADS CODEX SETUP -->
+
+## Modler scene workflow
+
+Leave scene edits and animations open in Modler for live review. Use scene inspection for routine checks. Only render previews, generate snapshots, or export files when the user explicitly requests that output.
+
+For loop extension, playback diagnostics and selective brightness edits, use the [native authoring recipes](docs/planning/2026-12-21-salt-widow/implementation/workflows.md). Prefer bounded track and solid palette inspections. Check the active host catalog and preflight the pinned edit before applying it once.

@@ -75,3 +75,9 @@ _Add a brief overview of your project architecture_
 ## Conventions & Patterns
 
 _Add your project-specific conventions here_
+
+## Modler scene workflow
+
+Leave scene edits and animations open in Modler for live review. Use scene inspection for routine checks. Only render previews, generate snapshots, or export files when the user explicitly requests that output.
+
+For loop extension, playback diagnostics and selective brightness edits, use the [native authoring recipes](docs/planning/2026-12-21-salt-widow/implementation/workflows.md). Prefer bounded track and solid palette inspections. Check the active host catalog and preflight the pinned edit before applying it once.

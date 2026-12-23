@@ -72,6 +72,8 @@
     "bridge:selftest": "node scripts/bridge/protocol-selftest.mjs",
     "sidebar:layout": "node test/desktop/dom/sidebar-resize-layout.mjs",
     "desktop:test:viewport-performance": "node test/desktop/dom/viewport-performance-flow.mjs",
+    "benchmark:salt-widow": "LOWPOLY_SALT_WIDOW=1 vitest run scripts/benchmark/saltWidowD1.test.mjs",
+    "desktop:test:viewport-storm": "node test/desktop/dom/viewport-storm-flow.mjs",
     "desktop:test:viewport-lighting-performance": "LOWPOLY_FLOW_MODE=lighting node test/desktop/dom/viewport-performance-flow.mjs",
     "desktop:test:point-light-placement": "node test/desktop/dom/point-light-placement-flow.mjs",
     "desktop:test:lighting-preview-exit": "node test/desktop/dom/lighting-preview-exit-flow.mjs",
