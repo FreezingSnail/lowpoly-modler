@@ -69,6 +69,14 @@ export interface StrokeOptions {
   color: Rgba
   /** Square brush edge in whole pixels. Defaults to one texel. */
   brushSize?: number
+  /**
+   * History label scoped to this stroke's transaction (X13). Applied via
+   * `session.begin(label)` only after option validation succeeds, so a
+   * construction failure before `begin` never arms a one-shot label that
+   * could leak onto the next unrelated edit. Cancel discards it with the
+   * transaction; commit records it as the single undo entry's label.
+   */
+  historyLabel?: string
 }
 
 interface PreparedSample {
@@ -284,7 +292,7 @@ export class StrokeTransaction {
   constructor(session: EditorSession, options: StrokeOptions) {
     this.stroke = new PaintStroke(session.document, options)
     this.session = session
-    session.begin()
+    session.begin(options.historyLabel)
   }
 
   /** Whether the gesture can still receive samples. */

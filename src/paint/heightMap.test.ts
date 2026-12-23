@@ -7,7 +7,7 @@ import {
   type ProjectDocument,
   type TextureNormalMap,
 } from '../editor/document'
-import { EditorSession } from '../editor/session'
+import { DEFAULT_HISTORY_LABEL, EditorSession } from '../editor/session'
 import { fillFaceInDocument } from './fillFace'
 import {
   HEIGHT_NEUTRAL_VALUE,
@@ -499,5 +499,68 @@ describe('height gestures (one undo, cancel, colour untouched)', () => {
     stroke.cancel()
     expect(session.document).toBe(doc)
     expect(session.canUndo).toBe(false)
+  })
+
+  it('startup failure before assignment adds no entry and leaks no label (7mjw)', () => {
+    const { session } = sessionWithHeight()
+    expect(() =>
+      beginHeightStroke(session, { tool: 'pencil', value: 999, historyLabel: 'Paint height' }),
+    ).toThrow('Height value')
+    expect(() =>
+      beginHeightStroke(session, {
+        tool: 'pencil',
+        value: 64,
+        brushSize: 0,
+        historyLabel: 'Paint height',
+      }),
+    ).toThrow('brush size')
+    expect(session.isEditing).toBe(false)
+    expect(session.undoDepth).toBe(0)
+    expect(session.listHistoryEntries()).toEqual([])
+    expect(session.apply((d) => ({ ...d, name: `${d.name} next` }))).toBe(true)
+    expect(session.listHistoryEntries().map((entry) => entry.label)).toEqual([
+      DEFAULT_HISTORY_LABEL,
+    ])
+  })
+
+  it('successful height stroke keeps its label; cancel/no-op stay clean (7mjw)', () => {
+    const { session } = sessionWithHeight()
+    const sample = { textureId: 'page', slot: 0, faceId: 'face-front', x: 3, y: 3 }
+
+    const ok = beginHeightStroke(session, {
+      tool: 'pencil',
+      value: 64,
+      historyLabel: 'Paint height',
+    })
+    expect(ok.addSample(sample)).toBe(true)
+    expect(ok.commit()).toBe(true)
+    expect(session.listHistoryEntries().map((entry) => entry.label)).toEqual([
+      'Paint height',
+    ])
+
+    const cancelled = beginHeightStroke(session, {
+      tool: 'pencil',
+      value: 200,
+      historyLabel: 'Paint height',
+    })
+    cancelled.addSample({ ...sample, x: 4 })
+    cancelled.cancel()
+    expect(session.undoDepth).toBe(1)
+
+    const noop = beginHeightStroke(session, {
+      tool: 'pencil',
+      value: 64,
+      historyLabel: 'Paint height',
+    })
+    // Same value already written by the committed stroke: no change.
+    expect(noop.addSample(sample)).toBe(false)
+    expect(noop.commit()).toBe(false)
+    expect(session.undoDepth).toBe(1)
+
+    expect(session.apply((d) => ({ ...d, name: `${d.name} next` }))).toBe(true)
+    expect(session.listHistoryEntries().map((entry) => entry.label)).toEqual([
+      'Paint height',
+      DEFAULT_HISTORY_LABEL,
+    ])
   })
 })

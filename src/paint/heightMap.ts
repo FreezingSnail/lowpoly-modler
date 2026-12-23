@@ -581,6 +581,14 @@ export interface HeightStrokeOptions {
   value: number
   /** Square brush edge in whole pixels. Defaults to one texel. */
   brushSize?: number
+  /**
+   * History label scoped to this stroke's transaction (X13). Applied via
+   * `session.begin(label)` only after option validation succeeds, so a
+   * construction failure before `begin` never arms a one-shot label that
+   * could leak onto the next unrelated edit. Cancel discards it with the
+   * transaction; commit records it as the single undo entry's label.
+   */
+  historyLabel?: string
 }
 
 interface PreparedHeightSample {
@@ -843,7 +851,7 @@ export class HeightStrokeTransaction {
   constructor(session: EditorSession, options: HeightStrokeOptions) {
     this.stroke = new HeightPaintStroke(session.document, options)
     this.session = session
-    session.begin()
+    session.begin(options.historyLabel)
   }
 
   get isActive(): boolean {

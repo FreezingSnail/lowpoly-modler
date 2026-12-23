@@ -8,7 +8,7 @@ import {
   type TextureRecord,
   type Uv,
 } from '../editor/document'
-import { EditorSession } from '../editor/session'
+import { DEFAULT_HISTORY_LABEL, EditorSession } from '../editor/session'
 import { PAINT_PAGE_HEIGHT, PAINT_PAGE_WIDTH } from './allocateUv'
 import { slotPixelRect } from './pixelCoordinates'
 import {
@@ -719,5 +719,108 @@ describe('PaintStroke', () => {
     expect(
       () => beginStroke(session, { tool: 'pencil', color: INK, brushSize: 0 }),
     ).toThrow('brush size')
+  })
+})
+
+describe('PaintStroke history label scoping (7mjw)', () => {
+  function nextUnlabeledLabel(session: EditorSession): string[] {
+    expect(session.apply((d) => ({ ...d, name: `${d.name} next` }))).toBe(true)
+    return session.listHistoryEntries().map((entry) => entry.label)
+  }
+
+  it('startup failure before assignment adds no entry and leaks no label to next edit', () => {
+    const fixture = createTwoFaceDocument()
+    const session = new EditorSession(fixture.document)
+
+    // Mirrors App.handlePaintStart: the label is offered with the stroke
+    // options, and construction throws before any stroke is assigned.
+    expect(() =>
+      beginStroke(session, {
+        tool: 'pencil',
+        color: [0, 0, 0, 300],
+        historyLabel: 'Paint stroke',
+      }),
+    ).toThrow('colour')
+    expect(() =>
+      beginStroke(session, {
+        tool: 'pencil',
+        color: INK,
+        brushSize: 0,
+        historyLabel: 'Paint stroke',
+      }),
+    ).toThrow('brush size')
+
+    expect(session.isEditing).toBe(false)
+    expect(session.undoDepth).toBe(0)
+    expect(session.listHistoryEntries()).toEqual([])
+    expect(nextUnlabeledLabel(session)).toEqual([DEFAULT_HISTORY_LABEL])
+  })
+
+  it('successful stroke keeps its intended label as one undo entry', () => {
+    const fixture = createTwoFaceDocument()
+    const session = new EditorSession(fixture.document)
+    const stroke = beginStroke(session, {
+      tool: 'pencil',
+      color: INK,
+      historyLabel: 'Paint stroke',
+    })
+    const point = slotPoint(fixture.faceA.slot, 3, 3)
+    expect(stroke.addSample(sampleAt(fixture.faceA, point.x, point.y))).toBe(true)
+    expect(stroke.commit()).toBe(true)
+    expect(session.undoDepth).toBe(1)
+    expect(session.listHistoryEntries().map((entry) => entry.label)).toEqual([
+      'Paint stroke',
+    ])
+  })
+
+  it('cancelled and no-op strokes add no entry and leak no label', () => {
+    const fixture = createTwoFaceDocument()
+    const session = new EditorSession(fixture.document)
+    const point = slotPoint(fixture.faceA.slot, 4, 4)
+
+    const cancelled = beginStroke(session, {
+      tool: 'pencil',
+      color: INK,
+      historyLabel: 'Paint stroke',
+    })
+    expect(cancelled.addSample(sampleAt(fixture.faceA, point.x, point.y))).toBe(true)
+    cancelled.cancel()
+    expect(session.undoDepth).toBe(0)
+
+    // No-op: sample outside the targeted slot changes nothing.
+    const noop = beginStroke(session, {
+      tool: 'pencil',
+      color: INK,
+      historyLabel: 'Paint stroke',
+    })
+    expect(
+      noop.addSample({ ...sampleAt(fixture.faceA, point.x, point.y), x: 9999 }),
+    ).toBe(false)
+    expect(noop.commit()).toBe(false)
+    expect(session.undoDepth).toBe(0)
+    expect(session.listHistoryEntries()).toEqual([])
+
+    expect(nextUnlabeledLabel(session)).toEqual([DEFAULT_HISTORY_LABEL])
+  })
+
+  it('first-sample failure followed by cancel (App catch path) stays clean', () => {
+    const fixture = createTwoFaceDocument()
+    const session = new EditorSession(fixture.document)
+    const stroke = beginStroke(session, {
+      tool: 'pencil',
+      color: INK,
+      historyLabel: 'Paint stroke',
+    })
+    const point = slotPoint(fixture.faceA.slot, 4, 4)
+    expect(() =>
+      stroke.addSample({
+        ...sampleAt(fixture.faceA, point.x, point.y),
+        textureId: 'missing-texture',
+      }),
+    ).toThrow('unknown texture')
+    stroke.cancel()
+    expect(session.isEditing).toBe(false)
+    expect(session.undoDepth).toBe(0)
+    expect(nextUnlabeledLabel(session)).toEqual([DEFAULT_HISTORY_LABEL])
   })
 })

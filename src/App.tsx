@@ -7724,25 +7724,29 @@ export default function App() {
     let stroke: StrokeTransaction | HeightStrokeTransaction | null = null
     const gestureId = viewportGesture.begin()
     try {
-      // Armed for the stroke commit (X13); session.cancel on cancel clears it.
-      session.labelNextEdit(
+      // The label travels with the stroke options and is applied by
+      // session.begin(label) (X13) only after stroke validation succeeds,
+      // so a startup failure (bad colour/height/brush) arms nothing that
+      // could leak onto the next unrelated edit.
+      const historyLabel =
         surfaceChannel === 'height'
           ? 'Paint height'
           : paintTool === 'eraser'
             ? 'Erase paint'
-            : 'Paint stroke',
-      )
+            : 'Paint stroke'
       stroke =
         surfaceChannel === 'height'
           ? beginHeightStroke(session, {
               tool: paintTool === 'eraser' ? 'eraser' : 'pencil',
               value: heightValue,
               brushSize: paintBrushSize,
+              historyLabel,
             })
           : beginStroke(session, {
               tool: paintTool,
               color: parseHexColor(paintColor),
               brushSize: paintBrushSize,
+              historyLabel,
             })
       stroke.addSample(sample)
       paintStrokeRef.current = stroke
