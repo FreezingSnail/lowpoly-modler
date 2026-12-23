@@ -73,7 +73,12 @@ import {
   combinePartBounds,
   frameSelectionPartIds,
 } from './frameSelection'
-import { selectionOutlinePartIds } from './partSelection'
+import {
+  ContactOutlineReconciler,
+  SelectionOutlineReconciler,
+  type ComputeGroupBox,
+  type ResolvePartObject,
+} from './selectionHelperReconciler'
 import {
   createNodeWorldMatrix,
   worldMatrixToLocalTransform,
@@ -641,6 +646,14 @@ interface ViewportRuntime {
     groupId: string | null,
   ) => void
   setIntersectionHighlight: (
+    partIds: readonly [string, string] | null,
+  ) => void
+  refreshSelectionPose: (
+    partIds: readonly string[],
+    primaryPartId: string | null,
+    groupId: string | null,
+  ) => void
+  refreshIntersectionHighlightPose: (
     partIds: readonly [string, string] | null,
   ) => void
   syncTransform: () => void
@@ -2686,40 +2699,61 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
     debugTarget.__lowpolyL5j1ViewportDebug = debugHook
 
-    let selection: THREE.Group | null = null
+    // O1 (lowpoly-modler-ncvw.5): selection/contact outlines reconcile
+    // membership structurally and refresh poses in place per tick. The
+    // reconcilers own helper identity, disposal (exactly once, owned
+    // resources only) and masked-stale reveal; this closure only resolves
+    // current Three objects and group bounds from DocumentScene.
+    const selectionReconciler = new SelectionOutlineReconciler(scene, {
+      color: 0xffc857,
+      renderOrder: 10,
+    })
+    const contactReconciler = new ContactOutlineReconciler(scene, {
+      color: 0xff4d4d,
+      renderOrder: 11,
+    })
 
-    const clearSelection = (): void => {
-      host.dataset.selectionOutlinePartIds = ''
-      if (selection === null) {
-        return
-      }
-      for (const child of selection.children) {
-        const helper = child as THREE.BoxHelper | THREE.Box3Helper
-        helper.geometry.dispose()
-        const material = helper.material as THREE.Material
-        material.dispose()
-      }
-      scene.remove(selection)
-      selection = null
-    }
+    const resolvePartObject: ResolvePartObject = (partId) =>
+      documentScene.getPartObject(partId)?.object
 
-    const selectionBoxForGroup = (
-      groupId: string,
-    ): { box: THREE.Box3; partIds: string[] } | null => {
-      const box = new THREE.Box3()
+    const computeSelectionGroupBox = (
+      groupId: string | null,
+      box: THREE.Box3,
+    ) => {
+      if (groupId === null) return null
+      box.makeEmpty()
       const partIds: string[] = []
-
+      const objects: THREE.Object3D[] = []
       for (const partId of collectGroupPartIds(documentRef.current, groupId)) {
         const partObject = documentScene.getPartObject(partId)
-        if (partObject === undefined) {
-          continue
-        }
+        if (partObject === undefined) continue
         partObject.object.updateMatrixWorld(true)
         box.expandByObject(partObject.object)
         partIds.push(partId)
+        objects.push(partObject.object)
       }
+      return partIds.length > 0 ? { partIds, objects } : null
+    }
 
-      return partIds.length > 0 ? { box, partIds } : null
+    const selectionInput = (
+      partIds: readonly string[],
+      primaryPartId: string | null,
+      groupId: string | null,
+    ) => {
+      return {
+        partIds,
+        primaryPartId,
+        groupId,
+        resolve: resolvePartObject,
+        computeGroupBox: ((box: THREE.Box3) =>
+          computeSelectionGroupBox(groupId, box)) as ComputeGroupBox,
+        visible: currentOverlayVisibility().selection,
+      }
+    }
+
+    const clearSelection = (): void => {
+      host.dataset.selectionOutlinePartIds = ''
+      selectionReconciler.clear()
     }
 
     const setSelection = (
@@ -2727,111 +2761,47 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       primaryPartId: string | null,
       groupId: string | null,
     ): void => {
-      clearSelection()
-
-      const group = new THREE.Group()
-      group.name = 'SelectionOutline'
-      const outlinedPartIds: string[] = []
-      const addHelper = (
-        helper: THREE.BoxHelper | THREE.Box3Helper,
-      ): void => {
-        const material = helper.material as THREE.LineBasicMaterial
-        material.depthTest = false
-        material.transparent = true
-        material.opacity = 0.95
-        helper.renderOrder = 10
-        group.add(helper)
-      }
-
-      const outlinePartIds = selectionOutlinePartIds({
-        selectedPartIds: partIds,
-        primaryPartId,
-      })
-
-      if (outlinePartIds.length > 0) {
-        for (const partId of outlinePartIds) {
-          const partObject = documentScene.getPartObject(partId)
-          if (partObject === undefined) {
-            continue
-          }
-          addHelper(new THREE.BoxHelper(partObject.object, 0xffc857))
-          outlinedPartIds.push(partId)
-        }
-      } else if (groupId !== null) {
-        const selectionBox = selectionBoxForGroup(groupId)
-        if (selectionBox !== null) {
-          addHelper(new THREE.Box3Helper(selectionBox.box, 0xffc857))
-          outlinedPartIds.push(...selectionBox.partIds)
-        }
-      }
-
-      if (group.children.length === 0) {
-        return
-      }
-
-      selection = group
-      group.visible = currentOverlayVisibility().selection
-      scene.add(group)
-      host.dataset.selectionOutlinePartIds = outlinedPartIds.join(',')
+      const outlined = selectionReconciler.reconcile(
+        selectionInput(partIds, primaryPartId, groupId),
+      )
+      host.dataset.selectionOutlinePartIds = outlined.join(',')
     }
 
-    let intersectionHighlight: THREE.Group | null = null
+    // Pose-only path: zero helper churn while membership/identity hold;
+    // the reconciler falls back to reconcile on any drift.
+    const refreshSelectionPose = (
+      partIds: readonly string[],
+      primaryPartId: string | null,
+      groupId: string | null,
+    ): void => {
+      const result = selectionReconciler.refresh(
+        selectionInput(partIds, primaryPartId, groupId),
+      )
+      host.dataset.selectionOutlinePartIds = result.partIds.join(',')
+    }
 
     const clearIntersectionHighlight = (): void => {
-      if (intersectionHighlight === null) {
-        return
-      }
-      for (const child of intersectionHighlight.children) {
-        const helper = child as THREE.Box3Helper
-        helper.geometry.dispose()
-        const material = helper.material as THREE.Material
-        material.dispose()
-      }
-      scene.remove(intersectionHighlight)
-      intersectionHighlight = null
+      contactReconciler.clear()
     }
 
-    /**
-     * Bound a confirmed pair in red without touching the committed document.
-     * Box helpers are rebuilt from the current world bounds, so a later
-     * transform or undo updates the outline with the scene.
-     */
     const setIntersectionHighlight = (
       partIds: readonly [string, string] | null,
     ): void => {
-      clearIntersectionHighlight()
-      if (partIds === null) {
-        return
-      }
+      contactReconciler.reconcile(
+        partIds,
+        resolvePartObject,
+        currentOverlayVisibility().selection,
+      )
+    }
 
-      const group = new THREE.Group()
-      group.name = 'IntersectionHighlight'
-
-      for (const partId of partIds) {
-        const partObject = documentScene.getPartObject(partId)
-        if (partObject === undefined) {
-          continue
-        }
-        partObject.object.updateMatrixWorld(true)
-        const helper = new THREE.Box3Helper(
-          new THREE.Box3().setFromObject(partObject.object),
-          0xff4d4d,
-        )
-        const material = helper.material as THREE.LineBasicMaterial
-        material.depthTest = false
-        material.transparent = true
-        material.opacity = 0.95
-        helper.renderOrder = 11
-        group.add(helper)
-      }
-
-      if (group.children.length === 0) {
-        return
-      }
-
-      intersectionHighlight = group
-      group.visible = currentOverlayVisibility().selection
-      scene.add(group)
+    const refreshIntersectionHighlightPose = (
+      partIds: readonly [string, string] | null,
+    ): void => {
+      contactReconciler.refresh(
+        partIds,
+        resolvePartObject,
+        currentOverlayVisibility().selection,
+      )
     }
 
     const transformProxy = new THREE.Object3D()
@@ -5837,12 +5807,16 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     const syncViewportDisplayNow = (): void => {
       const overlays = currentOverlayVisibility()
       grid.visible = overlays.grid
-      if (selection !== null) {
-        selection.visible = overlays.selection
+      // O1: reveal forces a fresh reconcile when poses moved while masked.
+      if (overlays.selection) {
+        if (selectionReconciler.revealIfStale()) {
+          host.dataset.selectionOutlinePartIds =
+            selectionReconciler.outlinedPartIds.join(',')
+        }
+        contactReconciler.revealIfStale()
       }
-      if (intersectionHighlight !== null) {
-        intersectionHighlight.visible = overlays.selection
-      }
+      selectionReconciler.setGroupVisible(overlays.selection)
+      contactReconciler.setGroupVisible(overlays.selection)
       shapeGroup.visible = overlays.selection
       motionReviewGroup.visible = overlays.motion
       documentScene.guidesRoot.visible = overlays.helpers
@@ -6041,6 +6015,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       invalidateOccluders,
       setSelection,
       setIntersectionHighlight,
+      refreshSelectionPose,
+      refreshIntersectionHighlightPose,
       syncTransform,
       syncPointLightGizmo,
       syncPointLightPreview,
@@ -6184,6 +6160,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       scene.remove(pointOverlay.group)
 
       clearSelection()
+      clearIntersectionHighlight()
       clearShapeScene()
       clearMotionReview()
       scene.remove(motionReviewGroup)
@@ -6313,12 +6290,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         poseSyncCountRef.current,
       )
     }
-    runtime.setSelection(
+    runtime.refreshSelectionPose(
       props.selectedPartIds,
       props.selectedPartId,
       props.selectedGroupId,
     )
-    runtime.setIntersectionHighlight(props.intersectionPair ?? null)
+    runtime.refreshIntersectionHighlightPose(props.intersectionPair ?? null)
     runtime.syncTransform()
     runtime.requestRender()
     // antialiasKey: re-apply poses to a freshly recreated editor surface.

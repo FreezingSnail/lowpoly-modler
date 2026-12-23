@@ -105,6 +105,24 @@ describe('selectionOutlinePartIds', () => {
     }
   })
 
+  it('O1: preserves order and uniqueness at 0/1/100/305 selection sizes', () => {
+    // The reconciler matches membership by these ordered ids; steady pose
+    // ticks must see a byte-identical list to hit the zero-churn fast path.
+    for (const size of [0, 1, 100, 305]) {
+      const ids = Array.from({ length: size }, (_, i) => `part-${i}`)
+      const outlined = selectionOutlinePartIds({
+        selectedPartIds: ids,
+        primaryPartId: ids.at(-1) ?? null,
+      })
+      expect(outlined).toEqual(ids)
+      expect(new Set(outlined).size).toBe(size)
+    }
+    // Primary fallback stays a single-entry outline at any scale.
+    expect(
+      selectionOutlinePartIds({ selectedPartIds: [], primaryPartId: 'solo' }),
+    ).toEqual(['solo'])
+  })
+
   it('collapses duplicate ids so a part never gets two helpers', () => {
     expect(
       selectionOutlinePartIds({
