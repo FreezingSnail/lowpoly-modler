@@ -7,6 +7,7 @@ import { buildProp, buildPropSource, builtInProps } from './propCatalog'
 import { inspectPropPalette, PROP_PALETTE_ROLE_KEY } from './propPalette'
 import { createNodeWorldMatrix } from '../scene/sceneMath'
 import { createPropStarterDocument } from './projectTemplates'
+import { catalogMotionDescription } from './propCatalogRigs'
 
 function worldMatrices(document: ReturnType<typeof buildProp>) {
   return [...document.groups, ...document.parts].filter(node => !node.id.includes('-joint-')).map(node =>
@@ -14,6 +15,12 @@ function worldMatrices(document: ReturnType<typeof buildProp>) {
 }
 
 describe('built-in prop catalog pilot', () => {
+  it('describes the catalog controls that move before insertion', () => {
+    expect(catalogMotionDescription('crate')).toBe('Move Crate handle as a unit')
+    expect(catalogMotionDescription('left-support-hand')).toContain('Index finger')
+    expect(catalogMotionDescription('left-support-hand')).toContain('and 7 more')
+    expect(catalogMotionDescription('unknown')).toBeNull()
+  })
   it('publishes forty distinct editable props with searchable metadata and SVG thumbnails', () => {
     expect(builtInProps.map(({ id }) => id)).toEqual([
       'stool', 'crate', 'wheel', 'right-grip-hand', 'left-support-hand',

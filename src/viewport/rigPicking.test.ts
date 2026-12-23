@@ -20,6 +20,8 @@ import {
   type RigDisplayModel,
 } from './rigDisplayModel'
 import { createRigDisplayBranchingCharacterDocument } from './rigDisplayFixtures'
+import { createGroup, createPart, createProject } from '../editor/document'
+import { createBoxMesh } from '../editor/primitives'
 
 interface ScreenPoint {
   readonly x: number
@@ -160,6 +162,26 @@ function segmentTarget(
     to: { x: to[0], y: to[1], z: to[2] },
   }
 }
+
+describe('solitary catalog root controls', () => {
+  it('keeps one real root joint visibly selectable without a synthetic segment', () => {
+    const rootGroup = createGroup({ id: 'rigid-root', name: 'Crate', extras: { modlerProp: 1 } })
+    const body = createPart({ id: 'crate-body', name: 'Body', parentGroupId: rootGroup.id, mesh: createBoxMesh({ idPrefix: 'crate-body' }) })
+    const model = buildRigDisplay(createProject({ groups: [rootGroup], parts: [body] }))
+    expect(model.joints).toHaveLength(1)
+    expect(model.joints[0]?.isRoot).toBe(true)
+    expect(model.segments).toHaveLength(0)
+    const overlay = new RigOverlay({ showJoints: true })
+    overlay.sync(model, { showJoints: true })
+    const root = model.joints[0]!
+    const marker = overlay.root.getObjectByName(`rig-joint:${root.id}:depth`)
+    expect(marker?.visible).toBe(true)
+    const camera = aimCamera(perspectiveCamera(800, 600), [0, 0.3, 5], [0, 0.3, 0])
+    const point = screenOf(camera, root.worldPosition, 800, 600)
+    expect(pickAt(overlay.hitTargets, camera, 800, 600, point)?.id).toBe(root.id)
+    overlay.dispose()
+  })
+})
 
 describe('rigPicking module surface', () => {
   it('exports only the documented picking API', () => {

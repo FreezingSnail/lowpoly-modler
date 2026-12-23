@@ -451,6 +451,7 @@ import WorkspaceBar, {
   workspaceDestinationLabel,
 } from './ui/WorkspaceBar'
 import { builtInProps, buildProp } from './editor/propCatalog'
+import { catalogMotionDescription } from './editor/propCatalogRigs'
 import { BUILT_IN_CATALOG_PREVIEW_REVISION, cachedCatalogGeometryPreview } from './editor/catalogGeometryPreview'
 import { applyPropPalette, propPalettePartIds, PROP_PALETTES, type PropPaletteId } from './editor/propPalette'
 import { commitPropInsert, planPropInsert, propRootFor, propSelectionTarget } from './editor/propInsert'
@@ -6335,6 +6336,22 @@ export default function App() {
     )
   }
 
+  const poseActiveProp = (): void => {
+    if (activeProp === null) return
+    const result = applyWorkspaceAction({ type: 'toggle-animate' })
+    if (!result.ok) return
+    clearAnimateState()
+    setAnimateTool(transformTool)
+    setSelectedGroupId(activeProp)
+    setSelectedPartIds([])
+    setSelectedFaceIds([])
+    setSelectedCornerIds([])
+    setShapePointEditing(false)
+    setAnimatePane('Rig tree')
+    const name = document.groups.find((group) => group.id === activeProp)?.name ?? 'prop'
+    setStatus(`Animate · ${name} root selected; choose a control to pose`)
+  }
+
   const handleTransformFieldCommit = (
     field: TransformField,
     value: number,
@@ -11565,6 +11582,7 @@ export default function App() {
       category: entry.category,
       tags: entry.tags,
       thumbnail: entry.thumbnail,
+      motionDescription: catalogMotionDescription(entry.id) ?? undefined,
       provider: 'built-in' as const,
       recent: recentPropKeys.includes(`built-in:${entry.id}`),
     })),
@@ -14295,6 +14313,11 @@ export default function App() {
               }
             }}>
               {selectedGroupId === activeProp ? 'Edit parts' : 'Back to whole prop'}
+            </button>
+          )}
+          {activeProp && workspaceState.workspace === 'model' && (
+            <button type="button" className="prop-pose" onClick={poseActiveProp}>
+              Pose {document.groups.find((group) => group.id === activeProp)?.name ?? 'prop'}
             </button>
           )}
 

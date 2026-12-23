@@ -109,6 +109,16 @@ export const catalogJointDefinitions: Readonly<Record<string, readonly CatalogJo
   crate: [joint('crate-handle', 'Crate handle', [0, .82, 0], ['handle'])],
 }
 
+/** A compact browser caption describing the authored moving controls. */
+export function catalogMotionDescription(id: string): string | null {
+  const definitions = catalogJointDefinitions[id]
+  if (definitions === undefined || definitions.length === 0) return null
+  const names = definitions.map((definition) => definition.name)
+  if (names.length === 1) return `Move ${names[0]} as a unit`
+  const shown = names.slice(0, 3).join(', ')
+  return `Move ${shown}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`
+}
+
 /**
  * Add authored control groups while preserving every existing world matrix.
  * Validation is performed against a private clone, so a bad definition cannot
