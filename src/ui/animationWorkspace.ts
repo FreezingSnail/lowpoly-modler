@@ -336,6 +336,19 @@ export class AnimationWorkspaceController {
     this.publish()
   }
 
+  /** Stage a validated set of local poses atomically without writing keys. */
+  stagePoses(poses: readonly { readonly nodeId: string; readonly pose: LocalPose }[]): void {
+    if (!this.active || this.activeClip() === null || poses.length === 0) return
+    if (this.document === null || poses.some(({ nodeId }) =>
+      !this.document?.parts.some(part => part.id === nodeId) &&
+      !this.document?.groups.some(group => group.id === nodeId))) return
+    this.activeGesture = null
+    this.playing = false
+    this.snapPausedFrame()
+    for (const { nodeId, pose } of poses) this.staging.set(nodeId, clonePose(pose))
+    this.publish()
+  }
+
   clearStaging(): void {
     if (this.staging.size === 0) {
       return

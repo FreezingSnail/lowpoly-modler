@@ -312,6 +312,19 @@ describe('Rig and Pose control permissions (vxdf.9)', () => {
     expect(rigMarkup).toContain('Node is already at the scene root.')
   })
 
+  it('offers a guarded branch reset and a summary before keying its staged rest pose', () => {
+    const markup = renderPanel({
+      onStageBranchReset: vi.fn(),
+      onApplyBranchReset: vi.fn(),
+      branchResetSummary: 'Reset Shoulder, Wrist at frame 4.',
+      actionReasons: { resetBranch: null, setKey: null },
+    })
+    expect(markup).toContain('data-rig-pose-reset-branch=""')
+    expect(markup).toContain('data-rig-branch-reset-summary=""')
+    expect(markup).toContain('Reset Shoulder, Wrist at frame 4.')
+    expect(markup).toContain('data-rig-pose-apply-branch-reset=""')
+  })
+
   it('keeps Rig controls blocked in Pose and keying blocked in Rig at the policy layer', () => {
     const pose = policyBase({ submode: 'pose' })
     const rig = policyBase({ submode: 'rig' })

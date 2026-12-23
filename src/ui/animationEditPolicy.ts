@@ -48,6 +48,7 @@ export const ANIMATION_EDIT_INTENTS = [
   'pose-preview',
   'pose-mirror-preview',
   'pose-apply',
+  'pose-reset-branch',
   'pose-capture',
   'pose-remove',
   'key-set',
@@ -96,6 +97,7 @@ const INTENT_CLASSIFICATION: Record<
   'pose-preview': { category: 'pose-library', requiredSubmode: 'pose' },
   'pose-mirror-preview': { category: 'pose-library', requiredSubmode: 'pose' },
   'pose-apply': { category: 'pose-library', requiredSubmode: 'pose' },
+  'pose-reset-branch': { category: 'transform', requiredSubmode: 'pose' },
   'pose-capture': { category: 'pose-library', requiredSubmode: 'pose' },
   'pose-remove': { category: 'pose-library', requiredSubmode: 'pose' },
   'key-set': { category: 'key', requiredSubmode: 'pose' },
@@ -803,6 +805,10 @@ export function evaluateAnimationEditPolicy(
         ? 'Finish the active gesture or press Escape before editing the rig.'
         : 'Finish the active gesture or press Escape before editing animation.',
     )
+  }
+
+  if (context.intent === 'pose-reset-branch' && context.stagedPose === true) {
+    return block('staged-pose', 'Apply or discard the staged pose before resetting a branch.')
   }
 
   switch (classification.category) {

@@ -39,6 +39,7 @@ export const ANIMATION_RIG_PANEL_ACTION_INTENTS = {
   poseCapture: 'pose-capture',
   posePreview: 'pose-preview',
   poseApply: 'pose-apply',
+  resetBranch: 'pose-reset-branch',
   poseRemove: 'pose-remove',
   poseMirror: 'pose-mirror-preview',
 } as const satisfies Record<string, AnimationEditIntent>
@@ -159,6 +160,9 @@ export interface AnimationRigPanelProps {
   onSetKey?: () => void
   stagedPose?: boolean
   onDiscardStagedPose?: () => void
+  onStageBranchReset?: () => void
+  onApplyBranchReset?: () => void
+  branchResetSummary?: string | null
   /** Optional visible key/bake reason surfaced near the Pose actions. */
   keyActionReason?: string | null
 }
@@ -225,6 +229,9 @@ export default function AnimationRigPanel({
   onSetKey,
   stagedPose = false,
   onDiscardStagedPose,
+  onStageBranchReset,
+  onApplyBranchReset,
+  branchResetSummary = null,
   keyActionReason = null,
 }: AnimationRigPanelProps) {
   const [subset, setSubset] = useState('')
@@ -279,6 +286,7 @@ export default function AnimationRigPanel({
   const poseCaptureReason = poseReason('poseCapture')
   const posePreviewReason = poseReason('posePreview')
   const poseApplyReason = poseReason('poseApply')
+  const resetBranchReason = poseReason('resetBranch')
   const poseRemoveReason = poseReason('poseRemove')
   const poseMirrorReason = poseReason('poseMirror')
 
@@ -377,7 +385,7 @@ export default function AnimationRigPanel({
         data-animation-edit-submode-description=""
       >
         {editSubmode === 'pose'
-          ? 'Pose: transform animated targets, preview or apply reusable poses, and key or bake animation.'
+          ? 'Pose: transform animated targets, reset a selected branch to authored rest, preview reusable poses, and key or bake animation.'
           : 'Rig: create and set pivots, attach or detach geometry, and edit the shared rig.'}
       </p>
       {switchBlockReason !== null && (
@@ -443,7 +451,34 @@ export default function AnimationRigPanel({
               Discard Staged Pose
             </button>
           )}
+          {onStageBranchReset && (
+            <button
+              type="button"
+              data-rig-pose-reset-branch=""
+              disabled={resetBranchReason !== null}
+              title={resetBranchReason ?? undefined}
+              aria-describedby={resetBranchReason !== null ? poseReasonsId : undefined}
+              onClick={onStageBranchReset}
+            >
+              Reset Branch
+            </button>
+          )}
         </div>
+        {branchResetSummary !== null && onApplyBranchReset && (
+          <div className="rig-branch-reset-summary" data-rig-branch-reset-summary="">
+            <p>{branchResetSummary}</p>
+            <button
+              type="button"
+              data-rig-pose-apply-branch-reset=""
+              disabled={setKeyReason !== null}
+              title={setKeyReason ?? undefined}
+              aria-describedby={setKeyReason !== null ? poseReasonsId : undefined}
+              onClick={onApplyBranchReset}
+            >
+              Key Reset at Frame
+            </button>
+          </div>
+        )}
         {uniquePoseReasons.length > 0 && (
           <p
             id={poseReasonsId}

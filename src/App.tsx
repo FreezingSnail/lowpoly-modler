@@ -214,6 +214,7 @@ import {
   type CameraSplineFlythroughRequest,
 } from './editor/cameraFlythroughs'
 import { evaluateLoopClosure } from './editor/animationPose'
+import { animationBranchResetIsCurrent, planAnimationBranchReset, type AnimationBranchResetPlan } from './editor/animationBranchReset'
 import { sampleMotionReview } from './editor/animationMotionReview'
 import { evaluateTextureKeys } from './editor/textureKeys'
 import { encode as encodePng } from 'fast-png'
@@ -450,6 +451,7 @@ import WorkspaceBar, {
   workspaceDestinationLabel,
 } from './ui/WorkspaceBar'
 import { builtInProps, buildProp } from './editor/propCatalog'
+import { BUILT_IN_CATALOG_PREVIEW_REVISION, cachedCatalogGeometryPreview } from './editor/catalogGeometryPreview'
 import { applyPropPalette, propPalettePartIds, PROP_PALETTES, type PropPaletteId } from './editor/propPalette'
 import { commitPropInsert, planPropInsert, propRootFor, propSelectionTarget } from './editor/propInsert'
 import PropBrowser, { type PropBrowserEntry } from './ui/PropBrowser'
@@ -1977,6 +1979,10 @@ export default function App() {
   const [animationWorkspace] = useState(
     () => new AnimationWorkspaceController(),
   )
+  const [branchResetPlan, setBranchResetPlan] = useState<{
+    plan: AnimationBranchResetPlan
+    revision: number
+  } | null>(null)
   const animation = useSyncExternalStore(
     animationWorkspace.subscribe,
     animationWorkspace.getSnapshot,
@@ -6208,8 +6214,91 @@ export default function App() {
     animationWorkspace.clearStaging()
     reusablePosePreviewRef.current = null
     autoKeyGestureRef.current = null
+    setBranchResetPlan(null)
     setStatus('Staged pose discarded · no key written')
   }
+
+  const handleStageBranchReset = (): void => {
+    const decision = evaluateAnimationPolicy(
+      'pose-reset-branch',
+      animationEditTargetForNode(selectedNodeId),
+    )
+    if (!decision.allowed) {
+      setStatus(decision.reason)
+      return
+    }
+    if (activeClip === null || selectedNodeId === null) return
+    try {
+      const frame = Math.max(0, Math.min(activeClip.endFrame, Math.round(animation.frame)))
+      const plan = planAnimationBranchReset(document, activeClip.id, selectedNodeId, frame)
+      const blockReason = rigTargetEditBlockReason(
+        'pose-reset-branch',
+        plan.nodeIds,
+        animationEditTargetForNode,
+        animationPolicyContextBase,
+      )
+      if (blockReason !== null) {
+        setStatus(blockReason)
+        return
+      }
+      animationWorkspace.stagePoses(plan.keys.map(({ nodeId, key }) => ({
+        nodeId,
+        pose: { position: key.position, rotation: key.rotation, ...(key.scale ? { scale: key.scale } : {}) },
+      })))
+      setBranchResetPlan({ plan, revision: session.revision })
+      const names = plan.nodeIds.map(id => animationNodeName(id))
+      setStatus(`Staged reset for ${names.join(', ')} at frame ${frame}`)
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Could not reset the selected branch')
+    }
+  }
+
+  const handleApplyBranchReset = (): void => {
+    const staged = branchResetPlan
+    if (staged === null) return
+    const { plan, revision } = staged
+    const live = animationWorkspace.getSnapshot()
+    if (!animationBranchResetIsCurrent(plan, {
+      revision,
+      currentRevision: session.revision,
+      selectedNodeId,
+      activeClipId: live.activeClipId,
+      frame: live.frame,
+      stagedNodeIds: live.stagedNodeIds,
+    })) {
+      setStatus('Reset preview became stale · discard it and stage the branch again')
+      return
+    }
+    const blockReason = rigTargetEditBlockReason(
+      'key-set', plan.nodeIds, animationEditTargetForNode, animationPolicyContextBase,
+    )
+    if (blockReason !== null) {
+      setStatus(blockReason)
+      return
+    }
+    const applied = session.apply(current => plan.keys.reduce(
+      (next, { nodeId, key }) => setKeyEdit(plan.clipId, nodeId, key)(next),
+      current,
+    ))
+    animationWorkspace.clearStaging()
+    setBranchResetPlan(null)
+    setStatus(applied
+      ? `Reset ${plan.nodeIds.length} controls at frame ${plan.frame} · Cmd/Ctrl+Z to restore the pose`
+      : 'Branch already matches its authored rest pose')
+  }
+
+  useEffect(() => {
+    if (branchResetPlan === null) return
+    const live = animationWorkspace.getSnapshot()
+    if (!animationBranchResetIsCurrent(branchResetPlan.plan, {
+      revision: branchResetPlan.revision,
+      currentRevision: session.revision,
+      selectedNodeId,
+      activeClipId: live.activeClipId,
+      frame: live.frame,
+      stagedNodeIds: live.stagedNodeIds,
+    })) setBranchResetPlan(null)
+  }, [animationWorkspace, branchResetPlan, selectedNodeId, session.revision, animation.activeClipId, animation.frame, animation.stagedNodeIds])
 
   const clearAnimateState = (): void => {
     setSetPivotEnabled(false)
@@ -11475,6 +11564,7 @@ export default function App() {
       name: entry.name,
       category: entry.category,
       tags: entry.tags,
+      thumbnail: entry.thumbnail,
       provider: 'built-in' as const,
       recent: recentPropKeys.includes(`built-in:${entry.id}`),
     })),
@@ -11484,6 +11574,16 @@ export default function App() {
       recent: recentPropKeys.includes(`my-prop:${entry.id}`),
     })),
   ]
+
+  const loadCatalogThumbnail = useCallback((entry: PropBrowserEntry): string | null => {
+    if (entry.provider !== 'built-in') return entry.thumbnail ?? null
+    return cachedCatalogGeometryPreview(
+      entry.provider,
+      entry.id,
+      BUILT_IN_CATALOG_PREVIEW_REVISION,
+      buildProp(entry.id),
+    )
+  }, [])
 
   const browserBrowseOnly = workspaceState.workspace !== 'model' || editorMode !== 'object'
   const beginBrowserWorkspaceSwitch = (): void => {
@@ -12610,6 +12710,8 @@ export default function App() {
           <div ref={addMenuRef} className="add-drawer" hidden={!addOpen && !browserTransitionActive}>
             <PropBrowser
               entries={browserPropEntries}
+              previewRevision={BUILT_IN_CATALOG_PREVIEW_REVISION}
+              onLoadThumbnail={loadCatalogThumbnail}
               onInsertEntry={handleBrowserEntryInsert}
               onPlaceEntry={browserBrowseOnly ? undefined : handleBrowserEntryPlace}
               onPlaceWheel={(options) => beginPlacement(createConfiguredWheel(options))}
@@ -14751,6 +14853,11 @@ export default function App() {
               onSetKey={handleAnimationSetKey}
               stagedPose={animationStaged}
               onDiscardStagedPose={handleDiscardStagedPose}
+              onStageBranchReset={handleStageBranchReset}
+              onApplyBranchReset={handleApplyBranchReset}
+              branchResetSummary={branchResetPlan === null
+                ? null
+                : `Reset ${branchResetPlan.plan.nodeIds.map(id => animationNodeName(id)).join(', ')} to authored rest at frame ${branchResetPlan.plan.frame}.`}
               targetPreview={<TwoBoneTargetPreview
                 key={JSON.stringify([projectLifecycle.generation, activeClip?.id])}
                 document={document} clip={activeClip} frame={animation.frame}

@@ -111,6 +111,7 @@ describe('animation edit intent classification', () => {
       requiredSubmode: 'pose',
     },
     'pose-apply': { category: 'pose-library', requiredSubmode: 'pose' },
+    'pose-reset-branch': { category: 'transform', requiredSubmode: 'pose' },
     'pose-capture': { category: 'pose-library', requiredSubmode: 'pose' },
     'pose-remove': { category: 'pose-library', requiredSubmode: 'pose' },
     'key-set': { category: 'key', requiredSubmode: 'pose' },
@@ -140,6 +141,16 @@ describe('animation edit intent classification', () => {
     for (const intent of ANIMATION_EDIT_INTENTS) {
       expect(classifyAnimationEditIntent(intent)).toEqual(expected[intent])
     }
+  })
+
+  it('blocks branch reset during staged work and guards the selected branch like a pose transform', () => {
+    expectAllowed(poseContext({ intent: 'pose-reset-branch', autoKey: false }))
+    expectAllowed(poseContext({ intent: 'pose-reset-branch', autoKey: true }))
+    expectBlocked(poseContext({ intent: 'pose-reset-branch', stagedPose: true }), 'staged-pose')
+    expectBlocked(poseContext({ intent: 'pose-reset-branch', playing: true }), 'playback')
+    expectBlocked(poseContext({ intent: 'pose-reset-branch', target: { ...NODE, locked: true } }), 'locked-target')
+    expectBlocked(poseContext({ intent: 'pose-reset-branch', target: { ...NODE, hidden: true } }), 'hidden-target')
+    expectBlocked(poseContext({ intent: 'pose-reset-branch', target: CAMERA }), 'camera-target')
   })
 
   it('defaults to Pose on entry and resets to Pose on project replacement', () => {
