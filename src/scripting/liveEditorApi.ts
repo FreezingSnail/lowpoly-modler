@@ -5698,17 +5698,56 @@ function inspectMotionAnalysis(
     )
     const poseOverrides = spatialPoseOverridesForTracks(resolvedTracks, frame)
     const matrixCache = new Map<string, THREE.Matrix4>()
+    // qe2v: exact parent-world memo. For a clean (acyclic, fully resolvable)
+    // chain terminating at the root, the premultiply sequence in
+    // createParentWorldMatrix depends only on the parent group id, so it can
+    // be replayed once per frame per parent instead of once per node. The
+    // cached product is built by the identical premultiply operations, so
+    // elements are bit-identical; cyclic/missing chains are never cached and
+    // fall back to the original walk (which also keeps its node-id guard).
+    const parentWorldCache = new Map<string, THREE.Matrix4 | null>()
+    const exactParentWorld = (parentId: string): THREE.Matrix4 | null => {
+      const cached = parentWorldCache.get(parentId)
+      if (cached !== undefined) return cached
+      const result = new THREE.Matrix4()
+      const visited = new Set<string>()
+      let current: string | null = parentId
+      let clean = true
+      while (current !== null) {
+        if (visited.has(current)) {
+          clean = false
+          break
+        }
+        visited.add(current)
+        const group = groupsById.get(current)
+        if (group === undefined) {
+          clean = false
+          break
+        }
+        result.premultiply(createNodeLocalMatrix(group, poseOverrides?.get(group.id)))
+        current = group.parentGroupId
+      }
+      parentWorldCache.set(parentId, clean ? result : null)
+      return clean ? result : null
+    }
     const worldMatrixFor = (node: PartRecord | GroupRecord): THREE.Matrix4 => {
       const cached = matrixCache.get(node.id)
       if (cached !== undefined) {
         return cached
       }
-      const matrix = createNodeWorldMatrix(
-        node,
-        document,
-        poseOverrides,
-        groupsById,
-      )
+      let matrix: THREE.Matrix4
+      if (node.parentGroupId === null) {
+        matrix = new THREE.Matrix4().multiply(
+          createNodeLocalMatrix(node, poseOverrides?.get(node.id)),
+        )
+      } else {
+        const parentWorld = exactParentWorld(node.parentGroupId)
+        matrix = parentWorld === null
+          ? createNodeWorldMatrix(node, document, poseOverrides, groupsById)
+          : parentWorld.clone().multiply(
+              createNodeLocalMatrix(node, poseOverrides?.get(node.id)),
+            )
+      }
       matrixCache.set(node.id, matrix)
       transformEvaluations += 1
       return matrix
@@ -5913,12 +5952,21 @@ function inspectMotionAnalysis(
     for (const accumulator of accumulators) {
       const { descriptor } = accumulator
       const targetWorld = worldMatrixFor(descriptor.node)
-      const relativeTarget = inverseReference.clone().multiply(targetWorld)
+      // qe2v: identity reference (relativeNode undefined) makes the inverse
+      // multiply a no-op copy of the world matrix, so reuse it directly.
+      const relativeTarget = relativeNode === undefined
+        ? targetWorld
+        : inverseReference.clone().multiply(targetWorld)
+      // Scalar applyMatrix4, replicating three's element order and the
+      // perspective divide exactly; avoids per-vertex Vector3 allocation.
+      const relElements = relativeTarget.elements
+      const pivot = descriptor.node.pivot
+      const pivotW = 1 / (relElements[3] * pivot.x + relElements[7] * pivot.y + relElements[11] * pivot.z + relElements[15])
       const relativePosition = new THREE.Vector3(
-        descriptor.node.pivot.x,
-        descriptor.node.pivot.y,
-        descriptor.node.pivot.z,
-      ).applyMatrix4(relativeTarget)
+        (relElements[0] * pivot.x + relElements[4] * pivot.y + relElements[8] * pivot.z + relElements[12]) * pivotW,
+        (relElements[1] * pivot.x + relElements[5] * pivot.y + relElements[9] * pivot.z + relElements[13]) * pivotW,
+        (relElements[2] * pivot.x + relElements[6] * pivot.y + relElements[10] * pivot.z + relElements[14]) * pivotW,
+      )
       const firstPosition = accumulator.firstPosition
       if (firstPosition === null) {
         accumulator.firstPosition = relativePosition.clone()
@@ -5937,25 +5985,42 @@ function inspectMotionAnalysis(
 
       let sampleMin: THREE.Vector3 | null = null
       let sampleMax: THREE.Vector3 | null = null
+      let minX = 0
+      let minY = 0
+      let minZ = 0
+      let maxX = 0
+      let maxY = 0
+      let maxZ = 0
+      let hasSample = false
       for (const part of descriptor.measuredParts) {
         const relativeMatrix =
           descriptor.nodeKind === 'part' && part.id === descriptor.node.id
             ? relativeTarget
-            : inverseReference.clone().multiply(worldMatrixFor(part))
+            : relativeNode === undefined
+              ? worldMatrixFor(part)
+              : inverseReference.clone().multiply(worldMatrixFor(part))
+        const e = relativeMatrix.elements
         for (const vertex of part.mesh.vertices) {
-          const point = new THREE.Vector3(
-            vertex.position.x,
-            vertex.position.y,
-            vertex.position.z,
-          ).applyMatrix4(relativeMatrix)
-          if (sampleMin === null || sampleMax === null) {
-            sampleMin = point.clone()
-            sampleMax = point.clone()
+          const vx = vertex.position.x
+          const vy = vertex.position.y
+          const vz = vertex.position.z
+          const w = 1 / (e[3] * vx + e[7] * vy + e[11] * vz + e[15])
+          const px = (e[0] * vx + e[4] * vy + e[8] * vz + e[12]) * w
+          const py = (e[1] * vx + e[5] * vy + e[9] * vz + e[13]) * w
+          const pz = (e[2] * vx + e[6] * vy + e[10] * vz + e[14]) * w
+          if (!hasSample) {
+            hasSample = true
+            minX = px; minY = py; minZ = pz
+            maxX = px; maxY = py; maxZ = pz
           } else {
-            sampleMin.min(point)
-            sampleMax.max(point)
+            minX = Math.min(minX, px); minY = Math.min(minY, py); minZ = Math.min(minZ, pz)
+            maxX = Math.max(maxX, px); maxY = Math.max(maxY, py); maxZ = Math.max(maxZ, pz)
           }
         }
+      }
+      if (hasSample) {
+        sampleMin = new THREE.Vector3(minX, minY, minZ)
+        sampleMax = new THREE.Vector3(maxX, maxY, maxZ)
       }
       if (sampleMin !== null && sampleMax !== null) {
         if (accumulator.unionMin === null || accumulator.unionMax === null) {

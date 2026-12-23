@@ -27,6 +27,9 @@ import {
   type SpatialInspectionResult,
 } from './editDsl'
 import { createLiveEditorApi, type LiveEditorApi } from './liveEditorApi'
+import { resolveClipTracks, sampleClipPose } from '../editor/animationPose'
+import { buildGroupLookup, createNodeWorldMatrix } from '../scene/sceneMath'
+import { collectGroupPartIds } from '../editor/groupNodes'
 
 const identity = { x: 0, y: 0, z: 0, w: 1 }
 const yaw = (degrees: number) => ({
@@ -1561,5 +1564,79 @@ describe('motion-analysis explicit moving clearance pairs', () => {
     )
     expect(replacementSession.generation).toBe(1)
     expect(replacementSession.revision).toBe(1)
+  })
+})
+
+// qe2v: the scalar vertex loop and exact parent-world memo inside
+// inspectMotionAnalysis must reproduce the original Vector3 /
+// createNodeWorldMatrix results bit-for-bit, including malformed chains.
+describe('motion-analysis qe2v scalar bounds parity', () => {
+  function oracleBounds(document: ProjectDocument, targetId: string, frames: number[]) {
+    const clip = document.clips[0]
+    const tracks = resolveClipTracks(document, clip)
+    const groupsById = buildGroupLookup(document)
+    const node = document.groups.find((g) => g.id === targetId) ?? document.parts.find((p) => p.id === targetId)!
+    const partIds = 'mesh' in node ? [node.id] : collectGroupPartIds(document, node.id)
+    const parts = partIds.map((id) => document.parts.find((p) => p.id === id)!)
+    const unionMin = new THREE.Vector3(Infinity, Infinity, Infinity)
+    const unionMax = new THREE.Vector3(-Infinity, -Infinity, -Infinity)
+    for (const frame of frames) {
+      const poses = sampleClipPose(tracks, frame)
+      for (const part of parts) {
+        const world = createNodeWorldMatrix(part, document, poses, groupsById)
+        for (const vertex of part.mesh.vertices) {
+          const point = new THREE.Vector3(vertex.position.x, vertex.position.y, vertex.position.z).applyMatrix4(world)
+          unionMin.min(point)
+          unionMax.max(point)
+        }
+      }
+    }
+    return { unionMin, unionMax }
+  }
+
+  it('matches the Vector3 oracle exactly for a nested group target', () => {
+    const document = rigFixture()
+    const frames = Array.from({ length: 21 }, (_, f) => f)
+    const result = motion(apiFor(document), {
+      kind: 'motion-analysis', clipId: 'clip-rig', targetIds: ['g-arm'],
+      autoPairs: false, frameRange: { start: 0, end: 20, step: 1 },
+    })
+    expect(result.evaluatedFrameCount).toBe(21)
+    const { unionMin, unionMax } = oracleBounds(document, 'g-arm', frames)
+    const row = result.targets[0]
+    expect(row.bounds).toEqual({
+      min: { x: unionMin.x, y: unionMin.y, z: unionMin.z },
+      max: { x: unionMax.x, y: unionMax.y, z: unionMax.z },
+      size: { x: unionMax.x - unionMin.x, y: unionMax.y - unionMin.y, z: unionMax.z - unionMin.z },
+    })
+    expect(row.vertexCount).toBeGreaterThan(0)
+  })
+
+  it('falls back exactly on a cyclic parent chain instead of hanging or caching it', () => {
+    const document = rigFixture()
+    const api = apiFor(document)
+    // g-rig -> g-arm -> g-rig cycle; the original walk stops at the revisit.
+    // (Mutated after session construction: the validator rejects cycles.)
+    document.groups.find((g) => g.id === 'g-rig')!.parentGroupId = 'g-arm'
+    const result = motion(api, {
+      kind: 'motion-analysis', clipId: 'clip-rig', targetIds: ['g-arm'],
+      autoPairs: false, frameRange: { start: 0, end: 4, step: 1 },
+    })
+    const { unionMin, unionMax } = oracleBounds(document, 'g-arm', [0, 1, 2, 3, 4])
+    expect(result.targets[0].bounds?.min).toEqual({ x: unionMin.x, y: unionMin.y, z: unionMin.z })
+    expect(result.targets[0].bounds?.max).toEqual({ x: unionMax.x, y: unionMax.y, z: unionMax.z })
+  })
+
+  it('falls back exactly when a parent group is missing', () => {
+    const document = rigFixture()
+    const api = apiFor(document)
+    document.parts.find((p) => p.id === 'part-target')!.parentGroupId = 'g-ghost'
+    const result = motion(api, {
+      kind: 'motion-analysis', clipId: 'clip-rig', targetIds: ['part-target'],
+      autoPairs: false, frameRange: { start: 0, end: 4, step: 1 },
+    })
+    const { unionMin, unionMax } = oracleBounds(document, 'part-target', [0, 1, 2, 3, 4])
+    expect(result.targets[0].bounds?.min).toEqual({ x: unionMin.x, y: unionMin.y, z: unionMin.z })
+    expect(result.targets[0].bounds?.max).toEqual({ x: unionMax.x, y: unionMax.y, z: unionMax.z })
   })
 })

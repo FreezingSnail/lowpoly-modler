@@ -322,6 +322,32 @@ describe('editor API integration (W1)', () => {
     api.disposeMotionReviewWorker!()
   })
 
+  it('async automatic result base equals the sync autoPairs:false result (qe2v parity)', async () => {
+    vi.stubGlobal('Worker', WorkerDouble)
+    WorkerDouble.autoReply = true
+    const session = new EditorSession(createAgentStressFixture())
+    const api = createLiveEditorApi({ session, motionReview: { createWorker: countingFactory(), idleTimeoutMs: 60_000 } })
+    const asyncResult = await api.inspectDetailsAsync!(query) as { automatic?: unknown; [k: string]: unknown }
+    const syncBase = api.inspectDetails({ ...query, autoPairs: false }) as typeof asyncResult
+    expect(asyncResult.automatic).toBeDefined()
+    const { automatic, ...rest } = asyncResult
+    expect({ ...rest, automatic: undefined }).toEqual({ ...syncBase, automatic: undefined })
+    expect(api.motionReviewStats!().constructions).toBe(1)
+    api.disposeMotionReviewWorker!()
+  })
+
+  it('pre-aborted signal rejects before any worker is constructed (qe2v)', async () => {
+    vi.stubGlobal('Worker', WorkerDouble)
+    WorkerDouble.autoReply = true
+    const session = new EditorSession(createAgentStressFixture())
+    const api = createLiveEditorApi({ session, motionReview: { createWorker: countingFactory() } })
+    await expect(api.inspectDetailsAsync!(query, { signal: AbortSignal.abort() }))
+      .rejects.toMatchObject({ code: 'invalid-arguments' })
+    expect(api.motionReviewStats!().constructions).toBe(0)
+    expect(WorkerDouble.instances).toHaveLength(0)
+    api.disposeMotionReviewWorker!()
+  })
+
   it('idle worker expires through the API pool with fake timers', async () => {
     vi.stubGlobal('Worker', WorkerDouble)
     vi.useFakeTimers()
