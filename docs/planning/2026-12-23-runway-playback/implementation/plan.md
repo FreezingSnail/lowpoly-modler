@@ -1,5 +1,7 @@
 # Luna implementation plan for the runway review
 
+The [second performance pass](../performance/implementation/plan.md) covers frame timing, playback subscriptions, texture holds, helper reuse and repeated reviews under `lowpoly-modler-ncvw`.
+
 ## Delivery checklist
 
 | Step | Bead | Demonstrable outcome | Priority | Requires |

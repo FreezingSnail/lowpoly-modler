@@ -37,6 +37,11 @@ Core work belongs to `lowpoly-modler-1q80`. The R and B steps sit under its exis
 | [B4](#b4) | `lowpoly-modler-ury9.4` | Review and correct which parts follow each bone | P2 | M | [B1](#b1) |
 | [B5](#b5) | `lowpoly-modler-ury9.5` | Test a bend before committing Auto Bone | P2 | M | [B4](#b4), [B2](#b2) |
 | [B6](#b6) | `lowpoly-modler-ury9.6` | Offer an explicit bones-only layout for continuous meshes | P2 | M | [B1](#b1) |
+
+All X steps inherit the prerequisite `lowpoly-modler-ncvw` through their parent epic. The table lists additional requirements for each trial. See the [post-performance roadmap](#post-performance-roadmap) for dispatch order.
+
+| Step | Bead | Outcome | Priority | Size | Additional requirements |
+| --- | --- | --- | --- | --- | --- |
 | [X1](#x1) | `lowpoly-modler-c6e1.1` | Use consistent names, relevant tools and one operation message | P3 | M | None |
 | [X2](#x2) | `lowpoly-modler-c6e1.2` | Put framing and temporary solo within one reach | P3 | M | None |
 | [X3](#x3) | `lowpoly-modler-c6e1.3` | Reduce permanent viewport controls and restore panel layout | P3 | M | None |
@@ -66,7 +71,18 @@ Core work belongs to `lowpoly-modler-1q80`. The R and B steps sit under its exis
 
 **Custom model demonstration.** B1 delivers an initial straight rig using the R1 planner. B2 and B4 can proceed independently after their prerequisites. Combine B3 and B5 for the bent tail with a fin. B6 demonstrates an honest path for a continuous mesh. No motion presets or full-body recognition are required for this cut.
 
-**Optional decisions.** Each X step compares the existing interaction to one working alternative. Start with the observed friction in naming, framing and precision. Keep expert commands available. Record elapsed time, wrong target count, inadvertent edits and user explanation. Retain, revise or drop each experiment independently. An inconclusive demo is not approval to enable it by default.
+## Post-performance roadmap
+
+Start the usability trials after the [runway performance pass](../../2026-12-23-runway-playback/performance/implementation/plan.md#integration-order) closes with desktop and web measurements. Carry forward its build identity, workload and results. The performance epic blocks the entire usability epic in Beads. Waves 4–7 give the suggested order within that epic. Use `bd ready --label runway-wave-4` and substitute the wave number as work progresses.
+
+| Wave | Trial sequence | Demonstration |
+| --- | --- | --- |
+| 4 · Character animation | [X14](#x14) saved poses and mirroring, [X15](#x15) copy poses and close loops, [X16](#x16) two-joint posing, [X18](#x18) reusable chains | Pose a foot, mirror the limb and close the selected tracks. Check that other tracks stay unchanged and playback remains responsive. |
+| 5 · Asset reuse | [X9](#x9) mirrored parts, [X10](#x10) alignment and attachment, [X11](#x11) paint scope, [X17](#x17) motion presets | Mirror and attach a prop, check which surfaces share paint, then preview a motion and undo it. X11 also needs `lowpoly-modler-oxt0`. Continue other work if it is pending. |
+| 6 · Precision modeling | [X4](#x4) snapping, [X6](#x6) repeat, [X7](#x7) operation adjustment, [X8](#x8) alignment and distribution | Snap a part, repeat the operation, adjust its result and distribute the selection. Verify cancellation and undo. |
+| 7 · Workspace and delivery | [X1](#x1) tool naming, [X2](#x2) framing and solo, [X3](#x3) panel layout, [X5](#x5) contextual controls, [X12](#x12) export summary, [X13](#x13) recovery | Isolate a part, drill down and return to the assembly. Restore the layout, check camera and range, and identify a recovery point. |
+
+Compare each trial independently with the existing interaction, using the combined demonstrations where applicable. Preserve expert commands. Record elapsed time, wrong targets, inadvertent edits and the author's explanation. For changes affecting playback, compare the same host and workload against the accepted performance baseline. Record a retain, revise or drop decision for each trial. An inconclusive demo leaves the default unchanged.
 
 ## Dependency map
 

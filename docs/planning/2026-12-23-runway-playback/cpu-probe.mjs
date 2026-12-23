@@ -3,50 +3,15 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { Worker } from 'node:worker_threads'
-import { createGroup, createPart, createProject } from '../../../src/editor/document.ts'
-import { createSphereMesh } from '../../../src/editor/primitives.ts'
+import { runwayFixture } from '../../../scripts/benchmark/runway/fixture.mjs'
 import { clipPoseOverrides, resolveClipTracks, sampleClipPose } from '../../../src/editor/animationPose.ts'
 import { packAutomaticMotionReviewDocument, reviewMotion } from '../../../src/editor/automaticMotionReview.ts'
 import { AnimationTimelineController } from '../../../src/ui/animationTimelineController.ts'
 import { DocumentScene } from '../../../src/viewport/sceneObjects.ts'
 import { ModelDisplayController } from '../../../src/viewport/modelDisplay.ts'
 
-// Match the number of groups, direct targets and model keys in the runway.
-// Regular untextured meshes approximate the face count, not the appearance.
-const groups = Array.from({ length: 27 }, (_, i) => createGroup({
-  id: 'g' + i, name: 'Group ' + i,
-  parentGroupId: i ? 'g' + Math.floor((i - 1) / 4) : null,
-}))
-const parts = Array.from({ length: 305 }, (_, i) => {
-  const id = 'p' + i
-  const part = createPart({
-    id, name: 'Part ' + i, parentGroupId: 'g' + (1 + i % 26),
-    mesh: createSphereMesh({ idPrefix: id, segments: i < 105 ? 16 : 8 }),
-  })
-  // Place occasional neighbors in contact within the review's check budget.
-  const x = (i % 20) * 1.5 - (i % 5 === 1 ? 0.62 : 0)
-  part.position = { x, y: Math.floor(i / 20) * 1.5, z: 0 }
-  return part
-})
-const targets = [...groups.slice(1, 24), ...parts.slice(0, 17)]
-const counts = [[18, 97], [5, 33], [3, 97], [12, 9], [2, 8]]
-  .flatMap(([count, size]) => Array(count).fill(size))
-const clip = {
-  id: 'probe', name: 'Runway scale', endFrame: 96, loop: true,
-  tracks: targets.map((target, i) => ({
-    nodeId: target.id,
-    keys: Array.from({ length: counts[i] }, (_, j) => {
-      const frame = Math.round(96 * j / (counts[i] - 1))
-      const shift = 0.05 * Math.sin((frame % 96) * Math.PI / 12 + i)
-      return {
-        frame,
-        position: { ...target.position, y: target.position.y + shift },
-        rotation: { w: Math.cos(shift), x: Math.sin(shift), y: 0, z: 0 },
-      }
-    }),
-  })),
-}
-const doc = createProject({ groups, parts, clips: [clip] })
+const doc = runwayFixture({ camera: false })
+const { groups, parts, clips: [clip] } = doc
 const resolved = resolveClipTracks(doc, clip)
 const poses = Array.from({ length: 97 }, (_, frame) => sampleClipPose(resolved, frame))
 const timeline = new AnimationTimelineController({
@@ -56,7 +21,7 @@ const timeline = new AnimationTimelineController({
 console.log({
   node: process.version, parts: parts.length, groups: groups.length,
   faces: parts.reduce((n, part) => n + part.mesh.faces.length, 0),
-  tracks: clip.tracks.length, keys: counts.reduce((n, k) => n + k, 0),
+  tracks: clip.tracks.length, keys: clip.tracks.reduce((n, track) => n + track.keys.length, 0),
 })
 
 function report(name, times) {
@@ -76,7 +41,7 @@ function measure(name, fn, samples = 97, iterations = 1) {
 }
 
 measure('Sample already resolved tracks', frame => sampleClipPose(resolved, frame), 97, 100)
-measure('Resolve and sample as in automatic review', frame => clipPoseOverrides(doc, clip, frame))
+measure('Resolve each sample (uncached control)', frame => clipPoseOverrides(doc, clip, frame))
 measure('Timeline data getters for one dock update', () => {
   // Panel attributes, transport and tracks. Excludes React reconciliation.
   void timeline.loopState
