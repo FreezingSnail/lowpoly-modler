@@ -50,6 +50,13 @@ export interface AutomaticMotionReview {
   minimumGroundY: number | null
 }
 
+/** Optional stage counters for isolated profiling and regression fixtures. */
+export interface AutomaticMotionReviewDiagnostics {
+  exactPairMs: number
+  exactPairCount: number
+  triangleChecks: number
+}
+
 /** Pack a worker document without sending texture pixels or unrelated meshes.
  * All node metadata and clip tracks remain so sampled ancestors, rest poses,
  * and whole-clip closure keep the same semantics in the worker.
@@ -101,7 +108,13 @@ function pairKey(a: string, b: string): [string, string] {
 export function reviewMotion(
   document: ProjectDocument,
   spec: AutomaticMotionReviewSpec,
+  diagnostics?: AutomaticMotionReviewDiagnostics,
 ): AutomaticMotionReview {
+  if (diagnostics !== undefined) {
+    diagnostics.exactPairMs = 0
+    diagnostics.exactPairCount = 0
+    diagnostics.triangleChecks = 0
+  }
   const clip = document.clips.find((candidate) => candidate.id === spec.clipId)
   if (!clip) throw new Error(`unknown clip "${spec.clipId}"`)
   if (![spec.start, spec.end, spec.step].every(Number.isSafeInteger) || spec.start < 0 ||
@@ -170,7 +183,14 @@ export function reviewMotion(
       }
       row.boundsCandidateFrames.push(frame)
       const volume = overlapVolume(a.bounds, b.bounds)
+      const beforeChecks = budget.remaining
+      const exactStart = diagnostics === undefined ? 0 : performance.now()
       const measurement = measureSurfacePair(a, b, budget, { detectIntersection: true, initialBestSq: tolerance ? Infinity : 0 })
+      if (diagnostics !== undefined) {
+        diagnostics.exactPairMs += performance.now() - exactStart
+        diagnostics.exactPairCount += 1
+        diagnostics.triangleChecks += beforeChecks - budget.remaining
+      }
       if (measurement.intersectionPoint) {
         if (row.worstFrame === null || volume > row.worstOverlap) {
           row.worstOverlap = volume
