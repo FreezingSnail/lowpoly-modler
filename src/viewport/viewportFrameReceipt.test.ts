@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyViewportStats,
   createViewportFrameReceipt,
+  summarizePlaybackWindow,
   type ViewportFrameReceipt,
   type ViewportFrameReceiptInput,
   type ViewportStatsObservation,
@@ -58,6 +59,20 @@ function observation(
 }
 
 describe('viewport frame receipt', () => {
+  it('summarizes bounded monotonic playback intervals, including stalls and wrap', () => {
+    const frames = [0, 16, 32, 132, 148].map((monotonicMs, index) => ({
+      monotonicMs, revision: 1, generation: 2, clipId: 'loop', frame: [22, 23, 0, 1, 2][index],
+      calls: 10 + index, triangles: 100 + index, viewportWidth: 800, viewportHeight: 600,
+    }))
+    expect(summarizePlaybackWindow(frames, 250)).toMatchObject({
+      status: 'observed', reason: null, sampleCount: 5, observedDurationMs: 148,
+      truncated: true, medianIntervalMs: 16, p95IntervalMs: 100,
+      maxIntervalMs: 100, meanCalls: 12, meanTriangles: 102,
+    })
+    expect(summarizePlaybackWindow(frames.slice(0, 2), 250).reason).toBe('insufficient-samples')
+    expect(summarizePlaybackWindow(frames, 250, false).reason).toBe('not-playing')
+    expect(summarizePlaybackWindow(frames, 250, true, true).reason).toBe('stale')
+  })
   it('captures a bounded immutable receipt with camera, pass and counts', () => {
     const input = receiptInput()
     const captured = createViewportFrameReceipt(input)
@@ -211,6 +226,29 @@ describe('viewport stats classification', () => {
     expect(result.scope.limitations.length).toBeGreaterThanOrEqual(3)
     expect(result.scope.units).toContain('never an FPS estimate')
     expect(result.scope.excludes).toContain('GLB export')
+  })
+
+  it('adds playback only when requested and suppresses stale evidence', () => {
+    const frames = [0, 20, 40].map((monotonicMs) => ({
+      monotonicMs, revision: 7, generation: 2, clipId: 'clip-a', frame: monotonicMs / 20,
+      calls: 4, triangles: 12, viewportWidth: 800, viewportHeight: 600,
+    }))
+    const observationWithPlayback = observation({ playbackActive: true, playbackFrames: frames })
+    const legacy = classifyViewportStats({ currentRevision: 7, currentGeneration: 2, observation: observationWithPlayback })
+    expect(legacy).not.toHaveProperty('playback')
+    expect(classifyViewportStats({
+      currentRevision: 7, currentGeneration: 2, observation: observationWithPlayback, playbackWindowMs: 250,
+    }).playback).toMatchObject({ status: 'observed', sampleCount: 3, observedDurationMs: 40 })
+    expect(classifyViewportStats({
+      currentRevision: 8, currentGeneration: 2, observation: observationWithPlayback, playbackWindowMs: 250,
+    }).playback).toMatchObject({ status: 'unavailable', reason: 'stale', completedFrameHz: null })
+    expect(classifyViewportStats({
+      currentRevision: 7, currentGeneration: 2,
+      observation: observation({ ...observationWithPlayback, contextLost: true }), playbackWindowMs: 250,
+    }).playback).toMatchObject({ status: 'unavailable', reason: 'context-lost' })
+    expect(classifyViewportStats({
+      currentRevision: 7, currentGeneration: 2, observation: undefined, playbackWindowMs: 250,
+    }).playback).toMatchObject({ status: 'unavailable', reason: 'host-unavailable' })
   })
 
   it('reports stale receipt provenance when revision or generation advanced', () => {

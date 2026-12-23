@@ -13187,6 +13187,7 @@ export default function App() {
             outlines={presentationOutlines}
             documentRevision={session.revision}
             projectGeneration={projectLifecycle.generation}
+            playbackActive={animation.playing && !gifOpen}
             animationSample={
               animation.active && animation.activeClipId !== null
                 ? {

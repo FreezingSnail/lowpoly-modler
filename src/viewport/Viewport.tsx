@@ -158,6 +158,7 @@ import {
 } from './shapeVisibility'
 import {
   createViewportFrameReceipt,
+  type PlaybackFrameSample,
   type ViewportFrameReceipt,
   type ViewportStatsObservation,
 } from './viewportFrameReceipt'
@@ -548,6 +549,8 @@ export interface ViewportProps {
   projectGeneration?: number
   /** Active animation clip sample shown by the viewport, or null. */
   animationSample?: { clipId: string; frame: number } | null
+  /** True only while the host animation transport is actively advancing. */
+  playbackActive?: boolean
   /**
    * FL8.6 saved-camera helper layer: selectable frusta/aim lines and editable
    * target handles. Rendered on a viewport-only helper layer outside
@@ -992,6 +995,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const poseOverridesRef = useRef(
     props.poseOverrides ?? EMPTY_POSE_OVERRIDES,
   )
+  const playbackActiveRef = useRef(props.playbackActive === true)
+  const playbackEpochRef = useRef(0)
+  if (playbackActiveRef.current !== (props.playbackActive === true)) {
+    playbackEpochRef.current += 1
+  }
+  playbackActiveRef.current = props.playbackActive === true
   const snapEnabledRef = useRef(props.snapEnabled)
   const snapSettingsRef = useRef(props.snapSettings)
   const onTransformStartRef = useRef(props.onTransformStart)
@@ -2513,6 +2522,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     // force redraws or consult test globals.
     let completedFrameCount = 0
     let lastFrameReceipt: ViewportFrameReceipt | null = null
+    let playbackFrames: PlaybackFrameSample[] = []
+    let playbackContinuityKey = ''
+    const currentPlaybackKey = () => JSON.stringify([
+      animationSampleRef.current?.clipId, documentRevisionRef.current,
+      projectGenerationRef.current, host.clientWidth, host.clientHeight,
+      renderer.domElement.width, renderer.domElement.height, playbackEpochRef.current,
+    ])
     let webglContextLost = false
     let webglContextRestoredCount = 0
     const glContext = renderer.getContext()
@@ -2547,11 +2563,15 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
       webglContextLost = true
       scheduleRecovery()
+      playbackFrames = []
+      playbackContinuityKey = ''
     }
     const onWebglContextRestored = (): void => {
       cancelRecovery()
       setRestartNeeded(false)
       webglContextLost = false
+      playbackFrames = []
+      playbackContinuityKey = ''
       webglContextRestoredCount += 1
       // Three recreates its GL background state on native restoration.
       applyClearColor(renderer, currentBackground)
@@ -2572,6 +2592,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       receipt: lastFrameReceipt,
       contextLost: isWebglContextLost(),
       contextRestoredCount: webglContextRestoredCount,
+      playbackActive: playbackActiveRef.current,
+      // A query can arrive after resume or resize but before the first new draw.
+      playbackFrames: playbackContinuityKey === currentPlaybackKey() ? playbackFrames : [],
     })
 
     // l5j.1 evidence hook: read-only WebGL submission counts and camera pose
@@ -5613,6 +5636,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       if (window.document.visibilityState === 'hidden') {
         cancelRecovery()
         onCameraWindowBlur()
+        playbackFrames = []
+        playbackContinuityKey = ''
       } else if (isWebglContextLost()) {
         scheduleRecovery()
       } else {
@@ -5769,6 +5794,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
             depthMaterial: modelDisplay.depthMaterial,
             xrayOverride,
           })
+          const completedMonotonicMs = performance.now()
           referenceRef.current?.sync(cameraRig.camera, host.clientWidth, host.clientHeight)
           const renderedPasses = displayFrame.passes
           completedFrameCount += 1
@@ -5805,6 +5831,34 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
                 points: renderer.info.render.points,
               },
             })
+            const playbackActive = playbackActiveRef.current && animationSample !== null && window.document.visibilityState !== 'hidden'
+            if (!playbackActive) {
+              playbackFrames = []
+              playbackContinuityKey = ''
+            } else {
+              const width = host.clientWidth
+              const height = host.clientHeight
+              const key = currentPlaybackKey()
+              if (key !== playbackContinuityKey) playbackFrames = []
+              playbackContinuityKey = key
+              const monotonicMs = completedMonotonicMs
+              playbackFrames.push({
+                monotonicMs,
+                revision: documentRevisionRef.current,
+                generation: projectGenerationRef.current,
+                clipId: animationSample.clipId,
+                frame: animationSample.frame,
+                calls: renderer.info.render.calls,
+                triangles: renderer.info.render.triangles,
+                viewportWidth: width,
+                viewportHeight: height,
+              })
+              const cutoff = monotonicMs - 5000
+              while (playbackFrames.length > 512 ||
+                (playbackFrames.length > 0 && playbackFrames[0].monotonicMs < cutoff)) {
+                playbackFrames.shift()
+              }
+            }
           } catch {
             // Keep the previous immutable receipt when capture fails; the
             // query reports stale/transient instead of invented numbers.

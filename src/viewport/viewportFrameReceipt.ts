@@ -119,6 +119,37 @@ export interface ViewportStatsObservation {
   contextLost: boolean
   /** Number of webglcontextrestored events observed in this instance. */
   contextRestoredCount: number
+  /** Bounded monotonic receipts captured only while the host is playing. */
+  playbackFrames?: readonly PlaybackFrameSample[]
+  playbackActive?: boolean
+}
+
+export interface PlaybackFrameSample {
+  monotonicMs: number
+  revision: number
+  generation: number
+  clipId: string
+  frame: number
+  calls: number
+  triangles: number
+  viewportWidth: number
+  viewportHeight: number
+}
+
+export interface PlaybackWindowResult {
+  status: 'observed' | 'insufficient' | 'unavailable'
+  reason: 'not-playing' | 'no-samples' | 'stale' | 'context-lost' | 'host-unavailable' | 'insufficient-samples' | null
+  requestedDurationMs: number
+  observedDurationMs: number
+  sampleCount: number
+  truncated: boolean
+  timestampPrecision: 'performance.now() milliseconds'
+  completedFrameHz: number | null
+  medianIntervalMs: number | null
+  p95IntervalMs: number | null
+  maxIntervalMs: number | null
+  meanCalls: number | null
+  meanTriangles: number | null
 }
 
 export type ViewportStatsStatus =
@@ -176,6 +207,7 @@ export interface ViewportStatsInspectionResult {
     restoredCount: number
   }
   scope: ViewportStatsScope
+  playback?: PlaybackWindowResult
 }
 
 const PASS_INCLUDES =
@@ -354,6 +386,48 @@ export interface ViewportStatsClassificationInput {
    * availability/receipt/context state.
    */
   observation: ViewportStatsObservation | null | undefined
+  playbackWindowMs?: number
+}
+
+/** Summarize completed playback frames without changing the bounded host window. */
+export function summarizePlaybackWindow(
+  frames: readonly PlaybackFrameSample[] | undefined,
+  requestedDurationMs: number,
+  active = true,
+  stale = false,
+  unavailableReason?: 'context-lost' | 'host-unavailable',
+): PlaybackWindowResult {
+  const base = {
+    requestedDurationMs,
+    timestampPrecision: 'performance.now() milliseconds' as const,
+  }
+  const empty = (status: PlaybackWindowResult['status'], reason: PlaybackWindowResult['reason']): PlaybackWindowResult => ({
+    ...base, status, reason, observedDurationMs: 0, sampleCount: 0, truncated: false,
+    completedFrameHz: null, medianIntervalMs: null, p95IntervalMs: null,
+    maxIntervalMs: null, meanCalls: null, meanTriangles: null,
+  })
+  if (stale) return empty('unavailable', 'stale')
+  if (unavailableReason !== undefined) return empty('unavailable', unavailableReason)
+  if (!active) return empty('unavailable', 'not-playing')
+  if (!frames?.length) return empty('insufficient', 'no-samples')
+  const end = frames[frames.length - 1].monotonicMs
+  const start = end - requestedDurationMs
+  const selected = frames.filter((sample) => sample.monotonicMs >= start && sample.monotonicMs <= end)
+  const span = selected.length > 1 ? selected[selected.length - 1].monotonicMs - selected[0].monotonicMs : 0
+  const valid = selected.length >= 3 && selected.every((sample, index) => index === 0 || sample.monotonicMs > selected[index - 1].monotonicMs)
+  const truncated = span < requestedDurationMs
+  if (!valid) return { ...empty('insufficient', 'insufficient-samples'), observedDurationMs: span, sampleCount: selected.length, truncated }
+  const intervals = selected.slice(1).map((sample, index) => sample.monotonicMs - selected[index].monotonicMs).sort((a, b) => a - b)
+  const percentile = (rank: number): number => intervals[Math.max(0, Math.ceil(rank * intervals.length) - 1)]
+  return {
+    ...base, status: 'observed', reason: null, observedDurationMs: span,
+    sampleCount: selected.length, truncated,
+    completedFrameHz: 1000 * (selected.length - 1) / span,
+    medianIntervalMs: percentile(0.5), p95IntervalMs: percentile(0.95),
+    maxIntervalMs: intervals[intervals.length - 1],
+    meanCalls: selected.reduce((sum, sample) => sum + sample.calls, 0) / selected.length,
+    meanTriangles: selected.reduce((sum, sample) => sum + sample.triangles, 0) / selected.length,
+  }
 }
 
 function buildResult(
@@ -364,7 +438,7 @@ function buildResult(
   stale: ViewportStatsStaleInfo | null,
   context: { lost: boolean; restoredCount: number },
 ): ViewportStatsInspectionResult {
-  return {
+  const result: ViewportStatsInspectionResult = {
     kind: 'viewport-stats',
     revision: input.currentRevision,
     generation: input.currentGeneration,
@@ -378,6 +452,20 @@ function buildResult(
     },
     scope: FROZEN_SCOPE,
   }
+  if (input.playbackWindowMs !== undefined) {
+    result.playback = summarizePlaybackWindow(
+      input.observation ? input.observation.playbackFrames : undefined,
+      input.playbackWindowMs,
+      input.observation?.playbackActive ?? false,
+      status === 'stale',
+      status === 'context-lost'
+        ? 'context-lost'
+        : status === 'unavailable'
+          ? 'host-unavailable'
+          : undefined,
+    )
+  }
+  return result
 }
 
 /**
