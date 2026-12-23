@@ -226,7 +226,11 @@ export class ModelDisplayController {
     ) {
       changed = true
     }
+    // Solid mode has no edge pass. Keep the overlay's last valid resources
+    // around, but defer topology, visibility and pose reconciliation until
+    // edges become visible again; the next sync uses the newest inputs.
     if (
+      this.plan.showEdges &&
       this.currentOverlay.sync(document, {
         ...(options.poseOverrides === undefined
           ? {}

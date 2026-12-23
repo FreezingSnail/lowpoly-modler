@@ -273,9 +273,11 @@ describe('model display edges and viewport modes', () => {
     const controller = new ModelDisplayController({ width: 640, height: 480 })
     try {
       expect(controller.topologyMode).toBe('boundary')
-      expect(controller.sync(document)).toBe(true)
+      expect(controller.sync(document)).toBe(false)
       expect(controller.mode).toBe('solid')
       expect(controller.root.visible).toBe(false)
+      expect(controller.entryCount).toBe(0)
+      controller.sync(document, { meshMode: 'solid-wireframe' })
       const boundary = findLine(controller.root, 'part-painted')
       expect(boundary.geometry.instanceCount).toBe(4)
       expect(Array.from(geometryBuffer(boundary))).toEqual(
@@ -622,6 +624,8 @@ describe('model display lifecycle and disposal', () => {
     try {
       controller.sync(document)
       const overlay = controller.overlay
+      expect(controller.entryCount).toBe(0)
+      controller.sync(document, { meshMode: 'solid-wireframe' })
       const line = findLine(controller.root, 'part-stable')
       const geometry = line.geometry
       const material = line.material as LineMaterial
@@ -664,6 +668,34 @@ describe('model display lifecycle and disposal', () => {
     } finally {
       controller.dispose()
       documentScene.dispose()
+    }
+  })
+
+  it('skips edge synchronization in Solid and reconciles the latest pose when revealed', () => {
+    const original = createProject({ parts: [partWith('part-moving')] })
+    const moved = createProject({
+      parts: [
+        partWith('part-moving', quadMesh(), {
+          transform: transform({ position: { x: 7, y: 2, z: -3 } }),
+        }),
+      ],
+    })
+    const controller = new ModelDisplayController({ meshMode: 'solid-wireframe' })
+    try {
+      controller.sync(original, { meshMode: 'solid-wireframe', projectGeneration: 8 })
+      const sync = vi.spyOn(controller.overlay, 'sync')
+      controller.sync(moved, { meshMode: 'solid', projectGeneration: 8 })
+      controller.sync(moved, { meshMode: 'solid', projectGeneration: 8 })
+      expect(sync).not.toHaveBeenCalled()
+      expect(controller.entryCount).toBe(1)
+
+      controller.sync(moved, { meshMode: 'solid-wireframe', projectGeneration: 8 })
+      expect(sync).toHaveBeenCalledTimes(1)
+      expect(findLine(controller.root, 'part-moving').matrix.elements[12]).toBe(7)
+      expect(findLine(controller.root, 'part-moving').matrix.elements[13]).toBe(2)
+      expect(findLine(controller.root, 'part-moving').matrix.elements[14]).toBe(-3)
+    } finally {
+      controller.dispose()
     }
   })
 
@@ -1151,7 +1183,10 @@ describe('vxdf.3 X-Ray material restoration and display masks', () => {
       pixelRatio: 2,
     })
     try {
-      let state = createDefaultViewportDisplayState()
+      let state = reduceViewportDisplay(createDefaultViewportDisplayState(), {
+        type: 'set-mesh-mode',
+        mode: 'solid-wireframe',
+      })
       state = reduceViewportDisplay(state, {
         type: 'set-edge-style',
         patch: {
