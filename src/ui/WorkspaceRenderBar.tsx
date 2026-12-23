@@ -137,7 +137,6 @@ export default function WorkspaceRenderBar({
       {exportError !== null && (
         <span
           className="toolbar-operation-error"
-          role="alert"
           data-export-error-inline=""
         >
           {exportError}

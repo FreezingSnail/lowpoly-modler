@@ -77,6 +77,23 @@ describe('WorkspaceBar', () => {
     expect(buildMarkup).toContain('>Build</button>')
     expect(buildMarkup).not.toContain('data-shape-done=""')
     expect(buildMarkup).toContain('>Edit shape</button>')
+    // X1: the panel toggle reads "Tool rail" (what it shows/hides), not the
+    // ambiguous "Tools" also used for the rail's own heading.
+    expect(buildMarkup).toContain('>Tool rail</button>')
+    expect(buildMarkup).not.toContain('>Tools</button>')
+    expect(buildMarkup).toContain('title="Build · Part actions and transforms (Model)"')
+  })
+
+  it('X1: Render entered from Build returns with the Build label', () => {
+    const render = reduceWorkspace(createInitialWorkspaceState(), {
+      type: 'select-workspace',
+      workspace: 'render',
+    })
+    if (!render.ok) return
+    const markup = renderBar({ workspace: render.state })
+    expect(markup).toContain('Presentation · from Build')
+    expect(markup).toContain('>Exit Render → Build</button>')
+    expect(renderReturnDestinationLabel(render.state)).toBe('Build')
   })
 
   it('shows Render source, return destination and explicit exit control', () => {
@@ -136,7 +153,7 @@ describe('WorkspaceBar', () => {
 
   it('exposes destination labels and pure actions for every workspace', () => {
     expect(workspaceDestinationLabel(createInitialWorkspaceState())).toBe(
-      'Model (Object)',
+      'Build',
     )
     expect(
       workspaceDestinationLabel({
@@ -144,7 +161,7 @@ describe('WorkspaceBar', () => {
         modelSubmode: 'shape',
         renderReturn: null,
       }),
-    ).toBe('Model (Shape)')
+    ).toBe('Edit shape')
     expect(workspaceBarActionForDestination('render')).toEqual({
       type: 'select-workspace',
       workspace: 'render',

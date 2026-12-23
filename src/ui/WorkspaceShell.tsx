@@ -622,11 +622,12 @@ export const WorkspaceShell = forwardRef<
           </section>
         </div>
       </div>
+      {/* X1: not a live region itself — WorkspaceStatusHints owns the single
+          operation live region inside this footer, so tool/selection meta
+          changes are not announced as operation results. */}
       <footer
         className="workspace-shell__status"
         data-workspace-slot="status"
-        role="status"
-        aria-live="polite"
         aria-label={labels.status}
       >
         {status}

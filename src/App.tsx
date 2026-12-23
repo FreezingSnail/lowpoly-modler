@@ -4232,7 +4232,7 @@ export default function App() {
           : null
   const joinPartsBlockReason =
     editorMode !== 'object'
-      ? 'Join Parts is available in Object mode'
+      ? 'Join Parts is available in Build mode'
       : selectedGroupId !== null
         ? 'Select parts, not a group, to join'
         : describeJoinPartsSelection({
@@ -4244,7 +4244,7 @@ export default function App() {
   const weldPartsBlockReason = weldBusy
     ? 'Welding parts…'
     : editorMode !== 'object'
-      ? 'Weld is available in Object mode'
+      ? 'Weld is available in Build mode'
       : selectedGroupId !== null
         ? 'Select parts, not a group, to weld'
         : describeWeldPartsSelection({
@@ -6673,7 +6673,7 @@ export default function App() {
         session.cancel()
       }
       clearAnimateState()
-      setStatus('Object mode · rest pose restored')
+      setStatus('Build mode · rest pose restored')
       return
     }
 
@@ -8036,7 +8036,7 @@ export default function App() {
       if (!result.ok) {
         return
       }
-      setStatus('Object mode')
+      setStatus('Build mode')
       return
     }
 
@@ -8059,7 +8059,7 @@ export default function App() {
       setSelectedFaceIds([])
       setSelectedCornerIds([])
       setShapePointEditing(false)
-      setStatus('Object mode')
+      setStatus('Build mode')
       return
     }
 
@@ -8176,21 +8176,21 @@ export default function App() {
       switch (shortcut.digit) {
         case '4':
           if (editorMode === 'shape') {
-            setStatus('Shape mode stays active · click Shape again to return to Object')
+            setStatus('Shape mode stays active · click Edit shape again to return to Build')
           } else {
             toggleShapeMode()
           }
           break
         case '5':
           if (editorMode === 'paint') {
-            setStatus('Paint mode stays active · click Paint again to return to Object')
+            setStatus('Paint mode stays active · click Paint again to return to Build')
           } else {
             togglePaintMode()
           }
           break
         case '6':
           if (editorMode === 'animate') {
-            setStatus('Animate mode stays active · click Animate again to return to Object')
+            setStatus('Animate mode stays active · click Animate again to return to Build')
           } else {
             toggleAnimateMode()
           }
@@ -10588,7 +10588,7 @@ export default function App() {
   const handleDropToGround = (): void => {
     applyAction(() => {
       if (editorMode !== 'object') {
-        setStatus('Drop to Ground is available in Object mode')
+        setStatus('Drop to Ground is available in Build mode')
         return
       }
 
@@ -10638,7 +10638,7 @@ export default function App() {
   const handleAlign = (axis: 'x' | 'y' | 'z'): void => {
     applyAction(() => {
       if (editorMode !== 'object') {
-        setStatus('Align is available in Object mode')
+        setStatus('Align is available in Build mode')
         return
       }
 
@@ -10689,7 +10689,7 @@ export default function App() {
     applyAction(() => {
       setAlignDistributeAxis(axis)
       if (editorMode !== 'object') {
-        setAlignDistributeReason('Align/distribute is available in Object mode')
+        setAlignDistributeReason('Align/distribute is available in Build mode')
         return
       }
       if (selectedGroupId !== null) {
@@ -13142,7 +13142,7 @@ export default function App() {
         type: 'select-model-submode',
         submode: 'object',
       })
-      if (result.ok) setStatus('Object mode')
+      if (result.ok) setStatus('Build mode')
       return
     }
     if (editorMode === 'shape') {
@@ -13159,7 +13159,7 @@ export default function App() {
         type: 'select-model-submode',
         submode: 'object',
       })
-      if (result.ok) setStatus('Object mode')
+      if (result.ok) setStatus('Build mode')
     }
   }
 
@@ -13607,7 +13607,6 @@ export default function App() {
                 <span
                   className="titlebar-active-operation titlebar-active-operation--error"
                   data-active-operation-error=""
-                  role="alert"
                 >
                   Error
                 </span>
@@ -13649,8 +13648,8 @@ export default function App() {
             { id: 'snap', label: snapEnabled ? 'Turn snapping off' : 'Turn snapping on', aliases: ['snap', 'grid movement', 'precision'], title: 'Toggle transform snapping', detail: `${snapSettings.distance} m · ${snapSettings.angleDegrees}° · ${snapSettings.scale * 100}%`, run: () => setSnapEnabled((value) => !value) },
             { id: 'save', label: 'Save project', aliases: ['save', 'write file'], title: projectIsDirty ? 'Save unsaved project changes' : 'Save project', disabled: savingProject, unavailableReason: 'Save is already running', run: () => { void handleSaveProject() } },
             { id: 'add-prop', label: 'Add a shape or prop', aliases: ['add', 'library', 'props', 'premade', 'compendium'], title: 'Open the prop library and add another item', run: () => { addOpenerRef.current = window.document.querySelector('[data-toolbar-add]'); setAddOpen(true) } },
-            { id: 'build', label: 'Switch to Build', aliases: ['object mode', 'modeling', 'move objects'], title: 'Return to whole-part editing', run: selectModelObjectFromBar },
-            { id: 'shape', label: 'Edit shape', aliases: ['faces', 'edges', 'corners', 'pull face'], title: 'Edit faces, edges and corners', run: toggleShapeMode },
+            { id: 'build', label: 'Switch to Build', aliases: ['object mode', 'object', 'build mode', 'model', 'modeling', 'move objects', 'part actions'], title: 'Return to whole-part editing and Part actions', run: selectModelObjectFromBar },
+            { id: 'shape', label: 'Edit shape', aliases: ['shape mode', 'shape', 'faces', 'edges', 'corners', 'pull face'], title: 'Edit faces, edges and corners', run: toggleShapeMode },
             { id: 'paint', label: 'Open Paint', aliases: ['color', 'texture', 'brush'], title: 'Switch to Paint workspace', run: togglePaintMode },
           ] satisfies readonly EditorCommand[]} />
           <span className="titlebar-status">
@@ -13853,7 +13852,6 @@ export default function App() {
             {importError !== null && (
               <span
                 className="toolbar-operation-error"
-                role="alert"
                 data-import-error-inline=""
               >
                 {importError}
@@ -13863,7 +13861,6 @@ export default function App() {
             {fileError !== null && (
               <span
                 className="toolbar-operation-error"
-                role="alert"
                 data-file-error-inline=""
               >
                 {fileError}
@@ -14063,8 +14060,6 @@ export default function App() {
             {importing && (
               <span
                 className="import-progress"
-                role="status"
-                aria-live="polite"
                 data-import-progress=""
                 data-import-phase={importPhase ?? ''}
               >
@@ -14517,7 +14512,6 @@ export default function App() {
             <div
               className="viewport-camera-pilot-banner"
               data-camera-pilot-banner=""
-              role="status"
             >
               <span
                 className="viewport-camera-pilot-label"
@@ -14737,7 +14731,7 @@ export default function App() {
               {editorMode === 'object' && selectedGroupId === null && primaryPart !== null && selectedPartIds.length === 1 && (
                 <SidebarJump target="[data-transform-section]">Transform</SidebarJump>
               )}
-              <SidebarJump target="[data-part-tools]">Tools</SidebarJump>
+              <SidebarJump target="[data-part-tools]">Part actions</SidebarJump>
               {editorMode === 'object' && socketDockPanelMounted && (
                 <SidebarJump target="[data-socket-dock-panel]">Dock</SidebarJump>
               )}
@@ -15476,12 +15470,6 @@ export default function App() {
                 {visibleWeldOutcome !== null && (
                   <span
                     className={`join-weld-outcome join-weld-outcome--${visibleWeldOutcome.tone}`}
-                    role={
-                      visibleWeldOutcome.tone === 'error' ||
-                      visibleWeldOutcome.tone === 'cancelled'
-                        ? 'alert'
-                        : 'status'
-                    }
                     data-weld-outcome=""
                     data-weld-outcome-tone={visibleWeldOutcome.tone}
                   >
@@ -15595,12 +15583,6 @@ export default function App() {
                 {visibleJoinOutcome !== null && (
                   <span
                     className={`join-weld-outcome join-weld-outcome--${visibleJoinOutcome.tone}`}
-                    role={
-                      visibleJoinOutcome.tone === 'error' ||
-                      visibleJoinOutcome.tone === 'cancelled'
-                        ? 'alert'
-                        : 'status'
-                    }
                     data-join-outcome=""
                     data-join-outcome-tone={visibleJoinOutcome.tone}
                   >
@@ -15681,7 +15663,7 @@ export default function App() {
 
           <div className="panel-section" data-part-tools="">
             <div className="panel-section-heading">
-              <h3>Part tools</h3>
+              <h3>Part actions</h3>
               <span className="tool-readout" data-snap-readout="">
                 {toolLabel} · Snap{' '}
                 {snapEnabled
@@ -15701,6 +15683,11 @@ export default function App() {
               <button
                 type="button"
                 disabled={primaryPart === null}
+                title={
+                  primaryPart === null
+                    ? 'Select a part first — Rename then edits its name'
+                    : 'Rename the selected part'
+                }
                 onClick={() => {
                   if (primaryPart !== null) {
                     startRename(primaryPart)
@@ -15716,6 +15703,13 @@ export default function App() {
                   editorMode !== 'object' ||
                   (selectedPartIds.length === 0 && selectedGroupId === null)
                 }
+                title={
+                  editorMode !== 'object'
+                    ? 'Switch to Build first — Drop to Ground acts on whole parts'
+                    : selectedPartIds.length === 0 && selectedGroupId === null
+                      ? 'Select a part or group first — Drop to Ground then rests it on Y = 0'
+                      : 'Rest the selection on the ground plane Y = 0'
+                }
                 onClick={handleDropToGround}
               >
                 Drop to Ground
@@ -15723,6 +15717,11 @@ export default function App() {
               <button
                 type="button"
                 disabled={primaryPart === null}
+                title={
+                  primaryPart === null
+                    ? 'Select a part first — Duplicate then copies it'
+                    : 'Duplicate the selected part'
+                }
                 onClick={handleDuplicate}
               >
                 Duplicate
@@ -15731,6 +15730,11 @@ export default function App() {
                 type="button"
                 disabled={
                   selectedPartIds.length === 0 && selectedGroupId === null
+                }
+                title={
+                  selectedPartIds.length === 0 && selectedGroupId === null
+                    ? 'Select a part or group first — Delete then removes it (Cmd/Ctrl+Z to undo)'
+                    : 'Delete the selection (Cmd/Ctrl+Z to undo)'
                 }
                 onClick={handleDelete}
               >
@@ -15749,7 +15753,11 @@ export default function App() {
               <button
                 type="button"
                 data-check-intersections="selection"
-                title="Check the selected parts against the scene without changing anything"
+                title={
+                  selectedPartIds.length === 0
+                    ? 'Select parts first — Check Selected then compares them against the scene'
+                    : 'Check the selected parts against the scene without changing anything'
+                }
                 disabled={selectedPartIds.length === 0}
                 onClick={() => handleCheckIntersections('selection')}
               >
@@ -16003,7 +16011,6 @@ export default function App() {
                 <span
                   className="panel-hint"
                   data-align-distribute-reason=""
-                  role="status"
                 >
                   {alignDistributeReason}
                 </span>
@@ -16323,7 +16330,9 @@ export default function App() {
               data-sidebar-status=""
             >
               {status !== null && (
-                <p className="panel-status" role="status" aria-live="polite">
+                /* X1: visual echo only — the single operation live region is
+                   the status-hints span in the shell footer. */
+                <p className="panel-status" data-operation-status-echo="">
                   {status}
                 </p>
               )}
@@ -16339,7 +16348,6 @@ export default function App() {
               {fileError !== null && (
                 <p
                   className="panel-status panel-status--error"
-                  role="alert"
                   data-project-error=""
                 >
                   {fileError}
@@ -16348,7 +16356,6 @@ export default function App() {
               {exportError !== null && (
                 <p
                   className="panel-status panel-status--error"
-                  role="alert"
                   data-export-error=""
                 >
                   {exportError}
@@ -16357,7 +16364,6 @@ export default function App() {
               {importError !== null && (
                 <p
                   className="panel-status panel-status--error"
-                  role="alert"
                   data-import-error=""
                   data-import-missing={missingImportFiles.join(',')}
                 >
@@ -16373,8 +16379,6 @@ export default function App() {
               or Agent active, instead of the footer always saying Ready. */}
           <div
             className="panel-footer"
-            role="status"
-            aria-live="polite"
             data-panel-footer=""
             data-operation-tone={currentOperation.tone}
           >
@@ -16383,12 +16387,6 @@ export default function App() {
                 className={`panel-footer-operation panel-footer-operation--${currentOperation.tone}`}
                 data-operation-chrome=""
                 data-operation-tone={currentOperation.tone}
-                role={
-                  currentOperation.tone === 'error' ||
-                  currentOperation.tone === 'cancelled'
-                    ? 'alert'
-                    : undefined
-                }
                 title={currentOperation.message}
               >
                 {currentOperation.message}

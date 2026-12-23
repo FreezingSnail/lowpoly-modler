@@ -29,8 +29,8 @@ export function workspaceHintText(workspace: WorkspaceState): string {
   switch (workspace.workspace) {
     case 'model':
       return workspace.modelSubmode === 'shape'
-        ? 'Click faces to select; Shift-click toggles faces on the same part. Shape actions are in the inspector; 1–3 return to Object transforms.'
-        : 'Select parts in the viewport or Parts; Move/Rotate/Resize are in the tool rail (1–3). Shape (4) edits faces.'
+        ? 'Click faces to select; Shift-click toggles faces on the same part. Edit shape actions are in the inspector; 1–3 return to Build transforms.'
+        : 'Select parts in the viewport or Parts; Move/Rotate/Resize are in the tool rail (1–3). Edit shape (4) edits faces; Part actions are in the inspector.'
     case 'paint':
       return 'Brushes are in the tool rail; UV/material controls and the 2D canvas are in the viewport; normal baking is in the inspector. 5 stays in Paint.'
     case 'animate':
@@ -73,19 +73,25 @@ export default function WorkspaceStatusHints({
       <span
         className="workspace-status-hints__shortcuts"
         data-workspace-status-shortcuts=""
-        title="1 Move, 2 Rotate, 3 Resize, 4 Shape, 5 Paint, 6 Animate"
+        title="1 Move, 2 Rotate, 3 Resize, 4 Edit shape, 5 Paint, 6 Animate"
       >
-        1–3 Tools · 4 Shape · 5 Paint · 6 Animate
+        1–3 Tool rail · 4 Edit shape · 5 Paint · 6 Animate
       </span>
-      {statusMessage !== null && (
-        <span
-          className="workspace-status-hints__status"
-          data-workspace-status-current=""
-          title={statusMessage}
-        >
-          {statusMessage}
-        </span>
-      )}
+      {/* X1: the single operation live region. Always mounted (empty when
+          idle) so rapid successive operations replace the text and announce
+          once with the latest message instead of stacking regions. */}
+      <span
+        className="workspace-status-hints__status"
+        role="status"
+        aria-live="polite"
+        data-operation-live-region=""
+        {...(statusMessage !== null
+          ? { 'data-workspace-status-current': '' }
+          : {})}
+        title={statusMessage ?? undefined}
+      >
+        {statusMessage ?? ''}
+      </span>
     </div>
   )
 }

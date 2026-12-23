@@ -705,9 +705,11 @@ describe('workspace shell component semantics', () => {
     expect(slotTag(expanded, 'section', 'stage')).toContain(
       'data-workspace-stage=""',
     )
-    expect(slotTag(expanded, 'footer', 'status')).toContain('role="status"')
-    expect(slotTag(expanded, 'footer', 'status')).toContain(
-      'aria-live="polite"',
+    // X1: the shell footer is not itself a live region; the single operation
+    // live region lives inside WorkspaceStatusHints (see its test).
+    expect(slotTag(expanded, 'footer', 'status')).not.toContain('role="status"')
+    expect(slotTag(expanded, 'footer', 'status')).not.toContain(
+      'aria-live=',
     )
 
     // Fixed DOM order keeps the stage in one stable tree position.

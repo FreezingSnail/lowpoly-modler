@@ -313,7 +313,7 @@ describe('workspace shell layout (vxdf.4)', () => {
     expect(app).not.toContain('sidebar-panel-animation')
     expect(app).toContain('<AnimationTimelineDock')
     expect(app).toContain('<AnimationTimelineInspector')
-    expect(statusHints).toContain('1–3 Tools · 4 Shape · 5 Paint · 6 Animate')
+    expect(statusHints).toContain('1–3 Tool rail · 4 Edit shape · 5 Paint · 6 Animate')
     expect(statusHints).toContain('data-workspace-status-hints')
     expect(app).toContain('<WorkspaceStatusHints')
   })

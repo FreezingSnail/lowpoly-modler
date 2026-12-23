@@ -67,7 +67,9 @@ describe('WorkspaceRenderBar', () => {
     const busy = renderBar({ exporting: true, exportError: 'GLB export failed' })
     expect(busy).toMatch(/data-project-export=""[^>]*disabled=""/)
     expect(busy).toContain('data-export-error-inline=""')
-    expect(busy).toContain('role="alert"')
+    // Visual-only inline echo (X1): announcement happens once via the
+    // single operation live region in WorkspaceStatusHints.
+    expect(busy).not.toContain('role="alert"')
     expect(busy).toContain('GLB export failed')
   })
 })

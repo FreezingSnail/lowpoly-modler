@@ -42,14 +42,14 @@ export const EDITOR_WORKSPACE_SHELL_LABELS = {
 } as const
 
 export function workspaceSubmodeLabel(submode: ModelSubmode): string {
-  return submode === 'shape' ? 'Shape' : 'Object'
+  return submode === 'shape' ? 'Edit shape' : 'Build'
 }
 
-/** `Model (Object)` / `Paint` / `Animate` used by return and status copy. */
+/** `Build` / `Edit shape` / `Paint` / `Animate` used by return and status copy. */
 export function workspaceDestinationLabel(state: WorkspaceState): string {
   switch (state.workspace) {
     case 'model':
-      return `Model (${workspaceSubmodeLabel(state.modelSubmode)})`
+      return workspaceSubmodeLabel(state.modelSubmode)
     case 'paint':
       return 'Paint'
     case 'animate':
@@ -63,7 +63,7 @@ export function renderReturnDestinationLabel(state: WorkspaceState): string {
   const destination = state.renderReturn ?? 'model'
   switch (destination) {
     case 'model':
-      return `Model (${workspaceSubmodeLabel(state.modelSubmode)})`
+      return workspaceSubmodeLabel(state.modelSubmode)
     case 'paint':
       return 'Paint'
     case 'animate':
@@ -137,7 +137,7 @@ export default function WorkspaceBar({
               data-mode="object"
               data-tool="object"
               aria-pressed={objectActive}
-              title="Object mode · part actions and transform (Model)"
+              title="Build · Part actions and transforms (Model)"
               onClick={onSelectModelObject}
             >
               Build
@@ -152,7 +152,7 @@ export default function WorkspaceBar({
               data-tool="shape"
               aria-keyshortcuts="4"
               aria-pressed={shapeActive}
-              title="Shape (4) · face, edge and shape actions (Model)"
+              title="Edit shape (4) · faces, edges and corners (Model)"
               onClick={onSelectModelShape}
             >
               Edit shape
@@ -272,7 +272,7 @@ export default function WorkspaceBar({
           }
           onClick={() => onTogglePanel('leftTools')}
         >
-          Tools
+          Tool rail
         </button>
         <button
           type="button"

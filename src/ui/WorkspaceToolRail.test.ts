@@ -91,7 +91,7 @@ function section(markup: string, group: string): string {
 describe('WorkspaceToolRail', () => {
   it('shows labeled Model transform tools while hiding Paint and Render groups', () => {
     const markup = renderRail()
-    expect(markup).toContain('aria-label="Workspace tools"')
+    expect(markup).toContain('aria-label="Workspace tool rail"')
     expect(markup).toContain('data-tool-rail-workspace="model"')
     const transform = section(markup, 'transform')
     expect(transform).not.toContain(' hidden=""')
@@ -128,6 +128,25 @@ describe('WorkspaceToolRail', () => {
     expect(paint).toContain('data-external-texture-action="start"')
     expect(section(markup, 'transform')).toContain('hidden=""')
     expect(section(markup, 'render')).toContain('hidden=""')
+    // X1: advanced external-texture link is tucked in a closed disclosure
+    // (existing details pattern) while unlinked; heading is unambiguous.
+    expect(paint).toContain('>Paint tools</h3>')
+    expect(paint).toContain('data-external-texture-disclosure=""')
+    expect(paint).toContain('Advanced: external texture link')
+    expect(paint).not.toContain('data-external-texture-disclosure="" open=""')
+    // X1: blocked actions explain why on their title/description instead of
+    // being silent when disabled.
+    expect(paint).toContain('Select solid faces first')
+  })
+
+  it('X1: disabled Suggest precision step names the next step and keeps its hint', () => {
+    const markup = renderRail()
+    const transform = section(markup, 'transform')
+    expect(transform).toContain('>Transform tools</h3>')
+    expect(transform).toContain('aria-describedby="snap-suggest-hint"')
+    expect(transform).toContain('id="snap-suggest-hint"')
+    expect(transform).toContain('Select a visible part or group first')
+    expect(transform).toContain('[0.1 mm, 1 m]')
   })
 
   it('shows Render presentation controls and hides Model/Paint groups', () => {

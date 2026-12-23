@@ -164,7 +164,7 @@ export default function WorkspaceToolRail({
   return (
     <nav
       className="workspace-tool-rail"
-      aria-label="Workspace tools"
+      aria-label="Workspace tool rail"
       data-workspace-tool-rail=""
       data-tool-rail-workspace={workspace.workspace}
     >
@@ -175,7 +175,7 @@ export default function WorkspaceToolRail({
         data-tool-group="transform"
         hidden={!showTransform}
       >
-        <h3 className="tool-rail-heading">Tools</h3>
+        <h3 className="tool-rail-heading">Transform tools</h3>
         <div className="tool-rail-buttons">
           {transformTools.map((tool) => {
             const shortcut =
@@ -230,12 +230,17 @@ export default function WorkspaceToolRail({
           className="tool-rail-button"
           data-snap-suggest=""
           disabled={!snapSuggestionAvailable || onSuggestPrecisionStep === undefined}
-          title={suggestTitle}
+          aria-describedby="snap-suggest-hint"
+          title={
+            !snapSuggestionAvailable || onSuggestPrecisionStep === undefined
+              ? `Select a visible part or group first — Suggest precision step then sizes the step from its bounds. ${suggestTitle}`
+              : suggestTitle
+          }
           onClick={onSuggestPrecisionStep}
         >
           Suggest precision step
         </button>
-        <p className="tool-rail-hint">
+        <p className="tool-rail-hint" id="snap-suggest-hint">
           Suggestion sets the step value only — Snap Off stays Off until you
           press Snap. Sized from union bounds (spread parts → coarser step).
           Edit fields in Snap settings to set exact values.
@@ -262,7 +267,7 @@ export default function WorkspaceToolRail({
         data-tool-group="paint"
         hidden={!showPaint}
       >
-        <h3 className="tool-rail-heading">Paint</h3>
+        <h3 className="tool-rail-heading">Paint tools</h3>
         <span
           className="paint-channel-toggle"
           role="group"
@@ -360,7 +365,11 @@ export default function WorkspaceToolRail({
             className="tool-rail-button"
             data-make-paintable=""
             aria-label="Make selected solid faces paintable"
-            title="Allocate a project-atlas paint region for the selected solid faces"
+            title={
+              canMakePaintable
+                ? 'Allocate a project-atlas paint region for the selected solid faces'
+                : 'Select solid faces first — this becomes available once a paintable face is selected'
+            }
             disabled={!canMakePaintable}
             onClick={onMakePaintable}
           >
@@ -451,7 +460,19 @@ export default function WorkspaceToolRail({
             ))}
           </select>
         </label>
-        <ExternalTexturePanel {...externalTexturePanelProps} />
+        <details
+          className="tool-rail-disclosure"
+          data-external-texture-disclosure=""
+          open={
+            externalTexturePanelProps.status.state === 'pairing' ||
+            externalTexturePanelProps.status.state === 'connected' ||
+            externalTexturePanelProps.status.state === 'linked' ||
+            externalTexturePanelProps.status.state === 'paused'
+          }
+        >
+          <summary>Advanced: external texture link</summary>
+          <ExternalTexturePanel {...externalTexturePanelProps} />
+        </details>
         <p className="tool-rail-hint">
           UVs and materials open in the 2D canvas; normal baking is in the
           inspector.
@@ -504,6 +525,11 @@ export default function WorkspaceToolRail({
             aria-label="Project background"
             data-background-select=""
             disabled={presentationDisabled}
+            title={
+              presentationDisabled
+                ? 'Finish the current edit before changing the background'
+                : 'Choose the saved presentation background'
+            }
             value={backgroundControl.selectValue}
             onChange={(event) =>
               onBackgroundSelectChange(event.target.value)
