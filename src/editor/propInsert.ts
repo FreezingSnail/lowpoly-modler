@@ -21,6 +21,26 @@ export function propRootFor(document: ProjectDocument, id: string): string | nul
   return root
 }
 
+export type PropSelectionTarget =
+  | { kind: 'part'; id: string }
+  | { kind: 'group'; id: string }
+
+/** Resolve a canvas part pick to a whole prop or one explicit component. */
+export function propSelectionTarget(
+  document: ProjectDocument,
+  partId: string,
+  activePropId: string | null,
+  selectedGroupId: string | null,
+  additive: boolean,
+): PropSelectionTarget {
+  if (additive) return { kind: 'part', id: partId }
+  const rootId = propRootFor(document, partId)
+  return rootId !== null &&
+    (rootId !== activePropId || selectedGroupId === rootId)
+    ? { kind: 'group', id: rootId }
+    : { kind: 'part', id: partId }
+}
+
 /** Produce independent, portable geometry. Never merge library project settings. */
 export function planPropInsert(
   base: ProjectDocument, fragment: ProjectDocument, prefix: string,

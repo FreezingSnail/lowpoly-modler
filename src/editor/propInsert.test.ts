@@ -4,13 +4,42 @@ import { createBoxMesh } from './primitives'
 import { annotatePalettePart, applyPropPalette, PROP_PALETTE_ROLE_KEY } from './propPalette'
 import { EditorSession } from './session'
 import { createPropStarterDocument } from './projectTemplates'
-import { commitPropInsert, planPropInsert, propRootFor } from './propInsert'
+import { commitPropInsert, planPropInsert, propRootFor, propSelectionTarget } from './propInsert'
 import { computeWorldVertexBounds } from '../viewport/dropToGround'
 import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
 import { buildProp } from './propCatalog'
 import { capturePropFragment } from './propFragment'
 
 describe('static prop insertion', () => {
+  it('selects a prop root first, then its exact nested component, preserving additive picks', () => {
+    const inserted = planPropInsert(createProject(), buildProp('left-support-hand'), 'selection-hand')
+    const littleTip = inserted.document.parts.find((part) => part.name === 'Little tip')!
+    const rootId = inserted.rootId
+    expect(propSelectionTarget(inserted.document, littleTip.id, null, null, false)).toEqual({
+      kind: 'group', id: rootId,
+    })
+    expect(propSelectionTarget(inserted.document, littleTip.id, rootId, rootId, false)).toEqual({
+      kind: 'group', id: rootId,
+    })
+    expect(propSelectionTarget(inserted.document, littleTip.id, rootId, null, false)).toEqual({
+      kind: 'part', id: littleTip.id,
+    })
+    expect(propSelectionTarget(inserted.document, littleTip.id, rootId, null, true)).toEqual({
+      kind: 'part', id: littleTip.id,
+    })
+  })
+
+  it('keeps same-name components distinct by remapped node id', () => {
+    const first = planPropInsert(createProject(), buildProp('left-support-hand'), 'same-name-a')
+    const second = planPropInsert(first.document, buildProp('left-support-hand'), 'same-name-b')
+    const tips = second.document.parts.filter((part) => part.name === 'Little tip')
+    expect(tips).toHaveLength(2)
+    expect(tips[0].id).not.toBe(tips[1].id)
+    expect(propSelectionTarget(second.document, tips[1].id, first.rootId, null, false)).toEqual({
+      kind: 'group', id: second.rootId,
+    })
+  })
+
   it('places independent editable copies on the ground and leaves project metadata alone', () => {
     const source = createPropStarterDocument()
     source.assetExtras = { author: 'source' }
