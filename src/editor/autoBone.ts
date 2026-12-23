@@ -94,3 +94,12 @@ export function curvedChain(fit: ReturnType<typeof bodyFit>, count:number, axis:
   })
   return {points, uncertain}
 }
+
+export function testBend(doc:ProjectDocument, chain:CatalogJointDefinition[], index:number, axis:BoneAxis) {
+  const root = 'auto-bone-preview'
+  const result = rigBody(doc,root,chain)
+  const joint = result.groups.find(g=>g.id===root+'-joint-'+chain[index].id)!
+  const half = Math.PI/12
+  joint.rotation = {x:0,y:0,z:0,w:Math.cos(half),[axis==='x'?'z':'x']:Math.sin(half)}
+  return result
+}

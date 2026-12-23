@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { createPart, createProject } from './document'
 import { createBoxMesh } from './primitives'
-import { bodyFit, curvedChain, bonePlan, rigBody, straightChain } from './autoBone'
+import { testBend, bodyFit, curvedChain, bonePlan, rigBody, straightChain } from './autoBone'
 import { EditorSession } from './session'
 import { computeNodesBounds } from './groupNodes'
 
@@ -41,4 +41,12 @@ it('fits an offset middle section at the seam',()=>{
   const result=curvedChain(bodyFit(bent,ids),4,'x')
   expect(result.points[2].y).toBeGreaterThan(.5)
   expect(result.points[2].x).toBeCloseTo(11.5)
+})
+it('bends only the temporary candidate and commits at rest',()=>{
+  const fit=bodyFit(doc,ids)
+  const plan=bonePlan(fit,straightChain(fit,4,false,'x'))
+  const preview=testBend(doc,plan,1,'x')
+  expect(preview.groups[2].rotation.z).toBeGreaterThan(0)
+  expect(doc.groups).toEqual([])
+  expect(rigBody(doc,'auto-bone-test',plan).groups[2].rotation.z).toBe(0)
 })

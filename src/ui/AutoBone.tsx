@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react'
-import { axes, curvedChain, bodyFit, bonePlan, straightChain, type BoneAxis } from '../editor/autoBone'
+import { axes, testBend, curvedChain, bodyFit, bonePlan, straightChain, type BoneAxis } from '../editor/autoBone'
 import type { ProjectDocument } from '../editor/document'
 import type { CatalogJointDefinition } from '../editor/propCatalogRigs'
 
@@ -8,6 +8,7 @@ import type { ViewportHandle } from '../viewport/Viewport'
 import type { Vec3 } from '../editor/document'
 
 interface Props {
+  preview: (doc:ProjectDocument|null)=>void
   viewport: ViewportHandle | null
   doc: ProjectDocument
   ids: string[]
@@ -39,7 +40,8 @@ export default function AutoBone(props: Props) {
   </fieldset>
 }
 
-function Chain({fit,apply,viewport}: Props & {fit: ReturnType<typeof bodyFit>}) {
+function Chain({fit,apply,viewport,doc,preview}: Props & {fit: ReturnType<typeof bodyFit>}) {
+  const [bend,setBend] = useState<string | null>(null)
   const [layout,setLayout] = useState(false)
   const [count,setCount] = useState(Math.min(12,fit.units.length))
   const [reverse,setReverse] = useState(false)
@@ -63,8 +65,13 @@ function Chain({fit,apply,viewport}: Props & {fit: ReturnType<typeof bodyFit>}) 
     const bone = chain.find(b => b.id === owner)
     if (bone) bone.members = [...bone.members,id]
   }
+  useEffect(()=>{
+    preview(null)
+    setBend(null)
+    return ()=>preview(null)
+  },[preview,pins,count,reverse,curve,axis,owners,layout,doc])
   return <>
-    <BonePins viewport={viewport} points={points} pin={pin} />
+    {!bend && <BonePins viewport={viewport} points={points} pin={pin} />}
     <details><summary>Adjust joints ({pins.size} pinned)</summary>
       <label>Drag along <select value={constraint} onChange={e=>setConstraint(e.target.value as BoneAxis | '')}>
         <option value="">View plane</option>{axes.map(a=><option key={a}>{a}</option>)}
@@ -98,7 +105,13 @@ function Chain({fit,apply,viewport}: Props & {fit: ReturnType<typeof bodyFit>}) 
     <label>Segments <input type="number" min={1} max={32} disabled={(!layout && fit.units.length===1) || pins.size>0} title="Clear pins before changing segment count"
       value={count} onChange={e => { setOwners(new Map()); setCount(Math.min(32,Math.max(1,Math.round(Number(e.target.value))))) }} /></label>
     <button type="button" aria-pressed={reverse} onClick={() => { setPins(new Map([...pins].map(([i,p])=>[count-i,p]))); setReverse(!reverse); setOwners(new Map()) }}>Reverse</button>
-    <ol>{chain.map(b => <li key={b.id}>{b.name} · {b.members.map(id => fit.units.find(u=>u.id===id)?.name).join(', ') || 'Empty'}</li>)}</ol>
+    <ol>{chain.map(b => <li key={b.id}>{b.name} {!layout && <button type="button" disabled={invalid}
+      onClick={()=>{
+        try {
+          preview(testBend(doc,chain,Number(b.id)-1,axis))
+          setBend(b.name+' moves '+chain.slice(Number(b.id)-1).flatMap(bone=>bone.members).length+' parts')
+        } catch(error) { preview(null); setBend(String(error)) }
+      }}>Test bend</button>} · {b.members.map(id => fit.units.find(u=>u.id===id)?.name).join(', ') || 'Empty'}</li>)}</ol>
     {fit.units.length > 1 && <details>
       <summary>Assign parts</summary>
       <p>Changing count, direction or order resets assignments.</p>
@@ -111,6 +124,9 @@ function Chain({fit,apply,viewport}: Props & {fit: ReturnType<typeof bodyFit>}) 
       </label>)}
       <button type="button" onClick={() => setOwners(new Map())}>Reset assignments</button>
     </details>}
+    {bend && <p role="status">{bend} · Apply uses the rest pose.
+      <button type="button" onClick={()=>{preview(null);setBend(null)}}>Reset test</button>
+    </p>}
     <button type="button" disabled={invalid || (!layout && !chain.some(b => b.members.length))} onClick={() => apply(chain)}>Apply rig</button>
   </>
 }

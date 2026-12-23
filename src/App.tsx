@@ -2468,6 +2468,7 @@ export default function App() {
   >(() => {})
   const sidebarTabs = desktopRuntime ? SIDEBAR_TABS : WEB_SIDEBAR_TABS
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('parts')
+  const [bonePreview,setBonePreview] = useState<ProjectDocument | null>(null)
   const [animatePane, setAnimatePane] = useState('Rig tree')
   const animateScroll = useRef(new Map<string, number>())
   useLayoutEffect(() => {
@@ -13154,7 +13155,7 @@ export default function App() {
             <>
           <Viewport
             ref={viewportRef}
-            document={propPlacement.ghost ?? renderedDocument}
+            document={propPlacement.ghost ?? (editorMode === 'animate' && animationEditSubmode === 'rig' && !animation.playing ? bonePreview : null) ?? renderedDocument}
             hiddenPartIds={effectiveHiddenPartIds}
             lockedPartIds={lockedPartIds}
             selectedPartId={primaryPartId}
@@ -14654,6 +14655,7 @@ export default function App() {
             />
             {editorMode === 'animate' && animatePane === 'Rig' && animationEditSubmode === 'rig' && (
               <AutoBone
+                preview={setBonePreview}
                 viewport={viewportRef.current}
                 key={JSON.stringify([session.generation, session.revision, selectedPartIds])}
                 doc={session.committedDocument} ids={selectedPartIds}
