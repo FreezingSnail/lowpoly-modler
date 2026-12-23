@@ -1,8 +1,8 @@
 /**
  * Three.js editor viewport.
  *
- * One WebGL renderer and scene live per resolved antialias value: AA is a
- * context-creation attribute, so changing it recreates the renderer (fresh
+ * Changing antialiasing or recovering from persistent context loss
+ * recreates the renderer (fresh
  * canvas/context) and rebuilds the scene from props, while the camera rig
  * is retained across the recreation. The plain project document is
  * synchronised into a `DocumentScene`, while the camera rig owns orbit,
@@ -20,6 +20,7 @@ import {
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
 } from 'react'
 import * as THREE from 'three'
@@ -964,6 +965,8 @@ export function renderViewportDisplayFrame(
 }
 
 const DRAG_THRESHOLD_PX = 4
+const CONTEXT_RESTORE_GRACE_MS = 2000
+const AUTOMATIC_RESTART_COOLDOWN_MS = 30000
 const EMPTY_POSE_OVERRIDES: PoseOverrideMap = new Map()
 
 const AXIS_HANDLE_OFFSET_PX = 46
@@ -1133,8 +1136,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   // (including orthographic named-view state) survives a fresh GL context.
   const referenceRef = useRef<ReferenceHandle>(null)
   const cameraRigRef = useRef<ViewportCamera | null>(null)
-  // Resolved creation attribute; the mount effect below is keyed on this.
-  const antialiasKey = resolveEditorAntialias(props.antialias)
+  // Replay every AA-dependent scene effect on recovery, without changing the
+  // saved presentation or replacing the camera rig.
+  const [rendererGeneration, setRendererGeneration] = useState(0)
+  const [restartNeeded, setRestartNeeded] = useState(false)
+  const nextAutomaticRestart = useRef(0)
+  const antialiasKey = `${resolveEditorAntialias(props.antialias)}:${rendererGeneration}`
   // Diagnostic counters (lowpoly-modler-5sr.5): mirror the document-sync
   // and pose-sync effect executions onto the host dataset so the desktop
   // DOM selection-flow fixture can count them in a real browser. They
@@ -1154,7 +1161,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   const structuralPoseRef = useRef<{
     document: ProjectDocument
     poseOverrides: PoseOverrideMap
-    antialiasKey: boolean
+    antialiasKey: string
   } | null>(null)
   // A7 modeling-drag preview: explicit baseline + named nodes + absolute pose
   // overrides. Only active while the baseline still identities `props.document`
@@ -1538,15 +1545,24 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       return
     }
 
-    const renderer = new THREE.WebGLRenderer(
-      editorRendererCreationOptions(props.antialias),
-    )
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer(
+        editorRendererCreationOptions(props.antialias),
+      )
+    } catch (error) {
+      console.error('Could not create the viewport renderer', error)
+      setRestartNeeded(true)
+      return
+    }
+    setRestartNeeded(false)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     // The frame receipt aggregates every pass submitted by the live viewport
     // flush and resets explicitly once per rendered frame.
     renderer.info.autoReset = false
     renderer.outputColorSpace = THREE.SRGBColorSpace
-    applyClearColor(renderer, props.background)
+    let currentBackground = props.background
+    applyClearColor(renderer, currentBackground)
     renderer.domElement.setAttribute('aria-label', '3D viewport')
     renderer.domElement.style.touchAction = 'none'
     host.appendChild(renderer.domElement)
@@ -2504,15 +2520,42 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       webglContextLost
       || (typeof glContext.isContextLost === 'function'
         && glContext.isContextLost())
+    let recoveryTimer: number | null = null
+    const cancelRecovery = (): void => {
+      if (recoveryTimer !== null) window.clearTimeout(recoveryTimer)
+      recoveryTimer = null
+    }
+    // A lost context may never emit a restore event. Give the browser time
+    // to recover, but don't repeatedly create contexts under GPU pressure.
+    const scheduleRecovery = (): void => {
+      if (disposed || recoveryTimer !== null || document.hidden) return
+      recoveryTimer = window.setTimeout(() => {
+        recoveryTimer = null
+        if (disposed || document.hidden || !isWebglContextLost()) return
+        const now = performance.now()
+        if (now < nextAutomaticRestart.current) {
+          setRestartNeeded(true)
+          return
+        }
+        nextAutomaticRestart.current = now + AUTOMATIC_RESTART_COOLDOWN_MS
+        setRendererGeneration((generation) => generation + 1)
+      }, CONTEXT_RESTORE_GRACE_MS)
+    }
     const onWebglContextLost = (event: Event): void => {
       if (typeof event.preventDefault === 'function') {
         event.preventDefault()
       }
       webglContextLost = true
+      scheduleRecovery()
     }
     const onWebglContextRestored = (): void => {
+      cancelRecovery()
+      setRestartNeeded(false)
       webglContextLost = false
       webglContextRestoredCount += 1
+      // Three recreates its GL background state on native restoration.
+      applyClearColor(renderer, currentBackground)
+      resize()
       // A restored context needs a fresh frame to publish real counts.
       scheduler.invalidate('render', 'pivot', 'overlay', 'shapeScene')
     }
@@ -5568,7 +5611,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
     const onCameraVisibilityChange = (): void => {
       if (window.document.visibilityState === 'hidden') {
+        cancelRecovery()
         onCameraWindowBlur()
+      } else if (isWebglContextLost()) {
+        scheduleRecovery()
+      } else {
+        requestRender()
       }
     }
     window.addEventListener('keydown', onCameraKeyDown)
@@ -5706,7 +5754,10 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       updateCameraHelperOverlayNow()
       if (renderDirty && !disposed) {
         syncLightingFrame()
-        if (!isWebglContextLost()) {
+        if (isWebglContextLost()) {
+          // The context can be lost before the canvas event is delivered.
+          if (!webglContextLost) scheduleRecovery()
+        } else {
           renderer.info.reset()
           const displayFrame = renderViewportDisplayFrame({
             renderer,
@@ -5799,6 +5850,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         requestRender()
       },
       setBackground(background): void {
+        currentBackground = background
         applyClearColor(renderer, background)
         requestRender()
       },
@@ -5838,6 +5890,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
     return () => {
       disposed = true
+      cancelRecovery()
       stopFlyMotion()
       window.removeEventListener('keydown', onCameraKeyDown)
       window.removeEventListener('keyup', onCameraKeyUp)
@@ -5941,15 +5994,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       scene.remove(grid)
 
       renderer.dispose()
-      renderer.forceContextLoss()
+      if (!isWebglContextLost()) renderer.forceContextLoss()
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement)
       }
       scene.clear()
       runtimeRef.current = null
     }
-    // Keyed on the resolved antialias: changing the saved value (toggle or
-    // reopening a project in the same session) recreates the renderer with
+    // Changing antialias or the recovery generation recreates the renderer with
     // a fresh context. The camera rig ref survives; the document-sync
     // effect below re-pushes scene/selection/overlays from props.
   }, [antialiasKey])
@@ -6580,6 +6632,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         resolvedOverlayVisibility.motion ? 'true' : 'false'
       }
     >
+      {restartNeeded && (
+        <div className="viewport-recovery" role="alert">
+          <span>The 3D view stopped responding.</span>
+          <button type="button" onClick={() => setRendererGeneration((generation) => generation + 1)}>
+            Restart viewport
+          </button>
+        </div>
+      )}
       <ReferenceLayer ref={referenceRef} key={props.projectGeneration}
         helpersVisible={resolvedOverlayVisibility.references}
         controlsVisible={props.mode !== 'paint' && (props.cameraNavigationEnabled ?? true)}

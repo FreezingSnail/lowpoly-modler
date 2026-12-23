@@ -1126,6 +1126,21 @@
   inset: 0;
 }
 
+.viewport-recovery {
+  position: absolute;
+  z-index: 10;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--amber);
+  background: var(--navy-deep);
+  color: var(--cream);
+  text-align: center;
+}
+
 .viewport-host canvas {
   display: block;
   width: 100%;
