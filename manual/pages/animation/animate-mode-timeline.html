@@ -7,6 +7,20 @@ order: 10
 <h1>Animate workspace, rig hierarchy and timeline</h1>
 <p class="lede">The Animate workspace keeps the 3D viewport central and puts a resizable 24 fps timeline dock below it. Beside the viewport, the Inspector's Parts tab adds the <strong>Rig hierarchy</strong>, the <strong>Pose</strong>/<strong>Rig</strong> editing panel, key actions and Motion review. There is no Animation sidebar tab.</p>
 
+<h2 id="first-pose">Pose a library prop</h2>
+<p>Open <strong>+ Add → Hands</strong> and choose a hand. Enter <strong>Animate</strong>, open <strong>Rig tree</strong> and select a finger control. The view buttons change what you see in the Inspector. The Pose and Rig controls inside the Rig view change how you edit.</p>
+<p>In Pose, create a clip, add a keyframe at the start, move forward a few frames, rotate the finger and add a second keyframe. Press Play. Save a staged pose with <strong>Add Keyframe</strong> before scrubbing. Open <strong>Manage clip</strong> to rename or delete the active clip.</p>
+
+<h2 id="auto-bone">Create a bone chain</h2>
+<ol>
+  <li>In Scene, select independent parts along one limb or tail. For a simple unrigged group, select it and choose <strong>Use assembly parts</strong> after opening Auto Bone.</li>
+  <li>Open the <strong>Rig</strong> view, switch from Pose to Rig, then choose <strong>Auto Bone</strong>. Finish pending edits and turn off Auto Key if prompted.</li>
+  <li>Choose the long axis, segment count and direction. Use <strong>Follow curve</strong> for a gently bent body. Drag the joint dots or open <strong>Adjust joints</strong> for precise coordinates. Hold Shift while dragging to orbit.</li>
+  <li>Check each bone’s parts. Use <strong>Assign parts</strong> to move an accessory or leave it out. <strong>Test bend</strong> temporarily rotates a bone and its descendants. Reset the test or cancel to discard the draft.</li>
+  <li>Choose <strong>Apply rig</strong> to create the chain at rest in one undoable edit. Return to Pose to animate it.</li>
+</ol>
+<p>Each piece moves rigidly. For one continuous mesh, choose <strong>Move as one</strong> or <strong>Create bones only</strong>. The second option leaves the mesh in place and creates empty controls for attaching parts later.</p>
+
 <h2 id="enter-animate">Entering and leaving Animate</h2>
 <p>Click <strong>Animate</strong> in the workspace bar or press <kbd>6</kbd>. Animate opens in the <strong>Pose</strong> submode with the lower timeline dock expanded, showing the active clip's sampled pose at frame 0. The left tool rail switches to Animate tools (Move <kbd>1</kbd>, Rotate <kbd>2</kbd>, Resize <kbd>3</kbd>, Snap and settings), and the Inspector's Parts tab is replaced by the Parts tree plus the Animate panels.</p>
 <ul>
@@ -86,7 +100,7 @@ order: 10
 <h3 id="create-a-clip">Create and select a clip</h3>
 <ol>
   <li>In the lower dock's <strong>Clip</strong> row, type a name into the <strong>New clip</strong> field or leave it blank to use <code>Clip N</code>.</li>
-  <li>Click <strong>Add Clip</strong> (or press <kbd>Enter</kbd> in the name field). A clip is created at 24 frames with loop off, becomes active, and the status line reports <code>Added clip &lt;name&gt; · 24 frames · loop off</code>.</li>
+  <li>Click <strong>Create clip</strong> for the first clip or <strong>Add Clip</strong> for another (or press <kbd>Enter</kbd> in the name field). A clip is created at 24 frames with loop off, becomes active, and the status line reports <code>Added clip &lt;name&gt; · 24 frames · loop off</code>.</li>
   <li>Use the <strong>Clip</strong> picker to switch clips. Its placeholder reads <code>No clips</code> or <code>Choose a clip</code>. Switching clips resets the playhead to frame 0 and discards unkeyed staging.</li>
 </ol>
 
