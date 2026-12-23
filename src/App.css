@@ -4430,6 +4430,22 @@
   text-align: center;
 }
 
+/* X8 align/distribute preview panel (readout of staged deltas, Apply/Cancel). */
+.align-distribute-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+.align-distribute-rows {
+  margin: 2px 0;
+  padding-left: 16px;
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 11px;
+}
+
 /* X9 duplicate-along-axis row (axis buttons + count/spacing + preview). */
 .duplicate-along-actions {
   display: flex;

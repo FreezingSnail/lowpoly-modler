@@ -354,7 +354,16 @@ import {
   ALIGN_AXES,
   alignPartsToAnchorEdit,
   resolveAlignAnchorId,
+  type AlignAxis,
 } from './viewport/alignParts'
+import {
+  alignPreviewEdit,
+  describeAlignDistributePlan,
+  distributePartsEdit,
+  planAlignPreview,
+  planDistributePreview,
+  type AlignDistributeKind,
+} from './viewport/alignDistributePreview'
 import {
   describeTransformField,
   readRawTransformField,
@@ -2191,6 +2200,18 @@ export default function App() {
   const [duplicateRowAxis, setDuplicateRowAxis] = useState<MirrorAxis>('x')
   const [duplicateRowCount, setDuplicateRowCount] = useState('3')
   const [duplicateRowSpacing, setDuplicateRowSpacing] = useState('1')
+  // X8 trial: align/distribute preview (axis + staged plan; cancel = no commit).
+  const [alignDistributeAxis, setAlignDistributeAxis] =
+    useState<AlignAxis>('y')
+  const [alignDistributePreviewState, setAlignDistributePreviewState] =
+    useState<{
+      kind: AlignDistributeKind
+      axis: AlignAxis
+      signature: string
+    } | null>(null)
+  const [alignDistributeReason, setAlignDistributeReason] = useState<
+    string | null
+  >(null)
   // X6 trial: last allowlisted action (duplicate / numeric move) for
   // Repeat via Find. Generation-scoped; cleared on project replacement.
   const [repeatRecord, setRepeatRecord] = useState<RepeatRecordState>(() =>
@@ -4281,6 +4302,41 @@ export default function App() {
       : document.parts.find((part) => part.id === alignAnchorId) ?? null
   const canAlign =
     editorMode === 'object' && selectedGroupId === null && alignAnchor !== null
+  // X8 trial: a staged preview is only shown while selection/revision match
+  // the signature captured when it was taken; any drift discards it silently.
+  const alignDistributeSignature = `${selectedPartIds.join('\u0000')}|${session.revision}`
+  const alignDistributePlan = useMemo(() => {
+    if (
+      alignDistributePreviewState === null ||
+      alignDistributePreviewState.signature !== alignDistributeSignature
+    ) {
+      return null
+    }
+    return alignDistributePreviewState.kind === 'align'
+      ? planAlignPreview(
+          document,
+          selectedPartIds,
+          alignDistributePreviewState.axis,
+          partViewState,
+        )
+      : planDistributePreview(
+          document,
+          selectedPartIds,
+          alignDistributePreviewState.axis,
+          partViewState,
+        )
+  }, [
+    alignDistributePreviewState,
+    alignDistributeSignature,
+    document,
+    selectedPartIds,
+    partViewState,
+  ])
+  // X8 trial: a refusal reason belongs to the selection/revision it was
+  // computed for; clear it as soon as that context drifts.
+  useEffect(() => {
+    setAlignDistributeReason(null)
+  }, [alignDistributeSignature])
   const toolLabel =
     editorMode === 'animate'
       ? animationEditSubmode === 'rig' || setPivotEnabled
@@ -10625,6 +10681,92 @@ export default function App() {
     })
   }
 
+  // X8 trial: stage an align/distribute preview (read-only plan, no commit).
+  const handleAlignDistributePreview = (
+    kind: AlignDistributeKind,
+    axis: AlignAxis,
+  ): void => {
+    applyAction(() => {
+      setAlignDistributeAxis(axis)
+      if (editorMode !== 'object') {
+        setAlignDistributeReason('Align/distribute is available in Object mode')
+        return
+      }
+      if (selectedGroupId !== null) {
+        setAlignDistributeReason('Select parts, not a group, to preview')
+        return
+      }
+      const result =
+        kind === 'align'
+          ? planAlignPreview(document, selectedPartIds, axis, partViewState)
+          : planDistributePreview(
+              document,
+              selectedPartIds,
+              axis,
+              partViewState,
+            )
+      if (!result.ok) {
+        setAlignDistributePreviewState(null)
+        setAlignDistributeReason(result.reason)
+        setStatus(result.reason)
+        return
+      }
+      setAlignDistributeReason(null)
+      setAlignDistributePreviewState({
+        kind,
+        axis,
+        signature: `${selectedPartIds.join('\u0000')}|${session.revision}`,
+      })
+    })
+  }
+
+  const handleAlignDistributeApply = (): void => {
+    applyAction(() => {
+      const staged = alignDistributePreviewState
+      if (staged === null) {
+        return
+      }
+      // L1: never apply a stale preview. Re-verify the staged signature and
+      // the derived plan before committing; surface the specific reason.
+      const currentSignature = `${selectedPartIds.join('\u0000')}|${session.revision}`
+      setAlignDistributePreviewState(null)
+      if (staged.signature !== currentSignature) {
+        const reason = 'Preview is stale (selection or scene changed) · preview again to apply'
+        setAlignDistributeReason(reason)
+        setStatus(reason)
+        return
+      }
+      if (alignDistributePlan === null || !alignDistributePlan.ok) {
+        const reason =
+          alignDistributePlan !== null && !alignDistributePlan.ok
+            ? alignDistributePlan.reason
+            : 'Preview is stale (selection or scene changed) · preview again to apply'
+        setAlignDistributeReason(reason)
+        setStatus(reason)
+        return
+      }
+      if (alignDistributePlan.plan.alreadyPlaced) {
+        setStatus('Already placed · nothing moved')
+        return
+      }
+      const applied = session.apply(
+        staged.kind === 'align'
+          ? alignPreviewEdit(selectedPartIds, staged.axis, partViewState)
+          : distributePartsEdit(selectedPartIds, staged.axis, partViewState),
+      )
+      setStatus(
+        applied
+          ? `${staged.kind === 'align' ? 'Aligned' : 'Distributed'} on ${staged.axis.toUpperCase()} · Cmd/Ctrl+Z to undo`
+          : 'Nothing moved · preview again to check the current placement',
+      )
+    })
+  }
+
+  const handleAlignDistributeCancel = (): void => {
+    setAlignDistributePreviewState(null)
+    setAlignDistributeReason(null)
+  }
+
   const handleCreateAnimationClip = (name: string): void => {
     applyAction(() => {
       const clipId = createNodeId('clip')
@@ -15808,6 +15950,106 @@ export default function App() {
                   {axis.toUpperCase()}
                 </button>
               ))}
+            </div>
+            <div
+              className="align-distribute-preview"
+              data-align-distribute-preview=""
+              role="group"
+              aria-label="Preview align or distribute"
+            >
+              <span className="align-label">Preview</span>
+              {ALIGN_AXES.map((axis) => (
+                <button
+                  key={axis}
+                  type="button"
+                  data-align-distribute-axis={axis}
+                  aria-pressed={alignDistributeAxis === axis}
+                  disabled={!canAlign}
+                  aria-label={`Preview on ${axis.toUpperCase()}`}
+                  onClick={() =>
+                    handleAlignDistributePreview(
+                      alignDistributePreviewState?.kind ?? 'align',
+                      axis,
+                    )
+                  }
+                >
+                  {axis.toUpperCase()}
+                </button>
+              ))}
+              <button
+                type="button"
+                data-align-distribute-kind="align"
+                disabled={!canAlign}
+                onClick={() =>
+                  handleAlignDistributePreview('align', alignDistributeAxis)
+                }
+              >
+                Align preview
+              </button>
+              <button
+                type="button"
+                data-align-distribute-kind="distribute"
+                disabled={!canAlign}
+                onClick={() =>
+                  handleAlignDistributePreview(
+                    'distribute',
+                    alignDistributeAxis,
+                  )
+                }
+              >
+                Distribute preview
+              </button>
+              {alignDistributeReason !== null && (
+                <span
+                  className="panel-hint"
+                  data-align-distribute-reason=""
+                  role="status"
+                >
+                  {alignDistributeReason}
+                </span>
+              )}
+              {alignDistributePlan !== null && alignDistributePlan.ok && (
+                <div data-align-distribute-plan="">
+                  <p className="panel-hint" data-align-distribute-summary="">
+                    {describeAlignDistributePlan(alignDistributePlan.plan)}
+                    {alignDistributePlan.plan.alreadyPlaced
+                      ? ' · already placed'
+                      : ''}
+                  </p>
+                  <ul className="align-distribute-rows">
+                    {alignDistributePlan.plan.rows.map((row) => (
+                      <li key={row.partId} data-align-distribute-row={row.partId}>
+                        {row.partName}
+                        {row.fixed ? ' (fixed)' : ''}:{' '}
+                        {row.currentCenter.toFixed(3)} →{' '}
+                        {row.targetCenter.toFixed(3)} (Δ{' '}
+                        {row.delta >= 0 ? '+' : ''}
+                        {row.delta.toFixed(3)})
+                      </li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    data-align-distribute-apply=""
+                    disabled={alignDistributePlan.plan.alreadyPlaced}
+                    onClick={handleAlignDistributeApply}
+                  >
+                    Apply
+                  </button>{' '}
+                  <button
+                    type="button"
+                    data-align-distribute-cancel=""
+                    onClick={handleAlignDistributeCancel}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {alignDistributePlan !== null && !alignDistributePlan.ok && (
+                <p className="panel-hint" data-align-distribute-reason="">
+                  {alignDistributePlan.reason}
+                </p>
+              )}
             </div>
             <p className="panel-hint">
               Cmd/Ctrl-click rows to add to the selection.
