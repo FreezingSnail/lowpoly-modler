@@ -7,6 +7,7 @@ import { c4BuiltInProps, buildC4Prop } from './propCatalogC4'
 import { d3BuiltInProps, buildD3Prop } from './propCatalogD3'
 import type { PropEntry } from './propCatalogTypes'
 import { annotatePalettePart } from './propPalette'
+import { rigBuiltInProp } from './propCatalogRigs'
 
 export type { PropEntry } from './propCatalogTypes'
 
@@ -37,6 +38,7 @@ function crate(): ProjectDocument {
     {id:'back',name:'Back slat',shape:'box',position:[0,.44,-.46],scale:[1,.64,.08],color:c.wood},
     {id:'left',name:'Left slat',shape:'box',position:[-.46,.44,0],scale:[.08,.64,.84],color:c.darkWood},
     {id:'right',name:'Right slat',shape:'box',position:[.46,.44,0],scale:[.08,.64,.84],color:c.darkWood},
+    {id:'handle',name:'Crate handle',shape:'box',position:[0,.82,0],scale:[.28,.06,.12],color:c.darkWood},
   ])
 }
 
@@ -50,15 +52,21 @@ function wheel(): ProjectDocument {
 }
 
 /** Build a fresh editable project document for one built-in catalog id. */
-export function buildProp(id: string): ProjectDocument {
+export function buildPropSource(id: string): ProjectDocument {
+  let document: ProjectDocument
   switch (id) {
-    case 'stool': return stool()
-    case 'crate': return crate()
-    case 'wheel': return wheel()
+    case 'stool': document = stool(); break
+    case 'crate': document = crate(); break
+    case 'wheel': document = wheel(); break
     default:
-      if (b3BuiltInProps.some(entry => entry.id === id)) return buildB3Prop(id)
-      if (c4BuiltInProps.some(entry => entry.id === id)) return buildC4Prop(id)
-      if (d3BuiltInProps.some(entry => entry.id === id)) return buildD3Prop(id)
-      throw new Error(`Unknown built-in prop: ${id}`)
+      if (b3BuiltInProps.some(entry => entry.id === id)) document = buildB3Prop(id)
+      else if (c4BuiltInProps.some(entry => entry.id === id)) document = buildC4Prop(id)
+      else if (d3BuiltInProps.some(entry => entry.id === id)) document = buildD3Prop(id)
+      else throw new Error(`Unknown built-in prop: ${id}`)
   }
+  return document
+}
+
+export function buildProp(id: string): ProjectDocument {
+  return rigBuiltInProp(id, buildPropSource(id))
 }

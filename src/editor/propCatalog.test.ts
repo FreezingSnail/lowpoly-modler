@@ -3,8 +3,14 @@ import { createProject, validateProjectDocument } from './document'
 import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
 import { computeWorldVertexBounds } from '../viewport/dropToGround'
 import { planPropInsert } from './propInsert'
-import { buildProp, builtInProps } from './propCatalog'
+import { buildProp, buildPropSource, builtInProps } from './propCatalog'
 import { inspectPropPalette, PROP_PALETTE_ROLE_KEY } from './propPalette'
+import { createNodeWorldMatrix } from '../scene/sceneMath'
+
+function worldMatrices(document: ReturnType<typeof buildProp>) {
+  return [...document.groups, ...document.parts].filter(node => !node.id.includes('-joint-')).map(node =>
+    [node.id, createNodeWorldMatrix(node, document).elements.map(value => Number(value.toFixed(8)))])
+}
 
 describe('built-in prop catalog pilot', () => {
   it('publishes forty distinct editable props with searchable metadata and SVG thumbnails', () => {
@@ -104,5 +110,12 @@ describe('built-in prop catalog pilot', () => {
 
   it('rejects unknown built-in ids', () => {
     expect(() => buildProp('unknown')).toThrow('Unknown built-in prop: unknown')
+  })
+
+  it.each(['left-support-hand', 'wheel', 'hinge', 'crate'])('authors the R1 controls without moving %s rest geometry', id => {
+    const source = buildPropSource(id)
+    const rigged = buildProp(id)
+    expect(worldMatrices(rigged)).toEqual(worldMatrices(source))
+    expect(rigged.groups.some(group => group.name === ({'left-support-hand':'Little finger',wheel:'Wheel',hinge:'Left hinge leaf',crate:'Crate handle'} as Record<string,string>)[id])).toBe(true)
   })
 })
