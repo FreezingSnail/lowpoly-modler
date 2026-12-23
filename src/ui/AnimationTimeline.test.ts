@@ -20,6 +20,7 @@ import AnimationTimeline, {
   submitCameraCutRetime,
   type AnimationTimelineProps,
 } from './AnimationTimeline'
+import { AnimationWorkspaceController } from './animationWorkspace'
 
 const IDENTITY = { x: 0, y: 0, z: 0, w: 1 }
 
@@ -992,6 +993,29 @@ function renderSurfaceComposition(
 }
 
 describe('AnimationTimeline persistent controller and extracted surfaces', () => {
+  it('F2: when a live workspace is wired, transport and playhead show its frame over the stale structural prop', () => {
+    const { document, clip } = documentWithClip(true, [key(0, 0), key(24, 1)])
+    const workspace = new AnimationWorkspaceController()
+    workspace.syncDocument(document, 1)
+    workspace.setActive(true)
+    workspace.setActiveClip(clip.id)
+    workspace.play()
+    workspace.advance(0.25) // live frame 6 of 24, still playing
+    const controller = new AnimationTimelineController(
+      timelineProps(document, clip, {
+        frame: 0,
+        playing: false,
+        animationWorkspace: workspace,
+      }),
+    )
+    const markup = renderSurfaceComposition(controller)
+    // Transport frame input + scrub range read the live frame (6), not the
+    // structural prop (0); playhead sits at 25%.
+    expect(markup).toMatch(/data-animation-frame-input=""[^>]*value="6"/)
+    expect(markup).toContain('left:25%')
+    expect(markup).toContain('aria-pressed="true"')
+  })
+
   it('reuses timeline data across fractional ticks and invalidates edits within the same clip id', () => {
     const { document, clip } = documentWithClip(true, [key(0, 0), key(24, 1)])
     const controller = new AnimationTimelineController(timelineProps(document, clip))

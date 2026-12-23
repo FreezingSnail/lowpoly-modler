@@ -4,6 +4,7 @@ import {
   rowTargetKey,
   type AnimationTimelineController,
 } from './animationTimelineController'
+import { useLiveAnimationWorkspace } from './useLiveAnimationWorkspace'
 
 export interface AnimationTimelineTracksProps {
   readonly controller: AnimationTimelineController
@@ -18,10 +19,17 @@ export default function AnimationTimelineTracks({
   controller,
 }: AnimationTimelineTracksProps): ReactElement {
   const props = controller.timelineProps
+  // F2 live leaf: scrub value + playhead follow the full snapshot per
+  // publish. KeyGrid below is memoized on stable row/selection/drag inputs,
+  // so fractional advances move only the playhead — the grid does not commit.
+  const live = useLiveAnimationWorkspace(controller.animationWorkspace)
   const activeClip = props.activeClip
-  const playing = props.playing
+  const playing = live?.playing ?? props.playing
+  const liveFrame = live?.frame ?? props.frame
   const endFrame = controller.endFrame
   const rows = controller.rows
+  const playheadPct =
+    (clampFrame(liveFrame, endFrame) / Math.max(endFrame, 1)) * 100
 
   return (
     <div className="timeline-scroll">
@@ -33,7 +41,7 @@ export default function AnimationTimelineTracks({
         step={1}
         aria-label="Scrub animation frame"
         data-animation-scrub=""
-        value={clampFrame(props.frame, Math.max(endFrame, 1))}
+        value={clampFrame(liveFrame, Math.max(endFrame, 1))}
         disabled={activeClip === null}
         onChange={(event) => controller.scrub(Number(event.target.value))}
       />
@@ -58,7 +66,7 @@ export default function AnimationTimelineTracks({
           <div className="timeline-playhead-band" aria-hidden="true">
             <span
               className="timeline-playhead"
-              style={{ left: `${controller.playheadPct}%` }}
+              style={{ left: `${playheadPct}%` }}
               data-animation-playhead=""
             />
           </div>

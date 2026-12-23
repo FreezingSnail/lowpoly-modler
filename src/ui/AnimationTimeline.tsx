@@ -17,6 +17,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactElement,
+  type RefObject,
   type ReactNode,
 } from 'react'
 import AnimationTimelineTransport from './AnimationTimelineTransport'
@@ -28,6 +29,7 @@ import {
   type AnimationTimelineController,
 } from './animationTimelineController'
 import { useAnimationTimelineController } from './useAnimationTimelineController'
+import { useLiveAnimationWorkspace } from './useLiveAnimationWorkspace'
 import type { AnimationTimelineProps } from './animationTimelineTypes'
 import type {
   AnimationEditDecision,
@@ -97,6 +99,41 @@ function panelStateAttributes(
     'data-animation-selected-cut-frame': selectedCut?.frame ?? '',
     'data-animation-selected-cut-camera-id': selectedCut?.cameraId ?? '',
   }
+}
+
+/**
+ * F2: keeps the panel section's live `data-animation-*` attributes current
+ * per publish without re-rendering the dock/sidebar (imperative dataset
+ * write from a null leaf). Structural renders still paint the same
+ * attributes via `panelStateAttributes`; while paused they agree.
+ */
+function LiveTimelinePanelAttributes({
+  controller,
+  sectionRef,
+}: {
+  readonly controller: AnimationTimelineController
+  readonly sectionRef: RefObject<HTMLElement | null>
+}): ReactElement | null {
+  const live = useLiveAnimationWorkspace(controller.animationWorkspace)
+  useEffect(() => {
+    const element = sectionRef.current
+    if (element === null || live === null) {
+      return
+    }
+    const props = controller.timelineProps
+    element.dataset.animationFrame = frameLabel(live.frame)
+    element.dataset.animationPlaying = live.playing ? 'true' : 'false'
+    element.dataset.animationStaged =
+      live.stagedNodeIds.length > 0 ? 'true' : 'false'
+    element.dataset.animationAutoKeyState = live.autoKey ? 'true' : 'false'
+    const scale = props.selectedNodeId === null
+      ? props.selectedScale
+      : (live.poseOverrides.get(props.selectedNodeId)?.scale ??
+        props.selectedScale)
+    element.dataset.animationTargetScale =
+      scale === null ? '' : formatScale(scale)
+  }, [controller, live, sectionRef])
+  return null
 }
 
 export interface AnimationTimelineEditReasons {
@@ -500,17 +537,20 @@ export function AnimationTimelineDock({
   controller,
 }: AnimationTimelineDockProps): ReactElement {
   const laneWidth = animationTimelineLaneWidth(controller.endFrame)
+  const sectionRef = useRef<HTMLElement | null>(null)
   const style = {
     '--timeline-lane-width': `${laneWidth}px`,
   } as CSSProperties
   return (
     <section
+      ref={sectionRef}
       className="timeline-panel timeline-dock-panel"
       aria-label="Animation timeline"
       data-animation-timeline=""
       {...panelStateAttributes(controller)}
       style={style}
     >
+      <LiveTimelinePanelAttributes controller={controller} sectionRef={sectionRef} />
       <div
         className="timeline-dock-transport"
         data-animation-dock-transport=""
@@ -528,13 +568,16 @@ export default function AnimationTimeline(
   props: AnimationTimelineProps,
 ): ReactElement {
   const controller = useAnimationTimelineController(props)
+  const sectionRef = useRef<HTMLElement | null>(null)
   return (
     <section
+      ref={sectionRef}
       className="timeline-panel"
       aria-label="Animation timeline"
       data-animation-timeline=""
       {...panelStateAttributes(controller)}
     >
+      <LiveTimelinePanelAttributes controller={controller} sectionRef={sectionRef} />
       <AnimationTimelineTransport controller={controller} />
       <AnimationTimelineTracks controller={controller} />
       <AnimationTimelineInspector controller={controller} />

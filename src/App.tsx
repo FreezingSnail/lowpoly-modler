@@ -12,6 +12,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import { APP_ID, APP_NAME } from './appInfo'
 import type {
@@ -221,6 +222,7 @@ import { encode as encodePng } from 'fast-png'
 import { cameraPoseKeyFromRecord } from './export/shotResolution'
 import {
   AnimationWorkspaceController,
+  type AnimationWorkspaceSnapshot,
   type AutoKeyGesture,
 } from './ui/animationWorkspace'
 import {
@@ -1904,6 +1906,109 @@ function WorkspaceCameraManager({
 }
 
 
+/**
+ * F2 live stage: subscribes the viewport + output monitor to the FULL
+ * workspace snapshot so pose, T1 texture view, motion review, camera
+ * animation sample (F1 receipt sequence) and the monitor playhead all
+ * derive from the SAME publication, while the App shell above subscribes
+ * only to the structural snapshot and does not re-render on advances.
+ * Rollback: rebind the shell to `getSnapshot` and render this stage's
+ * children inline again (the resolver/clock/recorder wiring is unchanged).
+ */
+function LiveAnimationStage(props: {
+  readonly workspace: AnimationWorkspaceController
+  readonly activeClip: AnimationClip | null
+  readonly document: ProjectDocument
+  readonly baseline: ProjectDocument | undefined
+  readonly resolver: TextureKeyResolver
+  readonly workspaceActive: boolean
+  readonly currentPlan: ChainPreview | null
+  readonly motionReviewActive: boolean
+  readonly motionReviewOffset: Vec3
+  readonly motionReviewCount: number
+  readonly selectedNodeId: string | null
+  readonly children: (live: {
+    readonly active: boolean
+    readonly frame: number
+    readonly playing: boolean
+    readonly activeClipId: string | null
+    readonly publishSequence: number
+    readonly poseOverrides: AnimationWorkspaceSnapshot['poseOverrides']
+    readonly renderedDocument: ProjectDocument
+    readonly motionReview: ReturnType<typeof sampleMotionReview> | null
+  }) => ReactNode
+}): ReactNode {
+  const live = useSyncExternalStore(
+    props.workspace.subscribe,
+    props.workspace.getSnapshot,
+    props.workspace.getSnapshot,
+  )
+  const renderedDocument = useMemo(
+    () => props.workspaceActive
+      ? props.resolver.resolve(props.baseline ?? props.document, props.activeClip, live.frame)
+      : (props.baseline ?? props.document),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- resolver is a stable singleton prop
+    [props.workspaceActive, props.baseline, props.document, props.activeClip, live.frame],
+  )
+  const previewOverrides = useMemo(() => {
+    if (!props.currentPlan) return live.poseOverrides
+    const poses = new Map(live.poseOverrides)
+    for (const { nodeId, key } of props.currentPlan.keys) {
+      if (key.frame === live.frame) poses.set(nodeId, key)
+    }
+    return poses
+  }, [props.currentPlan, live.poseOverrides, live.frame])
+  const motionReview = useMemo(() => {
+    if (!props.motionReviewActive || props.activeClip === null || props.selectedNodeId === null) return null
+    try {
+      return sampleMotionReview(props.document, props.activeClip, props.selectedNodeId, live.frame,
+        props.motionReviewOffset, props.motionReviewCount, props.motionReviewCount)
+    } catch {
+      return null
+    }
+  }, [props.motionReviewActive, props.activeClip, props.selectedNodeId, props.document, live.frame, props.motionReviewOffset, props.motionReviewCount])
+  return props.children({
+    active: live.active,
+    frame: live.frame,
+    playing: live.playing,
+    activeClipId: live.activeClipId,
+    publishSequence: live.publishSequence,
+    poseOverrides: previewOverrides,
+    renderedDocument,
+    motionReview,
+  })
+}
+
+/**
+ * F2: keeps the root `data-animation-frame` / `data-animation-target-scale`
+ * attributes current per publish via an imperative dataset write, so the
+ * shell itself never subscribes to fractional advances.
+ */
+function LiveRootAnimationAttributes(props: {
+  readonly workspace: AnimationWorkspaceController
+  readonly rootRef: RefObject<HTMLDivElement | null>
+  readonly selectedNodeId: string | null
+  readonly fallbackScale: Vec3 | null
+}): null {
+  const live = useSyncExternalStore(
+    props.workspace.subscribe,
+    props.workspace.getSnapshot,
+    props.workspace.getSnapshot,
+  )
+  useEffect(() => {
+    const element = props.rootRef.current
+    if (element === null) {
+      return
+    }
+    element.dataset.animationFrame = String(Math.round(live.frame))
+    const scale = props.selectedNodeId === null
+      ? props.fallbackScale
+      : (live.poseOverrides.get(props.selectedNodeId)?.scale ?? props.fallbackScale)
+    element.dataset.animationTargetScale = scale === null ? '' : formatVec(scale)
+  }, [live, props.rootRef, props.selectedNodeId, props.fallbackScale])
+  return null
+}
+
 export default function App() {
   const desktopRuntime = isDesktopRuntime()
   const myProps = useMyProps()
@@ -2002,9 +2107,15 @@ export default function App() {
     plan: AnimationBranchResetPlan
     revision: number
   } | null>(null)
+  // F2: the shell subscribes to the STRUCTURAL snapshot only (active/clip/
+  // playing/auto-key/staged + paused frame/pose). Fractional advances do not
+  // re-render App; live leaves (LiveAnimationStage, timeline transport/
+  // tracks/panel attributes, LiveRootAnimationAttributes) subscribe to the
+  // full snapshot, and action boundaries read `getSnapshot()` fresh.
   const animation = useSyncExternalStore(
-    animationWorkspace.subscribe,
-    animationWorkspace.getSnapshot,
+    animationWorkspace.subscribeStructural,
+    animationWorkspace.getStructuralSnapshot,
+    animationWorkspace.getStructuralSnapshot,
   )
   const [document, setDocument] = useState(() => session.document)
   const [sessionCommitRevision, setSessionCommitRevision] = useState(
@@ -3652,32 +3763,20 @@ export default function App() {
       ? null
       : document.clips.find((clip) => clip.id === animation.activeClipId) ??
         null
-  const motionReview = useMemo(() => {
-    if (!motionReviewEnabled || editorMode !== 'animate' || activeClip === null || selectedNodeId === null) return null
-    try {
-      return sampleMotionReview(document, activeClip, selectedNodeId, animation.frame,
-        motionReviewOffset, motionReviewCount, motionReviewCount)
-    } catch {
-      return null
-    }
-  }, [motionReviewEnabled, editorMode, activeClip, selectedNodeId, document, animation.frame, motionReviewCount, motionReviewOffset])
+  // F2: motion review, the T1 rendered document and preview overrides are
+  // derived inside LiveAnimationStage from the same live publication as the
+  // viewport pose (see its definition). The shell keeps only the stable
+  // resolver instance to hand down.
   // T1: one stable resolver shared by the viewport and other animated
   // consumers, so a held texture variant keeps document identity across
   // fractional ticks (pose syncs only). Keyed by source document / clip /
   // effective pages, so edits, undo and project replacement miss naturally;
-  // leaving animation clears it. F2 will move subscriptions onto this view.
+  // leaving animation clears it.
   const textureKeyResolverRef = useRef<TextureKeyResolver | null>(null)
   textureKeyResolverRef.current ??= new TextureKeyResolver()
   useEffect(() => {
     if (!workspaceAnimationActive) textureKeyResolverRef.current?.invalidate()
   }, [workspaceAnimationActive])
-  const renderedDocument = useMemo(
-    () => workspaceAnimationActive
-      ? textureKeyResolverRef.current!.resolve(transformPosePreview?.baseline ?? document, activeClip, animation.frame)
-      : (transformPosePreview?.baseline ?? document),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- resolver is a stable ref
-    [workspaceAnimationActive, transformPosePreview?.baseline, document, activeClip, animation.frame],
-  )
   const selectedAnimationScale =
     editorMode === 'animate' && activeClip !== null && selectedNodeId !== null
       ? (animation.poseOverrides.get(selectedNodeId)?.scale ??
@@ -3694,14 +3793,6 @@ export default function App() {
     () => (currentPlan === null ? undefined : currentPlan.affectedNodeIds),
     [currentPlan],
   )
-  const previewOverrides = useMemo(() => {
-    if (!currentPlan) return animation.poseOverrides
-    const poses = new Map(animation.poseOverrides)
-    for (const { nodeId, key } of currentPlan.keys) {
-      if (key.frame === animation.frame) poses.set(nodeId, key)
-    }
-    return poses
-  }, [currentPlan, animation.poseOverrides, animation.frame])
   // vxdf.8: one .18 policy evaluation over the shared selection state so
   // rig-tree branch locks and hidden selections block drag/key paths with a
   // consistent user-facing reason.
@@ -5293,9 +5384,10 @@ export default function App() {
       editorMode,
       timelinePoseMode,
       pivotMode: setPivotEnabled,
-      animationActive: animation.active,
-      animationPlaying: animation.playing,
-      animationPoseCount: animation.poseOverrides.size,
+      // F2 event-time read: the gesture starts against the live snapshot.
+      animationActive: animationWorkspace.getSnapshot().active,
+      animationPlaying: animationWorkspace.getSnapshot().playing,
+      animationPoseCount: animationWorkspace.getSnapshot().poseOverrides.size,
     })
     if (!eligible) {
       return
@@ -5564,16 +5656,17 @@ export default function App() {
         // selection, lock, pivot mode, session revision) before writing.
         // The workspace has already consumed the gesture and its staging,
         // so a superseded release here still commits zero changes.
+        const liveAnimation = animationWorkspace.getSnapshot()
         const contextApplies =
           editorMode === 'animate' &&
           animationEditModeRef.current.submode === 'pose' &&
           !setPivotEnabled &&
-          animation.autoKey &&
+          liveAnimation.autoKey &&
           selectedNodeId === outcome.nodeId &&
           animateTool === captured.tool &&
           selectedNodeTransformable &&
-          !animation.playing &&
-          Math.round(animation.frame) === outcome.frame &&
+          !liveAnimation.playing &&
+          Math.round(liveAnimation.frame) === outcome.frame &&
           activeClip?.id === outcome.clipId &&
           session.revision === captured.gesture.revision
         if (!contextApplies) {
@@ -5706,6 +5799,7 @@ export default function App() {
       gesture.selectionPartIds.every(
         (partId, index) => selectedPartIds[index] === partId,
       )
+    const liveAnimation = animationWorkspace.getSnapshot()
     const stillEligible =
       editorMode === 'object' &&
       !timelinePoseMode &&
@@ -5714,9 +5808,9 @@ export default function App() {
       session.revision === gesture.revision &&
       session.committedDocument === gesture.baseline &&
       selectionMatches &&
-      !animation.active &&
-      !animation.playing &&
-      animation.poseOverrides.size === 0 &&
+      !liveAnimation.active &&
+      !liveAnimation.playing &&
+      liveAnimation.poseOverrides.size === 0 &&
       gesture.nodeIds.every(
         (nodeId) =>
           canTransformNode(gesture.baseline, nodeId, partViewState) &&
@@ -5793,6 +5887,7 @@ export default function App() {
       return
     }
     const gesture = captured.gesture
+    const liveAnimation = animationWorkspace.getSnapshot()
     const stillApplies =
       editorMode === 'animate' &&
       animationEditSubmode === 'pose' &&
@@ -5800,9 +5895,9 @@ export default function App() {
       selectedNodeId === gesture.nodeId &&
       animateTool === captured.tool &&
       selectedNodeTransformable &&
-      !animation.playing &&
+      !liveAnimation.playing &&
       activeClip?.id === gesture.clipId &&
-      Math.round(animation.frame) === gesture.frame &&
+      Math.round(liveAnimation.frame) === gesture.frame &&
       session.revision === gesture.revision
     if (stillApplies) {
       return
@@ -6132,7 +6227,7 @@ export default function App() {
       for (const control of document.sharedRig?.controls ?? []) {
         const group = document.groups.find((candidate) => candidate.id === control.groupId)
         if (group === undefined) continue
-        const pose = animation.poseOverrides.get(group.id)
+        const pose = animationWorkspace.getSnapshot().poseOverrides.get(group.id)
         local.set(group.id, pose === undefined
           ? { position: group.position, rotation: group.rotation, scale: group.scale }
           : { position: pose.position, rotation: pose.rotation, scale: pose.scale ?? group.scale })
@@ -6178,7 +6273,7 @@ export default function App() {
     for (const [groupId, item] of updates) {
       animationWorkspace.stagePose(groupId, item)
     }
-    setStatus(`Previewing pose "${pose.name}" at frame ${animation.frame}`)
+    setStatus(`Previewing pose "${pose.name}" at frame ${animationWorkspace.getSnapshot().frame}`)
     return true
   }
   const handlePreviewReusablePose = (id: string): void => {
@@ -6216,12 +6311,13 @@ export default function App() {
         setStatus(blockReason)
         return
       }
+      const appliedFrame = Math.round(animationWorkspace.getSnapshot().frame)
       const changed = session.apply((current) => Array.from(updates).reduce((next, [nodeId, item]) => {
-        return setKeyEdit(activeClip.id, nodeId, { frame: Math.round(animation.frame), position: item.position, rotation: item.rotation, scale: item.scale })(next)
+        return setKeyEdit(activeClip.id, nodeId, { frame: appliedFrame, position: item.position, rotation: item.rotation, scale: item.scale })(next)
       }, current))
       animationWorkspace.clearStaging()
       reusablePosePreviewRef.current = null
-      setStatus(changed ? `Applied pose "${pose.name}" at frame ${Math.round(animation.frame)} · Cmd/Ctrl+Z to undo` : 'Pose already applied')
+      setStatus(changed ? `Applied pose "${pose.name}" at frame ${appliedFrame} · Cmd/Ctrl+Z to undo` : 'Pose already applied')
     } catch (error) { setStatus(error instanceof Error ? error.message : 'Could not apply pose') }
   }
   const handleMirrorReusablePose = (id: string, mappingText: string): void => {
@@ -6283,7 +6379,7 @@ export default function App() {
     }
     if (activeClip === null || selectedNodeId === null) return
     try {
-      const frame = Math.max(0, Math.min(activeClip.endFrame, Math.round(animation.frame)))
+      const frame = Math.max(0, Math.min(activeClip.endFrame, Math.round(animationWorkspace.getSnapshot().frame)))
       const plan = planAnimationBranchReset(document, activeClip.id, selectedNodeId, frame)
       const blockReason = rigTargetEditBlockReason(
         'pose-reset-branch',
@@ -8322,7 +8418,7 @@ export default function App() {
       setStatus('Unlock the camera before editing its node binding')
       return
     }
-    if (animation.playing) {
+    if (animationWorkspace.getSnapshot().playing) {
       setStatus('Pause playback before editing the camera binding')
       return
     }
@@ -8789,7 +8885,7 @@ export default function App() {
       document: session.document,
       generation: projectLifecycle.generation,
       openId: turntableOpenIdRef.current,
-      poseOverrides: new Map(animation.poseOverrides),
+      poseOverrides: new Map(animationWorkspace.getSnapshot().poseOverrides),
       hiddenPartIds: new Set(hiddenPartIds),
       headingDegrees: camera.headingDegrees,
       tiltDegrees: camera.tiltDegrees,
@@ -8838,13 +8934,13 @@ export default function App() {
       generation: projectLifecycle.generation,
       openId: gifOpenIdRef.current,
       revision: session.revision,
-      activeClipId: animation.activeClipId,
+      activeClipId: animationWorkspace.getSnapshot().activeClipId,
       hiddenPartIds: new Set(hiddenPartIds),
       headingDegrees: camera.headingDegrees,
       tiltDegrees: camera.tiltDegrees,
       viewport: viewportCamera,
       ditheredLighting,
-      hasStagedPoses: animation.stagedNodeIds.length > 0,
+      hasStagedPoses: animationWorkspace.getSnapshot().stagedNodeIds.length > 0,
     })
     setGifOpen(true)
   }
@@ -10234,7 +10330,7 @@ export default function App() {
         setStatus('Select a part or pivot group to key')
         return
       }
-      if (animation.playing) {
+      if (animationWorkspace.getSnapshot().playing) {
         setStatus('Pause playback before adding a keyframe')
         return
       }
@@ -10344,7 +10440,7 @@ export default function App() {
         setStatus('Unlock the camera before keying its animation')
         return
       }
-      if (animation.playing) {
+      if (animationWorkspace.getSnapshot().playing) {
         setStatus('Pause playback before adding a camera key')
         return
       }
@@ -10417,7 +10513,7 @@ export default function App() {
         setStatus('Select a clip before adding a camera cut')
         return
       }
-      if (animation.playing) {
+      if (animationWorkspace.getSnapshot().playing) {
         setStatus('Pause playback before editing camera cuts')
         return
       }
@@ -10441,7 +10537,7 @@ export default function App() {
         setStatus('Select a clip before retiming a camera cut')
         return
       }
-      if (animation.playing) {
+      if (animationWorkspace.getSnapshot().playing) {
         setStatus('Pause playback before editing camera cuts')
         return
       }
@@ -10462,7 +10558,7 @@ export default function App() {
         setStatus('Select a clip before removing a camera cut')
         return
       }
-      if (animation.playing) {
+      if (animationWorkspace.getSnapshot().playing) {
         setStatus('Pause playback before editing camera cuts')
         return
       }
@@ -10487,7 +10583,7 @@ export default function App() {
         setStatus('Select a clip before applying a camera move')
         return
       }
-      if (animation.playing) {
+      if (animationWorkspace.getSnapshot().playing) {
         setStatus('Pause playback before applying a camera move')
         return
       }
@@ -10532,7 +10628,7 @@ export default function App() {
         setStatus('Select a clip before applying a camera follow move')
         return
       }
-      if (animation.playing) {
+      if (animationWorkspace.getSnapshot().playing) {
         setStatus('Pause playback before applying a camera follow move')
         return
       }
@@ -10577,7 +10673,7 @@ export default function App() {
         setStatus('Select a clip before applying a flythrough path')
         return
       }
-      if (animation.playing) {
+      if (animationWorkspace.getSnapshot().playing) {
         setStatus('Pause playback before applying a flythrough path')
         return
       }
@@ -12427,7 +12523,7 @@ export default function App() {
     selectedNodeName: selectedNode?.name ?? null,
     repeatSelectedNodeIds: [...selectedPartIds, ...(selectedGroupId ? [selectedGroupId] : [])],
     onRepeatNodeTracks: (sourceClipId, targetName, cycles, nodeIds) => {
-      if (animation.playing || session.isEditing) return 'Pause playback and finish the active edit before repeating tracks.'
+      if (animationWorkspace.getSnapshot().playing || session.isEditing) return 'Pause playback and finish the active edit before repeating tracks.'
       const source = document.clips.find(clip => clip.id === sourceClipId)
       if (!source || activeClip?.id !== sourceClipId) return 'Source clip changed. Reopen the repeat panel and inspect the active clip.'
       const targetEnd = source.endFrame * cycles
@@ -12454,6 +12550,9 @@ export default function App() {
     },
     selectedNodeEditable: selectedNodeTransformable,
     selectedScale: selectedAnimationScale,
+    // F2: live leaves (transport/tracks/panel attrs) subscribe via this
+    // controller; frame/playing/staged/autoKey props stay structural.
+    animationWorkspace,
     frame: animation.frame,
     playing: animation.playing,
     staged: animationStaged,
@@ -12634,6 +12733,12 @@ export default function App() {
       data-focused-intersection-pair={focusedIntersectionPair?.pairId ?? ''}
       data-unsaved-recovered={recoveredBanner !== null ? 'true' : 'false'}
     >
+      <LiveRootAnimationAttributes
+        workspace={animationWorkspace}
+        rootRef={appRootRef}
+        selectedNodeId={selectedNodeId}
+        fallbackScale={selectedNode?.scale ?? null}
+      />
       <div
         className="app-workspace-shell"
         data-app-workspace-shell=""
@@ -13382,9 +13487,24 @@ export default function App() {
           }
           stage={
             <>
+            <LiveAnimationStage
+              workspace={animationWorkspace}
+              activeClip={activeClip}
+              document={document}
+              baseline={transformPosePreview?.baseline}
+              resolver={textureKeyResolverRef.current!}
+              workspaceActive={workspaceAnimationActive}
+              currentPlan={currentPlan}
+              motionReviewActive={motionReviewEnabled && editorMode === 'animate'}
+              motionReviewOffset={motionReviewOffset}
+              motionReviewCount={motionReviewCount}
+              selectedNodeId={selectedNodeId}
+            >
+              {(live) => (
+            <>
           <Viewport
             ref={viewportRef}
-            document={propPlacement.ghost ?? (editorMode === 'animate' && animationEditSubmode === 'rig' && !animation.playing ? bonePreview : null) ?? renderedDocument}
+            document={propPlacement.ghost ?? (editorMode === 'animate' && animationEditSubmode === 'rig' && !live.playing ? bonePreview : null) ?? live.renderedDocument}
             hiddenPartIds={effectiveHiddenPartIds}
             lockedPartIds={lockedPartIds}
             selectedPartId={primaryPartId}
@@ -13400,8 +13520,8 @@ export default function App() {
                 ? animateTool
                 : null
             }
-            poseOverrides={previewOverrides}
-            motionReview={motionReview}
+            poseOverrides={live.poseOverrides}
+            motionReview={live.motionReview}
             transformPosePreview={transformPosePreview}
             snapEnabled={snapEnabled}
             snapSettings={snapSettings}
@@ -13503,14 +13623,14 @@ export default function App() {
             outlines={presentationOutlines}
             documentRevision={session.revision}
             projectGeneration={projectLifecycle.generation}
-            playbackActive={animation.playing && !gifOpen}
+            playbackActive={live.playing && !gifOpen}
             playbackDiagnostics={playbackRecorder}
             animationSample={
-              animation.active && animation.activeClipId !== null
+              live.active && live.activeClipId !== null
                 ? {
-                    clipId: animation.activeClipId,
-                    frame: animation.frame,
-                    publishSequence: animation.publishSequence,
+                    clipId: live.activeClipId,
+                    frame: live.frame,
+                    publishSequence: live.publishSequence,
                   }
                 : null
             }
@@ -13547,7 +13667,7 @@ export default function App() {
               key={projectLifecycle.generation}
               open={outputMonitorOpen}
               onToggle={handleToggleOutputMonitor}
-              document={renderedDocument}
+              document={live.renderedDocument}
               activeClip={activeClip}
               hiddenPartIds={hiddenPartIds}
               outputCameraId={selectedOutputCameraId}
@@ -13555,13 +13675,16 @@ export default function App() {
               onCaptureCurrentView={handleCaptureOutputMonitorView}
               revision={session.revision}
               generation={projectLifecycle.generation}
-              playheadClipId={animation.activeClipId}
-              playheadFrame={animation.frame}
+              playheadClipId={live.activeClipId}
+              playheadFrame={live.frame}
               ditheredLighting={ditheredLighting}
               cameraHelpersMode={cameraHelpersMode}
               onToggleCameraHelpers={() => setCameraHelpersMode((v) => !v)}
             />
           </div>
+            </>
+              )}
+            </LiveAnimationStage>
           {cameraPilot !== null && (
             <div
               className="viewport-camera-pilot-banner"

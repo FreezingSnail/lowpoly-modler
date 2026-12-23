@@ -7,6 +7,23 @@
  * touching `EditorSession` revisions or undo history. A committed revision
  * invalidates stale staging and resamples from the new document. Scrubbing,
  * playback, clip switches and leaving Animate all clear staging.
+ *
+ * F2 subscription inventory (consumer classification):
+ * - Structural state (shell/App root, updates rarely): active, active clip,
+ *   playing, auto-key, staged presence, policy contexts, GIF/RAF gating,
+ *   panel action reasons. These read `getStructuralSnapshot`.
+ * - Live display (small leaves subscribe to the full snapshot keyed by
+ *   publish: pose/camera/texture view in the viewport stage, OutputMonitor
+ *   playhead, transport frame input + scale readout, track playhead/scrub,
+ *   root + timeline `data-animation-frame` attributes): fractional advances
+ *   re-render only these leaves, never the editor shell or the key grid.
+ * - Event-time reads (callbacks, gestures, set-key, exports): read
+ *   `getSnapshot()` fresh at action time so no handler captures a stale
+ *   playhead; while playing they reject via the fresh `playing` flag.
+ * The structural snapshot keeps referential identity across fractional
+ * `advance` publishes while playing (loop wrap included); any `change`
+ * publish (scrub, pause/snap, staging, clip/active/auto-key, document sync,
+ * terminal one-shot stop) replaces it with the final current state.
  */
 
 import { ANIMATION_FPS, type AnimationClip } from '../editor/animationTypes'
@@ -42,6 +59,23 @@ export interface AnimationWorkspaceSnapshot {
   /** Advances published so far; superseded advances are shown as coalesced by F1. */
   readonly advanceCount: number
   readonly publishKind: 'advance' | 'change'
+}
+
+/**
+ * Referentially stable across fractional playback advances (F2). Carries the
+ * structural fields plus the frame/pose as of the last structural publish:
+ * while paused every frame/pose edit is a `change` publish, so those fields
+ * are current exactly when paused editing reads them. Live leaves must use
+ * the full snapshot for per-tick frame/pose during playback.
+ */
+export interface AnimationWorkspaceStructuralSnapshot {
+  readonly active: boolean
+  readonly activeClipId: string | null
+  readonly frame: number
+  readonly playing: boolean
+  readonly autoKey: boolean
+  readonly stagedNodeIds: readonly string[]
+  readonly poseOverrides: ReadonlyMap<string, LocalPose>
 }
 
 export interface AnimationPublishDiagnostic {
@@ -124,6 +158,7 @@ export class AnimationWorkspaceController {
     tracks: ResolvedClipTrack[]
   } | null = null
   private readonly listeners = new Set<() => void>()
+  private readonly structuralListeners = new Set<() => void>()
   private publishSequence = 0
   private advanceCount = 0
   private diagnosticListener: ((info: AnimationPublishDiagnostic) => void) | null = null
@@ -139,6 +174,15 @@ export class AnimationWorkspaceController {
     advanceCount: 0,
     publishKind: 'change',
   }
+  private structuralSnapshot: AnimationWorkspaceStructuralSnapshot = {
+    active: false,
+    activeClipId: null,
+    frame: 0,
+    playing: false,
+    autoKey: false,
+    stagedNodeIds: this.snapshot.stagedNodeIds,
+    poseOverrides: EMPTY_POSES,
+  }
 
   /** F1 only: scalar publish notification; null (default) is a no-op. */
   setDiagnosticListener(fn: ((info: AnimationPublishDiagnostic) => void) | null): void {
@@ -153,6 +197,17 @@ export class AnimationWorkspaceController {
       this.listeners.delete(listener)
     }
   }
+
+  /** Structural-only subscription (F2 shell): silent across fractional advances. */
+  subscribeStructural = (listener: () => void): (() => void) => {
+    this.structuralListeners.add(listener)
+    return () => {
+      this.structuralListeners.delete(listener)
+    }
+  }
+
+  getStructuralSnapshot = (): AnimationWorkspaceStructuralSnapshot =>
+    this.structuralSnapshot
 
   /**
    * Keep the controller in step with the committed document revision.
@@ -601,17 +656,50 @@ export class AnimationWorkspaceController {
   private publish(kind: 'advance' | 'change' = 'change'): void {
     this.publishSequence += 1
     const at = typeof performance !== 'undefined' ? performance.now() : 0
+    // Reuse the staged-id array (and its identity) when membership is
+    // unchanged, so advance publishes allocate no new structural arrays.
+    const stagedNow = [...this.staging.keys()]
+    const stagedPrev = this.snapshot.stagedNodeIds
+    const stagedNodeIds =
+      stagedNow.length === stagedPrev.length &&
+      stagedNow.every((id, index) => id === stagedPrev[index])
+        ? stagedPrev
+        : stagedNow
     this.snapshot = {
       active: this.active,
       activeClipId: this.activeClipId,
       frame: this.frame,
       playing: this.playing,
       autoKey: this.autoKey,
-      stagedNodeIds: [...this.staging.keys()],
+      stagedNodeIds,
       poseOverrides: this.poseOverrides(),
       publishSequence: this.publishSequence,
       advanceCount: this.advanceCount,
       publishKind: kind,
+    }
+    // F2: structural identity changes on any `change` publish (paused
+    // frame/pose edits, clip/active/auto-key/staging, document sync) and on
+    // advances that alter a structural field (terminal one-shot stop,
+    // missing clip). Pure fractional advances — loop wraps included — keep
+    // the previous structural object untouched.
+    const prev = this.structuralSnapshot
+    const structuralChanged =
+      kind === 'change' ||
+      prev.active !== this.active ||
+      prev.activeClipId !== this.activeClipId ||
+      prev.playing !== this.playing ||
+      prev.autoKey !== this.autoKey ||
+      prev.stagedNodeIds !== stagedNodeIds
+    if (structuralChanged) {
+      this.structuralSnapshot = {
+        active: this.active,
+        activeClipId: this.activeClipId,
+        frame: this.frame,
+        playing: this.playing,
+        autoKey: this.autoKey,
+        stagedNodeIds,
+        poseOverrides: this.snapshot.poseOverrides,
+      }
     }
     if (this.diagnosticListener !== null) {
       this.diagnosticListener({
@@ -621,6 +709,11 @@ export class AnimationWorkspaceController {
     }
     for (const listener of [...this.listeners]) {
       listener()
+    }
+    if (structuralChanged) {
+      for (const listener of [...this.structuralListeners]) {
+        listener()
+      }
     }
   }
 }

@@ -2,10 +2,12 @@ import type { ReactElement } from 'react'
 import {
   formatScale,
   mismatchSummary,
+  scaleKeyState,
   scaleKeyStateLabel,
   type AnimationTimelineController,
 } from './animationTimelineController'
 import AnimationTimelineRepeat from './AnimationTimelineRepeat'
+import { useLiveAnimationWorkspace } from './useLiveAnimationWorkspace'
 
 export interface AnimationTimelineTransportProps {
   readonly controller: AnimationTimelineController
@@ -20,12 +22,21 @@ export default function AnimationTimelineTransport({
   controller,
 }: AnimationTimelineTransportProps): ReactElement {
   const props = controller.timelineProps
+  // F2 live leaf: frame input, scale readout and playing state follow the
+  // full workspace snapshot per publish; the shell stays structural.
+  const live = useLiveAnimationWorkspace(controller.animationWorkspace)
   const activeClip = props.activeClip
   const endFrame = controller.endFrame
-  const scaleState = controller.scaleState
+  const liveFrame = live?.frame ?? props.frame
+  const scaleState = live === null
+    ? controller.scaleState
+    : scaleKeyState(props.activeClip, props.selectedNodeId, liveFrame)
   const loopClosure = controller.loopClosure
   const loopOpen = controller.loopOpen
-  const playing = props.playing
+  const playing = live?.playing ?? props.playing
+  const displayScale = live === null || props.selectedNodeId === null
+    ? props.selectedScale
+    : (live.poseOverrides.get(props.selectedNodeId)?.scale ?? props.selectedScale)
 
   return (
     <>
@@ -178,7 +189,7 @@ export default function AnimationTimelineTransport({
             step={1}
             aria-label="Current frame"
             data-animation-frame-input=""
-            value={String(Math.round(props.frame))}
+            value={String(Math.round(liveFrame))}
             disabled={activeClip === null}
             onChange={(event) => controller.scrubFromInput(event.target.value)}
           />
@@ -210,7 +221,7 @@ export default function AnimationTimelineTransport({
       <div className="timeline-scale-row">
         <span className="timeline-scale-label">Scale</span>
         <span className="timeline-scale-value" data-animation-scale-value="">
-          {props.selectedScale === null ? '—' : formatScale(props.selectedScale)}
+          {displayScale === null ? '—' : formatScale(displayScale)}
         </span>
         <span
           className="timeline-scale-state"

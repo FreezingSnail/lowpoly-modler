@@ -365,6 +365,11 @@ export class AnimationTimelineController {
     return this.props.frame
   }
 
+  /** F2 live workspace when the shell wired one (see AnimationTimelineProps). */
+  get animationWorkspace() {
+    return this.props.animationWorkspace ?? null
+  }
+
   get playing(): boolean {
     return this.props.playing
   }

@@ -566,3 +566,142 @@ describe('Auto Key through a real EditorSession', () => {
     expect(session.document.clips[0].tracks[0].keys[0].position.x).toBe(9)
   })
 })
+
+// F2: structural snapshot identity + subscription behaviour. Fractional
+// advances while playing must not replace the structural snapshot or notify
+// structural subscribers; paused edits, terminal stops and lifecycle resets
+// publish the final current state immediately.
+describe('AnimationWorkspaceController structural snapshot (F2)', () => {
+  it('keeps structural identity across 48 fractional advances while playing', () => {
+    const workspace = controllerFor(documentWithClip(clip(true)))
+    workspace.play()
+    const structuralBefore = workspace.getStructuralSnapshot()
+    let structuralNotifications = 0
+    const unsubscribe = workspace.subscribeStructural(() => {
+      structuralNotifications += 1
+    })
+    let fullNotifications = 0
+    const unsubscribeFull = workspace.subscribe(() => {
+      fullNotifications += 1
+    })
+
+    for (let tick = 0; tick < 48; tick += 1) {
+      workspace.advance(1 / 48)
+    }
+
+    expect(workspace.getStructuralSnapshot()).toBe(structuralBefore)
+    expect(structuralNotifications).toBe(0)
+    expect(fullNotifications).toBe(48)
+    expect(workspace.getSnapshot().advanceCount).toBe(48)
+    expect(workspace.getSnapshot().playing).toBe(true)
+    unsubscribe()
+    unsubscribeFull()
+  })
+
+  it('keeps structural identity across a fractional loop wrap', () => {
+    const workspace = controllerFor(documentWithClip(clip(true)))
+    workspace.setFrame(23)
+    workspace.play()
+    const structuralBefore = workspace.getStructuralSnapshot()
+    workspace.advance(2 / 24)
+    expect(workspace.getSnapshot().frame).toBeCloseTo(1)
+    expect(workspace.getSnapshot().playing).toBe(true)
+    expect(workspace.getStructuralSnapshot()).toBe(structuralBefore)
+  })
+
+  it('publishes a new structural snapshot on manual pause with the snapped frame', () => {
+    const workspace = controllerFor(documentWithClip(clip(true)))
+    workspace.play()
+    workspace.advance(3.4 / 24)
+    const structuralBefore = workspace.getStructuralSnapshot()
+    workspace.pause()
+    const structuralAfter = workspace.getStructuralSnapshot()
+    expect(structuralAfter).not.toBe(structuralBefore)
+    expect(structuralAfter.playing).toBe(false)
+    expect(structuralAfter.frame).toBe(3)
+    expect(structuralAfter.frame).toBe(workspace.getSnapshot().frame)
+  })
+
+  it('publishes the terminal structural state at one-shot clip end', () => {
+    const workspace = controllerFor(documentWithClip(clip(false)))
+    workspace.play()
+    const structuralBefore = workspace.getStructuralSnapshot()
+    workspace.advance(30 / 24)
+    const snapshot = workspace.getSnapshot()
+    expect(snapshot.playing).toBe(false)
+    expect(snapshot.frame).toBe(24)
+    expect(workspace.getStructuralSnapshot()).not.toBe(structuralBefore)
+    expect(workspace.getStructuralSnapshot().playing).toBe(false)
+    expect(workspace.getStructuralSnapshot().frame).toBe(24)
+  })
+
+  it('publishes structural changes for scrub, auto-key, staging and clip switch while paused', () => {
+    const workspace = controllerFor(documentWithClip())
+    const seen: string[] = []
+    workspace.subscribeStructural(() => {
+      const s = workspace.getStructuralSnapshot()
+      seen.push(`${s.activeClipId}:${s.frame}:${s.autoKey}:${s.stagedNodeIds.join(',')}`)
+    })
+    workspace.setFrame(6)
+    workspace.setAutoKey(true)
+    workspace.stagePose('part-door', {
+      position: { x: 9, y: 0, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+    })
+    workspace.clearStaging()
+    workspace.setActiveClip(null)
+    expect(seen).toEqual([
+      'clip-open:6:false:',
+      'clip-open:6:true:',
+      'clip-open:6:true:part-door',
+      'clip-open:6:true:',
+      'null:0:true:',
+    ])
+  })
+
+  it('publishes the final state on document replacement / project reset', () => {
+    const workspace = controllerFor(documentWithClip())
+    workspace.setAutoKey(true)
+    workspace.setFrame(5)
+    const before = workspace.getStructuralSnapshot()
+    const replacement = documentWithClip()
+    workspace.syncDocument(replacement, 2, { projectReplaced: true })
+    const after = workspace.getStructuralSnapshot()
+    expect(after).not.toBe(before)
+    // Project replacement re-arms Auto Key off and re-samples from frame 5
+    // clamped into the replacement clip.
+    expect(after.autoKey).toBe(false)
+    expect(after.frame).toBe(workspace.getSnapshot().frame)
+    expect(after.poseOverrides).toBe(workspace.getSnapshot().poseOverrides)
+  })
+
+  it('pause-then-set-key frame equals the displayed (snapshotted) frame', () => {
+    const workspace = controllerFor(documentWithClip(clip(true)))
+    workspace.play()
+    workspace.advance(7.6 / 24)
+    workspace.pause()
+    const displayed = Math.round(workspace.getStructuralSnapshot().frame)
+    const pose = workspace.poseForNode('part-door')!
+    // The App set-key path reads getSnapshot() fresh; it must agree with
+    // what the paused structural display shows.
+    expect(Math.round(workspace.getSnapshot().frame)).toBe(displayed)
+    expect(displayed).toBe(8)
+    expect(pose.position.x).toBeGreaterThan(1)
+  })
+
+  it('GIF-style suspension (no advance calls) leaves structural identity and playback intent intact', () => {
+    const workspace = controllerFor(documentWithClip(clip(true)))
+    workspace.play()
+    workspace.advance(1 / 24)
+    const structuralBefore = workspace.getStructuralSnapshot()
+    const frameBefore = workspace.getSnapshot().frame
+    // App cancels its RAF while the GIF modal is open; the workspace simply
+    // receives no advance() calls and keeps `playing` armed.
+    expect(workspace.getSnapshot().playing).toBe(true)
+    expect(workspace.getStructuralSnapshot()).toBe(structuralBefore)
+    expect(workspace.getSnapshot().frame).toBe(frameBefore)
+    workspace.advance(1 / 24)
+    expect(workspace.getSnapshot().frame).toBeGreaterThan(frameBefore)
+    expect(workspace.getStructuralSnapshot()).toBe(structuralBefore)
+  })
+})

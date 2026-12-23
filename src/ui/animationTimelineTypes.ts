@@ -5,6 +5,7 @@ import type { DocumentEdit } from '../editor/session'
 import type {
   CameraMotionPresetRequest,
 } from '../editor/cameraMotionPresets'
+import type { AnimationWorkspaceController } from './animationWorkspace'
 import type {
   CameraFollowPresetRequest,
   CameraSplineFlythroughRequest,
@@ -28,6 +29,15 @@ export interface AnimationTimelineProps {
   staged: boolean
   /** Session-only Auto Key switch; visibly armed while a completed drag keys. */
   autoKey: boolean
+  /**
+   * F2: optional live workspace. When wired (App shell), the transport
+   * frame input, scale readout, track playhead/scrub and panel
+   * `data-animation-frame` subscribe to the full snapshot directly so the
+   * shell renders only structural changes. `frame`/`playing` props remain
+   * the structural fallback (tests, static renders) and are rewired fresh
+   * on every structural publish (pause, scrub, clip switch).
+   */
+  animationWorkspace?: AnimationWorkspaceController
   onToggleAutoKey: (enabled: boolean) => void
   onCreateClip: (name: string) => void
   applyTextureEdit?: (edit: DocumentEdit) => void
