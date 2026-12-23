@@ -1,5 +1,5 @@
 /** Editable, deterministic built-in props for the beginner Add library. */
-import type { ProjectDocument } from './document'
+import { createGroup, type ProjectDocument } from './document'
 import { makeEntry, makeProp, palette as c, qX90 } from './propCatalogAssets'
 import { createPropStarterDocument } from './projectTemplates'
 import { b3BuiltInProps, buildB3Prop } from './propCatalogB3'
@@ -28,7 +28,14 @@ export const builtInProps: PropEntry[] = [
 
 function stool(): ProjectDocument {
   const source = createPropStarterDocument()
-  return { ...source, id: 'prop-stool', name: 'Stool', parts: source.parts.map(annotatePalettePart) }
+  const wrapper = createGroup({ id: 'group-prop-stool', name: 'Stool', parentGroupId: null })
+  return {
+    ...source,
+    id: 'prop-stool',
+    name: 'Stool',
+    groups: [wrapper, ...source.groups.map(group => ({ ...group, parentGroupId: wrapper.id }))],
+    parts: source.parts.map(annotatePalettePart),
+  }
 }
 
 function crate(): ProjectDocument {

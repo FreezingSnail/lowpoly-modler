@@ -100,6 +100,11 @@ export const catalogJointDefinitions: Readonly<Record<string, readonly CatalogJo
   awning: [joint('canopy', 'Awning canopy', [0, .72, 0], ['canopy', 'stripe-0', 'stripe-1', 'stripe-2', 'stripe-3', 'valance'])],
   'hanging-sign': [joint('sign-board', 'Hanging sign', [0, .92, -.25], ['board', 'face', 'chain-left', 'chain-right'])],
   planter: [joint('plant', 'Plant', [0, .49, 0], ['stem-0', 'stem-1', 'stem-2', 'leaf-left', 'leaf-right'])],
+  stool: [joint('stool', 'Stool', [0, .30, 0], ['group-prop-starter'])],
+  rock: [joint('stone', 'Rock', [0, .42, 0], ['main', 'facet-left', 'facet-top'])],
+  tree: [joint('crown', 'Tree crown', [0, 1.02, 0], ['lower-crown', 'upper-crown', 'top'])],
+  barrel: [joint('lid', 'Barrel lid', [0, 1.1, 0], ['top'])],
+  'fence-segment': [joint('fence', 'Fence segment', [-.9, .7, 0], ['rail-top', 'rail-bottom', 'picket-0', 'picket-1', 'picket-2', 'picket-3', 'cap-0', 'cap-1'])],
   hinge: [joint('hinge-leaf', 'Left hinge leaf', [-.54, .5, 0], ['leaf-left', 'screw-0-0', 'screw-0-1'])],
   crate: [joint('crate-handle', 'Crate handle', [0, .82, 0], ['handle'])],
 }
@@ -136,11 +141,11 @@ export function planCatalogRig(
     for (const memberKey of definition.members) {
       const scopedId = rootId === undefined
         ? null
-        : rootId.startsWith('group-prop-')
+        : rootId.startsWith('group-prop-') && !memberKey.startsWith('part-') && !memberKey.startsWith('group-')
           ? `${rootId.slice('group-prop-'.length)}-${memberKey}`
           : memberKey
-      const memberId = result.parts.find(part => part.id === (scopedId ?? memberKey) || (rootId === undefined && part.id.endsWith(`-${memberKey}`)))?.id
-        ?? result.groups.find(group => group.id === (scopedId ?? memberKey) || (rootId === undefined && group.id.endsWith(`-${memberKey}`)))?.id
+      const memberId = result.parts.find(part => part.id === memberKey || part.id === scopedId || (rootId === undefined && part.id.endsWith(`-${memberKey}`)))?.id
+        ?? result.groups.find(group => group.id === memberKey || group.id === scopedId || (rootId === undefined && group.id.endsWith(`-${memberKey}`)))?.id
         ?? memberKey
       if (used.has(memberId)) throw new Error(`Catalog node has duplicate joint ownership: ${memberId}`)
       const member = findNode(result, memberId)
@@ -154,5 +159,6 @@ export function planCatalogRig(
 
 export function rigBuiltInProp(id: string, document: ProjectDocument): ProjectDocument {
   const definitions = catalogJointDefinitions[id]
-  return definitions ? planCatalogRig(document, definitions, `group-prop-${id}`) : document
+  const rootId = id === 'stool' ? 'group-prop-stool' : `group-prop-${id}`
+  return definitions ? planCatalogRig(document, definitions, rootId) : document
 }

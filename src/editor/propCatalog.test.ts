@@ -6,6 +6,7 @@ import { planPropInsert } from './propInsert'
 import { buildProp, buildPropSource, builtInProps } from './propCatalog'
 import { inspectPropPalette, PROP_PALETTE_ROLE_KEY } from './propPalette'
 import { createNodeWorldMatrix } from '../scene/sceneMath'
+import { createPropStarterDocument } from './projectTemplates'
 
 function worldMatrices(document: ReturnType<typeof buildProp>) {
   return [...document.groups, ...document.parts].filter(node => !node.id.includes('-joint-')).map(node =>
@@ -166,5 +167,20 @@ describe('built-in prop catalog pilot', () => {
     const signControl = sign.groups.find(group => group.name === 'Hanging sign')
     expect(sign.parts.find(part => part.id === 'hanging-sign-arm')?.parentGroupId).toBe('group-prop-hanging-sign')
     expect(signControl).toBeDefined()
+  })
+
+  it.each(['stool','rock','tree','barrel','fence-segment'])('authors R6 controls for %s without changing its rest geometry', id => {
+    expect(worldMatrices(buildProp(id))).toEqual(worldMatrices(buildPropSource(id)))
+  })
+
+  it('wraps the catalog stool while preserving the standalone starter template', () => {
+    const starter = createPropStarterDocument()
+    const catalog = buildProp('stool')
+    expect(starter.groups).toHaveLength(1)
+    expect(starter.groups[0].id).toBe('group-prop-starter')
+    expect(catalog.groups[0].id).toBe('group-prop-stool')
+    expect(catalog.groups[1].id).toBe('group-prop-starter')
+    expect(catalog.parts.map(part => part.id)).toEqual(starter.parts.map(part => part.id))
+    expect(catalog.groups.find(group => group.name === 'Stool')?.name).toBe('Stool')
   })
 })
