@@ -181,4 +181,3 @@ Use the [existing study plan](../research/validation.md) and separate host check
 For future verification use a mouse and trackpad on desktop and web at 1024×700, 1280×800 and 1440×900. Repeat at 125% zoom and with keyboard navigation. Check long names, collapsed panels, filters, locked targets, invalid previews and project changes. Compare Build's usable area with the existing 50% and 60% size targets. The proposed changes should require no manual resizing to complete the first three journeys.
 
 Extend the existing [camera](../../../../test/desktop/dom/viewport-camera-flow.mjs), [toolbar](../../../../test/desktop/dom/toolbar-layout-flow.mjs), [workspace layout](../../../../test/desktop/dom/build-workspace-layout.mjs) and [rig](../../../../test/desktop/dom/workspace-rig-flow.mjs) checks in a later implementation pass. Use isolated projects. No review above has been run as part of this proposal.
-
