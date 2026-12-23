@@ -75,10 +75,12 @@ export default function AnimationTimelineTransport({
           data-animation-create-clip=""
           onClick={() => controller.createClip()}
         >
-          Add Clip
+          {activeClip ? 'Add Clip' : 'Create clip'}
         </button>
       </div>
 
+      <details hidden={!activeClip}>
+        <summary>Manage clip</summary>
       <div className="timeline-clip-row timeline-clip-manage-row">
         <input
           className="timeline-clip-name-input"
@@ -114,6 +116,8 @@ export default function AnimationTimelineTransport({
         </button>
       </div>
 
+      </details>
+
       {activeClip !== null && props.onRepeatNodeTracks !== undefined && (
         <AnimationTimelineRepeat
           document={props.document}
@@ -125,6 +129,10 @@ export default function AnimationTimelineTransport({
       )}
 
       <div className="timeline-transport" role="group" aria-label="Playback">
+        {props.staged && <strong role="status">Scrubbing discards this pose</strong>}
+        <button type="button" data-transport-key=""
+          disabled={!activeClip || !props.selectedNodeId || !props.selectedNodeEditable || playing}
+          onClick={() => controller.addKey()}>Add Keyframe</button>
         <button
           type="button"
           data-animation-play=""

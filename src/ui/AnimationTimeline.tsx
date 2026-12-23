@@ -209,7 +209,7 @@ export function resolveAnimationTimelineKeyActionReason(
 
 export const ANIMATION_TIMELINE_EDIT_SELECTORS = {
   autoKey: '[data-animation-auto-key]',
-  setKey: '[data-animation-set-key]',
+  setKey: '[data-animation-set-key], [data-transport-key]',
   deleteKey: '[data-animation-delete-key]',
   moveKey: '[data-animation-move-key], [data-animation-move-target]',
 } as const satisfies Record<keyof AnimationTimelineEditReasons, string>

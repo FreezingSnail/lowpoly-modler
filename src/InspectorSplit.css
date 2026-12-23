@@ -89,3 +89,31 @@
   color: #fff9e8;
   background: #24364d;
 }
+
+.animate-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px;
+  background: #222c3c;
+}
+.animate-views button[aria-pressed=true] {
+  background: #ffb544;
+  color: #211f19;
+}
+[data-animate-pane] .inspector-pane-divider,
+[data-animate-pane] .inspector-scene-pane > .panel-heading,
+[data-animate-pane]:not([data-animate-pane="Scene"]) .inspector-scene-pane,
+[data-animate-pane="Scene"] .inspector-properties-pane,
+[data-animate-pane]:not([data-animate-pane="Properties"]) .inspector-properties-pane > :not(.inspector-pane-heading, .animation-workspace-body),
+[data-animate-pane="Properties"] .animation-workspace-body,
+[data-animate-pane]:not([data-animate-pane="Rig tree"]) [data-rig-tree],
+[data-animate-pane]:not([data-animate-pane="Rig"]) [data-rig-panel],
+[data-animate-pane]:not([data-animate-pane="Motion"]) [data-motion-review],
+[data-animate-pane]:not([data-animate-pane="Keys"], [data-animate-pane="Cameras"]) [data-animation-inspector] {
+  display: none;
+}
+[data-animate-pane="Scene"] .inspector-scene-pane {
+  flex: 1;
+  max-height: none;
+}

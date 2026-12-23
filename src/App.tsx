@@ -2463,6 +2463,19 @@ export default function App() {
   >(() => {})
   const sidebarTabs = desktopRuntime ? SIDEBAR_TABS : WEB_SIDEBAR_TABS
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('parts')
+  const [animatePane, setAnimatePane] = useState('Rig tree')
+  const animateScroll = useRef(new Map<string, number>())
+  useLayoutEffect(() => {
+    if (editorMode !== 'animate') return
+    const pane = sidebarRef.current?.querySelector<HTMLElement>('.inspector-properties-pane')
+    if (pane && animatePane !== 'Scene') {
+      const last = animateScroll.current.get(animatePane)
+      pane.scrollTop = last ?? 0
+      if (last === undefined && animatePane === 'Cameras') {
+        pane.querySelector('[data-animation-cut-lane]')?.scrollIntoView({ block: 'start' })
+      }
+    }
+  }, [animatePane, editorMode])
   const [inspectorSceneHeight, setInspectorSceneHeight] = useState(280)
   const inspectorDividerDrag = useRef<{ startY: number; startHeight: number } | null>(null)
   const sidebarTabRefs = useRef<Record<SidebarTab, HTMLButtonElement | null>>({
@@ -13440,9 +13453,22 @@ export default function App() {
             role="tabpanel"
             aria-labelledby="sidebar-tab-parts"
             data-sidebar-panel="parts"
+            data-animate-pane={editorMode === 'animate' ? animatePane : undefined}
             hidden={sidebarTab !== 'parts'}
             inert={sidebarTab !== 'parts'}
           >
+          {editorMode === 'animate' && (
+            <nav className="animate-views" aria-label="Animation inspector">
+              {['Scene', 'Rig tree', 'Properties', 'Keys', 'Cameras', 'Rig', 'Motion'].map(view => (
+                <button type="button" key={view} aria-pressed={animatePane === view}
+                  onClick={() => {
+                    const pane = sidebarRef.current?.querySelector<HTMLElement>('.inspector-properties-pane')
+                    if (pane && animatePane !== 'Scene') animateScroll.current.set(animatePane, pane.scrollTop)
+                    setAnimatePane(view)
+                  }}>{view}</button>
+              ))}
+            </nav>
+          )}
           <section
             className="inspector-scene-pane"
             data-inspector-pane="scene"
@@ -13663,7 +13689,7 @@ export default function App() {
           />
 
           <section className="inspector-properties-pane" data-inspector-pane="properties" aria-label="Properties">
-          <h2 className="inspector-pane-heading">Properties</h2>
+          <h2 className="inspector-pane-heading">{editorMode === 'animate' ? animatePane : 'Properties'}</h2>
           {editorMode === 'shape' && (
             <section
               className="panel-section shape-dock"
@@ -14556,6 +14582,7 @@ export default function App() {
             data-animation-inspector-slot=""
             hidden={editorMode !== 'animate'}
           >
+            {animatePane === 'Cameras' && !activeClip && <p>Create or choose a clip to edit camera cuts.</p>}
             <RigTree
               model={rigDisplayModel}
               state={rigTreeDisplayState}
