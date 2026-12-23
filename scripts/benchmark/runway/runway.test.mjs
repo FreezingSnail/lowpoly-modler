@@ -37,6 +37,20 @@ describe('runway performance reports', () => {
     expect(report.metrics['review.post'].n).toBe(8) // cold + 7 warm posts
     expect(compareReports(report, report).regressions).toEqual([])
   }, 65000)
+  it('R1 rig probe: hidden gate builds nothing, prototype parity holds (ncvw.6)', () => {
+    const report = JSON.parse(execFileSync(process.execPath, [
+      '--import', 'tsx', 'scripts/benchmark/runway/rig-probe.mjs', '--json',
+    ], { encoding: 'utf8', timeout: 60000, env: { ...process.env, RIG_PROBE_N: '30' } }))
+    expect(report.gateSourceProof.gateReturnBeforeBuild).toBe(true)
+    const [runway, character] = report.docs
+    expect(runway).toMatchObject({ joints: 44, segments: 16 })
+    expect(runway.bonesOffCounters).toMatchObject({ builds: 0, overlaySyncs: 0, hiddenReturns: 30 })
+    expect(runway.parity.mismatches).toBe(0)
+    expect(runway.parity.coincidentSeparatingParity).toBe(true)
+    expect(character.parity.mismatches).toBe(0)
+    expect(character.coincidentAtRest).toEqual(['character-hand-left'])
+    expect(runway.timing.fullBuild.medianMs).toBeGreaterThan(runway.timing.bonesOffGate.p95Ms)
+  }, 65000)
   it('retains the dense workload through the editor archive path', () => {
     const doc = decodeProjectArchive(encodeProjectArchive(runwayFixture()))
     expect(doc.parts).toHaveLength(305)
