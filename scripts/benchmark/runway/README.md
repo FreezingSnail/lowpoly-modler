@@ -12,11 +12,14 @@ npm run perf -- --baseline /tmp/runway-before.json --out /tmp/runway-after.json
 
 Use fresh filenames. To stream a single JSON document, use `npm run --silent perf -- --json`. The report contains the checkout HEAD when available, environment, workload counts, ordered samples and nearest-rank median and p95 in milliseconds. HEAD does not capture uncommitted changes.
 
+**Report schema 2** (T1) adds a `textureKeys` section (held-variant sequence plus `documentSyncCount`/`poseSyncCount` for the keyed case and a no-key control) and `textureKeys.keyedResolvePose` / `textureKeys.noKeyResolvePose` metrics. Schema-1 baselines no longer compare: rerun a fresh schema-2 control baseline on the same machine instead of reusing an older file.
+
 Comparison requires matching schema, platform, architecture, CPU model, Node version, workload, metrics and sample counts. An increase in median time exceeding **both 25% and 0.2 ms** exits with status 1 and names the regressions. This initial noise allowance is a local comparison policy. Repeat a flagged run to check for machine contention. Inspect the p95 deltas and raw samples separately, especially for the seven cold worker jobs.
 
 | Measurement | What it covers |
 | --- | --- |
 | CPU tick | 305 parts, 19,840 faces, 27 groups, 40 model tracks, 2,326 model keys and one camera key. Advance at 48 ticks per second of simulated time over a 24 fps loop. After 24 warm-up ticks, measure 192 ticks in each display mode. Check playhead movement, stable rows and loop closure identity, and edge counts. |
+| Texture keys (T1) | One held 4×4 page over 80 fractional ticks (0.5 steps): repeated same-variant key at frame 10, real switch at 20, null reset at 30. Structural syncs are charged per resolved-view identity change, pose syncs per tick; the no-key control always resolves to the original document. Timed as `textureKeys.keyedResolvePose` / `textureKeys.noKeyResolvePose`; counters are in the report's `textureKeys` section. |
 | Paint | Run 6,734 shapes in 27 commands on a 512 × 512 sheet. Time preflight and apply separately. Check the resulting bytes and undo. Count rasterizer pixel slices separately from editor copies. |
 | Review | Select two groups with 24 parts and sample 97 frames. Compare the complete and packed geometry results. The Node adapter runs the editor's async inspection and production review worker in a fresh thread per request. |
 | Contact experiment | `npm run perf:contact` runs the separate [Rust and Wasm comparison](../../../docs/planning/2026-12-23-runway-playback/implementation/m2-contact-rust-decision.md). This needs Rust and the wasm32-unknown-unknown target. |

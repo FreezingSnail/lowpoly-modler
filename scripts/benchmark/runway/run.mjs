@@ -11,6 +11,7 @@ import { AnimationWorkspaceController } from '../../../src/ui/animationWorkspace
 import { AnimationTimelineController } from '../../../src/ui/animationTimelineController.ts'
 import { DocumentScene } from '../../../src/viewport/sceneObjects.ts'
 import { ModelDisplayController } from '../../../src/viewport/modelDisplay.ts'
+import { TextureKeyResolver, evaluateTextureKeys } from '../../../src/editor/textureKeys.ts'
 import { runwayFixture, reviewQuery } from './fixture.mjs'
 import { paintWorkload } from './paint.mjs'
 import { compareReports, distribution } from './metrics.mjs'
@@ -59,6 +60,7 @@ assert.equal(rows.flatMap(r => r.frames).length, 2327)
 assert.equal(closure.closed, true)
 const scene = new DocumentScene()
 const display = new ModelDisplayController()
+let textureKeysReport = null
 try {
   scene.sync(doc)
   for (const meshMode of ['solid', 'solid-wireframe', 'wireframe']) {
@@ -89,6 +91,71 @@ try {
       assert.equal(timeline.loopClosure, closure, 'Stable playback recomputed closure')
       assert.equal(display.entryCount, meshMode === 'solid' ? 0 : 305)
     }
+  }
+  // T1 held-variant case: one held page, a repeated same-variant key at
+  // frame 10, a real switch at 20 and a null reset at 30 (80 fractional
+  // ticks at 0.5 steps). A structural (document) sync is charged only when
+  // the resolved view identity changes — mirroring the viewport effect —
+  // while every tick charges a pose sync. The no-key control resolves the
+  // same ticks against a clip without texture keys (always the original).
+  const page = (id, value) => ({ id, ownerPartId: 'p0', width: 4, height: 4, pixels: new Uint8Array(4 * 4 * 4).fill(value) })
+  const heldDoc = {
+    ...doc,
+    textures: [page('held', 10), page('held-a', 20), page('held-b', 30)],
+    clips: [{ ...clip, textureKeys: [
+      { textureId: 'held', variantId: 'held-a', frame: 0 },
+      { textureId: 'held', variantId: 'held-a', frame: 10 },
+      { textureId: 'held', variantId: 'held-b', frame: 20 },
+      { textureId: 'held', variantId: null, frame: 30 },
+    ] }],
+  }
+  const frames = Array.from({ length: 80 }, (_, i) => i / 2)
+  const runHeldCase = (label, docForCase) => {
+    const caseClip = docForCase.clips[0]
+    const resolver = new TextureKeyResolver()
+    let prevView
+    let documentSyncCount = 0
+    let poseSyncCount = 0
+    for (const frame of frames) {
+      time(label, () => {
+        const view = resolver.resolve(docForCase, caseClip, frame)
+        if (view !== prevView) { scene.sync(view); documentSyncCount++; prevView = view }
+        scene.applyPose(doc, workspace.getSnapshot().poseOverrides)
+        poseSyncCount++
+      })
+    }
+    return { documentSyncCount, poseSyncCount }
+  }
+  const keyed = { label: 'textureKeys.keyedResolvePose', doc: heldDoc }
+  const control = { label: 'textureKeys.noKeyResolvePose', doc: { ...heldDoc, clips: [{ ...clip }] } }
+  const textureKeyCases = {}
+  const expectedCases = {
+    keyed: { documentSyncCount: 3, poseSyncCount: 80 },
+    noKey: { documentSyncCount: 1, poseSyncCount: 80 },
+  }
+  for (const name of ['keyed', 'noKey']) {
+    const { label, doc: caseDoc } = name === 'keyed' ? keyed : control
+    for (let rep = -1; rep < 20; rep++) {
+      recording = rep >= 0
+      textureKeyCases[name] = runHeldCase(label, caseDoc)
+      // Deterministic expectations hold on every rep, recorded or warmup.
+      assert.deepEqual(textureKeyCases[name], expectedCases[name], `${name} rep ${rep}`)
+    }
+  }
+  // Pixel parity against the stateless oracle across the whole sequence.
+  {
+    const resolver = new TextureKeyResolver()
+    for (const frame of frames) {
+      const view = resolver.resolve(heldDoc, heldDoc.clips[0], frame)
+      const oracle = evaluateTextureKeys(heldDoc, heldDoc.clips[0], frame)
+      assert.deepEqual(view.textures.map(t => [...t.pixels]), oracle.textures.map(t => [...t.pixels]))
+    }
+    assert.equal(new TextureKeyResolver().resolve(heldDoc, heldDoc.clips[0], 35), heldDoc)
+  }
+  textureKeysReport = {
+    sequence: { ticks: 80, stepFrames: 0.5, repeatedKeyFrame: 10, switchFrame: 20, resetFrame: 30 },
+    keyed: textureKeyCases.keyed,
+    noKeyControl: textureKeyCases.noKey,
   }
 } finally {
   display.dispose()
@@ -153,7 +220,10 @@ try {
 }
 assert.equal(session.revision, 0)
 const report = {
-  schema: 1, workload,
+  // Schema 2 (T1): adds the `textureKeys` held-variant counters and the
+  // `textureKeys.*` metrics below. Schema-1 baselines are rejected by
+  // compareReports; rerun a fresh control instead (see README).
+  schema: 2, workload, textureKeys: textureKeysReport,
   environment: { node: process.version, platform: process.platform, arch: process.arch, cpu: cpus()[0]?.model },
   head: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() || null,
   metrics: Object.fromEntries([...samples].map(([key, times]) => [key, distribution(times)])),

@@ -216,7 +216,7 @@ import {
 import { evaluateLoopClosure } from './editor/animationPose'
 import { animationBranchResetIsCurrent, planAnimationBranchReset, type AnimationBranchResetPlan } from './editor/animationBranchReset'
 import { sampleMotionReview } from './editor/animationMotionReview'
-import { evaluateTextureKeys } from './editor/textureKeys'
+import { TextureKeyResolver } from './editor/textureKeys'
 import { encode as encodePng } from 'fast-png'
 import { cameraPoseKeyFromRecord } from './export/shotResolution'
 import {
@@ -3661,10 +3661,21 @@ export default function App() {
       return null
     }
   }, [motionReviewEnabled, editorMode, activeClip, selectedNodeId, document, animation.frame, motionReviewCount, motionReviewOffset])
+  // T1: one stable resolver shared by the viewport and other animated
+  // consumers, so a held texture variant keeps document identity across
+  // fractional ticks (pose syncs only). Keyed by source document / clip /
+  // effective pages, so edits, undo and project replacement miss naturally;
+  // leaving animation clears it. F2 will move subscriptions onto this view.
+  const textureKeyResolverRef = useRef<TextureKeyResolver | null>(null)
+  textureKeyResolverRef.current ??= new TextureKeyResolver()
+  useEffect(() => {
+    if (!workspaceAnimationActive) textureKeyResolverRef.current?.invalidate()
+  }, [workspaceAnimationActive])
   const renderedDocument = useMemo(
     () => workspaceAnimationActive
-      ? evaluateTextureKeys(transformPosePreview?.baseline ?? document, activeClip, animation.frame)
+      ? textureKeyResolverRef.current!.resolve(transformPosePreview?.baseline ?? document, activeClip, animation.frame)
       : (transformPosePreview?.baseline ?? document),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- resolver is a stable ref
     [workspaceAnimationActive, transformPosePreview?.baseline, document, activeClip, animation.frame],
   )
   const selectedAnimationScale =
