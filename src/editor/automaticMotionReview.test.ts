@@ -4,7 +4,7 @@ import { createAgentStressFixture } from './agentStressFixture'
 import { createLiveEditorApi } from '../scripting/liveEditorApi'
 import { EditorSession } from './session'
 import { parseSceneRenderRequest } from '../scripting/sceneRender'
-import { runMotionReview } from '../scripting/runMotionReview'
+import { runMotionReview, disposeSharedMotionReviewPool } from '../scripting/runMotionReview'
 import { createGroup, createIdentityTransform, createPart, createProject } from './document'
 import { createBoxMesh } from './primitives'
 
@@ -19,7 +19,7 @@ class MockWorker {
   reply(data: unknown) { this.onmessage?.({ data } as MessageEvent) }
 }
 
-afterEach(() => { vi.unstubAllGlobals(); MockWorker.latest = null })
+afterEach(() => { disposeSharedMotionReviewPool(); vi.unstubAllGlobals(); MockWorker.latest = null })
 
 it('confirms only the crossing, with stable ordering, intended pairs and explicit coverage', async () => {
   const document = createAgentStressFixture()

@@ -19,7 +19,14 @@ describe('runway performance reports', () => {
     for (const mode of ['solid', 'solid-wireframe', 'wireframe']) {
       expect(report.metrics[mode + '.cpuTick'].n).toBe(192)
     }
-    expect(report.schema).toBe(2)
+    expect(report.schema).toBe(3)
+    // W1: one construction for the sequential burst, cold n=1, warm reused.
+    expect(report.review).toMatchObject({ constructions: 1, freshLeases: 1, idle: 0 })
+    expect(report.review.reusedLeases).toBeGreaterThanOrEqual(7)
+    expect(report.metrics['review.cold.roundTrip'].n).toBe(1)
+    expect(report.metrics['review.cold.caller'].n).toBe(1)
+    expect(report.metrics['review.warm.roundTrip'].n).toBe(7)
+    expect(report.metrics['review.warm.caller'].n).toBe(7)
     // T1: within the hold only pose syncs advance; structural syncs happen
     // at the real switch and the null reset (initial + 2), matching the
     // no-key control's single initial sync.
@@ -27,8 +34,7 @@ describe('runway performance reports', () => {
     expect(report.textureKeys.noKeyControl).toEqual({ documentSyncCount: 1, poseSyncCount: 80 })
     expect(report.metrics['textureKeys.keyedResolvePose'].n).toBe(20 * 80)
     expect(report.metrics['paint.apply'].n).toBe(20)
-    expect(report.metrics['review.post'].n).toBe(7)
-    expect(report.metrics['review.roundTrip'].n).toBe(7)
+    expect(report.metrics['review.post'].n).toBe(8) // cold + 7 warm posts
     expect(compareReports(report, report).regressions).toEqual([])
   }, 65000)
   it('retains the dense workload through the editor archive path', () => {

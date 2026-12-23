@@ -1,5 +1,5 @@
 import type { MotionAnalysisInspectionQuery } from './editDsl'
-import { runMotionReview } from './runMotionReview'
+import { MotionReviewWorkerPool, type MotionReviewPoolOptions, type MotionReviewPoolStats } from './runMotionReview'
 import { reviewMotion, type AutomaticMotionReview } from '../editor/automaticMotionReview'
 import { capturePose, savedPoses } from '../editor/poseLibrary'
 import { planPhaseWave } from '../editor/phaseWave'
@@ -1203,6 +1203,11 @@ export interface LiveEditorApiOptions {
   /** Weld worker seam; omitted uses the bundled local Weld worker. */
   weld?: LiveEditorWeldOptions
   /**
+   * Motion-review worker pool seam (W1): one idle worker per API instance,
+   * injectable idle timeout and worker factory (tests / Node adapter).
+   */
+  motionReview?: MotionReviewPoolOptions
+  /**
    * Normal-bake worker seam for `bakeSurfaceNormals` (8ya.2); omitted
    * uses the bundled local geometry-to-normal bake worker. One registry
    * per API instance serves both the desktop panel and MCP.
@@ -1356,6 +1361,10 @@ export interface LiveEditorApi {
   executeGeneratedComponent?(value: unknown, marker?: GeneratedComponentMarker, rootId?: string, packageInfo?: ProceduralPackage, parentGroupId?: string, execution?: LiveEditorExecutionContext): EditBatchResult
   regenerateGeneratedComponent?(packageInfo: ProceduralPackage, targetRootId: string, desiredFingerprint: string, apply: boolean, execution?: LiveEditorExecutionContext): EditBatchResult
   disconnectJobs?(owner: string): void
+  /** Terminate the retained idle motion-review worker and invalidate in-flight leases (W1 teardown). */
+  disposeMotionReviewWorker?(): void
+  /** Motion-review pool counters (W1): constructions, idle/leased slots, fresh vs reused leases. */
+  motionReviewStats?(): MotionReviewPoolStats
   /** Synchronous committed inspection stamp used by the desktop dispatch cache. */
   getInspectionStamp?(): { revision: number; generation: string }
   /** Snapshot of the open revision, selection, hierarchy and faces. */
@@ -31923,6 +31932,37 @@ export function createLiveEditorApi(
   const { session, getSelection, getPartViewState } = options
 
   const weldEvidence = new Map<string, Parameters<typeof rankPolygonSavings>[2]>()
+  // W1: one idle motion-review slot per API instance. Leases are invalidated
+  // when the session project generation or host project generation changes.
+  // Guarded accessors: stub sessions/hosts may lack `generation`/`subscribe`
+  // or throw from the host getter; none of that may break construction,
+  // publishes, or job starts (job-start sync still covers stub sessions).
+  const motionReviewPool = new MotionReviewWorkerPool(options.motionReview)
+  const motionHostGenerationOf = (): number | undefined => {
+    try { return options.getProjectGeneration?.() } catch { return undefined }
+  }
+  const motionSessionGenerationOf = (): number => {
+    try {
+      const generation = session.generation
+      return typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0 ? generation : 0
+    } catch { return 0 }
+  }
+  const motionLifecycleTokenOf = (): string =>
+    `${motionSessionGenerationOf()}:${motionHostGenerationOf() ?? 'session'}`
+  let motionLifecycleToken = motionLifecycleTokenOf()
+  const syncMotionLifecycle = (): string => {
+    const token = motionLifecycleTokenOf()
+    if (token !== motionLifecycleToken) {
+      motionLifecycleToken = token
+      motionReviewPool.invalidate()
+    }
+    return token
+  }
+  let unsubscribeMotionLifecycle: (() => void) | null = null
+  if (typeof session.subscribe === 'function') {
+    unsubscribeMotionLifecycle = session.subscribe(() => { syncMotionLifecycle() }) ?? null
+  }
+
   const jobs = new SimplifyJobRegistry<SimplifyPreviewRow>({
     estimateBytes: row => new TextEncoder().encode(JSON.stringify(row)).length,
   })
@@ -32802,6 +32842,14 @@ export function createLiveEditorApi(
       jobs.disconnect(key)
       weldEvidence.delete(key)
     },
+    disposeMotionReviewWorker() {
+      unsubscribeMotionLifecycle?.()
+      unsubscribeMotionLifecycle = null
+      motionReviewPool.dispose()
+    },
+    motionReviewStats() {
+      return motionReviewPool.stats()
+    },
     inspect(): SceneInspection {
       // Capture the committed pair before the live selection callback: that
       // callback may itself commit an edit.
@@ -33120,9 +33168,12 @@ export function createLiveEditorApi(
         const sessionGeneration = session.generation
         const generation = currentGenerationToken(document)
         const result = api.inspectDetails({ ...query, autoPairs: false }, execution) as MotionAnalysisInspectionResult
+        const hostGeneration = motionHostGenerationOf()
         const stale = () => revision !== session.revision || sessionGeneration !== session.generation ||
-          generation !== currentGenerationToken(session.committedDocument) || execution.isCurrent?.() === false
-        const findings = await runMotionReview(document, { clipId: query.clipId, ...query.frameRange,
+          generation !== currentGenerationToken(session.committedDocument) || execution.isCurrent?.() === false ||
+          hostGeneration !== motionHostGenerationOf()
+        syncMotionLifecycle()
+        const findings = await motionReviewPool.run(document, { clipId: query.clipId, ...query.frameRange,
           partIds: query.targetIds, intendedPairs: query.pairs?.map(pair => pair.partIds),
           tolerance: query.tolerance, maxPairs: 64 }, execution.signal).catch(() => {
             if (stale()) failInspection('stale-revision', 'Inspect the current scene again')

@@ -181,49 +181,92 @@ for (let i = -3; i < 20; i++) {
 }
 
 // Node adapter scoped to this CLI. Exercise inspectDetailsAsync, the actual
-// worker entry, response validation and merge, including worker startup.
+// worker entry, response validation and merge. W1: the pool constructs one
+// worker for the cold job, retains it idle between sequential jobs, and
+// serves every later job warm. Construction/reuse counts are in `report.review`.
 class ReviewWorker {
+  static constructions = 0
   constructor(url) {
     assert(url.pathname.endsWith('/motionReview.worker.ts'))
+    ReviewWorker.constructions++
+    this.listeners = new Map()
+    this.onmessage = null
+    this.onerror = null
+    this.onmessageerror = null
     this.worker = new Worker(new URL('./worker.mjs', import.meta.url), { execArgv: ['--import', 'tsx'] })
     this.worker.on('error', error => {
       console.error(error)
-      this.onerror(error)
+      this.dispatch('error', error)
+      this.onerror?.(error)
     })
-    this.worker.on('message', data => this.onmessage({ data }))
-    this.worker.on('messageerror', error => this.onmessageerror(error))
+    this.worker.on('message', data => {
+      this.dispatch('message', { data })
+      this.onmessage?.({ data })
+    })
+    this.worker.on('messageerror', error => {
+      this.dispatch('messageerror', error)
+      this.onmessageerror?.(error)
+    })
   }
+  dispatch(type, event) {
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event)
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set())
+    this.listeners.get(type).add(fn)
+  }
+  removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn) }
   postMessage(message) {
     time('review.post', () => this.worker.postMessage(message))
   }
-  terminate() { void this.worker.terminate() }
+  terminate() {
+    this.listeners.clear()
+    void this.worker.terminate()
+  }
 }
 const original = globalThis.Worker
+let reviewStats = null
 try {
   globalThis.Worker = ReviewWorker
   for (let i = -1; i < 7; i++) {
-    recording = i >= 0
+    recording = true
+    // i=-1: the single cold job (constructs the one pooled worker), recorded
+    // alone as review.cold.* (n=1: median=p95=that sample). i>=0: warm jobs
+    // reusing the retained idle worker, recorded as review.warm.*.
+    const phase = i < 0 ? 'review.cold' : 'review.warm'
     const start = performance.now()
     const job = api.inspectDetailsAsync(reviewQuery, { signal: AbortSignal.timeout(15000) })
-    record('review.caller', start)
+    record(phase + '.caller', start)
     const result = await job
-    record('review.roundTrip', start)
+    record(phase + '.roundTrip', start)
     assert.equal(result.status, 'complete')
     assert.equal(result.evaluatedFrameCount, 97)
     const { pairs, ...rest } = result.automatic
     const plain = pairs.map(({ preview, sheet, ...pair }) => pair)
     assert.deepEqual({ ...rest, pairs: plain }, reference)
   }
+  const burst = api.motionReviewStats()
+  // Sequential burst: exactly one construction, every later job reused.
+  assert.equal(burst.constructions, 1, 'expected one pooled worker construction')
+  assert.equal(ReviewWorker.constructions, 1)
+  assert.equal(burst.freshLeases, 1)
+  assert(burst.reusedLeases >= 7, 'expected warm reuses')
 } finally {
+  // Release the pooled idle worker and its timer so the process exits cleanly.
+  api.disposeMotionReviewWorker?.()
+  reviewStats = api.motionReviewStats() // post-teardown: idle must be 0
   if (original === undefined) delete globalThis.Worker
   else globalThis.Worker = original
 }
+assert.equal(api.motionReviewStats().idle, 0, 'no worker retained after teardown')
 assert.equal(session.revision, 0)
 const report = {
-  // Schema 2 (T1): adds the `textureKeys` held-variant counters and the
-  // `textureKeys.*` metrics below. Schema-1 baselines are rejected by
-  // compareReports; rerun a fresh control instead (see README).
-  schema: 2, workload, textureKeys: textureKeysReport,
+  // Schema 3 (W1): review metrics split into review.cold.* (n=1 fresh
+  // construction) and review.warm.* (reused idle worker) caller/round-trip
+  // spans, plus the `review` construction/reuse counters. Schema-2 baselines
+  // are rejected by compareReports; rerun a fresh schema-3 control instead
+  // (see README).
+  schema: 3, workload, textureKeys: textureKeysReport, review: reviewStats,
   environment: { node: process.version, platform: process.platform, arch: process.arch, cpu: cpus()[0]?.model },
   head: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() || null,
   metrics: Object.fromEntries([...samples].map(([key, times]) => [key, distribution(times)])),
