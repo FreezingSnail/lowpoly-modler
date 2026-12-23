@@ -49,6 +49,10 @@ Then run the unmodified benchmark driver in separate processes with the candidat
 
 The worker round trip improved about 17%. Caller time did not improve. Validate larger fixtures and memory before shipping. Keep the [N1 TypeScript decision](implementation/n1-native-contact-decision.md). No new native benchmark was run. Reconsider native code only against the improved algorithm and the existing two-workload promotion gate.
 
+## Implementation (3xrf)
+
+Held/advancing coverage shipped as `scripts/benchmark/runway/pose-series.mjs` (`runPoseSeries`): fresh scene per series, tracks pre-resolved once, poses sampled outside timers, `applyPose`/`visibleBounds` split, structural sync timed separately, matrix-snapshot changed-tick counts, full-sync parity at checkpoints on a separate oracle scene, and geometry/material identity assertions. Wired into both `g1-probe.mjs` (`poseSeries`, env-tunable sizing, legacy held `poseApply` retained) and the main CPU suite. Main-suite migration: report schema 3 → 4 (`*.poseAndBounds` retired for `*.poseApply`/`*.visibleBounds`; `poseSeries` counts section compared by `compareReports`). Regression policy: median >25% relative and >0.05 ms (was >0.2 ms floor, which missed sub-ms relative drift); p95-only and sub-floor relative drift are warnings, not exit gates. Deterministic counts are asserted in tests; no absolute CI timing gates added.
+
 ## Implementation order
 
 Start with mixed playback coverage (`3xrf`) and the isolated review kernel (`u6hn`). Keep the paint-label fix (`7mjw`) independent. Measure the caller experiment (`qe2v`) against the resulting stable kernel. Serialize timing runs and shared benchmark edits. Beads contain ownership scope and acceptance criteria. Desktop acceptance remains deferred under `nimc`.

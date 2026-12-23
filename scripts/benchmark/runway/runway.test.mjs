@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { decodeProjectArchive, encodeProjectArchive } from '../../../src/storage/projectArchive.ts'
 import { runwayFixture } from './fixture.mjs'
 import { MIXED_CATEGORIES, mixedFixture, mixedSummary } from './mixed.mjs'
+import { POSE_HELD_FRAME, poseFrameAt, runPoseSeries } from './pose-series.mjs'
 import { DocumentScene } from '../../../src/viewport/sceneObjects.ts'
 import {
   buildIdentity, compareReports, diagnosticSnapshotOverhead, diagnosticsOverhead, distribution,
@@ -21,7 +22,39 @@ describe('runway performance reports', () => {
     for (const mode of ['solid', 'solid-wireframe', 'wireframe']) {
       expect(report.metrics[mode + '.cpuTick'].n).toBe(192)
     }
-    expect(report.schema).toBe(3)
+    expect(report.schema).toBe(4)
+    // 3xrf: split pose/bounds spans in the advancing control loop.
+    for (const mode of ['solid', 'solid-wireframe', 'wireframe']) {
+      expect(report.metrics[mode + '.poseApply'].n).toBe(192)
+      expect(report.metrics[mode + '.visibleBounds'].n).toBe(192)
+      expect(report.metrics[mode + '.poseAndBounds']).toBeUndefined()
+    }
+    // 3xrf pose series: held vs advancing, control and mixed. Deterministic
+    // counts only — no absolute timing gates (machine speed varies).
+    for (const fixture of ['control', 'mixed']) {
+      for (const mode of ['held', 'advancing']) {
+        expect(report.metrics[`${fixture}.poseSeries.${mode}.applyPose`].n).toBe(960)
+        expect(report.metrics[`${fixture}.poseSeries.${mode}.visibleBounds`].n).toBe(960)
+        expect(report.metrics[`${fixture}.poseSeries.${mode}.structuralSync`].n).toBe(15)
+        const counts = report.poseSeries.counts[`${fixture}.${mode}`]
+        expect(counts.parts).toBe(305)
+        expect(counts.parityMismatches).toBe(0)
+        expect(counts.identityMismatches).toBe(0)
+        expect(counts.identityStableParts).toBe(305)
+        expect(counts.structuralSyncCount).toBe(16) // initial + 15 repeat syncs
+        expect(counts.paritySyncs).toBe(counts.parityCheckpoints)
+        expect(counts.parityCheckpoints).toBeGreaterThan(0)
+        if (mode === 'held') {
+          expect(counts.changedTicks).toBe(0)
+          expect(counts.unchangedTicks).toBe(960)
+          expect(counts.changedPartTickObservations).toBe(0)
+        } else {
+          expect(counts.changedTicks).toBe(960)
+          expect(counts.changedPartTickObservations).toBeGreaterThan(0)
+        }
+      }
+    }
+    expect(report.poseSeries.sequence).toMatchObject({ warmTicks: 192, measuredTicks: 960 })
     // W1: one construction for the sequential burst, cold n=1, warm reused.
     expect(report.review).toMatchObject({ constructions: 1, freshLeases: 1, idle: 0 })
     expect(report.review.reusedLeases).toBeGreaterThanOrEqual(7)
@@ -117,6 +150,67 @@ describe('runway performance reports', () => {
     }
     scene.dispose()
   })
+  it('3xrf pose series: held leaves transforms untouched, advancing moves every tick, parity+identities hold', () => {
+    expect(poseFrameAt('held', 999)).toBe(POSE_HELD_FRAME)
+    expect(poseFrameAt('advancing', 0)).toBe(0)
+    expect(poseFrameAt('advancing', 193)).toBe(0.5)
+    const opts = { warmTicks: 16, measuredTicks: 200, structuralRepeats: 3, checkpointEvery: 48 }
+    for (const [label, makeDoc] of [['control', runwayFixture], ['mixed', mixedFixture]]) {
+      for (const mode of ['held', 'advancing']) {
+        const series = runPoseSeries(makeDoc(), { label, mode, ...opts })
+        expect(series.applyPose.n).toBe(200)
+        expect(series.visibleBounds.n).toBe(200)
+        expect(series.structuralSync.n).toBe(3)
+        expect(series.counts).toMatchObject({
+          parts: 305,
+          structuralSyncCount: 4, // initial sync + 3 measured repeat syncs; oracle parity syncs separate
+          paritySyncs: 5, // measured ticks 0,48,96,144,192
+          parityCheckpoints: 5,
+          parityMismatches: 0,
+          identityStableParts: 305,
+          identityMismatches: 0,
+          poseApplyCount: 216,
+          visibleBoundsCount: 216,
+        })
+        expect(series.counts.maxMatrixDelta).toBeLessThanOrEqual(1e-4)
+        expect(series.counts.maxBoundsDelta).toBeLessThanOrEqual(1e-4)
+        if (mode === 'held') {
+          expect(series.counts.changedTicks).toBe(0)
+          expect(series.counts.unchangedTicks).toBe(200)
+          expect(series.counts.changedPartTickObservations).toBe(0)
+        } else {
+          // 200 measured ticks span the 192-tick wrap (frame 95.5 -> 0).
+          expect(series.counts.changedTicks).toBe(200)
+          expect(series.counts.changedPartTickObservations).toBeGreaterThan(0)
+        }
+      }
+    }
+  }, 60000)
+  it('3xrf g1-probe reports held/advancing pose series for control and mixed', () => {
+    const report = JSON.parse(execFileSync(process.execPath, [
+      '--import', 'tsx', 'scripts/benchmark/runway/g1-probe.mjs',
+    ], {
+      encoding: 'utf8', timeout: 60000,
+      env: {
+        ...process.env, G1_REPEATS: '2', G1_POSE_WARM_TICKS: '4',
+        G1_POSE_MEASURED_TICKS: '20', G1_STRUCTURAL_REPEATS: '2', G1_POSE_CHECKPOINT_EVERY: '10',
+      },
+    }))
+    for (const fixture of ['control', 'mixed']) {
+      for (const mode of ['held', 'advancing']) {
+        const series = report.poseSeries[fixture][mode]
+        expect(series.applyPose.n).toBe(20)
+        expect(series.visibleBounds.n).toBe(20)
+        expect(series.structuralSync.n).toBe(2)
+        expect(series.counts.identityMismatches).toBe(0)
+        expect(series.counts.parityMismatches).toBe(0)
+        if (mode === 'held') expect(series.counts.changedTicks).toBe(0)
+        else expect(series.counts.changedTicks).toBe(20)
+      }
+    }
+    // Legacy held-only field retained for output compatibility.
+    expect(report.control.poseApply.n).toBe(2)
+  }, 65000)
   it('uses nearest ranks, rejects missing or invalid observations and retains order', () => {
     const values = Array.from({ length: 20 }, (_, i) => 20 - i)
     expect(distribution(values)).toMatchObject({ n: 20, medianMs: 10, p95Ms: 19 })
@@ -130,6 +224,35 @@ describe('runway performance reports', () => {
     })
     expect(compareReports(report(1), report(1.5)).regressions).toEqual(['tick'])
     expect(compareReports(report(0.01), report(0.05)).regressions).toEqual([])
+    // 3xrf relative floor: +40% on a 0.4 ms median is a regression even
+    // though the absolute delta (0.16 ms) is under the old 0.2 ms allowance.
+    expect(compareReports(report(0.4), report(0.56)).regressions).toEqual(['tick'])
+    // Sub-floor relative drift and p95-only drift warn, never regress.
+    const subFloor = compareReports(report(0.01), report(0.05))
+    expect(subFloor.warnings).toEqual(['tick']) // +400% relative, 0.04 ms absolute
+    const p95Only = value => ({
+      schema: 1, environment: { node: '26' }, workload: { parts: 305 },
+      metrics: { tick: distribution([...Array(18).fill(1), value, value]) },
+    })
+    const p95 = compareReports(p95Only(1), p95Only(2))
+    expect(p95.regressions).toEqual([])
+    expect(p95.warnings).toEqual(['tick'])
+    expect(p95.changes.tick.p95Relative).toBe(1)
+    expect(compareReports(report(1), report(1.1)).warnings).toEqual([])
+    // Compatibility: poseSeries counts/sequence must match across compared runs.
+    const withSeries = value => ({
+      ...report(value),
+      poseSeries: {
+        sequence: { warmTicks: 192, measuredTicks: 960 },
+        counts: { 'control.held': { changedTicks: 0 } },
+      },
+    })
+    expect(compareReports(withSeries(1), withSeries(1)).regressions).toEqual([])
+    expect(() => compareReports(withSeries(1), {
+      ...withSeries(1),
+      poseSeries: { sequence: { warmTicks: 192, measuredTicks: 960 }, counts: { 'control.held': { changedTicks: 1 } } },
+    })).toThrow()
+    expect(() => compareReports(withSeries(1), report(1))).toThrow()
     for (const patch of [{ schema: 2 }, { environment: {} }, { workload: {} }, { metrics: {} },
       { metrics: { tick: { n: 3, medianMs: null, p95Ms: 0 } } }]) {
       expect(() => compareReports(report(1), { ...report(1), ...patch })).toThrow()

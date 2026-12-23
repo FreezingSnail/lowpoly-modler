@@ -15,6 +15,8 @@ import { TextureKeyResolver, evaluateTextureKeys } from '../../../src/editor/tex
 import { runwayFixture, reviewQuery } from './fixture.mjs'
 import { paintWorkload } from './paint.mjs'
 import { compareReports, distribution } from './metrics.mjs'
+import { mixedFixture } from './mixed.mjs'
+import { POSE_SERIES_DEFAULTS, runPoseSeries } from './pose-series.mjs'
 
 const { values } = parseArgs({ options: {
   out: { type: 'string' }, baseline: { type: 'string' }, json: { type: 'boolean' },
@@ -61,6 +63,7 @@ assert.equal(closure.closed, true)
 const scene = new DocumentScene()
 const display = new ModelDisplayController()
 let textureKeysReport = null
+let poseSeriesReport = null
 try {
   scene.sync(doc)
   for (const meshMode of ['solid', 'solid-wireframe', 'wireframe']) {
@@ -79,10 +82,10 @@ try {
         void timeline.playheadPct
         void timeline.rows
       })
-      time(prefix + 'poseAndBounds', () => {
-        scene.applyPose(doc, poseOverrides)
-        scene.visibleBounds()
-      })
+      // 3xrf: applyPose and visibleBounds timed as separate spans (the
+      // combined poseAndBounds metric was retired with schema 4).
+      time(prefix + 'poseApply', () => scene.applyPose(doc, poseOverrides))
+      time(prefix + 'visibleBounds', () => scene.visibleBounds())
       time(prefix + 'display', () => display.sync(doc, { meshMode, poseOverrides }))
       record(prefix + 'cpuTick', start)
       assert.equal(frame, ((i + 25) % 192) / 2)
@@ -156,6 +159,35 @@ try {
     sequence: { ticks: 80, stepFrames: 0.5, repeatedKeyFrame: 10, switchFrame: 20, resetFrame: 30 },
     keyed: textureKeyCases.keyed,
     noKeyControl: textureKeyCases.noKey,
+  }
+  // 3xrf pose series: held (24.5) vs advancing ((tick%192)/2) for control
+  // and mixed, applyPose/visibleBounds split, structural sync separate.
+  // Poses are pre-sampled outside the timers inside runPoseSeries; samples
+  // land in the main metrics map via onSample (recording is on here).
+  // Deterministic counts (changed ticks, parity, identities) are asserted
+  // in the runner and recorded under report.poseSeries for compareReports.
+  poseSeriesReport = { sequence: { ...POSE_SERIES_DEFAULTS }, counts: {}, fixtures: {} }
+  for (const [fixtureLabel, fixtureDoc] of [
+    ['control', runwayFixture()], ['mixed', mixedFixture()],
+  ]) {
+    poseSeriesReport.fixtures[fixtureLabel] = {}
+    for (const mode of ['held', 'advancing']) {
+      const series = runPoseSeries(fixtureDoc, {
+        label: fixtureLabel, mode,
+        onSample: (name, elapsedMs) => { samples.set(name, [...(samples.get(name) ?? []), elapsedMs]) },
+      })
+      assert.equal(series.counts.identityMismatches, 0)
+      assert.equal(series.counts.parityMismatches, 0)
+      if (mode === 'held') {
+        assert.equal(series.counts.changedTicks, 0, `${fixtureLabel} held pose changed a transform`)
+      } else {
+        assert.equal(series.counts.changedTicks, series.sequence.measuredTicks,
+          `${fixtureLabel} advancing pose left a tick unchanged`)
+        assert(series.counts.changedPartTickObservations > 0)
+      }
+      poseSeriesReport.counts[`${fixtureLabel}.${mode}`] = series.counts
+      poseSeriesReport.fixtures[fixtureLabel][mode] = { firstSyncMs: series.firstSyncMs }
+    }
   }
 } finally {
   display.dispose()
@@ -261,12 +293,16 @@ try {
 assert.equal(api.motionReviewStats().idle, 0, 'no worker retained after teardown')
 assert.equal(session.revision, 0)
 const report = {
-  // Schema 3 (W1): review metrics split into review.cold.* (n=1 fresh
-  // construction) and review.warm.* (reused idle worker) caller/round-trip
-  // spans, plus the `review` construction/reuse counters. Schema-2 baselines
-  // are rejected by compareReports; rerun a fresh schema-3 control instead
-  // (see README).
-  schema: 3, workload, textureKeys: textureKeysReport, review: reviewStats,
+  // Schema 4 (3xrf): poseAndBounds split into *.poseApply/*.visibleBounds,
+  // plus held/advancing poseSeries metrics for control and mixed
+  // (<fixture>.poseSeries.<mode>.applyPose|visibleBounds|structuralSync,
+  // n=measuredTicks except structuralSync) and the `poseSeries` counts
+  // section. Schema-3 baselines are rejected by compareReports (metric
+  // names/sample counts differ); regenerate a schema-4 baseline on the
+  // same machine (see README). Schema 3 (W1) split review timings into
+  // review.cold.*/review.warm.*; schema 2 added the `textureKeys` section.
+  schema: 4, workload, textureKeys: textureKeysReport, poseSeries: poseSeriesReport,
+  review: reviewStats,
   environment: { node: process.version, platform: process.platform, arch: process.arch, cpu: cpus()[0]?.model },
   head: spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() || null,
   metrics: Object.fromEntries([...samples].map(([key, times]) => [key, distribution(times)])),
@@ -281,5 +317,6 @@ else {
     key, { samples: v.n, median: v.medianMs.toFixed(4), p95: v.p95Ms.toFixed(4) },
   ])))
   if (report.comparison) console.log('Median regressions', report.comparison.regressions)
+  if (report.comparison?.warnings?.length) console.log('Relative-drift warnings (repeat to confirm)', report.comparison.warnings)
 }
 if (report.comparison?.regressions.length) process.exitCode = 1

@@ -11,9 +11,20 @@ export function compareReports(before, after) {
   for (const key of ['schema', 'environment', 'workload']) {
     assert.deepEqual(before[key], after[key], 'Incompatible ' + key)
   }
+  // Pose-series deterministic counts are workload-derived: a baseline whose
+  // counts differ was measured against different work, not a faster machine.
+  // Absent on both sides pre-dates schema 4 series metrics (but schema must
+  // already match, so only same-schema reports reach here).
+  if (before.poseSeries !== undefined || after.poseSeries !== undefined) {
+    assert.deepEqual(before.poseSeries?.counts, after.poseSeries?.counts,
+      'Incompatible poseSeries counts')
+    assert.deepEqual(before.poseSeries?.sequence, after.poseSeries?.sequence,
+      'Incompatible poseSeries sequence')
+  }
   const names = Object.keys(after.metrics).sort()
   assert.deepEqual(Object.keys(before.metrics).sort(), names, 'Mismatched metric names')
   const regressions = []
+  const warnings = []
   const changes = {}
   for (const name of names) {
     const a = before.metrics[name]
@@ -23,11 +34,27 @@ export function compareReports(before, after) {
     }
     assert.equal(a.n, b.n, 'Mismatched sample count for ' + name)
     const medianDeltaMs = b.medianMs - a.medianMs
-    changes[name] = { medianDeltaMs, p95DeltaMs: b.p95Ms - a.p95Ms }
-    // A small absolute allowance keeps timer noise from failing tiny operations.
-    if (medianDeltaMs > Math.max(0.2, a.medianMs * 0.25)) regressions.push(name)
+    const p95DeltaMs = b.p95Ms - a.p95Ms
+    changes[name] = {
+      medianDeltaMs, p95DeltaMs,
+      medianRelative: a.medianMs > 0 ? medianDeltaMs / a.medianMs : null,
+      p95Relative: a.p95Ms > 0 ? p95DeltaMs / a.p95Ms : null,
+    }
+    // Regression: median up >25% relative AND >0.05 ms absolute. The 0.05 ms
+    // floor (down from the pre-schema-4 0.2 ms) keeps timer noise from
+    // failing tiny operations without missing a >25% slowdown of a sub-ms
+    // median (e.g. 0.4 -> 0.56 ms). Warnings (never the exit gate) flag
+    // p95-only drift and sub-floor relative moves so repeated same-machine
+    // runs can confirm them; see README.
+    if (medianDeltaMs > 0.05 && a.medianMs > 0 && medianDeltaMs / a.medianMs > 0.25) {
+      regressions.push(name)
+    } else if (p95DeltaMs > 0.05 && a.p95Ms > 0 && p95DeltaMs / a.p95Ms > 0.25) {
+      warnings.push(name)
+    } else if (medianDeltaMs > 0 && a.medianMs > 0 && medianDeltaMs / a.medianMs > 0.25) {
+      warnings.push(name)
+    }
   }
-  return { changes, regressions }
+  return { changes, regressions, warnings }
 }
 
 export const windowMs = 2000
