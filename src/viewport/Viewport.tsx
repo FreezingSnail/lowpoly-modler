@@ -5201,6 +5201,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         return
       }
 
+      // Resolve guides only after the click threshold. A drag over a guide
+      // belongs to the camera even when attachment picking is armed.
+      if (modeRef.current === 'object' && isSocketPickEligible({
+        enabled: onSelectSocketGroupRef.current !== undefined,
+        button: finished.button,
+        altKey: finished.mode === 'pan',
+        partHit: finished.partId !== null,
+        rigHit: finished.rigJointId !== null,
+      })) {
+        const id = pickSocketAt(finished.startX, finished.startY)
+        if (id && (socketSelectionEnabledRef.current || !propRootFor(documentRef.current,id))) {
+          onSelectSocketGroupRef.current?.(id)
+          return
+        }
+      }
+
       if (modeRef.current === 'shape') {
         if (finished.mode === 'select') {
           const hit = pickShapeFaceAt(finished.startX, finished.startY)
@@ -5385,19 +5401,6 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         : null
       const partId =
         rigHit === null ? pickPartAt(event.clientX, event.clientY) : null
-      if (isSocketPickEligible({
-        enabled: socketSelectionEnabledRef.current && onSelectSocketGroupRef.current !== undefined,
-        button: event.button,
-        altKey: event.altKey,
-        partHit: partId !== null,
-        rigHit: rigHit !== null,
-      })) {
-        const socketGroupId = pickSocketAt(event.clientX, event.clientY)
-        if (socketGroupId !== null) {
-          onSelectSocketGroupRef.current?.(socketGroupId)
-          return
-        }
-      }
       const eyedropper =
         modeRef.current === 'paint' &&
         paintToolRef.current === 'eyedropper' &&

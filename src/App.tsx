@@ -10965,6 +10965,8 @@ export default function App() {
    * `snap-sockets` command. The fit and the command use one planner, so the
    * previewed pose is the pose that would be committed.
    */
+  const [pickPropSocket, setPickPropSocket] = useState(false)
+  useEffect(() => setPickPropSocket(false), [editorMode, session.generation])
   const socketDockPanelMounted = useMemo(
     () => documentHasSockets(document),
     [document],
@@ -13361,7 +13363,9 @@ export default function App() {
             pointEditing={shapePointEditing}
             onTogglePointEditing={toggleShapePointEditing}
             onSelectPart={handleViewportSelectPart}
+            socketSelectionEnabled={pickPropSocket && !session.isEditing}
             onSelectSocketGroup={(groupId) => {
+              setPickPropSocket(false)
               selectOnly(null)
               setSelectedGroupId(groupId)
               setCollapsedGroupIds((current) =>
@@ -14777,6 +14781,11 @@ export default function App() {
               Cmd/Ctrl-click rows to add to the selection.
             </p>
             {editorMode === 'object' && socketDockPanelMounted && (
+              <>
+              <button type="button" aria-pressed={pickPropSocket}
+                onClick={() => setPickPropSocket(!pickPropSocket)}>
+                {pickPropSocket ? 'Cancel socket pick' : 'Pick a prop socket'}
+              </button>
               <SocketDockingPanel
                 document={document}
                 viewState={partViewState}
@@ -14785,6 +14794,7 @@ export default function App() {
                 apply={handleSocketDockApply}
                 cancel={handleSocketDockCancel}
               />
+              </>
             )}
           </div>
 
