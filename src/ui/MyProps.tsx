@@ -55,8 +55,9 @@ export default function MyProps({ document, selectedIds, onInsert, onStatus }: M
   const save = async () => {
     try {
       const capture = capturePropFragment(document, selectedIds, { name: name || 'My Prop', tags: tags.split(',') })
-      try { await saveProp(capture); onStatus(`Saved ${capture.metadata.name} to My Props on this device.`) }
-      catch { saveSessionProp(capture); onStatus(`Saved ${capture.metadata.name} for this session only. Export a backup to keep it.`) }
+      const omitted = capture.warnings.join(' ')
+      try { await saveProp(capture); onStatus(`Saved ${capture.metadata.name} to My Props on this device. ${omitted}`) }
+      catch { saveSessionProp(capture); onStatus(`Saved ${capture.metadata.name} for this session only. Export a backup to keep it. ${omitted}`) }
       await refreshRows(); await refresh(); setName(''); setTags('')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save prop.') }
   }
@@ -67,7 +68,8 @@ export default function MyProps({ document, selectedIds, onInsert, onStatus }: M
       let message = 'Prop backup imported.'
       if (file.name.toLowerCase().endsWith('.lowpoly')) {
         const capture = captureNativeProp(bytes, file.name.replace(/\.lowpoly$/i, ''))
-        try { await saveProp(capture) } catch { saveSessionProp(capture); message = `Imported ${capture.metadata.name} for this session only. Export a backup to keep it.` }
+        try { await saveProp(capture); message = `Imported ${capture.metadata.name}. ${capture.warnings.join(' ')}` }
+        catch { saveSessionProp(capture); message = `Imported ${capture.metadata.name} for this session only. Export a backup to keep it. ${capture.warnings.join(' ')}` }
       } else if (new TextDecoder().decode(bytes.slice(0, 128)).includes('lowpoly-prop-pack')) {
         const result = await importPropCollectionPack(bytes)
         message = `Imported collection ${result.collection.name} (${result.entries.length} props).`
