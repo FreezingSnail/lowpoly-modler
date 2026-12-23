@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ChangeEvent } from 'react'
 import type { ProjectDocument } from '../editor/document'
 import { capturePropFragment } from '../editor/propFragment'
 import type { PropBrowserEntry } from './PropBrowser'
-import { captureNativeProp, checkPropLibrary, exportNativeProp, exportSessionProp, getPropThumbnail, importPropBackup, listProps, listSessionProps, loadPropDocument, loadSessionProp, moveToTrash, purgeProp, purgeSessionProp, renameProp, replaceProp, replaceSessionProp, restoreFromTrash, saveProp, saveSessionProp, setFavorite, setCollections, updateSessionProp, type StoredPropMetadata } from '../storage/propLibrary'
+import { captureNativeProp, checkPropLibrary, exportNativeProp, exportSessionProp, importPropBackup, listProps, listSessionProps, loadPropDocument, loadSessionProp, moveToTrash, purgeProp, purgeSessionProp, renameProp, replaceProp, replaceSessionProp, restoreFromTrash, saveProp, saveSessionProp, setFavorite, setCollections, updateSessionProp, type StoredPropMetadata } from '../storage/propLibrary'
 import './MyProps.css'
 import { exportPropCollectionPack, importPropCollectionPack } from '../storage/propPacks'
 
@@ -11,6 +11,18 @@ export interface MyPropsProps {
   selectedIds: string[]
   onInsert: (source: ProjectDocument) => void
   onStatus: (text: string) => void
+}
+
+export function personalPropBrowserEntry(row: StoredPropMetadata): PropBrowserEntry {
+  return {
+    id: row.id,
+    name: row.name,
+    category: 'My Props',
+    tags: row.tags,
+    favorite: row.favorite,
+    provider: 'my-prop',
+    revision: row.revision,
+  }
 }
 
 export function useMyProps() {
@@ -22,16 +34,7 @@ export function useMyProps() {
       let rows: StoredPropMetadata[]
       try { rows = await listProps() } catch { rows = listSessionProps() }
       const active = rows.filter((row) => !row.trashedAt)
-      const mapped: PropBrowserEntry[] = []
-      for (let start = 0; start < active.length; start += 2) {
-        const chunk = await Promise.all(active.slice(start, start + 2).map(async (row) => {
-          let thumbnail: string | undefined
-          try { thumbnail = await getPropThumbnail(row.id) } catch { /* Placeholder keeps insertion usable. */ }
-          return { id: row.id, name: row.name, category: 'My Props', tags: row.tags, favorite: row.favorite, thumbnail }
-        }))
-        mapped.push(...chunk)
-      }
-      setEntries(mapped)
+      setEntries(active.map(personalPropBrowserEntry))
       setLoaded(true)
     } catch { setEntries([]); setLoaded(true) }
   }, [])

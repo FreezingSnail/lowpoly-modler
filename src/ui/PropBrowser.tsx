@@ -17,6 +17,7 @@ export interface PropBrowserEntry {
   readonly thumbnail?: string
   readonly motionDescription?: string
   readonly provider?: 'built-in' | 'my-prop'
+  readonly revision?: number
   readonly favorite?: boolean
   readonly recent?: boolean
 }
@@ -55,6 +56,7 @@ export interface PropBrowserProps {
   readonly onFrameAddedProp?: () => void
   readonly visible?: boolean
   readonly previewRevision?: string
+  readonly previewGeneration?: number
   readonly onLoadThumbnail?: (entry: PropBrowserEntry) => Promise<string | null> | string | null
 }
 
@@ -76,6 +78,23 @@ export function thumbnailFallbackAfterError(
   alreadyUsedFallback: boolean,
 ): string | null {
   return fallbackSrc && !alreadyUsedFallback && currentSrc !== fallbackSrc ? fallbackSrc : null
+}
+
+export function propBrowserThumbnailKey(entry: PropBrowserEntry, previewRevision = '0'): string {
+  return `${entry.provider ?? 'built-in'}:${entry.id}:r${entry.revision ?? 0}:${previewRevision}:svg-v1`
+}
+
+export function withBoundedThumbnailOverride(
+  current: ReadonlyMap<string, string>,
+  key: string,
+  thumbnail: string,
+  limit = 64,
+): ReadonlyMap<string, string> {
+  const next = new Map(current)
+  next.delete(key)
+  next.set(key, thumbnail)
+  while (next.size > limit) next.delete(next.keys().next().value!)
+  return next
 }
 
 export default function PropBrowser(props: PropBrowserProps) {
@@ -109,22 +128,22 @@ export default function PropBrowser(props: PropBrowserProps) {
   useLayoutEffect(() => {
     const grid = gridRef.current
     const load = props.onLoadThumbnail
-    if (!grid || !load) return
+    if (!grid || !load || props.visible === false) return
     let active = true
     let running = 0
     const queue: PropBrowserEntry[] = []
     const requested = new Set<string>()
     const revision = props.previewRevision ?? '0'
-    const requestKey = (entry: PropBrowserEntry) => `${entry.provider ?? 'built-in'}:${entry.id}:${revision}`
+    const requestKey = (entry: PropBrowserEntry) => propBrowserThumbnailKey(entry, revision)
     const pump = () => {
       while (active && running < 2 && queue.length > 0) {
         const entry = queue.shift()!
         const key = requestKey(entry)
         running += 1
-        Promise.resolve(load(entry)).then((thumbnail) => {
-          if (active && thumbnail) setThumbnailOverrides((current) => new Map(current).set(key, thumbnail))
+        Promise.resolve().then(() => load(entry)).then((thumbnail) => {
+          if (active && thumbnail) setThumbnailOverrides((current) => withBoundedThumbnailOverride(current, key, thumbnail))
         }).catch(() => { /* Catalog fallback stays available when a preview fails. */ })
-          .finally(() => { running -= 1; pump() })
+          .finally(() => { requested.delete(key); running -= 1; pump() })
       }
     }
     const request = (entry: PropBrowserEntry) => {
@@ -136,7 +155,10 @@ export default function PropBrowser(props: PropBrowserProps) {
     }
     const cards = [...grid.querySelectorAll<HTMLElement>('[data-prop-card]')]
     if (typeof IntersectionObserver === 'undefined') {
-      for (const card of cards.slice(0, 16)) {
+      const visible = grid.getBoundingClientRect()
+      for (const card of cards) {
+        const bounds = card.getBoundingClientRect()
+        if (bounds.bottom <= visible.top || bounds.top >= visible.bottom || bounds.right <= visible.left || bounds.left >= visible.right) continue
         const entry = props.entries?.find((candidate) => candidate.id === card.dataset.propCard && (candidate.provider ?? 'built-in') === card.dataset.propProvider)
         if (entry) request(entry)
       }
@@ -152,7 +174,7 @@ export default function PropBrowser(props: PropBrowserProps) {
     }, { root: grid, rootMargin: '80px' })
     cards.forEach((card) => observer.observe(card))
     return () => { active = false; observer.disconnect(); queue.length = 0 }
-  }, [props.entries, props.onLoadThumbnail, props.previewRevision])
+  }, [props.entries, props.onLoadThumbnail, props.previewRevision, props.previewGeneration, props.query, props.category, props.visible])
   const clearFilters = () => { setQuery(''); setCategory('All') }
   return <section className="prop-browser" role="dialog" aria-label={props.browseOnly ? 'Browse props' : 'Add to scene'} data-prop-browser="">
     <header className="prop-browser__header"><h2>{props.browseOnly ? 'Browse props' : 'Add to scene'}</h2><button type="button" aria-label="Close Add browser" onClick={props.onClose}>Close</button></header>
@@ -170,7 +192,7 @@ export default function PropBrowser(props: PropBrowserProps) {
       {primitives.map(({ kind, label }) => <button className="prop-browser__card" key={kind} type="button" data-prop-key={`primitive:${kind}`} onFocus={() => props.onFocusKeyChange?.(`primitive:${kind}`)} disabled={props.browseOnly} title={props.browseOnly ? 'Switch to Build to add basic shapes' : undefined} onClick={() => props.handleAdd(kind, label)}><span className={`prop-browser__silhouette prop-browser__silhouette--${kind}`} aria-hidden="true" />{label}</button>)}
       {entries.map((entry) => {
         const key = `${entry.provider ?? 'built-in'}:${entry.id}`
-        const thumbnail = thumbnailOverrides.get(`${key}:${props.previewRevision ?? '0'}`) ?? entry.thumbnail
+        const thumbnail = thumbnailOverrides.get(propBrowserThumbnailKey(entry, props.previewRevision ?? '0')) ?? entry.thumbnail
         const selected = (props.selectedBrowseKey ?? props.selectedBrowseId) === key || props.selectedBrowseId === entry.id
         return <div className="prop-browser__card" key={key} data-prop-card={entry.id} data-prop-provider={entry.provider ?? 'built-in'}>
           <button type="button" data-prop-key={key} onFocus={() => props.onFocusKeyChange?.(key)} className={`prop-browser__card-add${selected ? ' prop-browser__card-add--selected' : ''}`} aria-pressed={props.browseOnly ? selected : undefined} onClick={() => props.browseOnly ? props.onChooseForBuild?.(entry) : props.onInsertEntry ? props.onInsertEntry(entry) : props.onInsert?.(entry.id)}>

@@ -48,6 +48,22 @@ describe('My Props workspace integration', () => {
     ]) expect(app).toContain(marker)
   })
 
+  it('loads personal previews only on visible cards and keys them by saved revision', () => {
+    const myProps = readFileSync(path.join(root, 'src/ui/MyProps.tsx'), 'utf8')
+    expect(myProps).not.toContain('getPropThumbnail')
+    expect(myProps).toContain('setEntries(active.map(personalPropBrowserEntry))')
+    expect(myProps).toContain('revision: row.revision')
+    expect(app).toContain('previewGeneration={projectLifecycle.generation}')
+    expect(app).toContain('`personal-revision-${entry.revision ?? 0}`')
+    expect(app).toContain('myProps.load(entry.id).then((source)')
+    const browser = readFileSync(path.join(root, 'src/ui/PropBrowser.tsx'), 'utf8')
+    expect(browser).toContain('root: grid, rootMargin: \'80px\'')
+    expect(browser).toContain('if (active && thumbnail)')
+    expect(browser).toContain('active = false; observer.disconnect(); queue.length = 0')
+    expect(browser).toContain('props.previewGeneration')
+    expect(browser).toContain('props.category, props.visible')
+  })
+
   it('offers Save as Prop from Properties for the current selection', () => {
     expect(app).toContain('<MyProps')
     expect(app).toContain("selectedIds={[...selectedPartIds, ...(selectedGroupId === null ? [] : [selectedGroupId])]}")

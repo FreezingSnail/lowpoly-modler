@@ -36,4 +36,19 @@ describe('built-in catalog geometry previews', () => {
     expect(catalogGeometryPreviewCacheSize()).toBe(64)
     clearCatalogGeometryPreviewCache()
   })
+
+  it('invalidates personal previews when their saved revision changes', () => {
+    clearCatalogGeometryPreviewCache()
+    const first = cachedCatalogGeometryPreview('my-prop', 'wheel', 'revision-1', buildProp('wheel'))
+    const second = cachedCatalogGeometryPreview('my-prop', 'wheel', 'revision-2', buildProp('crate'))
+    expect(second).not.toBe(first)
+    clearCatalogGeometryPreviewCache()
+  })
+
+  it('includes per-part transforms from multipart personal assets', () => {
+    const source = buildProp('wheel')
+    const before = projectCatalogGeometryPreview(source)
+    source.parts[0]!.position.x += 0.35
+    expect(projectCatalogGeometryPreview(source)).not.toBe(before)
+  })
 })

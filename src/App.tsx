@@ -11595,15 +11595,26 @@ export default function App() {
     })),
   ]
 
-  const loadCatalogThumbnail = useCallback((entry: PropBrowserEntry): string | null => {
-    if (entry.provider !== 'built-in') return entry.thumbnail ?? null
+  const loadCatalogThumbnail = useCallback((entry: PropBrowserEntry): string | null | Promise<string | null> => {
+    if (entry.provider === 'my-prop') {
+      const generation = projectLifecycle.generation
+      return myProps.load(entry.id).then((source) => {
+        if (!projectLifecycle.isGenerationCurrent(generation)) return null
+        return cachedCatalogGeometryPreview(
+          entry.provider!,
+          entry.id,
+          `personal-revision-${entry.revision ?? 0}`,
+          source,
+        )
+      })
+    }
     return cachedCatalogGeometryPreview(
-      entry.provider,
+      'built-in',
       entry.id,
       BUILT_IN_CATALOG_PREVIEW_REVISION,
       buildProp(entry.id),
     )
-  }, [])
+  }, [myProps.load, projectLifecycle])
 
   const browserBrowseOnly = workspaceState.workspace !== 'model' || editorMode !== 'object'
   const beginBrowserWorkspaceSwitch = (): void => {
@@ -12731,6 +12742,7 @@ export default function App() {
             <PropBrowser
               entries={browserPropEntries}
               previewRevision={BUILT_IN_CATALOG_PREVIEW_REVISION}
+              previewGeneration={projectLifecycle.generation}
               onLoadThumbnail={loadCatalogThumbnail}
               onInsertEntry={handleBrowserEntryInsert}
               onPlaceEntry={browserBrowseOnly ? undefined : handleBrowserEntryPlace}

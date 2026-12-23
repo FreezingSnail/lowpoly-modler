@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import PropBrowser, { filterPropBrowserEntries, thumbnailFallbackAfterError, type PropBrowserProps } from './PropBrowser'
+import PropBrowser, { filterPropBrowserEntries, propBrowserThumbnailKey, thumbnailFallbackAfterError, withBoundedThumbnailOverride, type PropBrowserProps } from './PropBrowser'
 
 const base: PropBrowserProps = {
   primitiveOptions: [
@@ -109,5 +109,20 @@ describe('PropBrowser', () => {
     expect(thumbnailFallbackAfterError('data:image/svg+xml,generated', 'data:image/svg+xml,fallback', false)).toBe('data:image/svg+xml,fallback')
     expect(thumbnailFallbackAfterError('data:image/svg+xml,fallback', 'data:image/svg+xml,fallback', true)).toBeNull()
     expect(thumbnailFallbackAfterError('data:image/svg+xml,generated', undefined, false)).toBeNull()
+  })
+
+  it('separates preview cache entries by provider, saved revision and format revision', () => {
+    const first = propBrowserThumbnailKey({ id: 'wheel', name: 'Wheel', category: 'My Props', tags: [], provider: 'my-prop', revision: 1 }, 'geometry-v1')
+    const nextRevision = propBrowserThumbnailKey({ id: 'wheel', name: 'Wheel', category: 'My Props', tags: [], provider: 'my-prop', revision: 2 }, 'geometry-v1')
+    const nextFormat = propBrowserThumbnailKey({ id: 'wheel', name: 'Wheel', category: 'My Props', tags: [], provider: 'my-prop', revision: 1 }, 'geometry-v2')
+    expect(new Set([first, nextRevision, nextFormat]).size).toBe(3)
+  })
+
+  it('bounds mounted thumbnail overrides while retaining the latest entries', () => {
+    let cache: ReadonlyMap<string, string> = new Map()
+    for (let index = 0; index < 100; index += 1) cache = withBoundedThumbnailOverride(cache, `preview-${index}`, `data:${index}`)
+    expect(cache.size).toBe(64)
+    expect(cache.has('preview-0')).toBe(false)
+    expect(cache.get('preview-99')).toBe('data:99')
   })
 })
