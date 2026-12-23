@@ -27,3 +27,10 @@ it('fits a reversible chain and preserves every rest position in one undo step',
   session.redo()
   expect(session.committedDocument.groups).toHaveLength(5)
 })
+it('keeps a continuous mesh independent when creating bones only',()=>{
+  const fit = bodyFit(doc,['a'])
+  const plan = bonePlan(fit,straightChain(fit,3,false,'x')).map(b=>({...b,members:[]}))
+  const result = rigBody(doc,'auto-bone-empty',plan)
+  expect(result.parts).toEqual(doc.parts)
+  expect(result.groups).toHaveLength(4)
+})
