@@ -457,7 +457,7 @@ describe('Rig and Pose control permissions (vxdf.9)', () => {
       '[data-animation-auto-key]',
     )
     expect(ANIMATION_TIMELINE_EDIT_SELECTORS.setKey).toBe(
-      '[data-animation-set-key]',
+      '[data-animation-set-key], [data-transport-key]',
     )
     const markup = renderToStaticMarkup(
       createElement(AnimationTimelineEditGuard, {
