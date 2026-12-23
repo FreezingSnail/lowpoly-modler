@@ -151,4 +151,20 @@ describe('built-in prop catalog pilot', () => {
       rear?.id, rear?.id, front?.id, front?.id,
     ])
   })
+
+  it.each(['radio-case','tuning-knob','antenna','speaker-grille','push-button','dial','shop-wall','window','door','awning','hanging-sign','planter'])('authors R5 radio and storefront controls for %s without changing rest geometry', id => {
+    expect(worldMatrices(buildProp(id))).toEqual(worldMatrices(buildPropSource(id)))
+  })
+
+  it('keeps telescopic antenna parts nested and the hanging sign arm fixed', () => {
+    const antenna = buildProp('antenna')
+    const controls = antenna.groups.filter(group => group.id.includes('-joint-'))
+    const base = controls.find(group => group.name === 'Antenna base')
+    const upper = controls.find(group => group.name === 'Upper mast')
+    expect(upper?.parentGroupId).toBe(base?.id)
+    const sign = buildProp('hanging-sign')
+    const signControl = sign.groups.find(group => group.name === 'Hanging sign')
+    expect(sign.parts.find(part => part.id === 'hanging-sign-arm')?.parentGroupId).toBe('group-prop-hanging-sign')
+    expect(signControl).toBeDefined()
+  })
 })

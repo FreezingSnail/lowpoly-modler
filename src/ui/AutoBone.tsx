@@ -1,9 +1,14 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { axes, bodyFit, bonePlan, straightChain, type BoneAxis } from '../editor/autoBone'
 import type { ProjectDocument } from '../editor/document'
 import type { CatalogJointDefinition } from '../editor/propCatalogRigs'
 
+import { BonePins } from './BonePins'
+import type { ViewportHandle } from '../viewport/Viewport'
+import type { Vec3 } from '../editor/document'
+
 interface Props {
+  viewport: ViewportHandle | null
   doc: ProjectDocument
   ids: string[]
   blocked: string | null
@@ -17,6 +22,14 @@ export default function AutoBone(props: Props) {
     catch (error) { return String(error) }
   },[doc,ids])
   const [editing,setEditing] = useState(false)
+  useEffect(() => {
+    if (!editing) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.stopPropagation(); setEditing(false) }
+    }
+    window.addEventListener('keydown',escape,true)
+    return () => window.removeEventListener('keydown',escape,true)
+  },[editing])
   if (!editing) return <button type="button" onClick={() => setEditing(true)}>Auto Bone</button>
   return <fieldset>
     <legend>Auto Bone</legend>
@@ -26,13 +39,20 @@ export default function AutoBone(props: Props) {
   </fieldset>
 }
 
-function Chain({fit,apply}: Props & {fit: ReturnType<typeof bodyFit>}) {
+function Chain({fit,apply,viewport}: Props & {fit: ReturnType<typeof bodyFit>}) {
   const [layout,setLayout] = useState(false)
   const [count,setCount] = useState(Math.min(12,fit.units.length))
   const [reverse,setReverse] = useState(false)
   const [axis,setAxis] = useState<BoneAxis>(fit.axis)
   const [owners,setOwners] = useState(new Map<string,string>())
-  const points = straightChain(fit,count,reverse,axis)
+  const [pins,setPins] = useState(new Map<number,Vec3>())
+  const [constraint,setConstraint] = useState<BoneAxis | ''>('')
+  const points = straightChain(fit,count,reverse,axis).map((p,i)=>pins.get(i) ?? p)
+  function pin(i:number,point:Vec3) {
+    setPins(new Map(pins).set(i, constraint ? {...points[i],[constraint]:point[constraint]} : point))
+  }
+  const invalid = points.some((p,i)=> i>0 && Math.hypot(...axes.map(a=>p[a]-points[i-1][a])) < 1e-6)
+
   const chain = bonePlan(fit,points)
   if (layout) for (const bone of chain) bone.members = []
   for (const [id,owner] of owners) {
@@ -41,12 +61,24 @@ function Chain({fit,apply}: Props & {fit: ReturnType<typeof bodyFit>}) {
     if (bone) bone.members = [...bone.members,id]
   }
   return <>
+    <BonePins viewport={viewport} points={points} pin={pin} />
+    <details><summary>Adjust joints ({pins.size} pinned)</summary>
+      <label>Drag along <select value={constraint} onChange={e=>setConstraint(e.target.value as BoneAxis | '')}>
+        <option value="">View plane</option>{axes.map(a=><option key={a}>{a}</option>)}
+      </select></label>
+      {points.map((p,i)=><fieldset key={i}><legend>Joint {i+1}</legend>
+        {axes.map(a=><label key={a}>{a}<input type="number" step="0.01" value={p[a]}
+          onChange={e=>{if(Number.isFinite(e.target.valueAsNumber))setPins(new Map(pins).set(i,{...p,[a]:e.target.valueAsNumber}))}}/></label>)}
+      </fieldset>)}
+      <button type="button" onClick={()=>setPins(new Map())}>Clear pins</button>
+    </details>
+    {invalid && <p role="alert">Separate overlapping joints.</p>}
     {fit.units.length === 1 && <>
       <p>A continuous mesh has no skin weights. It cannot bend with these bones.</p>
       <label>Single piece
         <select value={layout ? 'layout' : 'rigid'} onChange={e => {
           setLayout(e.target.value === 'layout')
-          setCount(e.target.value === 'layout' ? 4 : 1)
+          setPins(new Map()); setCount(e.target.value === 'layout' ? 4 : 1)
         }}>
           <option value="rigid">Move as one</option>
           <option value="layout">Create bones only</option>
@@ -57,9 +89,9 @@ function Chain({fit,apply}: Props & {fit: ReturnType<typeof bodyFit>}) {
     <label>Direction <select value={axis} onChange={e => { setOwners(new Map()); setAxis(e.target.value as BoneAxis) }}>
       {axes.map(a => <option key={a} disabled={fit.bounds.size[a]<1e-6}>{a}</option>)}
     </select></label>
-    <label>Segments <input type="number" min={1} max={32} disabled={!layout && fit.units.length===1}
+    <label>Segments <input type="number" min={1} max={32} disabled={(!layout && fit.units.length===1) || pins.size>0} title="Clear pins before changing segment count"
       value={count} onChange={e => { setOwners(new Map()); setCount(Math.min(32,Math.max(1,Math.round(Number(e.target.value))))) }} /></label>
-    <button type="button" aria-pressed={reverse} onClick={() => { setReverse(!reverse); setOwners(new Map()) }}>Reverse</button>
+    <button type="button" aria-pressed={reverse} onClick={() => { setPins(new Map([...pins].map(([i,p])=>[count-i,p]))); setReverse(!reverse); setOwners(new Map()) }}>Reverse</button>
     <ol>{chain.map(b => <li key={b.id}>{b.name} · {b.members.map(id => fit.units.find(u=>u.id===id)?.name).join(', ') || 'Empty'}</li>)}</ol>
     {fit.units.length > 1 && <details>
       <summary>Assign parts</summary>
@@ -73,6 +105,6 @@ function Chain({fit,apply}: Props & {fit: ReturnType<typeof bodyFit>}) {
       </label>)}
       <button type="button" onClick={() => setOwners(new Map())}>Reset assignments</button>
     </details>}
-    <button type="button" disabled={!layout && !chain.some(b => b.members.length)} onClick={() => apply(chain)}>Apply rig</button>
+    <button type="button" disabled={invalid || (!layout && !chain.some(b => b.members.length))} onClick={() => apply(chain)}>Apply rig</button>
   </>
 }

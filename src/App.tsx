@@ -14595,6 +14595,7 @@ export default function App() {
             />
             {editorMode === 'animate' && animatePane === 'Rig' && animationEditSubmode === 'rig' && (
               <AutoBone
+                viewport={viewportRef.current}
                 key={JSON.stringify([session.generation, session.revision, selectedPartIds])}
                 doc={session.committedDocument} ids={selectedPartIds}
                 blocked={selectedPartIds.some(id => hiddenPartIds.has(id) || lockedPartIds.has(id))

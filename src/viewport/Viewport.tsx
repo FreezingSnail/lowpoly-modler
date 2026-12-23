@@ -231,6 +231,7 @@ export interface ViewportCameraHelpers {
 }
 
 export interface ViewportHandle {
+  boneView?: () => { host: HTMLDivElement; camera: THREE.Camera } | null
   /** Raycast visible document geometry for transient prop placement. */
   placementHit: (clientX: number, clientY: number, excludedPartIds: ReadonlySet<string>) => PlacementHit | null
   /** Look along the requested document axis with the orthographic camera. */
@@ -6412,6 +6413,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
   useImperativeHandle(
     ref,
     () => ({
+      boneView() {
+        const host = hostRef.current
+        const camera = cameraRigRef.current?.camera
+        return host && camera ? { host, camera } : null
+      },
       placementHit(clientX: number, clientY: number, excludedPartIds: ReadonlySet<string>): PlacementHit | null {
         const runtime = runtimeRef.current
         if (!runtime) return null
