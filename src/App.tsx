@@ -451,7 +451,7 @@ import WorkspaceBar, {
 } from './ui/WorkspaceBar'
 import { builtInProps, buildProp } from './editor/propCatalog'
 import { applyPropPalette, propPalettePartIds, PROP_PALETTES, type PropPaletteId } from './editor/propPalette'
-import { commitPropInsert, planPropInsert, propRootFor } from './editor/propInsert'
+import { commitPropInsert, planPropInsert, propRootFor, propSelectionTarget } from './editor/propInsert'
 import PropBrowser, { type PropBrowserEntry } from './ui/PropBrowser'
 import { createConfiguredWheel } from './editor/configurableWheel'
 import { usePropPlacement } from './ui/usePropPlacement'
@@ -2375,6 +2375,14 @@ export default function App() {
 
   const [addOpen, setAddOpen] = useState(false)
   const addOpenerRef = useRef<HTMLElement | null>(null)
+  const [browserQuery, setBrowserQuery] = useState('')
+  const [browserCategory, setBrowserCategory] = useState('All')
+  const [browserFocusKey, setBrowserFocusKey] = useState<string | null>(null)
+  const [browserGridScrollTop, setBrowserGridScrollTop] = useState(0)
+  const [keepAddBrowserOpen, setKeepAddBrowserOpen] = useState(false)
+  const [recentlyAddedPropName, setRecentlyAddedPropName] = useState<string | null>(null)
+  const restoreBrowserAfterPlacementRef = useRef(false)
+  const placementBrowserActiveRef = useRef(false)
   const [browserBrowseSelection, setBrowserBrowseSelection] = useState<Pick<PropBrowserEntry, 'id' | 'provider'> & { generation: number } | null>(null)
   const [browserTransitionActive, setBrowserTransitionActive] = useState(false)
   const pendingBrowserSwitchRef = useRef<(Pick<PropBrowserEntry, 'id' | 'provider'> & { generation: number }) | null>(null)
@@ -4565,7 +4573,7 @@ export default function App() {
         }
       })
 
-      setAddOpen(false)
+      setAddOpen((open) => open && keepAddBrowserOpen)
       if (applied) {
         selectOnly(partId)
         setStatus(
@@ -11455,7 +11463,8 @@ export default function App() {
     selectGroupOnly(plan.rootId)
     setCollapsedGroupIds(current => new Set([...current, plan.rootId]))
     revealNodeInPartsTree('group', plan.rootId)
-    setAddOpen(false)
+    setRecentlyAddedPropName(source.name)
+    setAddOpen((open) => open && keepAddBrowserOpen)
     setStatus('Added ' + source.name + ' · Edit parts to customize')
     if (recent !== undefined) rememberProp(recent.provider, recent.id)
   })
@@ -11584,12 +11593,28 @@ export default function App() {
       selectGroupOnly(plan.rootId)
       setCollapsedGroupIds((current) => new Set([...current, plan.rootId]))
       revealNodeInPartsTree('group', plan.rootId)
-      setAddOpen(false)
+      setRecentlyAddedPropName(plan.document.groups.find((group) => group.id === plan.rootId)?.name ?? 'prop')
+      const reopenBrowser = restoreBrowserAfterPlacementRef.current
+      restoreBrowserAfterPlacementRef.current = false
+      setAddOpen(reopenBrowser)
       setStatus(`Placed ${plan.document.groups.find((group) => group.id === plan.rootId)?.name ?? 'prop'} · Edit parts to customize`)
     }),
     effectiveHiddenPartIds,
     lockedPartIds,
   )
+
+  useEffect(() => {
+    if (propPlacement.ghost !== null) {
+      placementBrowserActiveRef.current = true
+      return
+    }
+    if (!placementBrowserActiveRef.current) return
+    placementBrowserActiveRef.current = false
+    if (restoreBrowserAfterPlacementRef.current) {
+      restoreBrowserAfterPlacementRef.current = false
+      setAddOpen(true)
+    }
+  }, [propPlacement.ghost])
 
   const beginPlacement = (source: ProjectDocument): void => {
     const plan = planPropInsert(
@@ -11598,6 +11623,7 @@ export default function App() {
       createNodeId('placement'),
       viewportRef.current?.getCameraState()?.target,
     )
+    restoreBrowserAfterPlacementRef.current = addOpen && keepAddBrowserOpen
     propPlacement.start(plan)
     setAddOpen(false)
   }
@@ -11630,10 +11656,10 @@ export default function App() {
       return
     }
     if (!additive && editorMode === 'object') {
-      const root = propRootFor(document, partId)
-      if (root && (root !== activeProp || selectedGroupId === root)) {
-        selectGroupOnly(root)
-        revealNodeInPartsTree('group', root)
+      const target = propSelectionTarget(document, partId, activeProp, selectedGroupId, false)
+      if (target.kind === 'group') {
+        selectGroupOnly(target.id)
+        revealNodeInPartsTree('group', target.id)
         return
       }
     }
@@ -12580,8 +12606,8 @@ export default function App() {
           </button>
         </div>
 
-        {(addOpen || browserTransitionActive) && (
-          <div ref={addMenuRef} className="add-drawer">
+        {(addOpen || browserTransitionActive || (keepAddBrowserOpen && propPlacement.ghost !== null)) && (
+          <div ref={addMenuRef} className="add-drawer" hidden={!addOpen && !browserTransitionActive}>
             <PropBrowser
               entries={browserPropEntries}
               onInsertEntry={handleBrowserEntryInsert}
@@ -12598,6 +12624,19 @@ export default function App() {
               selectedBrowseKey={browserBrowseSelection?.provider ? `${browserBrowseSelection.provider}:${browserBrowseSelection.id}` : null}
               onChooseForBuild={chooseBrowserEntryForBuild}
               onSwitchToBuild={beginBrowserWorkspaceSwitch}
+              query={browserQuery}
+              category={browserCategory}
+              onQueryChange={(query) => { setBrowserQuery(query); setBrowserFocusKey(null) }}
+              onCategoryChange={(category) => { setBrowserCategory(category); setBrowserFocusKey(null) }}
+              onFocusKeyChange={setBrowserFocusKey}
+              focusKey={browserFocusKey}
+              gridScrollTop={browserGridScrollTop}
+              onGridScrollChange={setBrowserGridScrollTop}
+              keepOpen={keepAddBrowserOpen}
+              onKeepOpenChange={setKeepAddBrowserOpen}
+              recentlyAddedName={recentlyAddedPropName}
+              onFrameAddedProp={() => viewportRef.current?.frameSelection()}
+              visible={addOpen}
               onClose={() => setAddOpen(false)}
             />
           </div>

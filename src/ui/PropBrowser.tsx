@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ROUND_PRIMITIVE_SEGMENT_VALUES,
   isRoundPrimitiveKind,
@@ -40,6 +40,19 @@ export interface PropBrowserProps {
   readonly onChooseForBuild?: (entry: PropBrowserEntry) => void
   readonly onSwitchToBuild?: () => void
   readonly switchBlockedReason?: string | null
+  readonly query?: string
+  readonly category?: string
+  readonly onQueryChange?: (query: string) => void
+  readonly onCategoryChange?: (category: string) => void
+  readonly onFocusKeyChange?: (key: string | null) => void
+  readonly onGridScrollChange?: (scrollTop: number) => void
+  readonly focusKey?: string | null
+  readonly gridScrollTop?: number
+  readonly keepOpen?: boolean
+  readonly onKeepOpenChange?: (keep: boolean) => void
+  readonly recentlyAddedName?: string | null
+  readonly onFrameAddedProp?: () => void
+  readonly visible?: boolean
 }
 
 export function filterPropBrowserEntries(entries: ReadonlyArray<PropBrowserEntry>, category: string, needle: string): PropBrowserEntry[] {
@@ -55,34 +68,56 @@ export function filterPropBrowserEntries(entries: ReadonlyArray<PropBrowserEntry
 }
 
 export default function PropBrowser(props: PropBrowserProps) {
-  const [query, setQuery] = useState('')
-  const [category, setCategory] = useState('All')
+  const [localQuery, setLocalQuery] = useState('')
+  const [localCategory, setLocalCategory] = useState('All')
+  const query = props.query ?? localQuery
+  const category = props.category ?? localCategory
+  const setQuery = props.onQueryChange ?? setLocalQuery
+  const setCategory = props.onCategoryChange ?? setLocalCategory
+  const gridRef = useRef<HTMLDivElement>(null)
   const categories = useMemo(() => [...new Set(['All', 'Basic shapes', 'Built-in', 'My Props', 'Favorites', 'Recent', ...(props.entries ?? []).map((entry) => entry.category)])], [props.entries])
   const needle = query.trim().toLocaleLowerCase()
   const entries = filterPropBrowserEntries(props.entries ?? [], category, needle)
   const primitives = props.primitiveOptions.filter(({ kind, label }) =>
     (!needle || `${label} ${kind}`.toLocaleLowerCase().includes(needle)) && (category === 'All' || category === 'Basic shapes'),
   )
+  useLayoutEffect(() => {
+    if (props.visible === false) return
+    const grid = gridRef.current
+    if (!grid) return
+    grid.scrollTop = props.gridScrollTop ?? 0
+    if (props.focusKey) {
+      const target = [...grid.querySelectorAll<HTMLElement>('[data-prop-key]')]
+        .find((candidate) => candidate.dataset.propKey === props.focusKey)
+      target?.focus()
+    }
+  }, [props.visible, props.focusKey])
+  const clearFilters = () => { setQuery(''); setCategory('All') }
   return <section className="prop-browser" role="dialog" aria-label={props.browseOnly ? 'Browse props' : 'Add to scene'} data-prop-browser="">
     <header className="prop-browser__header"><h2>{props.browseOnly ? 'Browse props' : 'Add to scene'}</h2><button type="button" aria-label="Close Add browser" onClick={props.onClose}>Close</button></header>
     {props.browseOnly && <p className="prop-browser__browse-note">Browsing does not change the scene. Choose an item, then switch to Build to add or place it.</p>}
-    <label className="prop-browser__search">Search<input type="search" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search shapes and props" /></label>
+    <div className="prop-browser__search-row">
+      <label className="prop-browser__search">Search<input type="search" autoFocus={!props.focusKey} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search shapes and props" /></label>
+      {(query !== '' || category !== 'All') && <button type="button" className="prop-browser__clear-filters" onClick={clearFilters}>Clear filters</button>}
+    </div>
     <div className="prop-browser__categories" aria-label="Categories">{categories.map((item) => <button key={item} type="button" aria-pressed={category === item} onClick={() => setCategory(item)}>{item}</button>)}</div>
     {primitives.some(({ kind }) => isRoundPrimitiveKind(kind)) && <details className="prop-browser__options"><summary>Round shape options</summary>
       <label>Sides<select aria-label="Round shape sides" value={props.addSegments} onChange={(event) => props.setAddSegments(Number(event.target.value) as RoundPrimitiveSegments)}>{ROUND_PRIMITIVE_SEGMENT_VALUES.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
       <label><input type="checkbox" checked={props.addSmoothShading} onChange={(event) => props.setAddSmoothShading(event.target.checked)} /> Smooth shading</label>
     </details>}
-    <div className="prop-browser__grid" aria-live="polite">
-      {primitives.map(({ kind, label }) => <button className="prop-browser__card" key={kind} type="button" disabled={props.browseOnly} title={props.browseOnly ? 'Switch to Build to add basic shapes' : undefined} onClick={() => props.handleAdd(kind, label)}><span className={`prop-browser__silhouette prop-browser__silhouette--${kind}`} aria-hidden="true" />{label}</button>)}
+    <div ref={gridRef} className="prop-browser__grid" aria-live="polite" onScroll={(event) => props.onGridScrollChange?.(event.currentTarget.scrollTop)}>
+      {primitives.map(({ kind, label }) => <button className="prop-browser__card" key={kind} type="button" data-prop-key={`primitive:${kind}`} onFocus={() => props.onFocusKeyChange?.(`primitive:${kind}`)} disabled={props.browseOnly} title={props.browseOnly ? 'Switch to Build to add basic shapes' : undefined} onClick={() => props.handleAdd(kind, label)}><span className={`prop-browser__silhouette prop-browser__silhouette--${kind}`} aria-hidden="true" />{label}</button>)}
       {entries.map((entry) => <div className="prop-browser__card" key={`${entry.provider ?? 'built-in'}:${entry.id}`} data-prop-card={entry.id} data-prop-provider={entry.provider ?? 'built-in'}>
-        <button type="button" className={`prop-browser__card-add${(props.selectedBrowseKey ?? props.selectedBrowseId) === `${entry.provider ?? 'built-in'}:${entry.id}` || props.selectedBrowseId === entry.id ? ' prop-browser__card-add--selected' : ''}`} aria-pressed={props.browseOnly ? (props.selectedBrowseKey ?? props.selectedBrowseId) === `${entry.provider ?? 'built-in'}:${entry.id}` || props.selectedBrowseId === entry.id : undefined} onClick={() => props.browseOnly ? props.onChooseForBuild?.(entry) : props.onInsertEntry ? props.onInsertEntry(entry) : props.onInsert?.(entry.id)}>
+        <button type="button" data-prop-key={`${entry.provider ?? 'built-in'}:${entry.id}`} onFocus={() => props.onFocusKeyChange?.(`${entry.provider ?? 'built-in'}:${entry.id}`)} className={`prop-browser__card-add${(props.selectedBrowseKey ?? props.selectedBrowseId) === `${entry.provider ?? 'built-in'}:${entry.id}` || props.selectedBrowseId === entry.id ? ' prop-browser__card-add--selected' : ''}`} aria-pressed={props.browseOnly ? (props.selectedBrowseKey ?? props.selectedBrowseId) === `${entry.provider ?? 'built-in'}:${entry.id}` || props.selectedBrowseId === entry.id : undefined} onClick={() => props.browseOnly ? props.onChooseForBuild?.(entry) : props.onInsertEntry ? props.onInsertEntry(entry) : props.onInsert?.(entry.id)}>
           {entry.thumbnail ? <img src={entry.thumbnail} alt="" /> : <span className="prop-browser__silhouette" aria-hidden="true" />}{entry.name}{entry.favorite && <span aria-label="Favorite">★</span>}
         </button>
         {(props.onPlaceEntry || props.onPlace) && !props.browseOnly && <button type="button" className="prop-browser__card-place" onClick={() => props.onPlaceEntry ? props.onPlaceEntry(entry) : props.onPlace?.(entry.id)}>Place</button>}
         {!props.browseOnly && entry.provider === 'built-in' && entry.id === 'wheel' && <WheelOptionsPanel onPlaceWheel={props.onPlaceWheel} />}
       </div>)}
-      {!primitives.length && !entries.length && <p role="status">No shapes or props found. <button type="button" onClick={() => { setQuery(''); setCategory('All') }}>Clear filters</button></p>}
+      {!primitives.length && !entries.length && <p role="status">No shapes or props found.</p>}
     </div>
+    {props.onKeepOpenChange && <label className="prop-browser__keep-open"><input type="checkbox" checked={props.keepOpen === true} onChange={(event) => props.onKeepOpenChange?.(event.target.checked)} /> Keep open for quick copies</label>}
+    {props.recentlyAddedName && props.onFrameAddedProp && <button type="button" className="prop-browser__frame-added" onClick={props.onFrameAddedProp}>Frame added prop · {props.recentlyAddedName}</button>}
     {props.browseOnly && <div className="prop-browser__browse-actions">
       <button type="button" disabled={!props.selectedBrowseId || Boolean(props.switchBlockedReason)} title={props.switchBlockedReason ?? undefined} onClick={props.onSwitchToBuild}>Switch to Build</button>
       {props.switchBlockedReason && <p role="status">{props.switchBlockedReason}</p>}

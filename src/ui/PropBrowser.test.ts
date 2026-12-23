@@ -86,4 +86,21 @@ describe('PropBrowser', () => {
     expect(html).not.toContain('>Place</button>')
     expect(html).toContain('disabled=""')
   })
+
+  it('keeps quick-copy controls and an optional frame action available', () => {
+    const html = renderToStaticMarkup(createElement(PropBrowser, {
+      ...base,
+      entries: [{ id: 'wheel', name: 'Wheel', category: 'Transport', tags: [], provider: 'built-in' }],
+      query: 'wheel',
+      category: 'Transport',
+      keepOpen: true,
+      onKeepOpenChange: vi.fn(),
+      recentlyAddedName: 'Wheel',
+      onFrameAddedProp: vi.fn(),
+    }))
+    expect(html).toContain('Clear filters')
+    expect(html).toContain('Keep open for quick copies')
+    expect(html).toContain('Frame added prop · Wheel')
+    expect(html).toContain('data-prop-key="built-in:wheel"')
+  })
 })

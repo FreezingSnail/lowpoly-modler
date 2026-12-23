@@ -18,7 +18,7 @@ describe('My Props workspace integration', () => {
   it('browses other workspaces without writing and resumes only after a guarded Build transition', () => {
     expect(app).toContain('const browserBrowseOnly = workspaceState.workspace !== \'model\' || editorMode !== \'object\'')
     expect(app).toContain('pendingBrowserSwitchRef.current = browserBrowseSelection')
-    expect(app).toContain('(addOpen || browserTransitionActive)')
+    expect(app).toContain('(addOpen || browserTransitionActive || (keepAddBrowserOpen && propPlacement.ghost !== null))')
     expect(app).toContain("applyWorkspaceAction({ type: 'select-model-submode', submode: 'object' })")
     expect(app).toContain('pending.generation !== projectLifecycle.generation')
     expect(app).toContain('session.isEditing')
@@ -34,6 +34,18 @@ describe('My Props workspace integration', () => {
     expect(app).toContain('rememberProp(recent.provider, recent.id)')
     expect(app).toContain("lowpoly-modler.add-recent-props.v1")
     expect(app).toContain('projectLifecycle.isGenerationCurrent(generation)')
+  })
+
+  it('retains browser context and hides Place while preserving pinned placement', () => {
+    for (const marker of [
+      'const [browserQuery, setBrowserQuery]',
+      'const [browserCategory, setBrowserCategory]',
+      'const [browserFocusKey, setBrowserFocusKey]',
+      'const [browserGridScrollTop, setBrowserGridScrollTop]',
+      'const [keepAddBrowserOpen, setKeepAddBrowserOpen]',
+      'restoreBrowserAfterPlacementRef.current = addOpen && keepAddBrowserOpen',
+      'recentlyAddedName={recentlyAddedPropName}',
+    ]) expect(app).toContain(marker)
   })
 
   it('offers Save as Prop from Properties for the current selection', () => {
