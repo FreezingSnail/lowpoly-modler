@@ -32,7 +32,7 @@ Compare observedDurationMs, sampleCount, medianIntervalMs, p95IntervalMs and max
 
 ## Adjust cloth while preserving trim
 
-Use the native palette commands below. The **Solid palette** panel still needs to be connected to Paint (lowpoly-modler-oxt0).
+In the desktop editor, open **Paint**, select the part(s), then expand **Solid palette** in the inspector (below Bake detail into normals): pick exact colors, set gain/offset, and apply — one undo step, with mapped/material-bound/transparent faces counted as protected and locked or hidden parts rejected by the same api guards. Locked/hidden parts reject the whole apply — deselect and retry. The draft is discarded when the project, selection or revision changes. For scripted edits use the native palette commands below.
 
 The surface specialist can inspect the original inventory. Read all pages, including pages containing only part totals. Each color lists up to eight part ids and reports any omitted count. Inspect individual parts for precise scope.
 

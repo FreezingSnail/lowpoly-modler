@@ -616,6 +616,7 @@ import {
 } from './ui/linkedPaintModel'
 import SocketDockingPanel from './ui/SocketDockingPanel'
 import NormalBakePanel from './ui/NormalBakePanel'
+import { SolidPalettePanel } from './ui/SolidPalettePanel'
 import {
   draftFromRecipeTarget,
   planRecipePreview,
@@ -15241,6 +15242,25 @@ export default function App() {
               parts={document.parts}
               selectedPartIds={selectedPartIds}
               onStatus={setStatus}
+            />
+          </div>
+
+          <div
+            className="paint-solid-palette-panel"
+            data-paint-solid-palette-panel=""
+            hidden={workspaceState.workspace !== 'paint'}
+          >
+            {/* Keyed by generation + revision + selection (oxt0): any
+                project replacement, commit or selection change remounts
+                the panel and discards its draft. The panel pins the same
+                context internally and re-validates before apply. */}
+            <SolidPalettePanel
+              key={JSON.stringify([session.generation, session.revision, selectedPartIds])}
+              api={liveApi}
+              document={session.committedDocument}
+              revision={session.revision}
+              partIds={selectedPartIds}
+              onApplied={() => setStatus('Solid palette applied · Cmd/Ctrl+Z to undo')}
             />
           </div>
 
