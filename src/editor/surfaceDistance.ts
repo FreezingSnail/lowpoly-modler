@@ -32,6 +32,74 @@ export interface SurfaceGeometryNode {
   bounds: SurfaceBounds
   triangles: WorldTriangle[] | null
   triangleBounds: Float64Array | null
+  localTriangleCache?: SurfaceLocalTriangleCache | null
+}
+
+/** Coordinates per cached local triangle (a.x,a.y,a.z,b.x,…,c.z), face order. */
+export const SURFACE_LOCAL_TRIANGLE_STRIDE = 9
+
+/**
+ * Per-job lazy cache of local triangles keyed by mesh identity. Created for
+ * exactly one automatic motion review and discarded with it: meshes are never
+ * shared across jobs, so edits between reviews cannot serve stale geometry.
+ * World triangles, bounds and budgets stay frame-local on each node.
+ * Flat Float64 storage avoids per-triangle tuple allocation on cache misses
+ * (decisive for cheap quads whose triangulation saving is small).
+ */
+export interface SurfaceLocalTriangleCache {
+  trianglesFor(mesh: Mesh): Float64Array
+  /** Meshes actually triangulated so far (cache misses); lookups stay lazy. */
+  readonly triangulatedMeshCount: number
+}
+
+export function createSurfaceLocalTriangleCache(): SurfaceLocalTriangleCache {
+  const byMesh = new Map<Mesh, Float64Array>()
+  let triangulatedMeshCount = 0
+  return {
+    get triangulatedMeshCount() { return triangulatedMeshCount },
+    trianglesFor(mesh: Mesh): Float64Array {
+      const hit = byMesh.get(mesh)
+      if (hit !== undefined) return hit
+      const built = buildSurfaceLocalTriangles(mesh)
+      byMesh.set(mesh, built)
+      triangulatedMeshCount += 1
+      return built
+    },
+  }
+}
+
+/** Triangulate one mesh in local space, preserving face/triangle order. */
+export function buildSurfaceLocalTriangles(mesh: Mesh): Float64Array {
+  const positionsById = new Map(
+    mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
+  )
+  const values: number[] = []
+  for (const face of mesh.faces) {
+    const corners: Vec3[] = []
+    let complete = true
+    for (const vertexId of face.vertexIds) {
+      const position = positionsById.get(vertexId)
+      if (position === undefined) {
+        complete = false
+        break
+      }
+      corners.push(position)
+    }
+    if (!complete || corners.length < 3) {
+      continue
+    }
+    const normal = faceNormal(corners, 1e-12)
+    if (normal === null) {
+      continue
+    }
+    for (const indices of triangulateFace(corners, normal)) {
+      for (let k = 0; k < 3; k += 1) {
+        const p = corners[indices[k]]
+        values.push(p.x, p.y, p.z)
+      }
+    }
+  }
+  return Float64Array.from(values)
 }
 
 export interface SurfaceCheckBudget {
@@ -104,6 +172,7 @@ export function surfaceBoundsForMesh(
 export function createSurfaceGeometryNode(
   mesh: Mesh,
   matrix: THREE.Matrix4,
+  localTriangleCache?: SurfaceLocalTriangleCache | null,
 ): SurfaceGeometryNode {
   return {
     mesh,
@@ -111,6 +180,7 @@ export function createSurfaceGeometryNode(
     bounds: surfaceBoundsForMesh(mesh, matrix),
     triangles: null,
     triangleBounds: null,
+    localTriangleCache: localTriangleCache ?? null,
   }
 }
 
@@ -118,41 +188,17 @@ export function surfaceTrianglesFor(node: SurfaceGeometryNode): WorldTriangle[] 
   if (node.triangles !== null) {
     return node.triangles
   }
-  const positionsById = new Map(
-    node.mesh.vertices.map(
-      (vertex) => [vertex.id, vertex.position] as const,
-    ),
-  )
+  const local = node.localTriangleCache
+    ? node.localTriangleCache.trianglesFor(node.mesh)
+    : buildSurfaceLocalTriangles(node.mesh)
+  const matrix = node.matrix
   const triangles: WorldTriangle[] = []
-  for (const face of node.mesh.faces) {
-    const corners: Vec3[] = []
-    let complete = true
-    for (const vertexId of face.vertexIds) {
-      const position = positionsById.get(vertexId)
-      if (position === undefined) {
-        complete = false
-        break
-      }
-      corners.push(position)
-    }
-    if (!complete || corners.length < 3) {
-      continue
-    }
-    const normal = faceNormal(corners, 1e-12)
-    if (normal === null) {
-      continue
-    }
-    for (const indices of triangulateFace(corners, normal)) {
-      const points = indices.map((index) => {
-        const position = corners[index]
-        return new THREE.Vector3(
-          position.x,
-          position.y,
-          position.z,
-        ).applyMatrix4(node.matrix)
-      })
-      triangles.push({ a: points[0], b: points[1], c: points[2] })
-    }
+  for (let o = 0; o < local.length; o += SURFACE_LOCAL_TRIANGLE_STRIDE) {
+    triangles.push({
+      a: new THREE.Vector3(local[o], local[o + 1], local[o + 2]).applyMatrix4(matrix),
+      b: new THREE.Vector3(local[o + 3], local[o + 4], local[o + 5]).applyMatrix4(matrix),
+      c: new THREE.Vector3(local[o + 6], local[o + 7], local[o + 8]).applyMatrix4(matrix),
+    })
   }
   node.triangles = triangles
   return triangles

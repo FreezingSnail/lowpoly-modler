@@ -4,6 +4,7 @@ import { createNodeWorldMatrix } from '../scene/sceneMath'
 import { collectGroupPartIds } from './groupNodes'
 import {
   createSurfaceGeometryNode,
+  createSurfaceLocalTriangleCache,
   measureSurfacePair,
   surfaceAabbDistanceSq,
   type SurfaceBounds,
@@ -55,6 +56,8 @@ export interface AutomaticMotionReviewDiagnostics {
   exactPairMs: number
   exactPairCount: number
   triangleChecks: number
+  /** Meshes triangulated locally during this review (once per used mesh). */
+  localTriangulations?: number
 }
 
 /** Pack a worker document without sending texture pixels or unrelated meshes.
@@ -114,6 +117,7 @@ export function reviewMotion(
     diagnostics.exactPairMs = 0
     diagnostics.exactPairCount = 0
     diagnostics.triangleChecks = 0
+    diagnostics.localTriangulations = 0
   }
   const clip = document.clips.find((candidate) => candidate.id === spec.clipId)
   if (!clip) throw new Error(`unknown clip "${spec.clipId}"`)
@@ -157,6 +161,9 @@ export function reviewMotion(
   let minimumGroundY = Infinity
   let sampledFrameCount = 0
   let partial = skipped.length > 0
+  // One review-scoped cache: lazy local triangles shared across frames by
+  // mesh identity, discarded on return. World points/bounds/budgets per frame.
+  const localTriangleCache = createSurfaceLocalTriangleCache()
 
   sampling: for (const frame of frames) {
     sampledFrameCount++
@@ -164,6 +171,7 @@ export function reviewMotion(
     const geometry = new Map(parts.map((part) => [part.id, createSurfaceGeometryNode(
       part.mesh,
       createNodeWorldMatrix(part, document, overrides, groups),
+      localTriangleCache,
     )]))
     for (const node of geometry.values()) minimumGroundY = Math.min(minimumGroundY, node.bounds.min.y)
     for (let i = 0; i < parts.length; i += 1) for (let j = i + 1; j < parts.length; j += 1) {
@@ -213,6 +221,7 @@ export function reviewMotion(
     }
     if (budget.remaining <= 0) { partial = true; break }
   }
+  if (diagnostics !== undefined) diagnostics.localTriangulations = localTriangleCache.triangulatedMeshCount
   return {
     clipId: clip.id,
     frames: frames.slice(0, sampledFrameCount),
