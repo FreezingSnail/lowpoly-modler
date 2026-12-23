@@ -17,7 +17,52 @@ const joint = (id: string, name: string, pivot: [number, number, number], member
 
 /** Provisional controls; later catalog batches extend this single registry. */
 export const catalogJointDefinitions: Readonly<Record<string, readonly CatalogJointDefinition[]>> = {
-  'left-support-hand': [joint('little-finger', 'Little finger', [-.1425, .51, 0], ['finger-3', 'knuckle-3', 'tip-3'])],
+  'left-support-hand': [
+    joint('index-base', 'Index finger', [-.1425, .51, .018], ['finger-0']),
+    joint('index-knuckle', 'Index knuckle', [-.1425, .558, .018], ['knuckle-0', 'tip-0'], 'index-base'),
+    joint('middle-base', 'Middle finger', [-.0475, .51, .018], ['finger-1']),
+    joint('middle-knuckle', 'Middle knuckle', [-.0475, .558, .018], ['knuckle-1', 'tip-1'], 'middle-base'),
+    joint('ring-base', 'Ring finger', [.0475, .51, .018], ['finger-2']),
+    joint('ring-knuckle', 'Ring knuckle', [.0475, .558, .018], ['knuckle-2', 'tip-2'], 'ring-base'),
+    joint('little-base', 'Little finger', [.1425, .51, .018], ['finger-3']),
+    joint('little-knuckle', 'Little knuckle', [.1425, .558, .018], ['knuckle-3', 'tip-3'], 'little-base'),
+    joint('thumb-base', 'Thumb', [-.202, .30, .08], ['thumb']),
+    joint('thumb-tip', 'Thumb tip', [-.153, .34, .16], ['thumb-tip'], 'thumb-base'),
+  ],
+  'right-grip-hand': [
+    joint('index-base', 'Index finger', [.1425, .51, .018], ['finger-0']),
+    joint('index-knuckle', 'Index knuckle', [.1425, .558, .018], ['knuckle-0', 'tip-0'], 'index-base'),
+    joint('middle-base', 'Middle finger', [.0475, .51, .018], ['finger-1']),
+    joint('middle-knuckle', 'Middle knuckle', [.0475, .558, .018], ['knuckle-1', 'tip-1'], 'middle-base'),
+    joint('ring-base', 'Ring finger', [-.0475, .51, .018], ['finger-2']),
+    joint('ring-knuckle', 'Ring knuckle', [-.0475, .558, .018], ['knuckle-2', 'tip-2'], 'ring-base'),
+    joint('little-base', 'Little finger', [-.1425, .51, .018], ['finger-3']),
+    joint('little-knuckle', 'Little knuckle', [-.1425, .558, .018], ['knuckle-3', 'tip-3'], 'little-base'),
+    joint('thumb-base', 'Thumb', [.202, .30, .08], ['thumb']),
+    joint('thumb-tip', 'Thumb tip', [.153, .34, .16], ['thumb-tip'], 'thumb-base'),
+  ],
+  'open-hand': [
+    joint('index-base', 'Index finger', [.1425, .45, 0], ['finger-0']),
+    joint('middle-base', 'Middle finger', [.0475, .45, 0], ['finger-1']),
+    joint('ring-base', 'Ring finger', [-.0475, .45, 0], ['finger-2']),
+    joint('little-base', 'Little finger', [-.1425, .45, 0], ['finger-3']),
+    joint('thumb-base', 'Thumb', [.202, .30, .08], ['thumb']),
+    joint('thumb-tip', 'Thumb tip', [.253, .34, .16], ['thumb-tip'], 'thumb-base'),
+  ],
+  fist: [
+    joint('knuckle-1', 'Knuckle 1', [-.15, .76, .04], ['knuckle-0']),
+    joint('knuckle-2', 'Knuckle 2', [0, .76, .04], ['knuckle-1']),
+    joint('knuckle-3', 'Knuckle 3', [.15, .76, .04], ['knuckle-2']),
+    joint('thumb', 'Thumb', [.28, .5, .04], ['thumb']),
+  ],
+  forearm: [joint('wrist', 'Wrist', [0, .12, 0], ['wrist'])],
+  torso: [
+    joint('left-shoulder', 'Left shoulder', [-.52, 1.1, 0], ['shoulder-left']),
+    joint('right-shoulder', 'Right shoulder', [.52, 1.1, 0], ['shoulder-right']),
+  ],
+  helmet: [joint('visor', 'Visor', [0, .75, .38], ['visor'])],
+  boot: [joint('ankle', 'Boot upper', [-.16, .16, 0], ['ankle', 'tongue', 'lace-0', 'lace-1', 'lace-2'])],
+  backpack: [joint('flap', 'Backpack flap', [0, 1.26, .04], ['lid'])],
   wheel: [joint('wheel-hub', 'Wheel', [0, 0, 0], ['tire', 'rim', 'hub'])],
   hinge: [joint('hinge-leaf', 'Left hinge leaf', [-.54, .5, 0], ['leaf-left', 'screw-0-0', 'screw-0-1'])],
   crate: [joint('crate-handle', 'Crate handle', [0, .82, 0], ['handle'])],
@@ -28,9 +73,15 @@ export const catalogJointDefinitions: Readonly<Record<string, readonly CatalogJo
  * Validation is performed against a private clone, so a bad definition cannot
  * leave a partially rigged catalog asset.
  */
-export function planCatalogRig(document: ProjectDocument, definitions: readonly CatalogJointDefinition[]): ProjectDocument {
+export function planCatalogRig(
+  document: ProjectDocument,
+  definitions: readonly CatalogJointDefinition[],
+  rootId?: string,
+): ProjectDocument {
   let result = structuredClone(document)
-  const root = result.groups.find(group => group.parentGroupId === null && group.id.startsWith('group-prop-'))
+  const root = rootId === undefined
+    ? result.groups.find(group => group.parentGroupId === null && group.id.startsWith('group-prop-'))
+    : result.groups.find(group => group.id === rootId && group.parentGroupId === null)
   if (!root) throw new Error('Catalog rig requires one prop root group.')
   const used = new Set<string>()
   const ids = new Set([...result.groups.map(node => node.id), ...result.parts.map(node => node.id)])
@@ -47,8 +98,13 @@ export function planCatalogRig(document: ProjectDocument, definitions: readonly 
     if (parentId !== root.id) result = reparentNode(result, groupId, parentId)
     jointIds.set(definition.id, groupId)
     for (const memberKey of definition.members) {
-      const memberId = result.parts.find(part => part.id === memberKey || part.id.endsWith(`-${memberKey}`))?.id
-        ?? result.groups.find(group => group.id === memberKey || group.id.endsWith(`-${memberKey}`))?.id
+      const scopedId = rootId === undefined
+        ? null
+        : rootId.startsWith('group-prop-')
+          ? `${rootId.slice('group-prop-'.length)}-${memberKey}`
+          : memberKey
+      const memberId = result.parts.find(part => part.id === (scopedId ?? memberKey) || (rootId === undefined && part.id.endsWith(`-${memberKey}`)))?.id
+        ?? result.groups.find(group => group.id === (scopedId ?? memberKey) || (rootId === undefined && group.id.endsWith(`-${memberKey}`)))?.id
         ?? memberKey
       if (used.has(memberId)) throw new Error(`Catalog node has duplicate joint ownership: ${memberId}`)
       const member = findNode(result, memberId)
@@ -62,5 +118,5 @@ export function planCatalogRig(document: ProjectDocument, definitions: readonly 
 
 export function rigBuiltInProp(id: string, document: ProjectDocument): ProjectDocument {
   const definitions = catalogJointDefinitions[id]
-  return definitions ? planCatalogRig(document, definitions) : document
+  return definitions ? planCatalogRig(document, definitions, `group-prop-${id}`) : document
 }

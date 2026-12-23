@@ -1,3 +1,5 @@
+import AutoBone from './ui/AutoBone'
+import { rigBody } from './editor/autoBone'
 import {
   useCallback,
   useEffect,
@@ -14591,6 +14593,27 @@ export default function App() {
               onClearPrimaryTarget={handleClearRigPrimaryTarget}
               primaryTargetReason={selectedNodeRigReason}
             />
+            {editorMode === 'animate' && animatePane === 'Rig' && animationEditSubmode === 'rig' && (
+              <AutoBone
+                key={JSON.stringify([session.generation, session.revision, selectedPartIds])}
+                doc={session.committedDocument} ids={selectedPartIds}
+                blocked={selectedPartIds.some(id => hiddenPartIds.has(id) || lockedPartIds.has(id))
+                  ? 'Reveal and unlock selected parts first.'
+                  : session.isEditing || animation.playing ? 'Stop playback and finish the current edit.' : null}
+                apply={chain => {
+                  const decision = evaluateAnimationPolicy('rig-add-pivot', animationEditTargetForNode(selectedNodeId))
+                  if (!decision.allowed) { setStatus(decision.reason); return }
+                  applyAction(() => {
+                    const root = createNodeId('auto-bone')
+                    if (session.apply(current => rigBody(current,root,chain))) {
+                      selectGroupOnly(root)
+                      setAnimatePane('Rig tree')
+                      setStatus('Added rig · choose a bone to pose')
+                    }
+                  })
+                }}
+              />
+            )}
             <AnimationRigPanel
               document={document}
               selectedNodeId={selectedNodeId}

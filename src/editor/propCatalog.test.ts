@@ -118,4 +118,21 @@ describe('built-in prop catalog pilot', () => {
     expect(worldMatrices(rigged)).toEqual(worldMatrices(source))
     expect(rigged.groups.some(group => group.name === ({'left-support-hand':'Little finger',wheel:'Wheel',hinge:'Left hinge leaf',crate:'Crate handle'} as Record<string,string>)[id])).toBe(true)
   })
+
+  it.each(['right-grip-hand', 'open-hand', 'fist', 'forearm', 'torso', 'helmet', 'boot', 'backpack'])('authors R3 controls on %s without changing its rest pose', id => {
+    expect(worldMatrices(buildProp(id))).toEqual(worldMatrices(buildPropSource(id)))
+    const output = buildProp(id)
+    expect(output.groups.filter(group => group.id.includes('-joint-')).length).toBeGreaterThan(0)
+  })
+
+  it('gives every finger a base and articulated grip knuckle, keeps open fingers solid, and preserves the palm socket', () => {
+    const grip = buildProp('right-grip-hand')
+    const open = buildProp('open-hand')
+    const jointNames = (document: ReturnType<typeof buildProp>) => document.groups.filter(group => group.id.includes('-joint-')).map(group => group.name)
+    expect(jointNames(grip)).toEqual(expect.arrayContaining(['Index finger','Middle finger','Ring finger','Little finger','Thumb','Thumb tip']))
+    expect(jointNames(open)).toEqual(expect.arrayContaining(['Index finger','Middle finger','Ring finger','Little finger','Thumb','Thumb tip']))
+    expect(jointNames(open).some(name => name.includes('knuckle'))).toBe(false)
+    expect(grip.groups.find(group => group.extras?.modlerFit === 'grip')?.position).toEqual({x:0,y:.444,z:.14})
+    expect(open.parts.find(part => part.id === 'open-hand-finger-0')?.parentGroupId).not.toBe('group-prop-open-hand')
+  })
 })
