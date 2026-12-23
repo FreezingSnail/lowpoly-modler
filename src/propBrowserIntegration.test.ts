@@ -7,6 +7,14 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const app = readFileSync(path.join(root, 'src/App.tsx'), 'utf8')
 
 describe('My Props workspace integration', () => {
+  it('keeps the shared Add browser reachable from populated Scene and Find commands', () => {
+    expect(app).toContain('data-scene-add-prop=""')
+    expect(app).toContain('data-open-add-browser=""')
+    expect(app).toContain("aliases: ['add', 'library', 'props', 'premade', 'compendium']")
+    expect(app).toContain('addOpenerRef.current?.focus()')
+    expect(app).toContain('onClose={() => setAddOpen(false)}')
+  })
+
   it('loads personal entries into Add and records successful browser insertions', () => {
     expect(app).toContain('const myProps = useMyProps()')
     expect(app).toContain('entries={browserPropEntries}')

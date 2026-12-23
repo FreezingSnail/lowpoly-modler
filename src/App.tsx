@@ -2372,6 +2372,7 @@ export default function App() {
   }, [])
 
   const [addOpen, setAddOpen] = useState(false)
+  const addOpenerRef = useRef<HTMLElement | null>(null)
   const [addSegments, setAddSegments] =
     useState<RoundPrimitiveSegments>(DEFAULT_ROUND_PRIMITIVE_SEGMENTS)
   const [addSmoothShading, setAddSmoothShading] = useState(false)
@@ -3325,7 +3326,7 @@ export default function App() {
       if (
         addMenuRef.current !== null &&
         !addMenuRef.current.contains(event.target as Node) &&
-        !(event.target instanceof Element && event.target.closest('[data-toolbar-add]'))
+        !(event.target instanceof Element && event.target.closest('[data-open-add-browser]'))
       ) {
         setAddOpen(false)
       }
@@ -3337,7 +3338,7 @@ export default function App() {
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('pointerdown', onPointerDown)
-      window.document.querySelector<HTMLButtonElement>('[data-toolbar-add]')?.focus()
+      addOpenerRef.current?.focus()
     }
   }, [addOpen])
 
@@ -12443,6 +12444,7 @@ export default function App() {
             { id: 'pull-face', label: 'Pull the selected face', aliases: ['extrude face', 'whole face pull', 'lengthen face'], title: 'A whole-face pull starts from its amber viewport arrow', detail: effectiveFaceId === null ? 'Select one editable face in Edit shape first' : `Selected face on ${primaryPart?.name ?? 'part'} · distance in metres · Esc cancels`, disabled: editorMode !== 'shape' || effectiveFaceId === null || !primaryPartEditable, unavailableReason: editorMode !== 'shape' ? 'Switch to Edit shape first' : 'Select one editable face first', run: () => setStatus('Drag the selected face’s amber arrow to preview its pull · release to commit · Esc cancels') },
             { id: 'snap', label: snapEnabled ? 'Turn snapping off' : 'Turn snapping on', aliases: ['snap', 'grid movement', 'precision'], title: 'Toggle transform snapping', detail: `${snapSettings.distance} m · ${snapSettings.angleDegrees}° · ${snapSettings.scale * 100}%`, run: () => setSnapEnabled((value) => !value) },
             { id: 'save', label: 'Save project', aliases: ['save', 'write file'], title: projectIsDirty ? 'Save unsaved project changes' : 'Save project', disabled: savingProject, unavailableReason: 'Save is already running', run: () => { void handleSaveProject() } },
+            { id: 'add-prop', label: 'Add a shape or prop', aliases: ['add', 'library', 'props', 'premade', 'compendium'], title: 'Open the prop library and add another item', run: () => { addOpenerRef.current = window.document.querySelector('[data-toolbar-add]'); setAddOpen(true) } },
             { id: 'build', label: 'Switch to Build', aliases: ['object mode', 'modeling', 'move objects'], title: 'Return to whole-part editing', run: selectModelObjectFromBar },
             { id: 'shape', label: 'Edit shape', aliases: ['faces', 'edges', 'corners', 'pull face'], title: 'Edit faces, edges and corners', run: toggleShapeMode },
             { id: 'paint', label: 'Open Paint', aliases: ['color', 'texture', 'brush'], title: 'Switch to Paint workspace', run: togglePaintMode },
@@ -12489,12 +12491,13 @@ export default function App() {
             type="button"
             className="toolbar-add-action"
             data-toolbar-add=""
+            data-open-add-browser=""
             aria-label="Add"
             disabled={editorMode !== 'object' || workspaceState.workspace !== 'model'}
             aria-haspopup="dialog"
             aria-expanded={addOpen}
             title="Add a shape or prop"
-            onClick={() => setAddOpen((open) => !open)}
+            onClick={(event) => { addOpenerRef.current = event.currentTarget; setAddOpen((open) => !open) }}
           >
             + Add
           </button>
@@ -13477,6 +13480,17 @@ export default function App() {
           </div>
 
           <div className="parts-navigation" data-parts-navigation="">
+            <button
+              type="button"
+              className="parts-add-prop"
+              data-scene-add-prop=""
+              data-open-add-browser=""
+              aria-haspopup="dialog"
+              aria-expanded={addOpen}
+              onClick={(event) => { addOpenerRef.current = event.currentTarget; setAddOpen(true) }}
+            >
+              + Add prop
+            </button>
             <label className="parts-search">
               <span className="parts-search-label">Find</span>
               <input
