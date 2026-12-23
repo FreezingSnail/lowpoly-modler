@@ -6751,8 +6751,9 @@ export default function App() {
       setSelectedPartIds([bevelPreview.partId])
       setSelectedFaceIds(result.stripFaceIds)
       setSelectedCornerIds([])
-      setShapePointEditing(false)
+      setStatus('Bevel applied · select the next edge or choose Faces to edit the strip')
       setBevelPreview(null)
+      return
     } else if (result.status.startsWith('Bevel preview cancelled')) {
       setBevelPreview(null)
     }
@@ -7481,6 +7482,12 @@ export default function App() {
         : 'Shape mode · hover a face to preview, click to select',
     )
   }
+
+  useLayoutEffect(() => {
+    if (editorMode !== 'shape') return
+    const pane = sidebarRef.current?.querySelector<HTMLElement>('.inspector-properties-pane')
+    if (pane) pane.scrollTop = 0
+  }, [editorMode])
 
   const toggleShapePointEditing = (): void => {
     if (editorMode !== 'shape') {
@@ -13657,282 +13664,20 @@ export default function App() {
 
           <section className="inspector-properties-pane" data-inspector-pane="properties" aria-label="Properties">
           <h2 className="inspector-pane-heading">Properties</h2>
-          <MyProps
-            document={document}
-            selectedIds={[...selectedPartIds, ...(selectedGroupId === null ? [] : [selectedGroupId])]}
-            onInsert={(source) => insertProp(source)}
-            onStatus={setStatus}
-          />
-          {activeProp && (
-            <button type="button" className="prop-edit-parts" onClick={() => {
-              if (selectedGroupId === activeProp) {
-                const first = document.parts.find(part => propRootFor(document, part.id) === activeProp)
-                if (first) {
-                  selectOnly(first.id)
-                  revealNodeInPartsTree('part', first.id)
-                }
-              } else {
-                selectGroupOnly(activeProp)
-                revealNodeInPartsTree('group', activeProp)
-              }
-            }}>
-              {selectedGroupId === activeProp ? 'Edit parts' : 'Back to whole prop'}
-            </button>
-          )}
-
-          {selectedPartIds.length >= 2 && (
-            <div
-              className="parts-navigation"
-              data-part-selection-actions=""
-              role="group"
-              aria-label="Part selection actions"
-            >
-              <span className="panel-hint" data-group-selection-count="">
-                {selectedPartIds.length} selected
-              </span>
-              <button
-                type="button"
-                data-hide-selected-parts=""
-                aria-label="Hide selected parts"
-                title="Hide the selected parts in the editor only; they stay saved and exported. Restore brings this exact subset back."
-                onClick={handleHideSelectedParts}
-              >
-                Hide
-              </button>
-              <button
-                type="button"
-                data-group-parts=""
-                aria-label="Group"
-                title={
-                  groupBlockReason ?? 'Group selected parts as a new group'
-                }
-                disabled={!canGroup}
-                onClick={handleGroup}
-              >
-                Group
-              </button>
-              {groupBlockReason !== null && (
-                <span className="panel-hint" data-group-block-reason="">
-                  {groupBlockReason}
-                </span>
-              )}
-              {/* 15i: Join and Weld together with scope, destination and
-                  effects before either runs, plus each attempt's outcome
-                  beside its own action. Guards/buttons unchanged. */}
-              <div
-                className="join-weld-panel"
-                role="group"
-                aria-label="Join and weld parts"
-                data-join-weld-panel=""
-                data-join-parts-panel=""
-              >
-                <span className="join-weld-scope" data-join-weld-scope="">
-                  {joinWeldCopy.scopeLabel}
-                </span>
-                <span className="join-weld-effects" data-join-effects="">
-                  {joinWeldCopy.joinEffects}
-                </span>
-                <span className="join-weld-effects" data-weld-effects="">
-                  {joinWeldCopy.weldEffects}
-                </span>
-                <div className="join-weld-row">
-                  <span
-                    className="join-parts-label"
-                    data-weld-destination-label=""
-                  >
-                    Weld into
-                  </span>
-                  <select
-                    data-weld-destination=""
-                    className="weld-destination-select"
-                    aria-label="Weld destination part"
-                    value={weldDestinationPart?.id ?? ''}
-                    disabled={selectedParts.length < 2 || weldBusy}
-                    onChange={(event) =>
-                      setWeldDestinationId(event.target.value || null)
-                    }
-                  >
-                    {selectedParts.map((part) => (
-                      <option key={part.id} value={part.id}>
-                        {part.name}
-                      </option>
-                    ))}
-                  </select>
-                  <span
-                    className="join-weld-destination"
-                    data-weld-destination-summary=""
-                  >
-                    {joinWeldCopy.weldDestinationLabel}
-                  </span>
-                  <button
-                    type="button"
-                    data-weld-parts=""
-                    aria-label="Weld Parts"
-                    title={
-                      weldPartsBlockReason ??
-                      `Weld selected parts into ${
-                        weldDestinationPart?.name ?? 'the destination'
-                      }`
-                    }
-                    disabled={weldPartsBlockReason !== null}
-                    onClick={handleWeldParts}
-                  >
-                    Weld
-                  </button>
-                  {weldBusy && (
-                    <button
-                      type="button"
-                      data-weld-cancel=""
-                      aria-label="Cancel Weld"
-                      onClick={handleCancelWeld}
-                    >
-                      Cancel Weld
-                    </button>
-                  )}
-                </div>
-                {weldPartsBlockReason !== null && !weldBusy && (
-                  <span className="panel-hint" data-weld-block-reason="">
-                    {weldPartsBlockReason}
-                  </span>
-                )}
-                {visibleWeldOutcome !== null && (
-                  <span
-                    className={`join-weld-outcome join-weld-outcome--${visibleWeldOutcome.tone}`}
-                    role={
-                      visibleWeldOutcome.tone === 'error' ||
-                      visibleWeldOutcome.tone === 'cancelled'
-                        ? 'alert'
-                        : 'status'
-                    }
-                    data-weld-outcome=""
-                    data-weld-outcome-tone={visibleWeldOutcome.tone}
-                  >
-                    {visibleWeldOutcome.message}
-                  </span>
-                )}
-                <div className="join-weld-row">
-                  <span
-                    className="join-parts-label"
-                    data-join-destination-label=""
-                  >
-                    Join into
-                  </span>
-                  <select
-                    data-join-destination=""
-                    aria-label="Join destination part"
-                    value={joinDestinationPart?.id ?? ''}
-                    disabled={selectedParts.length < 2}
-                    onChange={(event) =>
-                      setJoinDestinationId(event.target.value || null)
-                    }
-                  >
-                    {selectedParts.map((part) => (
-                      <option key={part.id} value={part.id}>
-                        {part.name}
-                      </option>
-                    ))}
-                  </select>
-                  <span
-                    className="join-weld-destination"
-                    data-join-destination-summary=""
-                  >
-                    {joinWeldCopy.joinDestinationLabel}
-                  </span>
-                  <button
-                    type="button"
-                    data-join-parts=""
-                    aria-label="Join Parts"
-                    title={
-                      joinPartsBlockReason ??
-                      `Join selected parts into ${
-                        joinDestinationPart?.name ?? 'the destination'
-                      }`
-                    }
-                    disabled={joinPartsBlockReason !== null}
-                    onClick={handleJoinParts}
-                  >
-                    Join Parts
-                  </button>
-                </div>
-                {joinPartsBlockReason !== null && (
-                  <span className="panel-hint" data-join-block-reason="">
-                    {joinPartsBlockReason}
-                  </span>
-                )}
-                {visibleJoinOutcome !== null && (
-                  <span
-                    className={`join-weld-outcome join-weld-outcome--${visibleJoinOutcome.tone}`}
-                    role={
-                      visibleJoinOutcome.tone === 'error' ||
-                      visibleJoinOutcome.tone === 'cancelled'
-                        ? 'alert'
-                        : 'status'
-                    }
-                    data-join-outcome=""
-                    data-join-outcome-tone={visibleJoinOutcome.tone}
-                  >
-                    {visibleJoinOutcome.message}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-
-          {recipePanelTarget !== null && recipePanelDraft !== null && (
-            <RadialAssemblyPanel
-              key={`${recipePanelTarget.kind}:${
-                recipePanelTarget.kind === 'radial'
-                  ? recipePanelTarget.sourceGroupId
-                  : recipePanelTarget.partId
-              }`}
-              target={recipePanelTarget}
-              recipeSignature={recipePanelTarget.recipe.signature}
-              initialDraft={recipePanelDraft}
-              preview={handleRecipePreview}
-              commit={handleRecipeCommit}
-              cancel={handleRecipeCancel}
-              bake={handleRecipeBake}
-            />
-          )}
-
-          {paintLinkedModel.kind !== 'none' && (
-            <div
-              className="paint-linked-workspace-layer"
-              data-paint-linked-workspace-layer=""
-              hidden={editorMode !== 'paint'}
-            >
-              <LinkedPaintPanel
-                key={
-                  paintLinkedModel.kind === 'copy'
-                    ? `copy:${paintLinkedModel.copy.copyRootId}`
-                    : `source:${paintLinkedModel.sourceGroupId}`
-                }
-                model={paintLinkedModel}
-                onProtectFaces={handleProtectPaintFaces}
-                onResetFaces={handleResetPaintFaces}
-                onRefresh={handleRefreshPaintLink}
-                onDetach={handleDetachPaintLink}
-                onSelectSource={handleGoToInstanceSource}
-                onSelectCopy={handleSelectPaintLinkCopy}
-              />
-            </div>
-          )}
-
-          <PropPalette
-            key={JSON.stringify([session.generation, session.revision, palettePartIds])}
-            document={session.committedDocument}
-            partIds={palettePartIds}
-            disabled={paletteDisabled || session.isEditing && !palettePreviewActiveRef.current}
-            onPreview={(theme) => handlePropPalettePreview(palettePartIds, theme)}
-            onApply={handlePropPaletteApply}
-          />
-
           {editorMode === 'shape' && (
             <section
               className="panel-section shape-dock"
               aria-label="Shape tools"
               data-shape-hud=""
             >
+              <div className="shape-mode-tabs" role="group" aria-label="Shape selection">
+                <button type="button" aria-pressed={!shapePointEditing}
+                  onClick={() => shapePointEditing && toggleShapePointEditing()}>Faces</button>
+                <button type="button" data-edit-points="" aria-label="Edit Points"
+                  aria-pressed={shapePointEditing} disabled={selectedPartLocked}
+                  onClick={toggleShapePointEditing}>Points</button>
+                <button type="button" onClick={selectModelObjectFromBar}>Done</button>
+              </div>
               <div className="shape-dock-status" data-shape-status="">
                 {shapeStatus}
               </div>
@@ -13950,16 +13695,6 @@ export default function App() {
                 role="group"
                 aria-label="Face actions"
               >
-                <button
-                  type="button"
-                  aria-pressed={shapePointEditing}
-                  aria-label="Edit Points"
-                  data-edit-points=""
-                  onClick={toggleShapePointEditing}
-                  disabled={selectedPartLocked}
-                >
-                  Edit Points
-                </button>
                 {bevelEdgeControl.visible && (
                   <button
                     type="button"
@@ -14310,6 +14045,276 @@ export default function App() {
               </p>
             </section>
           )}
+
+          <MyProps
+            document={document}
+            selectedIds={[...selectedPartIds, ...(selectedGroupId === null ? [] : [selectedGroupId])]}
+            onInsert={(source) => insertProp(source)}
+            onStatus={setStatus}
+          />
+          {activeProp && (
+            <button type="button" className="prop-edit-parts" onClick={() => {
+              if (selectedGroupId === activeProp) {
+                const first = document.parts.find(part => propRootFor(document, part.id) === activeProp)
+                if (first) {
+                  selectOnly(first.id)
+                  revealNodeInPartsTree('part', first.id)
+                }
+              } else {
+                selectGroupOnly(activeProp)
+                revealNodeInPartsTree('group', activeProp)
+              }
+            }}>
+              {selectedGroupId === activeProp ? 'Edit parts' : 'Back to whole prop'}
+            </button>
+          )}
+
+          {selectedPartIds.length >= 2 && (
+            <div
+              className="parts-navigation"
+              data-part-selection-actions=""
+              role="group"
+              aria-label="Part selection actions"
+            >
+              <span className="panel-hint" data-group-selection-count="">
+                {selectedPartIds.length} selected
+              </span>
+              <button
+                type="button"
+                data-hide-selected-parts=""
+                aria-label="Hide selected parts"
+                title="Hide the selected parts in the editor only; they stay saved and exported. Restore brings this exact subset back."
+                onClick={handleHideSelectedParts}
+              >
+                Hide
+              </button>
+              <button
+                type="button"
+                data-group-parts=""
+                aria-label="Group"
+                title={
+                  groupBlockReason ?? 'Group selected parts as a new group'
+                }
+                disabled={!canGroup}
+                onClick={handleGroup}
+              >
+                Group
+              </button>
+              {groupBlockReason !== null && (
+                <span className="panel-hint" data-group-block-reason="">
+                  {groupBlockReason}
+                </span>
+              )}
+              {/* 15i: Join and Weld together with scope, destination and
+                  effects before either runs, plus each attempt's outcome
+                  beside its own action. Guards/buttons unchanged. */}
+              <div
+                className="join-weld-panel"
+                role="group"
+                aria-label="Join and weld parts"
+                data-join-weld-panel=""
+                data-join-parts-panel=""
+              >
+                <span className="join-weld-scope" data-join-weld-scope="">
+                  {joinWeldCopy.scopeLabel}
+                </span>
+                <span className="join-weld-effects" data-join-effects="">
+                  {joinWeldCopy.joinEffects}
+                </span>
+                <span className="join-weld-effects" data-weld-effects="">
+                  {joinWeldCopy.weldEffects}
+                </span>
+                <div className="join-weld-row">
+                  <span
+                    className="join-parts-label"
+                    data-weld-destination-label=""
+                  >
+                    Weld into
+                  </span>
+                  <select
+                    data-weld-destination=""
+                    className="weld-destination-select"
+                    aria-label="Weld destination part"
+                    value={weldDestinationPart?.id ?? ''}
+                    disabled={selectedParts.length < 2 || weldBusy}
+                    onChange={(event) =>
+                      setWeldDestinationId(event.target.value || null)
+                    }
+                  >
+                    {selectedParts.map((part) => (
+                      <option key={part.id} value={part.id}>
+                        {part.name}
+                      </option>
+                    ))}
+                  </select>
+                  <span
+                    className="join-weld-destination"
+                    data-weld-destination-summary=""
+                  >
+                    {joinWeldCopy.weldDestinationLabel}
+                  </span>
+                  <button
+                    type="button"
+                    data-weld-parts=""
+                    aria-label="Weld Parts"
+                    title={
+                      weldPartsBlockReason ??
+                      `Weld selected parts into ${
+                        weldDestinationPart?.name ?? 'the destination'
+                      }`
+                    }
+                    disabled={weldPartsBlockReason !== null}
+                    onClick={handleWeldParts}
+                  >
+                    Weld
+                  </button>
+                  {weldBusy && (
+                    <button
+                      type="button"
+                      data-weld-cancel=""
+                      aria-label="Cancel Weld"
+                      onClick={handleCancelWeld}
+                    >
+                      Cancel Weld
+                    </button>
+                  )}
+                </div>
+                {weldPartsBlockReason !== null && !weldBusy && (
+                  <span className="panel-hint" data-weld-block-reason="">
+                    {weldPartsBlockReason}
+                  </span>
+                )}
+                {visibleWeldOutcome !== null && (
+                  <span
+                    className={`join-weld-outcome join-weld-outcome--${visibleWeldOutcome.tone}`}
+                    role={
+                      visibleWeldOutcome.tone === 'error' ||
+                      visibleWeldOutcome.tone === 'cancelled'
+                        ? 'alert'
+                        : 'status'
+                    }
+                    data-weld-outcome=""
+                    data-weld-outcome-tone={visibleWeldOutcome.tone}
+                  >
+                    {visibleWeldOutcome.message}
+                  </span>
+                )}
+                <div className="join-weld-row">
+                  <span
+                    className="join-parts-label"
+                    data-join-destination-label=""
+                  >
+                    Join into
+                  </span>
+                  <select
+                    data-join-destination=""
+                    aria-label="Join destination part"
+                    value={joinDestinationPart?.id ?? ''}
+                    disabled={selectedParts.length < 2}
+                    onChange={(event) =>
+                      setJoinDestinationId(event.target.value || null)
+                    }
+                  >
+                    {selectedParts.map((part) => (
+                      <option key={part.id} value={part.id}>
+                        {part.name}
+                      </option>
+                    ))}
+                  </select>
+                  <span
+                    className="join-weld-destination"
+                    data-join-destination-summary=""
+                  >
+                    {joinWeldCopy.joinDestinationLabel}
+                  </span>
+                  <button
+                    type="button"
+                    data-join-parts=""
+                    aria-label="Join Parts"
+                    title={
+                      joinPartsBlockReason ??
+                      `Join selected parts into ${
+                        joinDestinationPart?.name ?? 'the destination'
+                      }`
+                    }
+                    disabled={joinPartsBlockReason !== null}
+                    onClick={handleJoinParts}
+                  >
+                    Join Parts
+                  </button>
+                </div>
+                {joinPartsBlockReason !== null && (
+                  <span className="panel-hint" data-join-block-reason="">
+                    {joinPartsBlockReason}
+                  </span>
+                )}
+                {visibleJoinOutcome !== null && (
+                  <span
+                    className={`join-weld-outcome join-weld-outcome--${visibleJoinOutcome.tone}`}
+                    role={
+                      visibleJoinOutcome.tone === 'error' ||
+                      visibleJoinOutcome.tone === 'cancelled'
+                        ? 'alert'
+                        : 'status'
+                    }
+                    data-join-outcome=""
+                    data-join-outcome-tone={visibleJoinOutcome.tone}
+                  >
+                    {visibleJoinOutcome.message}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {recipePanelTarget !== null && recipePanelDraft !== null && (
+            <RadialAssemblyPanel
+              key={`${recipePanelTarget.kind}:${
+                recipePanelTarget.kind === 'radial'
+                  ? recipePanelTarget.sourceGroupId
+                  : recipePanelTarget.partId
+              }`}
+              target={recipePanelTarget}
+              recipeSignature={recipePanelTarget.recipe.signature}
+              initialDraft={recipePanelDraft}
+              preview={handleRecipePreview}
+              commit={handleRecipeCommit}
+              cancel={handleRecipeCancel}
+              bake={handleRecipeBake}
+            />
+          )}
+
+          {paintLinkedModel.kind !== 'none' && (
+            <div
+              className="paint-linked-workspace-layer"
+              data-paint-linked-workspace-layer=""
+              hidden={editorMode !== 'paint'}
+            >
+              <LinkedPaintPanel
+                key={
+                  paintLinkedModel.kind === 'copy'
+                    ? `copy:${paintLinkedModel.copy.copyRootId}`
+                    : `source:${paintLinkedModel.sourceGroupId}`
+                }
+                model={paintLinkedModel}
+                onProtectFaces={handleProtectPaintFaces}
+                onResetFaces={handleResetPaintFaces}
+                onRefresh={handleRefreshPaintLink}
+                onDetach={handleDetachPaintLink}
+                onSelectSource={handleGoToInstanceSource}
+                onSelectCopy={handleSelectPaintLinkCopy}
+              />
+            </div>
+          )}
+
+          <PropPalette
+            key={JSON.stringify([session.generation, session.revision, palettePartIds])}
+            document={session.committedDocument}
+            partIds={palettePartIds}
+            disabled={paletteDisabled || session.isEditing && !palettePreviewActiveRef.current}
+            onPreview={(theme) => handlePropPalettePreview(palettePartIds, theme)}
+            onApply={handlePropPaletteApply}
+          />
 
           {selectedGroupId === null &&
             primaryPart !== null &&

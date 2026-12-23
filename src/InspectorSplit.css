@@ -71,3 +71,21 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+
+.inspector-properties-pane:has(.shape-dock) {
+  scroll-padding-block: 78px 8px;
+}
+.shape-dock .shape-mode-tabs {
+  position: sticky;
+  top: 28px;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: var(--putty-1, #ded7c3);
+  padding-block: 4px;
+}
+.shape-mode-tabs button[aria-pressed='true'] {
+  color: #fff9e8;
+  background: #24364d;
+}
