@@ -28,6 +28,33 @@ export type DocumentEdit = (document: ProjectDocument) => ProjectDocument
 export type SessionListener = (document: ProjectDocument) => void
 
 /**
+ * Proof that the undo-history tip is unchanged since capture (X7 trial).
+ * Holds exact snapshot references: a valid proof requires the same project
+ * generation, the same revision, the identical current document object, the
+ * same undo depth, and the identical pre-tip document on top of the stack.
+ * Undo/redo, any later edit, document replacement and recovery restore all
+ * break at least one of those equalities, so a stale proof can never rewind
+ * past intervening edits.
+ */
+export interface HistoryTipProof {
+  readonly generation: number
+  readonly revision: number
+  readonly document: ProjectDocument
+  readonly previousDocument: ProjectDocument
+  readonly undoDepth: number
+}
+
+/** Outcome of {@link EditorSession.replaceHistoryTip}. */
+export interface ReplaceHistoryTipResult {
+  replaced: boolean
+  /** True when the recomputed result already equals the current tip document. */
+  unchanged: boolean
+  /** Human-readable refusal reason when `replaced`/`unchanged` are false. */
+  reason: string | null
+  revision: number
+}
+
+/**
  * Bounded number of named checkpoints retained per project generation. The
  * cap is explicit: creating past it reports {@link SessionCheckpointError}
  * with code `capacity` instead of silently evicting an older snapshot.
@@ -191,6 +218,94 @@ export class EditorSession {
   /** Whether a continuous gesture is in progress. */
   get isEditing(): boolean {
     return this.active !== null
+  }
+
+  /** Number of committed undo steps currently retained. */
+  get undoDepth(): number {
+    return this.history.length
+  }
+
+  /**
+   * Capture a {@link HistoryTipProof} for the current tip, or null when there
+   * is no undo step to replace yet or a gesture is active.
+   */
+  captureHistoryTip(): HistoryTipProof | null {
+    if (this.active !== null || this.history.length === 0) {
+      return null
+    }
+    return {
+      generation: this.generationCounter,
+      revision: this.revisionCounter,
+      document: this.current,
+      previousDocument: this.history[this.history.length - 1],
+      undoDepth: this.history.length,
+    }
+  }
+
+  /**
+   * Replace the tip result by recomputing from the proof's pre-tip document.
+   * The edit always receives `proof.previousDocument` (the original
+   * baseline), never the current tip document, so results cannot stack.
+   * Success keeps the same history stack (one undo returns to the pre-tip
+   * document), clears redo, and advances the revision by one. Any proof
+   * mismatch — later edit, undo/redo, external change, project replacement
+   * or recovery — refuses without touching snapshot, revision or history.
+   */
+  replaceHistoryTip(
+    proof: unknown,
+    editFromBaseline: DocumentEdit,
+  ): ReplaceHistoryTipResult {
+    const refusal = (reason: string): ReplaceHistoryTipResult => ({
+      replaced: false,
+      unchanged: false,
+      reason,
+      revision: this.revisionCounter,
+    })
+    if (this.active !== null) {
+      return refusal('Finish the current edit before adjusting the last operation')
+    }
+    if (!isHistoryTipProof(proof)) {
+      return refusal('Adjustment proof is unavailable · open a fresh preview instead')
+    }
+    if (
+      proof.generation !== this.generationCounter ||
+      proof.revision !== this.revisionCounter ||
+      proof.document !== this.current ||
+      proof.undoDepth !== this.history.length ||
+      proof.previousDocument !==
+        this.history[this.history.length - 1]
+    ) {
+      return refusal(
+        'The project changed since that operation · adjustment refused · open a fresh preview instead',
+      )
+    }
+
+    let next = this.runEdit(editFromBaseline, proof.previousDocument)
+    if (this.beforePublishHook !== null) {
+      next = this.beforePublishHook(proof.previousDocument, next)
+    }
+    if (documentsEqual(next, this.current)) {
+      return {
+        replaced: false,
+        unchanged: true,
+        reason: null,
+        revision: this.revisionCounter,
+      }
+    }
+    this.assertGuardAllows(proof.previousDocument, next)
+
+    // History is deliberately untouched: the existing top entry (the pre-tip
+    // document) stays the single undo step for the replaced result.
+    this.current = next
+    this.revisionCounter += 1
+    this.redoHistory.length = 0
+    this.emit()
+    return {
+      replaced: true,
+      unchanged: false,
+      reason: null,
+      revision: this.revisionCounter,
+    }
   }
 
   /**
@@ -678,6 +793,22 @@ function checkpointSummary(
     generation: checkpoint.generation,
     revision: checkpoint.revision,
   }
+}
+
+function isHistoryTipProof(value: unknown): value is HistoryTipProof {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const proof = value as Record<string, unknown>
+  return (
+    Number.isSafeInteger(proof.generation) &&
+    Number.isSafeInteger(proof.revision) &&
+    Number.isSafeInteger(proof.undoDepth) &&
+    typeof proof.document === 'object' &&
+    proof.document !== null &&
+    typeof proof.previousDocument === 'object' &&
+    proof.previousDocument !== null
+  )
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

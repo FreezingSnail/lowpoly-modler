@@ -516,3 +516,167 @@ describe('Balanced default for new projects (P05)', () => {
     })
   })
 })
+
+describe('EditorSession.replaceHistoryTip (X7)', () => {
+  /** Session at a tip with a live redo entry: apply A, apply B, undo to A. */
+  function sessionWithRedoTip() {
+    const start = createSampleDocument()
+    const session = new EditorSession(start)
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const afterA = session.document
+    session.apply((document) => translatePartX(document, 'part-sign', 1))
+    const afterB = session.document
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(afterA)
+    return { start, session, afterA, afterB }
+  }
+
+  function expectUntouched(
+    session: EditorSession,
+    expected: {
+      document: ProjectDocument
+      revision: number
+      undoDepth: number
+      afterB: ProjectDocument
+    },
+  ): void {
+    expect(session.document).toBe(expected.document)
+    expect(session.revision).toBe(expected.revision)
+    expect(session.undoDepth).toBe(expected.undoDepth)
+    expect(session.canRedo).toBe(true)
+    // The redo entry survived: redoing still reaches the pre-undo tip.
+    expect(session.redo()).toBe(true)
+    expect(session.document).toBe(expected.afterB)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(expected.document)
+  }
+
+  it('replaces the tip from the baseline in one history entry (positive control)', () => {
+    const { start, session, afterA } = sessionWithRedoTip()
+    const proof = session.captureHistoryTip()
+    expect(proof).not.toBeNull()
+    const depthBefore = session.undoDepth
+    const result = session.replaceHistoryTip(proof, (baseline) => {
+      expect(baseline).toBe(start)
+      return translatePartX(baseline, 'part-sign', 5)
+    })
+    expect(result.replaced).toBe(true)
+    expect(result.unchanged).toBe(false)
+    expect(session.undoDepth).toBe(depthBefore)
+    expect(session.canRedo).toBe(false)
+    expect(session.document).not.toBe(afterA)
+    expect(session.undo()).toBe(true)
+    expect(session.document).toBe(start)
+  })
+
+  it('an edit that throws leaves current, revision, history and redo untouched', () => {
+    const { session, afterB } = sessionWithRedoTip()
+    const proof = session.captureHistoryTip()!
+    const snapshot = {
+      document: session.document,
+      revision: session.revision,
+      undoDepth: session.undoDepth,
+      afterB,
+    }
+    expect(() =>
+      session.replaceHistoryTip(proof, () => {
+        throw new Error('edit boom')
+      }),
+    ).toThrow('edit boom')
+    expectUntouched(session, snapshot)
+  })
+
+  it('a beforePublishHook that throws leaves the session untouched', () => {
+    const { session, afterB } = sessionWithRedoTip()
+    const proof = session.captureHistoryTip()!
+    const snapshot = {
+      document: session.document,
+      revision: session.revision,
+      undoDepth: session.undoDepth,
+      afterB,
+    }
+    let hookCalls = 0
+    session.setBeforePublishHook(() => {
+      hookCalls += 1
+      throw new Error('hook boom')
+    })
+    expect(() =>
+      session.replaceHistoryTip(proof, (baseline) =>
+        translatePartX(baseline, 'part-sign', 9),
+      ),
+    ).toThrow('hook boom')
+    expect(hookCalls).toBe(1)
+    session.setBeforePublishHook(null)
+    expectUntouched(session, snapshot)
+  })
+
+  it('an edit guard rejection leaves the session untouched', () => {
+    const { session, afterB } = sessionWithRedoTip()
+    const proof = session.captureHistoryTip()!
+    const snapshot = {
+      document: session.document,
+      revision: session.revision,
+      undoDepth: session.undoDepth,
+      afterB,
+    }
+    session.setEditGuard(() => 'guard says no')
+    expect(() =>
+      session.replaceHistoryTip(proof, (baseline) =>
+        translatePartX(baseline, 'part-sign', 9),
+      ),
+    ).toThrow('guard says no')
+    session.setEditGuard(null)
+    expectUntouched(session, snapshot)
+  })
+
+  it('a forged proof is refused without invoking the edit', () => {
+    const { start, session, afterA } = sessionWithRedoTip()
+    const proof = session.captureHistoryTip()!
+    const forgeries = [
+      { ...proof, generation: proof.generation + 1 },
+      { ...proof, revision: proof.revision + 1 },
+      { ...proof, undoDepth: proof.undoDepth + 1 },
+      { ...proof, document: start },
+      { ...proof, previousDocument: afterA },
+      null,
+      'not-a-proof',
+    ]
+    for (const forged of forgeries) {
+      let editCalls = 0
+      const result = session.replaceHistoryTip(forged, (baseline) => {
+        editCalls += 1
+        return baseline
+      })
+      expect(result.replaced).toBe(false)
+      expect(result.unchanged).toBe(false)
+      expect(result.reason).not.toBeNull()
+      expect(editCalls).toBe(0)
+    }
+    expect(session.document).toBe(afterA)
+    expect(session.undoDepth).toBe(1)
+  })
+
+  it('capture is null and replace refuses during an active transaction', () => {
+    const { session, afterA } = sessionWithRedoTip()
+    const proof = session.captureHistoryTip()!
+    session.begin()
+    expect(session.captureHistoryTip()).toBeNull()
+    let editCalls = 0
+    const result = session.replaceHistoryTip(proof, (baseline) => {
+      editCalls += 1
+      return baseline
+    })
+    expect(result.replaced).toBe(false)
+    expect(result.reason).toContain('Finish the current edit')
+    expect(editCalls).toBe(0)
+    session.cancel()
+    expect(session.document).toBe(afterA)
+    // The proof is still valid once the gesture ends without committing.
+    expect(session.captureHistoryTip()).not.toBeNull()
+  })
+
+  it('capture is null with empty history', () => {
+    const session = new EditorSession(createSampleDocument())
+    expect(session.captureHistoryTip()).toBeNull()
+  })
+})

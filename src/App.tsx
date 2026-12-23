@@ -95,6 +95,14 @@ import {
 } from './editor/cutFace'
 import { runCutFaceAction } from './editor/cutFaceAction'
 import {
+  adjustCommittedCut,
+  captureCommittedCutAdjustment,
+  cutFaceAffectedCount,
+  describeCommittedCutAdjustment,
+  probeJoinParts,
+  type CommittedCutAdjustment,
+} from './editor/cutFaceAdjust'
+import {
   bevelWidthLimits,
   probeBevelEdge,
   type BevelSegments,
@@ -150,6 +158,7 @@ import {
   faceShadingControlState,
   insetFaceControlState,
   formatBevelWidthValue,
+  formatCutFacePercent,
   parseBevelWidthValue,
   parseCutFacePercent,
   parseEdgeLengthValue,
@@ -2340,6 +2349,17 @@ export default function App() {
     partId: string
     faceId: string
     revision: number
+    /** X7: when set, this preview adjusts the committed cut from its baseline. */
+    postCommit?: CommittedCutAdjustment
+  } | null>(null)
+  // X7 trial: last committed cut that may still be adjusted at the tip.
+  const [committedCutAdjust, setCommittedCutAdjust] =
+    useState<CommittedCutAdjustment | null>(null)
+  // X7 trial: staged Join Parts preview (discard = cancel, zero change).
+  const [joinPartsPreview, setJoinPartsPreview] = useState<{
+    partIds: readonly string[]
+    destinationId: string
+    revision: number
   } | null>(null)
   const [cutFaceDirection, setCutFaceDirection] =
     useState<CutFaceDirection>(0)
@@ -3578,6 +3598,7 @@ export default function App() {
       event.preventDefault()
       if (event.shiftKey) {
         if (session.redo()) {
+          setCommittedCutAdjust(null)
           setStatus('Redo')
         } else {
           setStatus('Nothing to redo')
@@ -3592,6 +3613,7 @@ export default function App() {
         return
       }
       if (session.undo()) {
+        setCommittedCutAdjust(null)
         setStatus('Undo')
       } else {
         setStatus('Nothing to undo')
@@ -4320,18 +4342,22 @@ export default function App() {
     isEditing: session.isEditing,
   })
   const cutFaceFraction = parseCutFacePercent(cutFaceDraft)
+  // X7: post-commit adjustment re-probes the ORIGINAL pre-cut baseline, so
+  // repeated parameter changes never stack on the previous preview/result.
+  const cutFaceProbeDocument =
+    cutFacePreview?.postCommit?.baselineDocument ?? document
   const cutFaceProbe = useMemo(
     () =>
       cutFacePreview !== null && cutFaceFraction !== null
         ? probeCutFace(
-            document,
+            cutFaceProbeDocument,
             cutFacePreview.partId,
             cutFacePreview.faceId,
             cutFaceDirection,
             cutFaceFraction,
           )
         : null,
-    [document, cutFacePreview, cutFaceDirection, cutFaceFraction],
+    [cutFaceProbeDocument, cutFacePreview, cutFaceDirection, cutFaceFraction],
   )
   const cutFacePreviewLineKey =
     cutFaceProbe?.ok === true
@@ -4426,6 +4452,12 @@ export default function App() {
     session.revision,
     selectedPartLocked,
   ])
+  // X7: project replacement (and recovery restore, which swaps generation)
+  // clears adjust/join staging; the tip proof would refuse anyway.
+  useEffect(() => {
+    setCommittedCutAdjust(null)
+    setJoinPartsPreview(null)
+  }, [session.generation])
   // A cut preview is captured against one committed revision and target:
   // mode, point-editing, selection, lock, undo or any competing edit cancels it.
   useEffect(() => {
@@ -7104,12 +7136,78 @@ export default function App() {
   }
 
   const handleCancelCutFace = (): void => {
+    const wasPostCommit = cutFacePreview?.postCommit !== undefined
     setCutFacePreview(null)
-    setStatus('Cut cancelled')
+    setStatus(wasPostCommit ? 'Cut adjustment cancelled' : 'Cut cancelled')
+  }
+
+  // X7: reopen the committed cut's parameter against its original baseline.
+  // Only an unchanged history tip may be replaced; otherwise offer a fresh
+  // preview on the current document (never a silent rewind past later edits).
+  const handleAdjustLastCut = (): void => {
+    if (committedCutAdjust === null) {
+      return
+    }
+    const tip = describeCommittedCutAdjustment(session, committedCutAdjust)
+    if (!tip.available) {
+      setCommittedCutAdjust(null)
+      setSelectedPartIds([committedCutAdjust.partId])
+      setSelectedFaceIds([committedCutAdjust.faceId])
+      setSelectedCornerIds([])
+      setCutFacePreview({
+        partId: committedCutAdjust.partId,
+        faceId: committedCutAdjust.faceId,
+        revision: session.revision,
+      })
+      setCutFaceDirection(committedCutAdjust.direction)
+      setCutFaceDraft(formatCutFacePercent(committedCutAdjust.fraction))
+      setStatus(
+        `${tip.reason ?? 'Adjustment refused'} · fresh cut preview on the current face opened`,
+      )
+      return
+    }
+    setSelectedPartIds([committedCutAdjust.partId])
+    setSelectedFaceIds([committedCutAdjust.faceId])
+    setSelectedCornerIds([])
+    setCutFacePreview({
+      partId: committedCutAdjust.partId,
+      faceId: committedCutAdjust.faceId,
+      revision: session.revision,
+      postCommit: committedCutAdjust,
+    })
+    setCutFaceDirection(committedCutAdjust.direction)
+    setCutFaceDraft(formatCutFacePercent(committedCutAdjust.fraction))
+    setStatus('Adjust last cut · tune the position, then Apply')
   }
 
   const handleCutFaceApply = (): void => {
     if (cutFacePreview === null || cutFaceFraction === null) {
+      return
+    }
+    if (cutFacePreview.postCommit !== undefined) {
+      const result = adjustCommittedCut(
+        session,
+        cutFacePreview.postCommit,
+        { fraction: cutFaceFraction, direction: cutFaceDirection },
+        partViewState,
+      )
+      if (result.mode === 'replaced' || result.mode === 'unchanged') {
+        setCommittedCutAdjust(result.committed)
+        setCutFacePreview(null)
+        setStatus(result.status)
+      } else if (result.mode === 'fresh-preview') {
+        setCommittedCutAdjust(null)
+        setCutFacePreview({
+          partId: result.partId,
+          faceId: result.faceId,
+          revision: session.revision,
+        })
+        setStatus(
+          `${result.reason} · fresh cut preview opened — applying cuts the current face again`,
+        )
+      } else {
+        setStatus(result.reason)
+      }
       return
     }
     const result = runCutFaceAction({
@@ -7126,6 +7224,17 @@ export default function App() {
       setSelectedFaceIds([result.retainedFaceId])
       setSelectedCornerIds([])
       setCutFacePreview(null)
+      // X7: remember the just-committed cut (baseline = pre-apply document)
+      // so it can be adjusted at the proven history tip.
+      setCommittedCutAdjust(
+        captureCommittedCutAdjustment(session, {
+          baselineDocument: document,
+          partId: cutFacePreview.partId,
+          faceId: cutFacePreview.faceId,
+          direction: cutFaceDirection,
+          fraction: cutFaceFraction,
+        }),
+      )
     } else if (result.status.startsWith('Cut preview cancelled')) {
       setCutFacePreview(null)
     }
@@ -8151,6 +8260,7 @@ export default function App() {
       return
     }
     if (session.undo()) {
+      setCommittedCutAdjust(null)
       setStatus('Undo')
     } else {
       setStatus('Nothing to undo')
@@ -8159,6 +8269,7 @@ export default function App() {
 
   const handleRedo = (): void => {
     if (session.redo()) {
+      setCommittedCutAdjust(null)
       setStatus('Redo')
     } else {
       setStatus('Nothing to redo')
@@ -9875,6 +9986,37 @@ export default function App() {
         setStatus('Group unchanged')
       }
     })
+  }
+
+  // X7: staged join preview — probing builds and discards the joined
+  // document; the session only changes on Apply (existing action below).
+  const joinPartsProbe = useMemo(
+    () =>
+      joinPartsPreview !== null
+        ? probeJoinParts(document, {
+            partIds: joinPartsPreview.partIds,
+            destinationId: joinPartsPreview.destinationId,
+            viewState: partViewState,
+          })
+        : null,
+    [document, joinPartsPreview, partViewState],
+  )
+
+  const handleOpenJoinPartsPreview = (): void => {
+    if (joinDestinationPart === null) {
+      return
+    }
+    setJoinPartsPreview({
+      partIds: [...selectedPartIds],
+      destinationId: joinDestinationPart.id,
+      revision: session.revision,
+    })
+    setStatus('Join preview · review the affected parts, then Apply or Cancel')
+  }
+
+  const handleCancelJoinPartsPreview = (): void => {
+    setJoinPartsPreview(null)
+    setStatus('Join preview cancelled · no parts changed')
   }
 
   const handleJoinParts = (): void => {
@@ -14764,6 +14906,18 @@ export default function App() {
                     Cut Face
                   </button>
                 )}
+                {committedCutAdjust !== null && cutFacePreview === null && (
+                  <button
+                    type="button"
+                    data-cut-face-adjust=""
+                    aria-label="Adjust last cut"
+                    title="Re-tune the last cut from its original face · one undo step"
+                    disabled={session.isEditing}
+                    onClick={handleAdjustLastCut}
+                  >
+                    Adjust last cut
+                  </button>
+                )}
                 {effectiveFaceIds.length < 2 &&
                   SHAPE_FACE_ACTIONS.map((action) => (
                     <button
@@ -14926,7 +15080,7 @@ export default function App() {
                     {cutFaceFraction === null
                       ? 'Enter a position between 5% and 95%'
                       : cutFaceProbe?.ok === true
-                        ? `Cut from (${cutFaceProbe.preview.newVertexPositions[0].x.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[0].y.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[0].z.toFixed(2)}) to (${cutFaceProbe.preview.newVertexPositions[1].x.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[1].y.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[1].z.toFixed(2)})`
+                        ? `${cutFacePreview.postCommit !== undefined ? 'Adjusting from the original face · ' : ''}Affects ${cutFaceAffectedCount(cutFaceProbe.preview)} face(s) · Cut from (${cutFaceProbe.preview.newVertexPositions[0].x.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[0].y.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[0].z.toFixed(2)}) to (${cutFaceProbe.preview.newVertexPositions[1].x.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[1].y.toFixed(2)}, ${cutFaceProbe.preview.newVertexPositions[1].z.toFixed(2)})`
                         : (cutFaceProbe?.reason ?? 'Cut Face unavailable')}
                   </span>
                 </div>
@@ -15204,9 +15358,10 @@ export default function App() {
                     aria-label="Join destination part"
                     value={joinDestinationPart?.id ?? ''}
                     disabled={selectedParts.length < 2}
-                    onChange={(event) =>
+                    onChange={(event) => {
                       setJoinDestinationId(event.target.value || null)
-                    }
+                      setJoinPartsPreview(null)
+                    }}
                   >
                     {selectedParts.map((part) => (
                       <option key={part.id} value={part.id}>
@@ -15235,7 +15390,61 @@ export default function App() {
                   >
                     Join Parts
                   </button>
+                  <button
+                    type="button"
+                    data-join-parts-preview=""
+                    aria-label="Preview Join Parts"
+                    title="Inspect the destructive join before applying it"
+                    disabled={
+                      joinPartsBlockReason !== null ||
+                      joinPartsPreview !== null
+                    }
+                    onClick={handleOpenJoinPartsPreview}
+                  >
+                    Preview join
+                  </button>
                 </div>
+                {joinPartsPreview !== null && (
+                  <div
+                    className="join-preview-control"
+                    data-join-preview-control=""
+                    role="group"
+                    aria-label="Join Parts preview"
+                  >
+                    <span className="panel-hint" data-join-preview-hint="">
+                      {joinPartsProbe?.ok === true
+                        ? `Join affects ${joinPartsProbe.preview.affectedPartCount} parts · removes ${joinPartsProbe.preview.removedPartCount} · destination keeps ${joinPartsProbe.preview.destinationFaceCount} faces`
+                        : (joinPartsProbe?.reason ?? 'Join preview unavailable')}
+                    </span>
+                    <button
+                      type="button"
+                      data-join-preview-apply=""
+                      aria-label="Apply Join Parts preview"
+                      disabled={
+                        joinPartsProbe?.ok !== true ||
+                        session.revision !== joinPartsPreview.revision ||
+                        joinPartsPreview.partIds.join('\u0000') !==
+                          selectedPartIds.join('\u0000') ||
+                        joinPartsPreview.destinationId !==
+                          joinDestinationPart?.id
+                      }
+                      onClick={() => {
+                        setJoinPartsPreview(null)
+                        handleJoinParts()
+                      }}
+                    >
+                      Apply join
+                    </button>
+                    <button
+                      type="button"
+                      data-join-preview-cancel=""
+                      aria-label="Cancel Join Parts preview"
+                      onClick={handleCancelJoinPartsPreview}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
                 {joinPartsBlockReason !== null && (
                   <span className="panel-hint" data-join-block-reason="">
                     {joinPartsBlockReason}
