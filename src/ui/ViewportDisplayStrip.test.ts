@@ -396,6 +396,77 @@ describe('ViewportDisplayStrip', () => {
     })
   })
 
+  it('X2: exposes Frame selection/scene and Solo within one reach, with scene fallback title', () => {
+    const bare = renderStrip().markup
+    expect(bare).not.toContain('data-viewport-display-frame-selection')
+    expect(bare).not.toContain('data-viewport-display-solo')
+
+    const fallback = renderStrip({
+      onFrameSelection: vi.fn(),
+      onFrameScene: vi.fn(),
+      canFrameSelection: false,
+      canFrameScene: true,
+      onToggleSolo: vi.fn(),
+      canSolo: false,
+      soloActive: false,
+    }).markup
+    const frameSel = tag(fallback, 'data-viewport-display-frame-selection')
+    expect(frameSel).toContain('title="No selection — frames the scene instead"')
+    expect(frameSel).not.toContain('disabled')
+    expect(buttonText(fallback, 'data-viewport-display-frame-selection')).toBe('Frame selection')
+    expect(buttonText(fallback, 'data-viewport-display-frame-scene')).toBe('Frame scene')
+    expect(tag(fallback, 'data-viewport-display-frame-scene')).not.toContain('disabled')
+    const solo = tag(fallback, 'data-viewport-display-solo')
+    expect(solo).toContain('aria-pressed="false"')
+    expect(solo).toContain('disabled')
+    expect(buttonText(fallback, 'data-viewport-display-solo')).toBe('Solo')
+
+    const active = renderStrip({
+      onFrameSelection: vi.fn(),
+      canFrameSelection: true,
+      canFrameScene: true,
+      onToggleSolo: vi.fn(),
+      soloActive: true,
+      soloTargetLabel: 'handL',
+    }).markup
+    expect(tag(active, 'data-viewport-display-frame-selection')).toContain(
+      'title="Center the selected part or group in the viewport"',
+    )
+    expect(tag(active, 'data-viewport-display-solo')).toContain('aria-pressed="true"')
+    expect(tag(active, 'data-viewport-display-solo')).not.toContain('disabled')
+    expect(buttonText(active, 'data-viewport-display-solo')).toBe('Exit Solo')
+    expect(active).toContain('data-solo="true"')
+    // Frame/Solo sit in the permanent row: before the Options anchor.
+    expect(active.indexOf('data-viewport-display-frame-selection')).toBeLessThan(
+      active.indexOf('data-viewport-display-options-trigger'),
+    )
+    expect(active.indexOf('data-viewport-display-solo')).toBeLessThan(
+      active.indexOf('data-viewport-display-options-trigger'),
+    )
+    // F4: masked-editability hint is shown only while solo is active.
+    expect(active).toContain('data-viewport-display-solo-hint')
+    expect(active).toContain('Solo masks the viewport only')
+    expect(active).toContain('still be edited')
+    expect(fallback).not.toContain('data-viewport-display-solo-hint')
+  })
+
+  it('X2/F1+F5: Solo disabled reasons (Render/hidden/empty) surface as titles', () => {
+    for (const reason of [
+      'Solo is unavailable in Render',
+      'Target is hidden — unhide to solo',
+      'Selected group has no parts to solo',
+    ]) {
+      const { markup } = renderStrip({
+        onToggleSolo: vi.fn(),
+        canSolo: false,
+        soloDisabledReason: reason,
+      })
+      const solo = tag(markup, 'data-viewport-display-solo')
+      expect(solo).toContain('disabled')
+      expect(solo).toContain(`title="${reason}"`)
+    }
+  })
+
   it('registers no duplicate shortcuts or global document listeners', () => {
     const source = readFileSync(
       new URL('./ViewportDisplayStrip.tsx', import.meta.url),

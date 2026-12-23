@@ -131,6 +131,18 @@ export interface ViewportDisplayStripProps {
   readonly rigDisplayScope?: RigDisplayScope
   readonly selectedRigScope?: Extract<RigDisplayScope, { kind: 'hierarchy' }> | null
   readonly onRigDisplayScopeChange?: (scope: RigDisplayScope) => void
+  /** X2: existing viewport frame paths; rendered only when handlers given. */
+  readonly onFrameSelection?: () => void
+  readonly onFrameScene?: () => void
+  readonly canFrameSelection?: boolean
+  readonly canFrameScene?: boolean
+  /** X2: transient solo layer; rendered only when handler given. */
+  readonly soloActive?: boolean
+  readonly canSolo?: boolean
+  /** Why Solo is disabled (Render / no target / empty / hidden), if known. */
+  readonly soloDisabledReason?: string | null
+  readonly soloTargetLabel?: string | null
+  readonly onToggleSolo?: () => void
 }
 
 export default function ViewportDisplayStrip({
@@ -143,6 +155,15 @@ export default function ViewportDisplayStrip({
   rigDisplayScope = { kind: 'all' },
   selectedRigScope = null,
   onRigDisplayScopeChange,
+  onFrameSelection,
+  onFrameScene,
+  canFrameSelection = false,
+  canFrameScene = false,
+  soloActive = false,
+  canSolo = false,
+  soloDisabledReason = null,
+  soloTargetLabel = null,
+  onToggleSolo,
 }: ViewportDisplayStripProps) {
   const caps: ViewportDisplayCapabilities = {
     ...DEFAULT_VIEWPORT_DISPLAY_CAPABILITIES,
@@ -200,6 +221,7 @@ export default function ViewportDisplayStrip({
       data-mesh-mode={state.meshMode}
       data-wire-mode={state.lastWireMode}
       data-clean-view={state.cleanView ? 'true' : 'false'}
+      data-solo={soloActive ? 'true' : 'false'}
       data-capability-xray={caps.xray ? 'true' : 'false'}
       data-capability-grid={caps.grid ? 'true' : 'false'}
       data-capability-edges={caps.edges ? 'true' : 'false'}
@@ -283,6 +305,64 @@ export default function ViewportDisplayStrip({
       >
         {state.cleanView ? 'Exit Clean View' : 'Clean View'}
       </button>
+
+      {onFrameSelection !== undefined && (
+        <button
+          type="button"
+          className="viewport-display-strip__button viewport-display-strip__button--frame-selection"
+          data-viewport-display-frame-selection=""
+          disabled={!canFrameSelection && !canFrameScene}
+          title={
+            canFrameSelection
+              ? 'Center the selected part or group in the viewport'
+              : 'No selection — frames the scene instead'
+          }
+          onClick={onFrameSelection}
+        >
+          Frame selection
+        </button>
+      )}
+      {onFrameScene !== undefined && (
+        <button
+          type="button"
+          className="viewport-display-strip__button viewport-display-strip__button--frame-scene"
+          data-viewport-display-frame-scene=""
+          disabled={!canFrameScene}
+          title="Center visible geometry in the viewport"
+          onClick={onFrameScene}
+        >
+          Frame scene
+        </button>
+      )}
+      {onToggleSolo !== undefined && (
+        <button
+          type="button"
+          className="viewport-display-strip__button viewport-display-strip__button--solo"
+          data-viewport-display-solo=""
+          aria-pressed={soloActive}
+          disabled={!soloActive && !canSolo}
+          title={
+            soloActive
+              ? `Exit Solo${soloTargetLabel ? ` (${soloTargetLabel})` : ''} — restore the previous visible set`
+              : canSolo
+                ? 'Show only the selected part or group temporarily'
+                : (soloDisabledReason ?? 'Select a part or group to solo')
+          }
+          onClick={onToggleSolo}
+        >
+          {soloActive ? 'Exit Solo' : 'Solo'}
+        </button>
+      )}
+      {soloActive && onToggleSolo !== undefined && (
+        <span
+          className="viewport-display-strip__solo-hint"
+          role="status"
+          data-viewport-display-solo-hint=""
+        >
+          Solo masks the viewport only — masked parts can still be edited
+          from the tree/fields
+        </span>
+      )}
 
       <span className="viewport-display-strip__anchor viewport-display-strip__anchor--options">
         <button

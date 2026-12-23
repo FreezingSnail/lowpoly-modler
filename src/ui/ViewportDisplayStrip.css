@@ -146,6 +146,13 @@
   box-shadow: inset 1px 0 0 var(--putty-0, #ded7c2);
 }
 
+.viewport-display-strip__solo-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink, #1b1a16);
+  white-space: normal;
+}
+
 .viewport-display-strip__rig-scope {
   display: flex;
   flex-wrap: wrap;

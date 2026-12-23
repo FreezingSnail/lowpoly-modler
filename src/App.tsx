@@ -500,6 +500,17 @@ import {
 } from './viewport/rigViewport'
 import { buildRigDisplay } from './viewport/rigDisplayModel'
 import ViewportDisplayStrip from './ui/ViewportDisplayStrip'
+import {
+  SOLO_BLOCK_REASONS,
+  composeCaptureHiddenPartIds,
+  composeViewportHiddenPartIds,
+  evaluateSoloCandidate,
+  reconcileSoloTarget,
+  resolveStripFrameAction,
+  soloDisplayName,
+  workspaceAllowsSolo,
+  type SoloTarget,
+} from './ui/viewportSolo'
 import WorkspaceShell, {
   type WorkspaceShellHandle,
 } from './ui/WorkspaceShell'
@@ -2249,6 +2260,8 @@ export default function App() {
   const [lockedPartIds, setLockedPartIds] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   )
+  /** X2: transient solo layer (session UI only; never persisted/dirty). */
+  const [soloTarget, setSoloTarget] = useState<SoloTarget | null>(null)
   // vxdf.8: session-only rig hierarchy search/collapse/mask/collection state.
   // Selection is derived from the existing selected-node state below.
   const [rigTreeState, setRigTreeState] = useState<RigTreeState>(() =>
@@ -3821,18 +3834,89 @@ export default function App() {
   const rigViewportIsolatedJointId = rigIsolationAllowlistHasExtras
     ? null
     : rigControlsMask.isolationRootId
-  const effectiveHiddenPartIds = useMemo(() => {
-    const meshHidden = rigMeshMask.hiddenIds
-    let next: Set<string> | null = null
+  // X2: a deleted solo target (or emptied subtree) auto-clears the layer.
+  const effectiveSoloTarget = useMemo(
+    () => reconcileSoloTarget(document, soloTarget),
+    [document, soloTarget],
+  )
+  useEffect(() => {
+    if (soloTarget !== null && effectiveSoloTarget === null) {
+      setSoloTarget(null)
+    }
+  }, [soloTarget, effectiveSoloTarget])
+  // F1 defense-in-depth: solo never survives in Render, however entered.
+  useEffect(() => {
+    if (workspaceState.workspace === 'render') {
+      setSoloTarget(null)
+    }
+  }, [workspaceState.workspace])
+  const effectiveHiddenPartIds = useMemo(
+    () =>
+      composeViewportHiddenPartIds({
+        document,
+        explicitHiddenPartIds: hiddenPartIds,
+        rigMeshHiddenPartIds: rigMeshMask.hiddenIds,
+        soloTarget: effectiveSoloTarget,
+      }),
+    [document, hiddenPartIds, rigMeshMask.hiddenIds, effectiveSoloTarget],
+  )
+  const sceneHasVisibleGeometry = hasVisibleGeometry(document, effectiveHiddenPartIds)
+  // F5: solo eligibility against the pre-solo visible set (explicit ∪ rig).
+  const soloCandidate = useMemo(() => {
+    const visiblePartIds = new Set<string>()
     for (const part of document.parts) {
-      if (meshHidden.has(part.id) && !hiddenPartIds.has(part.id)) {
-        next ??= new Set(hiddenPartIds)
-        next.add(part.id)
+      if (!hiddenPartIds.has(part.id) && !rigMeshMask.hiddenIds.has(part.id)) {
+        visiblePartIds.add(part.id)
       }
     }
-    return next ?? hiddenPartIds
-  }, [document.parts, hiddenPartIds, rigMeshMask.hiddenIds])
-  const sceneHasVisibleGeometry = hasVisibleGeometry(document, effectiveHiddenPartIds)
+    return evaluateSoloCandidate({
+      document,
+      nodeId: selectedNodeId,
+      workspace: workspaceState.workspace,
+      visiblePartIds,
+    })
+  }, [document, hiddenPartIds, rigMeshMask.hiddenIds, selectedNodeId, workspaceState.workspace])
+  const handleToggleStripSolo = (): void => {
+    if (effectiveSoloTarget !== null) {
+      setSoloTarget(null)
+      setStatus('Solo off · previous visible set restored')
+      return
+    }
+    // F1: enabling solo is refused in Render regardless of strip state.
+    if (!workspaceAllowsSolo(workspaceState.workspace)) {
+      setStatus(SOLO_BLOCK_REASONS.render)
+      return
+    }
+    if (!soloCandidate.ok) {
+      setStatus(SOLO_BLOCK_REASONS[soloCandidate.reason])
+      return
+    }
+    setSoloTarget(soloCandidate.target)
+    setStatus(
+      `Solo · showing only ${soloDisplayName(document, soloCandidate.target)} · ` +
+        'viewport mask only — masked parts stay editable from the tree/fields',
+    )
+  }
+  // F3: the strip frame button derives from resolveStripFrameAction, fed by
+  // live selection bounds (hidden/empty selections report none → scene).
+  const stripFrameAction = resolveStripFrameAction({
+    hasSelectionBounds: viewportRef.current?.getSelectionBounds?.() != null,
+    hasSceneGeometry: sceneHasVisibleGeometry,
+  })
+  const handleStripFrameSelection = (): void => {
+    const action = resolveStripFrameAction({
+      hasSelectionBounds: viewportRef.current?.getSelectionBounds?.() != null,
+      hasSceneGeometry: hasVisibleGeometry(document, effectiveHiddenPartIds),
+    })
+    if (action === 'selection') {
+      viewportRef.current?.frameSelection()
+    } else if (action === 'scene') {
+      viewportRef.current?.frameScene()
+      if (primaryPartId !== null || selectedGroupId !== null) {
+        setStatus('Selection has no visible geometry — framed scene')
+      }
+    }
+  }
   const selectedNodeRigLocked = rigTargetLocked(selectedNodeId)
   const selectedNodeRigHidden = rigTargetHidden(selectedNodeId)
   const selectedNodeRigReason = selectedNodeRigLocked
@@ -4713,6 +4797,14 @@ export default function App() {
       }
       if (result.changed) {
         const previousWorkspace = workspaceStateRef.current.workspace
+        // F1 (central): any transition into or out of Render clears solo,
+        // covering exits that bypass returnFromRender (Build/Shape/etc.).
+        if (
+          previousWorkspace === 'render' ||
+          result.state.workspace === 'render'
+        ) {
+          setSoloTarget(null)
+        }
         workspaceStateRef.current = result.state
         setWorkspaceState(result.state)
         setEditorMode(workspaceEditorMode(result.state))
@@ -9339,6 +9431,7 @@ export default function App() {
     setSelectedCornerIds([])
     setHoveredFace(null)
     setHiddenPartIds(new Set<string>())
+    setSoloTarget(null)
     setRestoreHiddenSubset([])
     setLockedPartIds(new Set<string>())
     // Project-owned async feedback and simplify state belong to the replaced
@@ -13178,6 +13271,8 @@ export default function App() {
     // and pivot toggles are transient and cannot run there. Staged poses are
     // refused by the reducer before we reach this point.
     clearAnimateState()
+    // X2: solo is editor-only; Render presentation never inherits it.
+    setSoloTarget(null)
     setStatus(
       `Render · presentation view · returns to ${renderReturnDestinationLabel(result.state)}`,
     )
@@ -13188,6 +13283,9 @@ export default function App() {
     if (!result.ok || !result.changed) {
       return
     }
+    // X2: solo does not survive a Render round trip (cleared on entry too);
+    // existing camera pivot/snapshot restore behavior is untouched.
+    setSoloTarget(null)
     setStatus(`Returned to ${workspaceDestinationLabel(result.state)}`)
   }
 
@@ -14293,6 +14391,21 @@ export default function App() {
               rigDisplayScope={rigDisplayScope}
               selectedRigScope={selectedRigScope}
               onRigDisplayScopeChange={setRigDisplayScope}
+              onFrameSelection={handleStripFrameSelection}
+              onFrameScene={() => viewportRef.current?.frameScene()}
+              canFrameSelection={stripFrameAction === 'selection'}
+              canFrameScene={sceneHasVisibleGeometry}
+              soloActive={effectiveSoloTarget !== null}
+              canSolo={soloCandidate.ok}
+              soloDisabledReason={
+                soloCandidate.ok ? null : SOLO_BLOCK_REASONS[soloCandidate.reason]
+              }
+              soloTargetLabel={
+                effectiveSoloTarget === null
+                  ? null
+                  : soloDisplayName(document, effectiveSoloTarget)
+              }
+              onToggleSolo={handleToggleStripSolo}
             />
           }
           stage={
@@ -14492,7 +14605,10 @@ export default function App() {
               onToggle={handleToggleOutputMonitor}
               document={live.renderedDocument}
               activeClip={activeClip}
-              hiddenPartIds={hiddenPartIds}
+              hiddenPartIds={composeCaptureHiddenPartIds(
+                hiddenPartIds,
+                effectiveSoloTarget,
+              )}
               outputCameraId={selectedOutputCameraId}
               viewportPose={outputMonitorViewportPose}
               onCaptureCurrentView={handleCaptureOutputMonitorView}

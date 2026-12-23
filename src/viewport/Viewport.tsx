@@ -5855,12 +5855,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       let box = combinePartBounds(partIds, (partId) =>
         documentScene.getPartWorldBounds(partId),
       )
-      if (
-        box === null &&
-        groupId === null &&
-        documentScene.root.children.length > 0
-      ) {
+      // X2/F2: a hidden/empty selection of any kind (incl. a selected group)
+      // falls back to the visible scene bounds; with no geometry at all the
+      // camera stays untouched — frame(null) would reset target/pivot to origin.
+      if (box === null && documentScene.root.children.length > 0) {
         box = documentScene.visibleBounds()
+      }
+      if (box === null || box.isEmpty()) {
+        return
       }
       cameraRig.frame(box)
       notifyCameraChanged()
