@@ -4422,6 +4422,44 @@
   text-align: center;
 }
 
+/* X9 duplicate-along-axis row (axis buttons + count/spacing + preview). */
+.duplicate-along-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.duplicate-along-label {
+  color: var(--putty-dark);
+  font-family: 'Lucida Console', 'Courier New', monospace;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.duplicate-along-actions button {
+  padding-inline: 6px;
+  text-align: center;
+}
+
+.duplicate-along-actions button[aria-pressed='true'] {
+  outline: 1px solid var(--putty-dark);
+}
+
+.duplicate-along-actions input {
+  width: 56px;
+  min-width: 0;
+}
+
+.duplicate-along-hint {
+  color: var(--putty-dark);
+  font-size: 11px;
+}
+
 .align-actions {
   /* Grid children default to min-width:auto; allow the nowrap label to
      ellipsize instead of pushing the axis buttons outside the panel. */

@@ -124,7 +124,7 @@ function requireFiniteNumber(value: number, label: string): void {
 
 function requireAxis(axis: MirrorAxis): void {
   if (!MIRROR_AXES.includes(axis)) {
-    throw new Error(`Cannot mirror part: axis must be one of x, y, z`)
+    throw new Error(`Cannot duplicate/mirror: axis must be one of x, y, z`)
   }
 }
 
@@ -1401,4 +1401,406 @@ export function mirrorGroupEdit(
   options: MirrorGroupOptions,
 ): DocumentEdit {
   return (document) => mirrorGroup(document, groupId, axis, options).document
+}
+
+/**
+ * X9 trial: guarded duplicate-along-axis and mirrored-counterpart entry
+ * points built on {@link duplicatePart}/{@link duplicateGroup} and
+ * {@link mirrorPart}/{@link mirrorGroup}. Unlike the raw copy primitives
+ * above (which silently start copies without animation tracks), these
+ * reject rigged/keyed sources outright, matching the scripting layer's
+ * `linear-array`/`mirror-group` policy: mirrored or repeated animation
+ * is unsupported and must never be silently dropped.
+ */
+
+/**
+ * Hard cap on duplicate-along-axis roots: total roots incl. source (max 64).
+ * This bounds roots only — a group source expands per copy, so the expanded
+ * node count is separately capped by {@link MAX_DUPLICATE_ALONG_AXIS_EXPANDED_NODES}.
+ */
+export const MAX_DUPLICATE_ALONG_AXIS_TOTAL = 64
+
+/** Cap on expanded new nodes (subtree nodes × copies) for one row/mirror. */
+export const MAX_DUPLICATE_ALONG_AXIS_EXPANDED_NODES = 4096
+
+export interface DuplicateAlongAxisOptions {
+  axis: MirrorAxis
+  /** Signed parent-space spacing per step; negative extends the other way. */
+  spacing: number
+  /** Total nodes in the row including the source at step 0. Integer 1..64. */
+  count: number
+  /** Optional id base; defaults per source kind (see implementation). */
+  idPrefix?: string
+  /** Host lock set (session view state); any locked subtree node rejects. */
+  lockedNodeIds?: ReadonlySet<string>
+}
+
+export interface DuplicateAlongAxisResult {
+  document: ProjectDocument
+  /** New root ids for steps 1..count-1, in row order. */
+  copiedRootIds: string[]
+}
+
+export interface MirrorCounterpartOptions {
+  idPrefix?: string
+  lockedNodeIds?: ReadonlySet<string>
+}
+
+export interface MirrorCounterpartResult {
+  document: ProjectDocument
+  /** Id of the mirrored part (part source) or root group (group source). */
+  nodeId: string
+  partIdBySourceId: ReadonlyMap<string, string>
+  groupIdBySourceId: ReadonlyMap<string, string>
+}
+
+/** Ancestor group ids of a part/group source, nearest first. */
+function ancestorGroupIdsOf(
+  document: ProjectDocument,
+  nodeId: string,
+): string[] {
+  const part = document.parts.find((candidate) => candidate.id === nodeId)
+  const group = document.groups.find((candidate) => candidate.id === nodeId)
+  let parentId: string | null =
+    part !== undefined ? part.parentGroupId : (group?.parentGroupId ?? null)
+  const ancestors: string[] = []
+  const seen = new Set<string>()
+  while (parentId !== null && !seen.has(parentId)) {
+    seen.add(parentId)
+    ancestors.push(parentId)
+    parentId =
+      document.groups.find((candidate) => candidate.id === parentId)
+        ?.parentGroupId ?? null
+  }
+  return ancestors
+}
+
+/**
+ * Expanded size of a duplicate-along-axis row: subtree size × copies.
+ * Pure preview math shared by the editor cap and the UI readout.
+ */
+export function duplicateAlongAxisExpansion(
+  document: ProjectDocument,
+  nodeId: string,
+  count: number,
+): {
+  sourceNodes: number
+  sourceFaces: number
+  newRoots: number
+  newNodes: number
+  newFaces: number
+} {
+  if (!Number.isInteger(count) || count < 1) {
+    throw new Error(
+      `Cannot duplicate along axis: count must be a positive integer, got ${count}`,
+    )
+  }
+  const part = document.parts.find((candidate) => candidate.id === nodeId)
+  let sourceNodes: number
+  let sourceFaces: number
+  if (part !== undefined) {
+    sourceNodes = 1
+    sourceFaces = part.mesh.faces.length
+  } else {
+    const subtree = collectGroupSubtree(document, nodeId)
+    sourceNodes = subtree.groups.length + subtree.parts.length
+    sourceFaces = subtree.parts.reduce(
+      (total, candidate) => total + candidate.mesh.faces.length,
+      0,
+    )
+  }
+  const copies = count - 1
+  return {
+    sourceNodes,
+    sourceFaces,
+    newRoots: copies,
+    newNodes: copies * sourceNodes,
+    newFaces: copies * sourceFaces,
+  }
+}
+
+function subtreeNodeIdsOf(
+  document: ProjectDocument,
+  nodeId: string,
+): { nodeIds: Set<string>; partIds: Set<string> } {
+  if (document.parts.some((part) => part.id === nodeId)) {
+    return { nodeIds: new Set([nodeId]), partIds: new Set([nodeId]) }
+  }
+  const subtree = collectGroupSubtree(document, nodeId)
+  return {
+    nodeIds: new Set([
+      ...subtree.groups.map((group) => group.id),
+      ...subtree.parts.map((part) => part.id),
+    ]),
+    partIds: new Set(subtree.parts.map((part) => part.id)),
+  }
+}
+
+/**
+ * Reject keyed, Shared Rig member, or (when a lock set is supplied) locked
+ * subtrees. Runs before any copy is built, so a refusal never mutates.
+ */
+function requireCopyableSubtree(
+  document: ProjectDocument,
+  nodeId: string,
+  operation: string,
+  lockedNodeIds: ReadonlySet<string> | undefined,
+): { nodeIds: Set<string>; partIds: Set<string> } {
+  const subtree = subtreeNodeIdsOf(document, nodeId)
+  const ancestors = ancestorGroupIdsOf(document, nodeId)
+  const ancestorSet = new Set(ancestors)
+  if (lockedNodeIds !== undefined) {
+    for (const id of ancestors) {
+      if (lockedNodeIds.has(id)) {
+        throw new Error(
+          `Cannot ${operation} "${nodeId}": ancestor group "${id}" is locked`,
+        )
+      }
+    }
+    for (const id of subtree.nodeIds) {
+      if (lockedNodeIds.has(id)) {
+        throw new Error(
+          `Cannot ${operation} "${nodeId}": node "${id}" is locked`,
+        )
+      }
+    }
+  }
+  for (const clip of document.clips ?? []) {
+    for (const track of clip.tracks) {
+      if (track.keys.length > 0 && subtree.nodeIds.has(track.nodeId)) {
+        throw new Error(
+          `Cannot ${operation} "${nodeId}": "${track.nodeId}" has authored keys in clip "${clip.id}"; ${operation} does not copy animation (rig copying is unsupported)`,
+        )
+      }
+    }
+  }
+  const rig = document.sharedRig
+  if (rig !== undefined) {
+    const scoped = new Set([...subtree.nodeIds, ...ancestorSet])
+    if (ancestorSet.has(rig.rootGroupId)) {
+      throw new Error(
+        `Cannot ${operation} "${nodeId}": ancestor group "${rig.rootGroupId}" is the Shared Rig root of "${rig.exportNamespace}"; ${operation} does not copy Shared Rig membership`,
+      )
+    }
+    if (subtree.nodeIds.has(rig.rootGroupId)) {
+      throw new Error(
+        `Cannot ${operation} "${nodeId}": "${rig.rootGroupId}" is the Shared Rig root of "${rig.exportNamespace}"; ${operation} does not copy Shared Rig membership`,
+      )
+    }
+    for (const control of rig.controls) {
+      if (scoped.has(control.groupId)) {
+        const where = ancestorSet.has(control.groupId) ? 'ancestor group' : 'group'
+        throw new Error(
+          `Cannot ${operation} "${nodeId}": ${where} "${control.groupId}" is a Shared Rig control ("${control.bindingName}") of "${rig.exportNamespace}"; ${operation} does not copy Shared Rig membership`,
+        )
+      }
+    }
+  }
+  return subtree
+}
+
+function offsetPartAlongAxis(
+  document: ProjectDocument,
+  partId: string,
+  axis: MirrorAxis,
+  delta: number,
+): ProjectDocument {
+  return {
+    ...document,
+    parts: document.parts.map((part) =>
+      part.id === partId
+        ? { ...part, position: { ...part.position, [axis]: part.position[axis] + delta } }
+        : part,
+    ),
+  }
+}
+
+/**
+ * Duplicate a part or group along one parent-space axis: step k sits at
+ * source + k*spacing along `axis` (negative spacing extends opposite).
+ * `count` includes the source, so `count: 1` is a validated no-op.
+ * The whole row is one pure document transform, so applying it through
+ * the session is exactly one undo step. Copies get independent ids and
+ * paint via the underlying copy primitives (owned/imported texture
+ * pages copied by value; shared atlas faces get fresh slots on the
+ * shared page — slots independent, page still shared).
+ */
+export function duplicateAlongAxis(
+  document: ProjectDocument,
+  nodeId: string,
+  options: DuplicateAlongAxisOptions,
+): DuplicateAlongAxisResult {
+  requireAxis(options.axis)
+  if (!Number.isInteger(options.count) || options.count < 1 || options.count > MAX_DUPLICATE_ALONG_AXIS_TOTAL) {
+    throw new Error(
+      `Cannot duplicate along axis: count must be an integer between 1 and ${MAX_DUPLICATE_ALONG_AXIS_TOTAL} (including the source), got ${options.count}`,
+    )
+  }
+  if (!Number.isFinite(options.spacing) || options.spacing === 0) {
+    throw new Error(
+      `Cannot duplicate along axis: spacing must be a finite non-zero number, got ${options.spacing}`,
+    )
+  }
+  const subtree = requireCopyableSubtree(
+    document,
+    nodeId,
+    'duplicate along axis',
+    options.lockedNodeIds,
+  )
+  if (options.count === 1) {
+    return { document, copiedRootIds: [] }
+  }
+
+  // Finite preflight: every stepped root position must be finite before
+  // anything is built, so this pure function never returns/throws midway
+  // through assembling an invalid document.
+  const sourceRoot =
+    document.parts.find((candidate) => candidate.id === nodeId) ??
+    document.groups.find((candidate) => candidate.id === nodeId)
+  const sourceAxisPosition = sourceRoot?.position[options.axis] ?? 0
+  for (let step = 1; step < options.count; step += 1) {
+    const stepped = sourceAxisPosition + step * options.spacing
+    if (!Number.isFinite(stepped)) {
+      throw new Error(
+        `Cannot duplicate along axis: stepped position for step ${step} is not finite (spacing ${options.spacing} is too large)`,
+      )
+    }
+  }
+
+  const expansion = duplicateAlongAxisExpansion(document, nodeId, options.count)
+  if (expansion.newNodes > MAX_DUPLICATE_ALONG_AXIS_EXPANDED_NODES) {
+    throw new Error(
+      `Cannot duplicate along axis: ${options.count} total roots would create ${expansion.newNodes} new nodes (${expansion.sourceNodes} source nodes × ${expansion.newRoots} copies), exceeding the cap of ${MAX_DUPLICATE_ALONG_AXIS_EXPANDED_NODES} expanded nodes`,
+    )
+  }
+
+  const taken = collectNodeIds(document)
+  let working = document
+  const copiedRootIds: string[] = []
+
+  if (subtree.partIds.has(nodeId) && !document.groups.some((g) => g.id === nodeId)) {
+    const source = requirePart(document, nodeId)
+    for (let step = 1; step < options.count; step += 1) {
+      const base = options.idPrefix !== undefined
+        ? `${options.idPrefix}-${step}`
+        : `${nodeId}-along-${options.axis}-${step}`
+      const id = claimId(base, taken)
+      const result = duplicatePart(working, nodeId, {
+        id,
+        name: `${source.name} along ${options.axis} ${step}`,
+      })
+      working = offsetPartAlongAxis(
+        result.document,
+        id,
+        options.axis,
+        step * options.spacing,
+      )
+      copiedRootIds.push(id)
+    }
+    return { document: working, copiedRootIds }
+  }
+
+  const subtreeGroups = collectGroupSubtree(document, nodeId)
+  const sourceNodes = [...subtreeGroups.groups, ...subtreeGroups.parts]
+  for (let step = 1; step < options.count; step += 1) {
+    const prefix = options.idPrefix !== undefined
+      ? `${options.idPrefix}-${step}`
+      : `${nodeId}-along-${options.axis}-${step}`
+    // Claim the root id first so a collision degrades deterministically
+    // instead of failing mid-row; descendant ids derive from it.
+    const rootId = claimId(prefix, taken)
+    const idBySourceId = new Map<string, string>([[nodeId, rootId]])
+    for (const node of sourceNodes) {
+      if (node.id !== nodeId) {
+        // Every generated descendant id goes through claimId against the
+        // taken set, so a pre-existing `<root>-<descendant>` node degrades
+        // deterministically to a `-2` suffix instead of throwing mid-row.
+        idBySourceId.set(node.id, claimId(`${rootId}-${node.id}`, taken))
+      }
+    }
+    const rootOffset: Vec3 = { x: 0, y: 0, z: 0 }
+    rootOffset[options.axis] = step * options.spacing
+    const result = duplicateGroup(working, nodeId, { idBySourceId, rootOffset })
+    working = result.document
+    copiedRootIds.push(rootId)
+  }
+  return { document: working, copiedRootIds }
+}
+
+/** Session-compatible edit for {@link duplicateAlongAxis} (one undo step). */
+export function duplicateAlongAxisEdit(
+  nodeId: string,
+  options: DuplicateAlongAxisOptions,
+): DocumentEdit {
+  return (document) => duplicateAlongAxis(document, nodeId, options).document
+}
+
+/**
+ * Create the mirrored counterpart of a part or group across the `axis`
+ * plane through the source's parent origin, via the existing
+ * {@link mirrorPart}/{@link mirrorGroup} reflection semantics (proper
+ * conjugated rotations, reversed face loops — outward winding kept).
+ * Names keep the existing convention (`<name> mirror`); left/right
+ * wording in source names is preserved verbatim. Rejects keyed /
+ * Shared Rig / locked subtrees like {@link duplicateAlongAxis}.
+ */
+export function mirrorCounterpart(
+  document: ProjectDocument,
+  nodeId: string,
+  axis: MirrorAxis,
+  options: MirrorCounterpartOptions = {},
+): MirrorCounterpartResult {
+  requireAxis(axis)
+  const subtree = requireCopyableSubtree(document, nodeId, 'mirror counterpart', options.lockedNodeIds)
+  if (subtree.nodeIds.size > MAX_DUPLICATE_ALONG_AXIS_EXPANDED_NODES) {
+    throw new Error(
+      `Cannot mirror counterpart: mirroring "${nodeId}" would create ${subtree.nodeIds.size} new nodes, exceeding the cap of ${MAX_DUPLICATE_ALONG_AXIS_EXPANDED_NODES} expanded nodes`,
+    )
+  }
+  const taken = collectNodeIds(document)
+
+  if (document.parts.some((part) => part.id === nodeId)) {
+    const base = options.idPrefix !== undefined
+      ? options.idPrefix
+      : `${nodeId}-mirror-${axis}`
+    const id = claimId(base, taken)
+    const result = mirrorPart(document, nodeId, axis, { id })
+    return {
+      document: result.document,
+      nodeId: id,
+      partIdBySourceId: new Map([[nodeId, id]]),
+      groupIdBySourceId: new Map(),
+    }
+  }
+
+  const groupSubtree = collectGroupSubtree(document, nodeId)
+  const prefix = claimId(
+    options.idPrefix !== undefined
+      ? options.idPrefix
+      : `${nodeId}-mirror-${axis}`,
+    taken,
+  )
+  const idBySourceId = new Map<string, string>()
+  for (const node of [...groupSubtree.groups, ...groupSubtree.parts]) {
+    idBySourceId.set(
+      node.id,
+      node.id === nodeId ? prefix : claimId(`${prefix}-${node.id}`, taken),
+    )
+  }
+  const result = mirrorGroup(document, nodeId, axis, { idBySourceId })
+  return {
+    document: result.document,
+    nodeId: prefix,
+    partIdBySourceId: result.partIdBySourceId,
+    groupIdBySourceId: result.groupIdBySourceId,
+  }
+}
+
+/** Session-compatible edit for {@link mirrorCounterpart} (one undo step). */
+export function mirrorCounterpartEdit(
+  nodeId: string,
+  axis: MirrorAxis,
+  options: MirrorCounterpartOptions = {},
+): DocumentEdit {
+  return (document) => mirrorCounterpart(document, nodeId, axis, options).document
 }

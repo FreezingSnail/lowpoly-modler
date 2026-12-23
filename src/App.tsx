@@ -43,7 +43,11 @@ import {
 } from './editor/editability'
 import {
   duplicatePart,
-  mirrorPart,
+  duplicateAlongAxis,
+  duplicateAlongAxisExpansion,
+  MAX_DUPLICATE_ALONG_AXIS_EXPANDED_NODES,
+  MAX_DUPLICATE_ALONG_AXIS_TOTAL,
+  mirrorCounterpart,
   type MirrorAxis,
 } from './editor/copyPart'
 import { confirmDeleteGroupImpact } from './editor/deleteGroupPrompt'
@@ -2152,6 +2156,10 @@ export default function App() {
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(
     () => recoveredSelection?.groupIds[0] ?? null,
   )
+  // X9 trial: duplicate-along-axis inputs (axis/count/spacing shown before apply).
+  const [duplicateRowAxis, setDuplicateRowAxis] = useState<MirrorAxis>('x')
+  const [duplicateRowCount, setDuplicateRowCount] = useState('3')
+  const [duplicateRowSpacing, setDuplicateRowSpacing] = useState('1')
   const [joinDestinationId, setJoinDestinationId] = useState<string | null>(
     null,
   )
@@ -10051,23 +10059,80 @@ export default function App() {
     })
   }
 
+  // X9 trial: selection target for duplicate/mirror — a selected group
+  // mirrors/duplicates as a subtree, otherwise the primary part.
+  const duplicateTargetId = selectedGroupId ?? primaryPartId
+
   const handleMirror = (axis: MirrorAxis): void => {
     applyAction(() => {
-      if (primaryPartId === null) {
+      if (duplicateTargetId === null) {
         return
       }
 
-      let newPartId: string | null = null
+      let newNodeId: string | null = null
       const applied = session.apply((current) => {
-        const result = mirrorPart(current, primaryPartId, axis)
-        newPartId = result.partId
+        // Guarded counterpart: rejects locked, keyed and Shared Rig
+        // sources instead of silently dropping their animation.
+        const result = mirrorCounterpart(current, duplicateTargetId, axis, {
+          lockedNodeIds: lockedPartIds,
+        })
+        newNodeId = result.nodeId
         return result.document
       })
 
-      if (applied && newPartId !== null) {
-        setSelectedPartIds([newPartId])
+      if (applied && newNodeId !== null) {
+        const mirroredId = newNodeId
+        if (document.parts.some((part) => part.id === duplicateTargetId)) {
+          setSelectedPartIds([mirroredId])
+        } else {
+          setSelectedGroupId(mirroredId)
+        }
         setSelectedFaceIds([])
-        setStatus(`Mirrored part across ${axis.toUpperCase()}`)
+        setStatus(`Mirrored counterpart across ${axis.toUpperCase()}`)
+      }
+    })
+  }
+
+  const handleDuplicateAlongAxis = (): void => {
+    applyAction(() => {
+      if (duplicateTargetId === null) {
+        return
+      }
+      const count = Number(duplicateRowCount)
+      const spacing = Number(duplicateRowSpacing)
+      if (Number.isInteger(count) && count === 1) {
+        // Still guard-check (locked/keyed/rig refuse with a reason)…
+        duplicateAlongAxis(document, duplicateTargetId, {
+          axis: duplicateRowAxis,
+          spacing,
+          count,
+          lockedNodeIds: lockedPartIds,
+        })
+        setStatus('count 1 = source only, nothing to duplicate')
+        return
+      }
+      let firstCopyId: string | null = null
+      const applied = session.apply((current) => {
+        const result = duplicateAlongAxis(current, duplicateTargetId, {
+          axis: duplicateRowAxis,
+          spacing,
+          count,
+          lockedNodeIds: lockedPartIds,
+        })
+        firstCopyId = result.copiedRootIds[0] ?? null
+        return result.document
+      })
+      if (applied && firstCopyId !== null) {
+        const copyId = firstCopyId
+        if (document.parts.some((part) => part.id === duplicateTargetId)) {
+          setSelectedPartIds([copyId])
+        } else {
+          setSelectedGroupId(copyId)
+        }
+        setSelectedFaceIds([])
+        setStatus(
+          `Duplicated along ${duplicateRowAxis.toUpperCase()}: ${count} total (${count - 1} new)`,
+        )
       }
     })
   }
@@ -13058,7 +13123,7 @@ export default function App() {
             { id: 'repeat-around', label: 'Adjust repeat around', aliases: ['repeat around', 'radial repeat', 'change count around'], title: recipePanelTarget?.kind === 'radial' ? 'Focus the selected radial assembly controls' : 'Select a radial assembly group to change its repeat count', disabled: recipePanelTarget?.kind !== 'radial', unavailableReason: 'Select a radial assembly group first', run: () => { setSidebarTab('parts'); requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLElement>('[data-recipe-panel]')?.scrollIntoView({ block: 'center' })) } },
             { id: 'group', label: 'Group selected parts', aliases: ['combine selection', 'organize parts'], title: groupBlockReason ?? 'Group two or more sibling parts', disabled: !canGroup, unavailableReason: groupBlockReason ?? 'Select two or more editable sibling parts', run: handleGroup },
             { id: 'duplicate', label: 'Duplicate selected part', aliases: ['copy part', 'make a copy'], title: primaryPartEditable ? 'Create an independent copy' : primaryPartBlockReason ?? 'Select an editable part first', disabled: editorMode !== 'object' || !primaryPartEditable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : primaryPartBlockReason ?? 'Select an editable part first', run: handleDuplicate },
-            { id: 'mirror-x', label: 'Mirror selected part across X', aliases: ['flip part', 'reflect left right'], title: primaryPartEditable ? 'Create a mirrored copy' : primaryPartBlockReason ?? 'Select an editable part first', disabled: editorMode !== 'object' || !primaryPartEditable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : primaryPartBlockReason ?? 'Select an editable part first', run: () => handleMirror('x') },
+            { id: 'mirror-x', label: 'Mirror selected part or group across X', aliases: ['flip part', 'reflect left right', 'mirrored counterpart'], title: duplicateTargetId !== null ? 'Create a guarded mirrored counterpart through the parent origin' : 'Select a part or group first', disabled: editorMode !== 'object' || duplicateTargetId === null, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select a part or group first', run: () => handleMirror('x') },
             { id: 'drop-ground', label: 'Place selection on the ground', aliases: ['ground', 'drop to ground', 'sit on floor'], title: 'Move selected editable parts or group to the ground', detail: selectedNode?.name ? `${selectedNode.name} · rests on Y = 0 · distances in metres` : 'Selected roots rest on Y = 0 · distances in metres', disabled: editorMode !== 'object' || !selectedNodeTransformable, unavailableReason: editorMode !== 'object' ? 'Available in Build mode' : 'Select an editable part or group first', run: handleDropToGround },
             { id: 'bevel', label: 'Round selected edges', aliases: ['bevel', 'round edges', 'soften corners'], title: 'Open the reversible bevel preview for selected corners', detail: bevelPreview !== null ? 'Preview open · cancel or apply from Shape properties' : 'Select corners on one editable part · width in metres · preview before applying', disabled: editorMode !== 'shape' || bevelEdgeControl.disabled || bevelPreview !== null, unavailableReason: editorMode === 'shape' ? bevelEdgeControl.hint : 'Switch to Edit shape and select corners first', run: handleOpenBevelPreview },
             { id: 'pull-face', label: 'Pull the selected face', aliases: ['extrude face', 'whole face pull', 'lengthen face'], title: 'A whole-face pull starts from its amber viewport arrow', detail: effectiveFaceId === null ? 'Select one editable face in Edit shape first' : `Selected face on ${primaryPart?.name ?? 'part'} · distance in metres · Esc cancels`, disabled: editorMode !== 'shape' || effectiveFaceId === null || !primaryPartEditable, unavailableReason: editorMode !== 'shape' ? 'Switch to Edit shape first' : 'Select one editable face first', run: () => setStatus('Drag the selected face’s amber arrow to preview its pull · release to commit · Esc cancels') },
@@ -15172,12 +15237,98 @@ export default function App() {
                 <button
                   key={axis}
                   type="button"
-                  disabled={primaryPart === null}
+                  disabled={duplicateTargetId === null}
+                  title="Create a guarded mirrored counterpart through the parent origin (locked, keyed and Shared Rig sources are rejected)"
                   onClick={() => handleMirror(axis)}
                 >
                   {axis.toUpperCase()}
                 </button>
               ))}
+            </div>
+            <div
+              className="duplicate-along-actions"
+              role="group"
+              aria-label="Duplicate along axis"
+            >
+              <span className="duplicate-along-label">Duplicate along</span>
+              {mirrorAxes.map((axis) => (
+                <button
+                  key={axis}
+                  type="button"
+                  aria-pressed={duplicateRowAxis === axis}
+                  onClick={() => setDuplicateRowAxis(axis)}
+                >
+                  {axis.toUpperCase()}
+                </button>
+              ))}
+              <label>
+                Count{' '}
+                <input
+                  type="number"
+                  aria-label="Duplicate along axis count including source"
+                  min={1}
+                  max={MAX_DUPLICATE_ALONG_AXIS_TOTAL}
+                  step={1}
+                  value={duplicateRowCount}
+                  onChange={(event) => setDuplicateRowCount(event.target.value)}
+                />
+              </label>
+              <label>
+                Spacing{' '}
+                <input
+                  type="number"
+                  aria-label="Duplicate along axis spacing per step"
+                  step="any"
+                  value={duplicateRowSpacing}
+                  onChange={(event) => setDuplicateRowSpacing(event.target.value)}
+                />
+              </label>
+              <span className="duplicate-along-hint">
+                parent-space · negative = opposite direction
+              </span>
+              <span data-duplicate-along-preview="">
+                {(() => {
+                  const count = Number(duplicateRowCount)
+                  const spacing = Number(duplicateRowSpacing)
+                  if (
+                    !Number.isInteger(count) ||
+                    count < 1 ||
+                    count > MAX_DUPLICATE_ALONG_AXIS_TOTAL ||
+                    !Number.isFinite(spacing) ||
+                    spacing === 0
+                  ) {
+                    return `Invalid: count 1-${MAX_DUPLICATE_ALONG_AXIS_TOTAL} (incl. source), spacing non-zero`
+                  }
+                  if (duplicateTargetId === null) {
+                    return 'Select a part or group to duplicate'
+                  }
+                  let expansion: ReturnType<typeof duplicateAlongAxisExpansion>
+                  try {
+                    expansion = duplicateAlongAxisExpansion(
+                      document,
+                      duplicateTargetId,
+                      count,
+                    )
+                  } catch {
+                    return 'Select a part or group to duplicate'
+                  }
+                  if (
+                    expansion.newNodes >
+                    MAX_DUPLICATE_ALONG_AXIS_EXPANDED_NODES
+                  ) {
+                    return `Too large: ${expansion.newNodes} new nodes exceeds the ${MAX_DUPLICATE_ALONG_AXIS_EXPANDED_NODES}-node expanded cap`
+                  }
+                  return `${count} total · ${expansion.newRoots} new roots · ${expansion.newNodes} new nodes · ${expansion.newFaces} new faces · span (signed) ${((count - 1) * spacing).toFixed(3)}`
+                })()}
+              </span>
+              <button
+                type="button"
+                data-duplicate-along-apply=""
+                disabled={duplicateTargetId === null}
+                onClick={handleDuplicateAlongAxis}
+              >
+                Duplicate row
+              </button>
             </div>
             <div className="align-actions" role="group" aria-label="Align parts">
               <span
