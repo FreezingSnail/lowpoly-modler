@@ -10,6 +10,7 @@ export function BonePins({viewport,points,pin}:{
   pin: (index:number,point:Vec3)=>void
 }) {
   const layer = useRef<HTMLDivElement>(null)
+  const line = useRef<SVGPathElement>(null)
   const drag = useRef<{id:number; z:number; index:number} | null>(null)
   const view = viewport?.boneView?.()
   useEffect(()=>{
@@ -18,13 +19,23 @@ export function BonePins({viewport,points,pin}:{
     function update(){
       if (!view || !layer.current) return
       const {host,camera} = view
+      const width = host.clientWidth
+      const height = host.clientHeight
+      let path = ''
+      let start = true
       points.forEach((p,i)=>{
         const el = layer.current?.children[i] as HTMLElement | undefined
         if (!el) return
         const v = new Vector3(p.x,p.y,p.z).project(camera)
         el.hidden = Math.max(Math.abs(v.x),Math.abs(v.y),Math.abs(v.z)) > 1
-        el.style.transform = 'translate(-50%, -50%) translate('+((v.x+1)*host.clientWidth/2)+'px,'+((1-v.y)*host.clientHeight/2)+'px)'
+        if (el.hidden) { start = true; return }
+        const x = (v.x+1)*width/2
+        const y = (1-v.y)*height/2
+        path += (start ? 'M' : 'L') + x + ' ' + y
+        start = false
+        el.style.transform = 'translate(-50%, -50%) translate('+x+'px,'+y+'px)'
       })
+      if (line.current && line.current.getAttribute('d') !== path) line.current.setAttribute('d',path)
       frame = requestAnimationFrame(update)
     }
     update()
@@ -39,7 +50,7 @@ export function BonePins({viewport,points,pin}:{
   const {host,camera} = view
   return createPortal(<div ref={layer} style={{position:'absolute',inset:0,pointerEvents:'none',overflow:'hidden'}}>
     {points.map((p,i)=><button key={i} type="button" aria-label={'Adjust joint '+(i+1)}
-      style={{position:'absolute',left:0,top:0,pointerEvents:'auto',width:16,height:16,padding:0,borderRadius:'50%',border:'2px solid #111',background:'#ffb440',touchAction:'none',cursor:'move'}}
+      style={{position:'absolute',left:0,top:0,pointerEvents:'auto',width:16,height:16,padding:0,borderRadius:'50%',border:'2px solid #111',background:i===0?'#83e797':i===points.length-1?'#fff9e8':'#ffb440',zIndex:1,touchAction:'none',cursor:'move'}}
       onPointerDown={e=>{
         if (e.shiftKey || e.button!==0 || drag.current) return
         e.stopPropagation()
@@ -58,5 +69,8 @@ export function BonePins({viewport,points,pin}:{
       onPointerCancel={()=>{drag.current=null}}
       onPointerUp={()=>{drag.current=null}}
     />)}
+    <svg aria-hidden="true" width="100%" height="100%" style={{pointerEvents:'none'}}>
+      <path ref={line} fill="none" stroke="#ffb440" strokeWidth="3" />
+    </svg>
   </div>,host)
 }
