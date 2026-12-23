@@ -32,7 +32,8 @@
  */
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
@@ -50,15 +51,18 @@ const CHROME =
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PORT = Number(process.env.LOWPOLY_CAMERA_GESTURE_PORT ?? 4217)
 const DEBUG_PORT = Number(process.env.LOWPOLY_CAMERA_GESTURE_DEBUG_PORT ?? 9377)
-const PROFILE = path.join(OUT, 'chrome-profile')
+const propProbe = process.argv.includes('--prop-orbit')
+const PROFILE = propProbe ? mkdtempSync(path.join(tmpdir(), 'prop-orbit-')) : path.join(OUT, 'chrome-profile')
 const URL = `http://127.0.0.1:${PORT}/`
 const PART_ID = 'camera-box'
 const PART_NAME = 'Camera Box'
 
-mkdirSync(OUT, { recursive: true })
-mkdirSync(PILOT_OUT, { recursive: true })
-rmSync(PROFILE, { recursive: true, force: true })
-mkdirSync(PROFILE, { recursive: true })
+if (!propProbe) {
+  mkdirSync(OUT, { recursive: true })
+  mkdirSync(PILOT_OUT, { recursive: true })
+  rmSync(PROFILE, { recursive: true, force: true })
+  mkdirSync(PROFILE, { recursive: true })
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -642,6 +646,42 @@ let vite
 let chrome
 let socket
 
+// --prop-orbit uses a fresh profile and text measurements only.
+async function checkPropOrbit() {
+  async function click(selector) {
+    const node = 'document.querySelector(' + JSON.stringify(selector) + ')'
+    await waitFor(node + '?.disabled === false', selector)
+    await evaluate(node + '.click()')
+  }
+  for (const action of ['add', 'cancel', 'place']) {
+    const start = await revision()
+    await click(action === 'add' ? '[data-toolbar-add]' : '[data-scene-add-prop]')
+    await click('[data-prop-card="left-support-hand"] .prop-browser__card-' + (action === 'add' ? 'add' : 'place'))
+    const rect = await canvasRect()
+    const from = {x:rect.left+rect.width*.22, y:rect.top+rect.height*.65}
+    if (action !== 'add') {
+      await waitFor("document.querySelector('.prop-placement')", 'placement')
+      if (action === 'cancel') await click('.prop-placement button:last-child')
+      else {
+        await mouseMove(from.x, from.y)
+        await sleep(100)
+        await clickAt(from)
+      }
+    }
+    await waitFor("!document.querySelector('.prop-browser, .prop-placement')", 'dismissal')
+    const expected = start + Number(action !== 'cancel')
+    if (await revision() !== expected) throw Error(action + ' changed the wrong number of revisions')
+    for (const modifiers of [0,8]) {
+      const before = await camera()
+      await drag(from,{x:from.x+58,y:from.y-25},{modifiers})
+      const after = await camera()
+      if (!before || !after || cameraStatesClose(before,after) || await revision() !== expected)
+        throw Error('Orbit failed ' + JSON.stringify({action,modifiers,before,after}))
+      console.log({action,modifiers,revision:expected,from:before.position,to:after.position})
+    }
+  }
+}
+
 async function main() {
   vite = await createServer({
     root: ROOT,
@@ -700,6 +740,8 @@ async function main() {
     `typeof window.__lowpolyViewportCamera8kv?.getCameraState === 'function'`,
     'camera debug probe',
   )
+
+  if (propProbe) return checkPropOrbit()
 
   // Seed one box at the origin, make every face paintable, then frame it so
   // the projected part centre is the canvas centre.
@@ -2620,6 +2662,7 @@ async function main() {
 try {
   await main()
 } catch (error) {
+  if (propProbe) throw error
   evidence.finishedAt = new Date().toISOString()
   evidence.ok = false
   evidence.error =
@@ -2648,4 +2691,5 @@ try {
   if (socket !== undefined) socket.close()
   if (chrome !== undefined) chrome.kill('SIGTERM')
   if (vite !== undefined) await vite.close()
+  if (propProbe) rmSync(PROFILE, {recursive:true,force:true})
 }
