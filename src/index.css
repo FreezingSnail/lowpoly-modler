@@ -25,3 +25,9 @@ body {
 button {
   font-family: inherit;
 }
+.solid-palette-panel { padding: 0.55rem; border: 1px solid var(--border, #555); border-radius: 6px; }
+.solid-palette-swatches { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.5rem 0; }
+.solid-palette-swatches label { display: inline-flex; align-items: center; gap: 0.35rem; min-width: 2.75rem; min-height: 2.75rem; padding: 0.2rem; }
+.solid-palette-swatches span { width: 1.6rem; height: 1.6rem; border: 1px solid #888; border-radius: 3px; }
+.solid-palette-panel > label { display: inline-flex; gap: 0.4rem; margin: 0.35rem; }
+.solid-palette-panel input[type='number'] { width: 5rem; }
