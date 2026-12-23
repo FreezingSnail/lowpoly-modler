@@ -5114,12 +5114,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
       // Grabbing a part in object mode orbits the camera once the drag is
       // confirmed (8kv); a sub-threshold release still counts as a click.
-      if (drag.mode === 'shift-orbit') drag.mode = 'orbit'
       if (drag.mode === 'select' && drag.convertibleToOrbit) {
         drag.mode = 'orbit'
       }
 
-      if (drag.mode === 'orbit') {
+      if (drag.mode === 'orbit' || drag.mode === 'shift-orbit') {
         cameraRig.orbit(deltaX, deltaY)
         notifyCameraView()
         notifyCameraChanged()
@@ -5178,7 +5177,11 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       }
 
       if (finished.mode === 'shift-orbit') {
-        if (modeRef.current === 'object') {
+        if (finished.moved) return
+        if (modeRef.current === 'shape' && !pointEditingRef.current) {
+          const hit = pickShapeFaceAt(finished.startX, finished.startY)
+          if (hit) onPickShapeRef.current?.(hit.partId, hit.faceId, true)
+        } else if (modeRef.current === 'object' || modeRef.current === 'animate') {
           if (finished.rigJointId !== null) {
             onSelectRigJointRef.current?.(finished.rigJointId, true)
           } else if (finished.partId !== null) {
@@ -5506,6 +5509,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       window.addEventListener('pointermove', onPointerMove)
       window.addEventListener('pointerup', onPointerUp)
       window.addEventListener('pointercancel', onPointerCancel)
+      if (mode === 'select') renderer.domElement.setPointerCapture(event.pointerId)
+      renderer.domElement.addEventListener('lostpointercapture', onPointerCancel)
     }
 
     // Right-drag pans (8kv): the context menu must never appear over the
@@ -5683,7 +5688,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     }
     const onCameraWindowBlur = (): void => {
       stopFlyMotion()
-      if (drag?.mode === 'shift-orbit') endDrag()
+      if (drag && drag.mode !== 'paint') endDrag()
       if (pivotPickArmed) {
         setPivotPickArmed(false)
         onOrbitPivotPickRef.current?.(null, null)
@@ -6819,6 +6824,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         >
           <p className="viewport-help-hint">{viewportHint}</p>
           <dl className="viewport-help-shortcuts">
+            <div><dt>Shift + drag</dt><dd>Orbit the pivot in any mode</dd></div>
             <div>
               <dt>1</dt>
               <dd>Move</dd>
