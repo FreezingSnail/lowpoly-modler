@@ -992,6 +992,21 @@ function renderSurfaceComposition(
 }
 
 describe('AnimationTimeline persistent controller and extracted surfaces', () => {
+  it('reuses timeline data across fractional ticks and invalidates edits within the same clip id', () => {
+    const { document, clip } = documentWithClip(true, [key(0, 0), key(24, 1)])
+    const controller = new AnimationTimelineController(timelineProps(document, clip))
+    const rows = controller.rows
+    const closure = controller.loopClosure
+    controller.syncProps(timelineProps(document, clip, { frame: 7.25, playing: true }))
+    expect(controller.rows).toBe(rows)
+    expect(controller.loopClosure).toBe(closure)
+
+    const editedClip = { ...clip, tracks: [{ nodeId: 'part-door', keys: [key(0, 0), key(24, 9)] }] }
+    controller.syncProps(timelineProps(document, editedClip, { frame: 8 }))
+    expect(controller.rows).not.toBe(rows)
+    expect(controller.loopClosure).not.toBe(closure)
+  })
+
   it('creates and renames clips from controller drafts and clears the new-clip input', () => {
     const { document, clip } = documentWithClip(false, [key(0, 1), key(24, 1)])
     const onCreateClip = vi.fn()

@@ -244,6 +244,8 @@ export class AnimationTimelineController {
   private lastClipId: string | null
   private lastClipName: string | null
   private lastEndFrame: number
+  private rowsCache: { document: ProjectDocument; clip: AnimationClip | null; selectedNodeId: string | null; selectedCameraId: string | null; value: TimelineRow[] } | null = null
+  private loopClosureCache: { document: ProjectDocument; clip: AnimationClip; value: ReturnType<typeof evaluateLoopClosure> } | null = null
 
   // Persistent clip/transport drafts.
   newClipName = ''
@@ -472,9 +474,15 @@ export class AnimationTimelineController {
   }
 
   get loopClosure() {
-    return this.props.activeClip === null
-      ? null
-      : evaluateLoopClosure(this.props.document, this.props.activeClip)
+    const clip = this.props.activeClip
+    if (clip === null) return null
+    const document = this.props.document
+    if (this.loopClosureCache?.document === document && this.loopClosureCache.clip === clip) {
+      return this.loopClosureCache.value
+    }
+    const value = evaluateLoopClosure(document, clip)
+    this.loopClosureCache = { document, clip, value }
+    return value
   }
 
   get loopOpen(): boolean {
@@ -503,12 +511,15 @@ export class AnimationTimelineController {
   }
 
   get rows(): TimelineRow[] {
-    return buildTimelineRows(
-      this.props.document,
-      this.props.activeClip,
-      this.selectedEditableNodeId,
-      this.props.selectedCameraId ?? null,
-    )
+    const document = this.props.document
+    const clip = this.props.activeClip
+    const selectedNodeId = this.selectedEditableNodeId
+    const selectedCameraId = this.props.selectedCameraId ?? null
+    const cached = this.rowsCache
+    if (cached?.document === document && cached.clip === clip && cached.selectedNodeId === selectedNodeId && cached.selectedCameraId === selectedCameraId) return cached.value
+    const value = buildTimelineRows(document, clip, selectedNodeId, selectedCameraId)
+    this.rowsCache = { document, clip, selectedNodeId, selectedCameraId, value }
+    return value
   }
 
   get ticks(): readonly number[] {
