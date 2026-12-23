@@ -1,5 +1,6 @@
 import AutoBone from './ui/AutoBone'
 import { rigBody } from './editor/autoBone'
+import { applyChainPair } from './editor/chainPreset'
 import {
   useCallback,
   useEffect,
@@ -15271,6 +15272,16 @@ export default function App() {
                   ? 'Reveal and unlock selected parts first.'
                   : session.isEditing || animation.playing || animationStaged || chainPlan || setPivotEnabled || attachPending
                     ? 'Stop playback and finish the current edit.' : null)}
+                applyBoth={(sourceChain, mirrorChain) => {
+                  const decision = evaluateAnimationPolicy('rig-add-pivot', animationEditTargetForNode(selectedNodeId))
+                  if (!decision.allowed) { setStatus(decision.reason); return }
+                  applyAction(() => {
+                    if (session.apply(current => applyChainPair(current, sourceChain, mirrorChain, createNodeId('auto-bone'), createNodeId('auto-bone-mirror')))) {
+                      setAnimatePane('Rig tree')
+                      setStatus('Added both rigs · choose a bone to pose')
+                    }
+                  })
+                }}
                 apply={chain => {
                   const decision = evaluateAnimationPolicy('rig-add-pivot', animationEditTargetForNode(selectedNodeId))
                   if (!decision.allowed) { setStatus(decision.reason); return }
