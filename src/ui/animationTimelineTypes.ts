@@ -11,6 +11,7 @@ import type {
   CameraSplineFlythroughRequest,
 } from '../editor/cameraFlythroughs'
 import type { PoseClipboardEntry } from '../editor/poseClipboardTrial'
+import type { MotionPresetPlan } from '../editor/motionPresetTrial'
 
 export interface AnimationTimelineProps {
   document: ProjectDocument
@@ -23,6 +24,13 @@ export interface AnimationTimelineProps {
   onRepeatNodeTracks?: (sourceClipId: string, targetName: string, cycles: number, nodeIds: readonly string[]) => string | null
   /** Whether the selected node can be transformed (editable) right now. */
   selectedNodeEditable: boolean
+  /**
+   * X17: per-node editability for motion-preset targets resolved from a
+   * selected key (whose node may differ from `selectedNodeId`). When
+   * provided, the preset preview gate consults it for the trial target;
+   * when absent, a trial target other than the selected node is refused.
+   */
+  nodeEditable?: (nodeId: string) => boolean
   /** Current sampled or staged scale of the selected target, when available. */
   selectedScale: Vec3 | null
   frame: number
@@ -56,6 +64,13 @@ export interface AnimationTimelineProps {
   onPastePoseClipboard?: (clipId: string, frame: number, entries: readonly PoseClipboardEntry[]) => string | null
   /** X15 trial: close selected node tracks over a range; return a refusal reason or null. */
   onCloseRangeLoop?: (clipId: string, nodeIds: readonly string[], start: number, end: number) => string | null
+  /**
+   * X17 trial: commit a previewed motion preset as one session edit.
+   * `confirmReplace` is true only after the previewed collisions were
+   * explicitly acknowledged. Returns a refusal reason or null. Presets
+   * write keys directly regardless of Auto Key.
+   */
+  onApplyMotionPreset?: (plan: MotionPresetPlan, options: { confirmReplace: boolean }) => string | null
   /** Session-only preview; applies while a selected clip is playing or paused. */
   vertexSnapEnabled: boolean
   onToggleVertexSnap: () => void

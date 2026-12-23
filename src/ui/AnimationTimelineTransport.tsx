@@ -274,6 +274,87 @@ export default function AnimationTimelineTransport({
           {controller.poseTrialStatus !== null && (
             <span role="status" aria-live="polite" data-animation-pose-trial-status="">{controller.poseTrialStatus}</span>
           )}
+          <div role="group" aria-label="Motion presets (trial)" data-animation-motion-preset="">
+            <label className="timeline-field"><span>Motion</span>
+              <select aria-label="Motion preset" data-animation-motion-kind=""
+                value={controller.motionPresetKind}
+                disabled={controller.motionPresetStructuralReason !== null}
+                onChange={(e) => controller.setMotionPresetKind(e.target.value as never)}>
+                <option value="spin">Spin</option>
+                <option value="bob">Bob</option>
+                <option value="swing">Swing</option>
+                <option value="shake">Shake</option>
+              </select>
+            </label>
+            <label className="timeline-field"><span>Axis</span>
+              <select aria-label="Motion axis" data-animation-motion-axis=""
+                value={controller.motionAxis}
+                disabled={controller.motionPresetStructuralReason !== null}
+                onChange={(e) => controller.setMotionPresetAxis(e.target.value as never)}>
+                <option value="x">X</option>
+                <option value="y">Y</option>
+                <option value="z">Z</option>
+              </select>
+            </label>
+            <label className="timeline-field"><span>Duration (frames)</span>
+              <input type="number" step={1} min={1} aria-label="Motion duration frames" data-animation-motion-duration=""
+                value={controller.motionDuration}
+                disabled={controller.motionPresetStructuralReason !== null}
+                onChange={(e) => controller.setMotionPresetDraft('motionDuration', e.target.value)} />
+            </label>
+            <label className="timeline-field"><span>Strength</span>
+              <input type="number" step="any" aria-label="Motion strength" data-animation-motion-strength=""
+                value={controller.motionStrength}
+                disabled={controller.motionPresetStructuralReason !== null}
+                onChange={(e) => controller.setMotionPresetDraft('motionStrength', e.target.value)} />
+            </label>
+            <label className="timeline-field"><span>Repeat</span>
+              <select aria-label="Motion repeat" data-animation-motion-repeat=""
+                value={controller.motionRepeat}
+                disabled={controller.motionPresetStructuralReason !== null}
+                onChange={(e) => controller.setMotionPresetRepeat(e.target.value as never)}>
+                <option value="once">Once</option>
+                <option value="loop-fill">Loop fill</option>
+              </select>
+            </label>
+            <label className="timeline-field"><span>Seed (shake)</span>
+              <input type="number" step={1} min={0} aria-label="Motion seed" data-animation-motion-seed=""
+                value={controller.motionSeed}
+                disabled={controller.motionPresetStructuralReason !== null}
+                onChange={(e) => controller.setMotionPresetDraft('motionSeed', e.target.value)} />
+            </label>
+            <button type="button" data-animation-motion-preview="" disabled={controller.motionPresetStructuralReason !== null}
+              title={controller.motionPresetStructuralReason ?? 'Stage the motion most-displaced pose (no key written)'}
+              onClick={() => controller.previewMotionPreset()}>Preview motion</button>
+            <button type="button" data-animation-motion-apply="" disabled={controller.motionPresetApplyReason !== null}
+              title={controller.motionPresetApplyReason ?? 'Write the previewed motion as ordinary timeline keys (one undo step). Writes keys directly regardless of Auto Key.'}
+              onClick={() => controller.applyMotionPreset()}>Apply motion</button>
+            <button type="button" data-animation-motion-cancel="" disabled={controller.motionPresetPreview === null}
+              title="Cancel the motion preview without writing keys"
+              onClick={() => controller.cancelMotionPreset()}>Cancel motion</button>
+            <label className="timeline-field">
+              <input type="checkbox" data-animation-motion-overwrite=""
+                checked={controller.motionOverwrite}
+                onChange={(e) => controller.setMotionOverwrite(e.target.checked)} />
+              <span>Overwrite existing keys in range</span>
+            </label>
+            <span data-animation-motion-note="">Spin strength is total degrees (360 = one turn, keyed every ≤45°/≤8 frames); bob/shake strength is amplitude in metres along the axis (m, ≤100); swing strength is peak degrees. Presets write keys directly regardless of Auto Key. Generated keys hold all channels at the start pose for the range (other channels flatten); untracked targets gain a new track from rest pose.</span>
+            {controller.motionPresetSummary !== null && (
+              <span data-animation-motion-summary="">{controller.motionPresetSummary}</span>
+            )}
+            {controller.motionPresetClipLoopWarning !== null && (
+              <span role="status" data-animation-motion-clip-loop-warning="">{controller.motionPresetClipLoopWarning}</span>
+            )}
+            {controller.motionPresetUntrackedNote !== null && (
+              <span data-animation-motion-untracked-note="">{controller.motionPresetUntrackedNote}</span>
+            )}
+            {controller.motionPresetCollisionSummary !== null && (
+              <span data-animation-motion-collisions="">{controller.motionPresetCollisionSummary}</span>
+            )}
+            {controller.motionPresetStatus !== null && (
+              <span role="status" aria-live="polite" data-animation-motion-status="">{controller.motionPresetStatus}</span>
+            )}
+          </div>
           {controller.posePastePreview !== null && (
             <span data-animation-pose-paste-preview="">
               Paste preview at frame {controller.posePastePreview.frame}

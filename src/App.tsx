@@ -191,6 +191,10 @@ import {
 } from './editor/poseClipboardTrial'
 import { bakeTargetKeysEdit } from './editor/animationTargetEdits'
 import {
+  applyMotionPresetEdit,
+  type MotionPresetPlan,
+} from './editor/motionPresetTrial'
+import {
   buildTwoBoneCommitPlan,
   evaluateTwoBoneCommit,
   type TwoBoneDragCancelPayload,
@@ -11134,6 +11138,33 @@ export default function App() {
     }
   }
 
+  // X17 trial handler: one session edit (one undo); locked/hidden targets
+  // refuse through the same key-set policy as X14/X15. Auto Key is not
+  // consulted — the preset writes its keys directly (disclosed in status).
+  const handleApplyMotionPreset = (
+    plan: MotionPresetPlan,
+    options: { confirmReplace: boolean },
+  ): string | null => {
+    try {
+      const blockReason = rigTargetEditBlockReason(
+        'key-set', [plan.nodeId], animationEditTargetForNode, animationPolicyContextBase,
+      )
+      if (blockReason !== null) return blockReason
+      const applied = session.apply(
+        applyMotionPresetEdit(plan, { confirmReplace: options.confirmReplace }),
+      )
+      if (applied) {
+        setStatus(
+          `Applied ${plan.kind} on "${plan.nodeId}" frames ${plan.rangeStart}-${plan.rangeEnd} · keys written directly regardless of Auto Key · Cmd/Ctrl+Z to undo`,
+        )
+        return null
+      }
+      return 'Motion preset already matches those keys; nothing changed.'
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Could not apply motion preset.'
+    }
+  }
+
   const handleSnapSettingCommit = (
     key: SnapSettingKey,
     value: number,
@@ -12877,6 +12908,12 @@ export default function App() {
       return null
     },
     selectedNodeEditable: selectedNodeTransformable,
+    // X17/L2: per-node editability so a motion target resolved from a
+    // selected key (possibly a locked branch) is gated at preview too.
+    nodeEditable: (nodeId: string) => {
+      const target = animationEditTargetForNode(nodeId)
+      return target.kind === 'node' && target.locked !== true && target.hidden !== true
+    },
     selectedScale: selectedAnimationScale,
     // F2: live leaves (transport/tracks/panel attrs) subscribe via this
     // controller; frame/playing/staged/autoKey props stay structural.
@@ -12923,6 +12960,7 @@ export default function App() {
     onCloseLoop: handleAnimationCloseLoop,
     onPastePoseClipboard: handlePastePoseClipboard,
     onCloseRangeLoop: handleCloseRangeLoop,
+    onApplyMotionPreset: handleApplyMotionPreset,
     vertexSnapEnabled: vertexSnapEnabled,
     onToggleVertexSnap: handleToggleVertexSnap,
     onSetLength: handleAnimationSetLength,

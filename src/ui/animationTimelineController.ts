@@ -54,6 +54,13 @@ import {
   type PastePlan,
   type PoseClipboard,
 } from '../editor/poseClipboardTrial'
+import {
+  planMotionPreset,
+  type MotionPresetAxis,
+  type MotionPresetKind,
+  type MotionPresetPlan,
+  type MotionPresetRepeat,
+} from '../editor/motionPresetTrial'
 
 export function clampFrame(frame: number, endFrame: number): number {
   return snapFrame(frame, endFrame)
@@ -63,6 +70,16 @@ export function clampFrame(frame: number, endFrame: number): number {
 export function defaultRangeLoopStart(frame: number, endFrame: number): number {
   if (!Number.isFinite(endFrame) || endFrame <= 0) return 0
   return Math.min(Math.max(0, Math.round(frame)), endFrame - 1)
+}
+
+/** X17 trial: disclosed default strength per preset kind (spin degrees / bob+shake metres / swing degrees). */
+export function defaultMotionPresetStrength(kind: MotionPresetKind): string {
+  switch (kind) {
+    case 'spin': return '360'
+    case 'bob': return '0.25'
+    case 'swing': return '30'
+    case 'shake': return '0.1'
+  }
 }
 
 /** Strict integer draft parse: Number() based, so "6.9"/"6x"/"" are invalid (no parseInt truncation). */
@@ -247,6 +264,9 @@ export type StringDraftField =
   | 'moveTarget'
   | 'rangeLoopStart'
   | 'rangeLoopEnd'
+  | 'motionDuration'
+  | 'motionStrength'
+  | 'motionSeed'
   | 'lengthDraft'
   | 'presetStart'
   | 'presetEnd'
@@ -268,6 +288,18 @@ export class AnimationTimelineController {
   private lastEndFrame: number
   private rowsCache: { document: ProjectDocument; clip: AnimationClip | null; selectedNodeId: string | null; selectedCameraId: string | null; value: TimelineRow[] } | null = null
   private loopClosureCache: { document: ProjectDocument; clip: AnimationClip; value: ReturnType<typeof evaluateLoopClosure> } | null = null
+  // X17: memo of the live drafts plan (pure planner result for exact inputs),
+  // following the rows/loop-closure cache pattern. Keyed by document+clip
+  // identity plus the full draft params (incl. overwrite, though the plan
+  // itself ignores it); planMotionPresetDrafts does not consult
+  // locked/hidden (blocked) state — that gate lives in the structural
+  // reason — so no editability input belongs in the key.
+  private motionPresetPlanCache: {
+    document: ProjectDocument
+    clip: AnimationClip
+    cacheKey: string
+    value: { plan: MotionPresetPlan; key: string } | null
+  } | null = null
 
   // Persistent clip/transport drafts.
   newClipName = ''
@@ -299,6 +331,20 @@ export class AnimationTimelineController {
   private lastDocument: ProjectDocument | null = null
   rangeLoopStart = '0'
   rangeLoopEnd = '0'
+
+  // X17 trial: motion preset drafts + staged preview (local UI state only).
+  // The preset generates keys from the sampled pose at the current frame;
+  // preview stages the plan's most-displaced key pose and writes no keys.
+  motionPresetKind: MotionPresetKind = 'spin'
+  motionDuration = '24'
+  motionAxis: MotionPresetAxis = 'y'
+  motionStrength = '360'
+  motionRepeat: MotionPresetRepeat = 'once'
+  motionSeed = '17'
+  motionOverwrite = false
+  motionPresetPreview: MotionPresetPlan | null = null
+  private motionPresetPreviewKey: string | null = null
+  motionPresetStatus: string | null = null
 
   // FL8.12 camera motion preset preview controls.
   presetKind: CameraMotionPresetKind = 'orbit'
@@ -454,6 +500,7 @@ export class AnimationTimelineController {
       this.poseClipboard = null
       this.posePastePreview = null
       this.posePasteStale = false
+      this.clearMotionPresetPreview()
     }
 
     if (clipChanged) {
@@ -472,6 +519,8 @@ export class AnimationTimelineController {
       this.posePastePreview = null
       this.posePasteStale = false
       this.poseTrialStatus = null
+      this.clearMotionPresetPreview()
+      this.motionPresetStatus = null
       this.rangeLoopStart = String(defaultRangeLoopStart(next.frame, nextEndFrame))
       this.rangeLoopEnd = String(nextEndFrame)
     }
@@ -484,6 +533,13 @@ export class AnimationTimelineController {
       this.posePastePreview = null
       this.posePasteStale = true
       this.poseTrialStatus = 'Paste preview stale — scrubbing invalidated it. Preview again before applying.'
+    }
+    // X17: scrubbing away from the previewed start frame invalidates the
+    // motion preview (its base pose was sampled at that frame).
+    if (!clipChanged && !documentChanged && this.motionPresetPreview !== null
+      && clampFrame(Math.round(next.frame), nextEndFrame) !== this.motionPresetPreview.rangeStart) {
+      this.clearMotionPresetPreview()
+      this.motionPresetStatus = 'Motion preview stale — scrubbing invalidated it. Preview again before applying.'
     }
     if (clipChanged || nameChanged) {
       this.clipNameDraft = nextClipName ?? ''
@@ -1333,6 +1389,320 @@ export class AnimationTimelineController {
         : null)
     } catch (error) {
       this.poseTrialStatus = error instanceof Error ? error.message : 'Could not close range loop.'
+    }
+    this.notify()
+  }
+
+  // ---------------------------------------------------------- X17 motion presets
+
+  /** Clear the staged motion preview (scoped to its target); writes no keys. */
+  private clearMotionPresetPreview(): void {
+    if (this.motionPresetPreview !== null) {
+      this.scopedClearPoseStaging([this.motionPresetPreview.nodeId])
+    }
+    this.motionPresetPreview = null
+    this.motionPresetPreviewKey = null
+    this.motionOverwrite = false
+  }
+
+  /** Structural blockers for previewing a preset (draft validity excluded). */
+  get motionPresetStructuralReason(): string | null {
+    if (this.props.activeClip === null) return 'Choose a clip first.'
+    if (this.selectedKey?.targetKind === 'camera') return 'Select a node target, not a camera key.'
+    if (this.poseTrialNodeId === null) return 'Select a node target first.'
+    if (this.props.onApplyMotionPreset === undefined) return 'Motion presets are unavailable in this shell.'
+    // L2: gate on the TRIAL target's editability, not only the selected
+    // node's. A target resolved from a selected key may differ from
+    // selectedNodeId, and selectedNodeEditable describes only the latter.
+    // The shell's per-node nodeEditable (App edit-policy target) is
+    // authoritative when wired; without it, a non-selected trial target
+    // cannot be proven editable here, so preview refuses (App still
+    // re-checks at apply).
+    const trialId = this.poseTrialNodeId
+    const trialEditable = this.props.nodeEditable !== undefined
+      ? this.props.nodeEditable(trialId)
+      : trialId === this.props.selectedNodeId
+        ? this.props.selectedNodeEditable
+        : false
+    if (!trialEditable) {
+      return trialId === this.props.selectedNodeId
+        ? 'Selected node is not editable right now (locked or hidden).'
+        : `Motion target "${trialId}" is not editable right now (locked or hidden, or not the selected node). Select it in the tree first.`
+    }
+    if (this.props.playing) return 'Pause playback to preview a motion preset.'
+    return null
+  }
+
+  private motionPresetParamsKey(startFrame: number): string {
+    return [
+      this.props.activeClip?.id ?? '',
+      this.poseTrialNodeId ?? '',
+      this.motionPresetKind,
+      String(startFrame),
+      this.motionDuration,
+      this.motionAxis,
+      this.motionStrength,
+      this.motionRepeat,
+      this.motionSeed,
+    ].join(':')
+  }
+
+  /**
+   * Live plan for the current drafts (null when drafts/target are not yet
+   * usable). Pure: planning commits and stages nothing.
+   */
+  private planMotionPresetDrafts(): { plan: MotionPresetPlan; key: string } | null {
+    const clip = this.props.activeClip
+    const nodeId = this.poseTrialNodeId
+    if (clip === null || nodeId === null) return null
+    const duration = parseIntegerDraft(this.motionDuration)
+    const seed = parseIntegerDraft(this.motionSeed)
+    const strengthRaw = this.motionStrength.trim()
+    const strength = strengthRaw.length > 0 ? Number(strengthRaw) : Number.NaN
+    if (duration === null || seed === null || !Number.isFinite(strength)) return null
+    const startFrame = clampFrame(Math.round(this.props.frame), this.endFrame)
+    // Cache key is the preview params key plus the overwrite flag; the
+    // stored preview key itself excludes overwrite so ticking the checkbox
+    // never stales a preview. Document/clip identity are checked by
+    // reference alongside the string key.
+    const key = this.motionPresetParamsKey(startFrame)
+    const cacheKey = `${key}:${this.motionOverwrite ? 'overwrite' : 'keep'}`
+    const cached = this.motionPresetPlanCache
+    if (
+      cached !== null &&
+      cached.document === this.props.document &&
+      cached.clip === clip &&
+      cached.cacheKey === cacheKey
+    ) {
+      return cached.value
+    }
+    let value: { plan: MotionPresetPlan; key: string } | null = null
+    try {
+      const plan = planMotionPreset(this.props.document, clip.id, nodeId, {
+        kind: this.motionPresetKind,
+        startFrame,
+        durationFrames: duration,
+        axis: this.motionAxis,
+        strength,
+        repeat: this.motionRepeat,
+        seed,
+      })
+      value = { plan, key }
+    } catch {
+      value = null // planner refusals are deterministic for these inputs; cache the null too
+    }
+    this.motionPresetPlanCache = { document: this.props.document, clip, cacheKey, value }
+    return value
+  }
+
+  /** Collision summary for the live drafts, or null when no plan is usable. */
+  get motionPresetCollisionSummary(): string | null {
+    const live = this.planMotionPresetDrafts()
+    if (live === null) return null
+    const { plan } = live
+    return plan.collisions.length > 0
+      ? `${plan.collisions.length} existing key(s) on "${plan.nodeId}" in frames ${plan.rangeStart}-${plan.rangeEnd} would be replaced (frames ${plan.collisions.join(', ')}). Tick Overwrite existing keys to allow this.`
+      : `No existing keys on "${plan.nodeId}" in frames ${plan.rangeStart}-${plan.rangeEnd} will be replaced.`
+  }
+
+  /** Warning when applying the live drafts would open the clip-loop seam. */
+  get motionPresetClipLoopWarning(): string | null {
+    const live = this.planMotionPresetDrafts()
+    if (live === null || live.plan.clipLoop !== 'opened') return null
+    const { plan } = live
+    return `Warning: applying this motion opens the clip loop — the pose at clip end would no longer match frame 0 on "${plan.nodeId}" (loop wrap jumps end → 0 with no interpolation). Close the loop or choose another range if the seam must stay closed.`
+  }
+
+  /** Dynamic note when the trial target has no track yet in the active clip. */
+  get motionPresetUntrackedNote(): string | null {
+    const clip = this.props.activeClip
+    const nodeId = this.poseTrialNodeId
+    if (clip === null || nodeId === null) return null
+    return clip.tracks.some((t) => t.nodeId === nodeId)
+      ? null
+      : `"${nodeId}" has no track in this clip yet — the preset will create a new track starting from its rest pose.`
+  }
+
+  get motionPresetSummary(): string | null {
+    const live = this.planMotionPresetDrafts()
+    if (live === null) return null
+    const { plan } = live
+    const clipLoopNote = plan.clipLoop === 'opened'
+      ? ' · WARNING: opens the clip-loop seam (end pose would differ from frame 0)'
+      : plan.clipLoop === 'already-open'
+        ? ' · clip-loop seam is already open on this target'
+        : ''
+    return `${plan.kind} frames ${plan.rangeStart}-${plan.rangeEnd} · ${plan.keys.length} keys · ${plan.samplingRule}` +
+      (plan.repeat === 'loop-fill' ? ` · ${plan.cycles} cycles` : '') +
+      clipLoopNote
+  }
+
+  /** Whether Apply is currently armed (previewed, unchanged, overwrite satisfied). */
+  get motionPresetApplyReason(): string | null {
+    const structural = this.motionPresetStructuralReason
+    if (structural !== null) return structural
+    if (this.motionPresetPreview === null) return 'Preview the motion first.'
+    const startFrame = clampFrame(Math.round(this.props.frame), this.endFrame)
+    if (this.paramsKeyForPreview(startFrame) !== this.motionPresetPreviewKey) {
+      return 'Motion preview stale — parameters or frame changed. Preview again before applying.'
+    }
+    if (this.motionPresetPreview.requiresConfirmation && !this.motionOverwrite) {
+      return 'Existing keys in range — tick Overwrite existing keys to replace them.'
+    }
+    return null
+  }
+
+  private paramsKeyForPreview(startFrame: number): string {
+    return this.motionPresetParamsKey(startFrame)
+  }
+
+  setMotionPresetKind(kind: MotionPresetKind): void {
+    this.clearMotionPresetPreview()
+    this.motionPresetKind = kind
+    this.motionStrength = defaultMotionPresetStrength(kind)
+    this.motionPresetStatus = null
+    this.notify()
+  }
+
+  setMotionPresetAxis(axis: MotionPresetAxis): void {
+    this.clearMotionPresetPreview()
+    this.motionAxis = axis
+    this.motionPresetStatus = null
+    this.notify()
+  }
+
+  setMotionPresetRepeat(repeat: MotionPresetRepeat): void {
+    this.clearMotionPresetPreview()
+    this.motionRepeat = repeat
+    this.motionPresetStatus = null
+    this.notify()
+  }
+
+  setMotionPresetDraft(field: 'motionDuration' | 'motionStrength' | 'motionSeed', value: string): void {
+    this.clearMotionPresetPreview()
+    this[field] = value
+    this.motionPresetStatus = null
+    this.notify()
+  }
+
+  setMotionOverwrite(overwrite: boolean): void {
+    this.motionOverwrite = overwrite
+    this.notify()
+  }
+
+  /**
+   * Stage the plan's most-displaced key pose as the preview (no keys
+   * written). The staged pose is `plan.previewKey` (max deviation from the
+   * base pose), disclosed in the status; scrubbing or changing any
+   * parameter invalidates it.
+   */
+  previewMotionPreset(): void {
+    const reason = this.motionPresetStructuralReason
+    if (reason !== null) {
+      this.motionPresetStatus = reason
+      this.notify()
+      return
+    }
+    const live = this.planMotionPresetDrafts()
+    if (live === null) {
+      // Surface the planner's own refusal (bounds/strength) for the drafts.
+      const clip = this.props.activeClip
+      const nodeId = this.poseTrialNodeId
+      if (clip !== null && nodeId !== null) {
+        const duration = parseIntegerDraft(this.motionDuration)
+        const seed = parseIntegerDraft(this.motionSeed)
+        const strength = Number(this.motionStrength)
+        if (duration === null) {
+          this.motionPresetStatus = 'Motion duration must be a whole number of frames (e.g. 24, not 24.5).'
+          this.notify()
+          return
+        }
+        if (seed === null || !Number.isFinite(strength)) {
+          this.motionPresetStatus = 'Motion strength and seed must be finite numbers.'
+          this.notify()
+          return
+        }
+        try {
+          planMotionPreset(this.props.document, clip.id, nodeId, {
+            kind: this.motionPresetKind,
+            startFrame: clampFrame(Math.round(this.props.frame), this.endFrame),
+            durationFrames: duration,
+            axis: this.motionAxis,
+            strength,
+            repeat: this.motionRepeat,
+            seed,
+          })
+        } catch (error) {
+          this.motionPresetStatus = error instanceof Error ? error.message : 'Could not plan motion preset.'
+          this.notify()
+          return
+        }
+      }
+      this.motionPresetStatus = 'Motion preset drafts are not usable yet.'
+      this.notify()
+      return
+    }
+    const { plan, key } = live
+    // Replace only a prior motion-preview staging on this target.
+    this.clearMotionPresetPreview()
+    const workspace = this.props.animationWorkspace
+    if (workspace !== undefined && workspace !== null) {
+      workspace.stagePoses([{
+        nodeId: plan.nodeId,
+        pose: {
+          position: { ...plan.previewKey.position },
+          rotation: { ...plan.previewKey.rotation },
+          ...(plan.previewKey.scale ? { scale: { ...plan.previewKey.scale } } : {}),
+        },
+      }])
+    }
+    this.motionPresetPreview = plan
+    this.motionPresetPreviewKey = key
+    this.motionOverwrite = false
+    const parts = [
+      `Previewing ${plan.kind} on "${plan.nodeId}" frames ${plan.rangeStart}-${plan.rangeEnd} (${plan.keys.length} keys; ${plan.samplingRule}) — staged pose is the most-displaced key at frame ${plan.previewKey.frame}. No keys written yet.`,
+    ]
+    if (plan.collisions.length > 0) {
+      parts.push(`${plan.collisions.length} existing key(s) in range would be replaced (frames ${plan.collisions.join(', ')}); tick Overwrite existing keys to allow it.`)
+    }
+    if (plan.clipLoop === 'opened') {
+      parts.push('Warning: applying opens the clip-loop seam (end pose would differ from frame 0).')
+    }
+    this.motionPresetStatus = parts.join(' ')
+    this.notify()
+  }
+
+  /** Cancel/restore: clears staging and preview; document/revision untouched. */
+  cancelMotionPreset(): void {
+    this.clearMotionPresetPreview()
+    this.motionPresetStatus = 'Motion preview cancelled · no key written.'
+    this.notify()
+  }
+
+  applyMotionPreset(): void {
+    const reason = this.motionPresetApplyReason
+    const plan = this.motionPresetPreview
+    if (reason !== null || plan === null || this.props.onApplyMotionPreset === undefined) {
+      this.motionPresetStatus = reason
+      this.notify()
+      return
+    }
+    try {
+      const refusal = this.props.onApplyMotionPreset(plan, {
+        confirmReplace: this.motionOverwrite,
+      })
+      if (refusal !== null) {
+        this.motionPresetStatus = refusal
+      } else {
+        const autoKeyNote = this.props.autoKey
+          ? 'Auto Key is on, but presets write their keys directly regardless'
+          : 'Auto Key is off, but presets write their keys directly regardless'
+        this.motionPresetStatus =
+          `Applied ${plan.kind} on "${plan.nodeId}" frames ${plan.rangeStart}-${plan.rangeEnd} (${plan.keys.length} keys) · ${autoKeyNote} · keys are ordinary timeline keys · Cmd/Ctrl+Z to undo.`
+        this.clearMotionPresetPreview()
+      }
+    } catch (error) {
+      this.motionPresetStatus = error instanceof Error ? error.message : 'Could not apply motion preset.'
     }
     this.notify()
   }
