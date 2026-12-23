@@ -267,6 +267,28 @@ describe('ViewportDisplayStrip', () => {
     expect(tag(unavailable, 'data-viewport-display-reveal-rig')).toContain('disabled')
   })
 
+  it('offers pinned hierarchy and All scopes with an explicit root-pivot checkbox', () => {
+    const state = reduceViewportDisplay(createViewportDisplayState(), {
+      type: 'reveal-rig',
+    })
+    const markup = renderStrip({
+      state,
+      initiallyOpenMenu: 'options',
+      rigDisplayScope: {
+        kind: 'hierarchy',
+        rootJointId: 'rig-character',
+        excludeRootPivot: true,
+      },
+      selectedRigRootId: 'character-hand-right',
+      onRigDisplayScopeChange: vi.fn(),
+    }).markup
+    expect(markup).toContain('Animated pivots are limited to hierarchy rig-character.')
+    expect(tag(markup, 'data-viewport-display-rig-scope-all')).toContain('aria-pressed="false"')
+    expect(tag(markup, 'data-viewport-display-rig-scope-selected')).toContain('aria-pressed="true"')
+    expect(tag(markup, 'data-viewport-display-rig-exclude-root')).toContain('checked=""')
+    expect(markup).toContain('Exclude root pivot and its links')
+  })
+
   it('disables controls whose capability flag is not connected yet', () => {
     const capabilities: ViewportDisplayCapabilities = {
       xray: false,

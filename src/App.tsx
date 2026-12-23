@@ -437,6 +437,7 @@ import {
   DEFAULT_RIG_VIEWPORT_PREFERENCES,
   mergeRigViewportPreferences,
   resolveRigViewportMasks,
+  type RigDisplayScope,
   type RigViewportPreferences,
   type RigViewportPreferencesPatch,
 } from './viewport/rigViewport'
@@ -2123,6 +2124,9 @@ export default function App() {
     },
     [],
   )
+  const [rigDisplayScope, setRigDisplayScope] = useState<RigDisplayScope>(
+    () => ({ kind: 'all' }),
+  )
   const workspaceAnimationActive = workspaceShowsAnimation(workspaceState)
   // vxdf.9: session-only Rig/Pose editing submode. Entering Animate and project
   // replacement default to Pose through the shared .18 reducer; pending work
@@ -3474,6 +3478,20 @@ export default function App() {
     () => buildRigDisplay(document),
     [document],
   )
+  const rigDisplayScopeGenerationRef = useRef(projectLifecycle.generation)
+  useEffect(() => {
+    const generation = projectLifecycle.generation
+    const replaced = generation !== rigDisplayScopeGenerationRef.current
+    rigDisplayScopeGenerationRef.current = generation
+    const validJointIds = new Set(rigDisplayModel.jointIds)
+    setRigDisplayScope((current) =>
+      replaced ||
+      (current.kind === 'hierarchy' &&
+        !validJointIds.has(current.rootJointId))
+        ? { kind: 'all' }
+        : current,
+    )
+  }, [projectLifecycle.generation, rigDisplayModel])
   const rigSelection = useMemo(
     () => rigTreeSelectionFromNodeSelection(selectedGroupId, selectedPartIds),
     [selectedGroupId, selectedPartIds],
@@ -3555,6 +3573,7 @@ export default function App() {
         hiddenPartIds,
         lockedPartIds,
         hiddenJointIds: rigControlsMask.hiddenIds,
+        displayScope: rigDisplayScope,
         ...(rigIsolationAllowlistHasExtras
           ? { visibleJointIds: rigControlsMask.visibleIds }
           : { isolatedJointId: rigControlsMask.isolationRootId }),
@@ -3567,6 +3586,7 @@ export default function App() {
       lockedPartIds,
       rigControlsMask,
       rigIsolationAllowlistHasExtras,
+      rigDisplayScope,
     ],
   )
   const rigViewportIsolatedJointId = rigIsolationAllowlistHasExtras
@@ -13322,6 +13342,14 @@ export default function App() {
               capabilities={VIEWPORT_DISPLAY_CAPABILITIES}
               rigPreferences={rigViewportPreferences}
               onRigPreferencesChange={applyRigViewportPreferences}
+              rigDisplayScope={rigDisplayScope}
+              selectedRigRootId={
+                [selectedGroupId, primaryPartId].find(
+                  (id): id is string =>
+                    id !== null && rigDisplayModel.jointIds.includes(id),
+                ) ?? null
+              }
+              onRigDisplayScopeChange={setRigDisplayScope}
             />
           }
           stage={

@@ -3727,6 +3727,27 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         lockedJointIds: rigLockedJointIdsRef.current,
         lockedSegmentIds: rigLockedSegmentIdsRef.current,
       })
+      if (rigHoveredId !== null) {
+        const visibleSet = masks.visibleJointIds === undefined
+          ? null
+          : new Set(masks.visibleJointIds)
+        const hiddenSet = new Set(masks.hiddenJointIds)
+        const hiddenSegments = new Set(masks.hiddenSegmentIds)
+        const hoveredJoint = model.joints.find((joint) => joint.id === rigHoveredId)
+        const hoveredSegment = model.segments.find((segment) => segment.id === rigHoveredId)
+        const stillVisible = hoveredJoint !== undefined
+          ? !hiddenSet.has(hoveredJoint.id) &&
+            (visibleSet === null || visibleSet.has(hoveredJoint.id))
+          : hoveredSegment !== undefined &&
+            !hiddenSegments.has(hoveredSegment.id) &&
+            !hiddenSet.has(hoveredSegment.parentJointId) &&
+            !hiddenSet.has(hoveredSegment.ownerJointId) &&
+            (visibleSet === null || (
+              visibleSet.has(hoveredSegment.parentJointId) &&
+              visibleSet.has(hoveredSegment.ownerJointId)
+            ))
+        if (!stillVisible) rigHoveredId = null
+      }
       const selectedNodeIds =
         selectedGroupIdRef.current !== null
           ? [selectedGroupIdRef.current]

@@ -146,6 +146,20 @@
   box-shadow: inset 1px 0 0 var(--putty-0, #ded7c2);
 }
 
+.viewport-display-strip__rig-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.viewport-display-strip__rig-exclude-root {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+
 .viewport-display-strip__section legend {
   padding: 0 4px;
   color: var(--putty-dark, #4a4438);

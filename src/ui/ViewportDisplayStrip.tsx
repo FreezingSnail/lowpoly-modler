@@ -23,6 +23,7 @@ import {
   isRigBoneStyle,
   type RigViewportPreferences,
   type RigViewportPreferencesPatch,
+  type RigDisplayScope,
 } from '../viewport/rigViewport'
 import './ViewportDisplayStrip.css'
 
@@ -127,6 +128,9 @@ export interface ViewportDisplayStripProps {
   readonly onRigPreferencesChange?: (
     patch: RigViewportPreferencesPatch,
   ) => void
+  readonly rigDisplayScope?: RigDisplayScope
+  readonly selectedRigRootId?: string | null
+  readonly onRigDisplayScopeChange?: (scope: RigDisplayScope) => void
 }
 
 export default function ViewportDisplayStrip({
@@ -136,6 +140,9 @@ export default function ViewportDisplayStrip({
   initiallyOpenMenu = null,
   rigPreferences,
   onRigPreferencesChange,
+  rigDisplayScope = { kind: 'all' },
+  selectedRigRootId = null,
+  onRigDisplayScopeChange,
 }: ViewportDisplayStripProps) {
   const caps: ViewportDisplayCapabilities = {
     ...DEFAULT_VIEWPORT_DISPLAY_CAPABILITIES,
@@ -482,9 +489,58 @@ export default function ViewportDisplayStrip({
                 </div>
               ) : (
                 <p role="status" data-viewport-display-rig-visible="">
-                  Animated pivots are enabled for all animated targets.
+                  {rigDisplayScope.kind === 'all'
+                    ? 'Animated pivots are enabled for all animated targets.'
+                    : `Animated pivots are limited to hierarchy ${rigDisplayScope.rootJointId}.`}
                 </p>
               )}
+              <div className="viewport-display-strip__rig-scope" data-viewport-display-rig-scope="">
+                <button
+                  type="button"
+                  className="viewport-display-strip__toggle"
+                  data-viewport-display-rig-scope-all=""
+                  aria-pressed={rigDisplayScope.kind === 'all'}
+                  disabled={rigDisplayScope.kind === 'all'}
+                  onClick={() => onRigDisplayScopeChange?.({ kind: 'all' })}
+                >
+                  All animated targets
+                </button>
+                <button
+                  type="button"
+                  className="viewport-display-strip__toggle"
+                  data-viewport-display-rig-scope-selected=""
+                  aria-pressed={rigDisplayScope.kind === 'hierarchy'}
+                  disabled={selectedRigRootId === null}
+                  title={selectedRigRootId === null
+                    ? 'Select an animated pivot in the hierarchy first'
+                    : `Pin selected hierarchy ${selectedRigRootId}`}
+                  onClick={() => {
+                    if (selectedRigRootId !== null) {
+                      onRigDisplayScopeChange?.({
+                        kind: 'hierarchy',
+                        rootJointId: selectedRigRootId,
+                        excludeRootPivot: true,
+                      })
+                    }
+                  }}
+                >
+                  Selected hierarchy
+                </button>
+                {rigDisplayScope.kind === 'hierarchy' && (
+                  <label className="viewport-display-strip__rig-exclude-root">
+                    <input
+                      type="checkbox"
+                      data-viewport-display-rig-exclude-root=""
+                      checked={rigDisplayScope.excludeRootPivot}
+                      onChange={(event) => onRigDisplayScopeChange?.({
+                        ...rigDisplayScope,
+                        excludeRootPivot: event.target.checked,
+                      })}
+                    />
+                    Exclude root pivot and its links
+                  </label>
+                )}
+              </div>
               <label className="viewport-display-strip__field">
                 <span>Bone style</span>
                 <select

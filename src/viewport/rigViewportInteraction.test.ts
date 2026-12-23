@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
+import { createGroup, createIdentityTransform } from '../editor/document'
 import ViewportDisplayStrip from '../ui/ViewportDisplayStrip'
 import {
   createViewportDisplayState,
@@ -38,6 +39,68 @@ import { resolveCameraDrag } from './cameraGesture'
 
 function characterModel(): RigDisplayModel {
   return buildRigDisplay(createRigDisplayBranchingCharacterDocument())
+}
+
+function characterBesideRunwayDocument() {
+  const base = createRigDisplayBranchingCharacterDocument()
+  const directBodyPivots = ['character-neck', 'character-shoulder-root-left', 'character-shoulder-root-right']
+    .map((id, index) => createGroup({
+      id,
+      name: id,
+      parentGroupId: 'rig-character',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: index - 1, y: 2 + index * 0.2, z: 0 },
+      },
+    }))
+  const lowerBodyPivots = [
+    createGroup({
+      id: 'character-knee-right',
+      name: 'Right Knee',
+      parentGroupId: 'character-hips',
+      transform: { ...createIdentityTransform(), position: { x: 0.3, y: -0.5, z: 0 } },
+    }),
+    createGroup({
+      id: 'character-ankle-right',
+      name: 'Right Ankle',
+      parentGroupId: 'character-knee-right',
+      transform: { ...createIdentityTransform(), position: { x: 0, y: -0.5, z: 0 } },
+    }),
+  ]
+  const stageRoot = createGroup({
+    id: 'runway-stage',
+    name: 'Runway Stage',
+    parentGroupId: null,
+    transform: createIdentityTransform(),
+  })
+  const inlays = Array.from({ length: 12 }, (_, index) =>
+    createGroup({
+      id: `runway-inlay-${index + 1}`,
+      name: `Runway Inlay ${index + 1}`,
+      parentGroupId: 'runway-stage',
+      transform: {
+        ...createIdentityTransform(),
+        position: { x: index, y: 0.02, z: 0 },
+      },
+    }),
+  )
+  const templateTrack = base.clips[0]?.tracks[0]
+  if (templateTrack === undefined) throw new Error('fixture requires an animation track')
+  const stageClip = {
+    id: 'runway-inlays',
+    name: 'Runway inlays',
+    endFrame: 24,
+    loop: false,
+    tracks: [
+      { ...templateTrack, nodeId: 'character-ankle-right' },
+      ...inlays.map((group) => ({ ...templateTrack, nodeId: group.id })),
+    ],
+  }
+  return {
+    ...base,
+    groups: [...base.groups, ...directBodyPivots, ...lowerBodyPivots, stageRoot, ...inlays],
+    clips: [...base.clips, stageClip],
+  }
 }
 
 type DisplayPatch = Partial<
@@ -312,6 +375,55 @@ describe('rig viewport masks and selection mapping', () => {
         visibleJointIds: ['character-spine'],
       }).visibleJointIds,
     ).toEqual(['character-spine'])
+  })
+
+  it('omits a placement root and separate animated runway while preserving character chains, masks and picking targets', () => {
+    const document = characterBesideRunwayDocument()
+    const scopedModel = buildRigDisplay(document)
+    const scoped = resolveRigViewportMasks({
+      document,
+      model: scopedModel,
+      displayScope: {
+        kind: 'hierarchy',
+        rootJointId: 'rig-character',
+        excludeRootPivot: true,
+      },
+      hiddenJointIds: ['character-shoulder-left'],
+      lockedPartIds: new Set(['character-hand-mesh-right']),
+    })
+    expect(scoped.visibleJointIds).not.toContain('rig-character')
+    expect(scoped.visibleJointIds).not.toContain('runway-stage')
+    expect(scoped.visibleJointIds).not.toContain('runway-inlay-1')
+    expect(scoped.visibleJointIds).toContain('character-hips')
+    expect(scoped.visibleJointIds).toContain('character-knee-right')
+    expect(scoped.visibleJointIds).toContain('character-ankle-right')
+    expect(scoped.visibleJointIds).toContain('character-elbow-right')
+    expect(scoped.visibleJointIds).toContain('character-hand-right')
+    expect(scoped.hiddenJointIds).toContain('character-shoulder-left')
+    expect(scoped.hiddenJointIds).toContain('character-elbow-left')
+    expect(scoped.lockedJointIds).toContain('character-hand-right')
+
+    const scopedOverlay = overlayFor(scopedModel, {
+      visibleJointIds: scoped.visibleJointIds,
+      hiddenJointIds: scoped.hiddenJointIds,
+      lockedJointIds: scoped.lockedJointIds,
+    })
+    const allOverlay = overlayFor(scopedModel)
+    try {
+      const scopedHits = scopedOverlay.hitTargets.map((target) => target.id)
+      expect(scopedHits).not.toContain('rig-character')
+      expect(scopedHits).not.toContain('runway-inlay-1')
+      expect(scopedHits).toContain('character-hips')
+      expect(scopedHits).toContain('character-knee-right')
+      expect(scopedHits).toContain('character-ankle-right')
+      expect(scopedHits).toContain('character-elbow-right')
+      expect(scopedHits).toContain('character-hand-right')
+      expect(allOverlay.hitTargets.map((target) => target.id)).toContain('runway-inlay-12')
+      expect(allOverlay.hitTargets.map((target) => target.id)).toContain('rig-character')
+    } finally {
+      scopedOverlay.dispose()
+      allOverlay.dispose()
+    }
   })
 
   it('maps selected node ids to stable rig joints and leaves unrigged parts alone', () => {

@@ -136,6 +136,15 @@ export type RigViewportIdCollection =
   | ReadonlySet<string>
   | readonly string[]
 
+/** Session-only overlay filter; never changes document hierarchy. */
+export type RigDisplayScope =
+  | { readonly kind: 'all' }
+  | {
+      readonly kind: 'hierarchy'
+      readonly rootJointId: string
+      readonly excludeRootPivot: boolean
+    }
+
 function toIdSet(
   ids: RigViewportIdCollection | null | undefined,
 ): ReadonlySet<string> {
@@ -167,6 +176,8 @@ export interface RigViewportMaskInput {
   readonly visibleJointIds?: RigViewportIdCollection
   /** Convenience inclusive-branch isolation root from the rig tree (.8). */
   readonly isolatedJointId?: string | null
+  /** Optional display-only selected hierarchy scope, intersected with masks. */
+  readonly displayScope?: RigDisplayScope
   readonly lockedJointIds?: RigViewportIdCollection
   readonly lockedSegmentIds?: RigViewportIdCollection
 }
@@ -268,13 +279,28 @@ export function resolveRigViewportMasks(
   }
 
   let visibleJointIds: string[] | undefined
+  let existingAllowlist: Set<string> | null = null
   if (
     typeof input.isolatedJointId === 'string' &&
     input.isolatedJointId !== ''
   ) {
-    visibleJointIds = branchJointIds(model, input.isolatedJointId)
-  } else if (input.visibleJointIds !== undefined) {
-    visibleJointIds = uniqueInOrder(toIdSet(input.visibleJointIds))
+    existingAllowlist = new Set(branchJointIds(model, input.isolatedJointId))
+  }
+  if (input.visibleJointIds !== undefined) {
+    const visibleAllowlist = new Set(toIdSet(input.visibleJointIds))
+    existingAllowlist = existingAllowlist === null
+      ? visibleAllowlist
+      : new Set([...existingAllowlist].filter((id) => visibleAllowlist.has(id)))
+  }
+  const scope = input.displayScope
+  if (scope?.kind === 'hierarchy') {
+    const scopedIds = new Set(branchJointIds(model, scope.rootJointId))
+    if (scope.excludeRootPivot) scopedIds.delete(scope.rootJointId)
+    visibleJointIds = [...scopedIds].filter(
+      (id) => existingAllowlist === null || existingAllowlist.has(id),
+    )
+  } else if (existingAllowlist !== null) {
+    visibleJointIds = uniqueInOrder(existingAllowlist)
   }
 
   const hiddenJointIds = model.joints
