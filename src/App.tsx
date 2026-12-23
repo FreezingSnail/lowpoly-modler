@@ -532,6 +532,7 @@ import MyProps, { useMyProps } from './ui/MyProps'
 import PropPalette from './ui/PropPalette'
 import WorkspaceToolRail from './ui/WorkspaceToolRail'
 import WorkspaceRenderBar from './ui/WorkspaceRenderBar'
+import { resolveExportSummary } from './ui/exportSummary'
 import WorkspaceStatusHints from './ui/WorkspaceStatusHints'
 import {
   togglePanelCollapsed,
@@ -2458,6 +2459,28 @@ export default function App() {
   const selectedNamedCameraKey =
     selectedNamedCamera === undefined ? '' : JSON.stringify(selectedNamedCamera)
   const selectedOutputCameraId = outputCameraIdOf(document)
+
+  // X12 trial: read-only intended GIF output beside the export buttons,
+  // resolved from the same selectors the GIF dialog freezes on open
+  // (committed document, animationWorkspace active clip, output camera).
+  // Pure derivation — it never moves the paused frame or camera, and the
+  // export dialogs remain the only paths that capture or write files.
+  // viewportAvailable:true assumes the bar only renders in Render, where
+  // the viewport is mounted; the dialog itself freezes getShotCamera() at
+  // open. (Reading viewportRef.current presence at memo time is not a
+  // reliable reactive source, so this stays a documented assumption.)
+  const renderExportSummary = useMemo(
+    () =>
+      resolveExportSummary({
+        document,
+        format: 'gif',
+        activeClipId: animation.activeClipId,
+        viewportAvailable: true,
+        hiddenPartIds,
+        returnDestinationLabel: renderReturnDestinationLabel(workspaceState),
+      }),
+    [document, animation.activeClipId, hiddenPartIds, workspaceState],
+  )
 
   // FL8.13: reset the path draft when the selected camera or project changes.
   // Kept out of document edits so dragging/point edits survive normal undo or
@@ -14104,6 +14127,7 @@ export default function App() {
           onOpenGlbExport={handleOpenGlbExport}
           onOpenTurntable={handleOpenTurntable}
           onOpenGifExport={handleOpenGifExport}
+          exportSummary={renderExportSummary}
         />
 
         <div className="toolbar-controls">

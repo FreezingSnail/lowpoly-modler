@@ -63,6 +63,35 @@ describe('WorkspaceRenderBar', () => {
     expect(hidden).toContain('data-workspace-render-active="false"')
   })
 
+  it('shows the X12 intended-output summary with return destination, read-only', () => {
+    const summary = {
+      format: 'gif' as const,
+      label: 'GIF',
+      fields: [],
+      text: 'Camera: Hero · Clip: Walk Cycle',
+      disabledReason: null,
+      returnDestinationLabel: 'Animate',
+      cameraLabel: 'Hero',
+      gifPlan: null,
+      glbClipIds: null,
+    }
+    const html = renderBar({ exportSummary: summary })
+    expect(html).toContain('data-export-summary=""')
+    expect(html).toContain('data-export-summary-format="gif"')
+    expect(html).toContain('Camera: Hero · Clip: Walk Cycle')
+    expect(html).toContain('data-export-summary-return=""')
+    expect(html).toContain('Return to: Animate')
+    expect(html).not.toContain('data-export-summary-disabled=""')
+
+    const disabled = renderBar({
+      exportSummary: { ...summary, disabledReason: 'This project has no animation clips.' },
+    })
+    expect(disabled).toContain('data-export-summary-disabled=""')
+    expect(disabled).toContain('Unavailable: This project has no animation clips.')
+    // No summary prop → no summary node (existing callers/tests unaffected).
+    expect(renderBar()).not.toContain('data-export-summary=""')
+  })
+
   it('surfaces export errors inline and disables GLB export while busy', () => {
     const busy = renderBar({ exporting: true, exportError: 'GLB export failed' })
     expect(busy).toMatch(/data-project-export=""[^>]*disabled=""/)

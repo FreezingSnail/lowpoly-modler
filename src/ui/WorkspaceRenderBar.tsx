@@ -11,6 +11,7 @@
 
 import type { ReactNode, RefObject } from 'react'
 import LightingPanel, { type LightingPanelProps } from './LightingPanel'
+import type { ExportSummary } from './exportSummary'
 
 export interface WorkspaceRenderBarProps {
   readonly active: boolean
@@ -24,6 +25,14 @@ export interface WorkspaceRenderBarProps {
   readonly onOpenGlbExport: () => void
   readonly onOpenTurntable: () => void
   readonly onOpenGifExport: () => void
+  /**
+   * X12 trial: read-only intended-output summary (see exportSummary.ts).
+   * Render-bar summary previews GIF (camera/range-sensitive format); other
+   * exporters resolve inside their dialogs (GLB resolver retained/tested
+   * for future format selection). Omitted renders nothing; rendering it
+   * never changes frame/camera state.
+   */
+  readonly exportSummary?: ExportSummary | null
 }
 
 export default function WorkspaceRenderBar({
@@ -38,6 +47,7 @@ export default function WorkspaceRenderBar({
   onOpenGlbExport,
   onOpenTurntable,
   onOpenGifExport,
+  exportSummary,
 }: WorkspaceRenderBarProps) {
   return (
     <div
@@ -133,6 +143,29 @@ export default function WorkspaceRenderBar({
           </div>
         </details>
       </div>
+
+      {exportSummary !== undefined && exportSummary !== null && (
+        <span
+          className="workspace-render-bar__export-summary"
+          data-export-summary=""
+          data-export-summary-format={exportSummary.format}
+          title={exportSummary.text}
+        >
+          {exportSummary.label}: {exportSummary.text}
+          {exportSummary.disabledReason !== null && (
+            <span data-export-summary-disabled="">
+              {' '}
+              · Unavailable: {exportSummary.disabledReason}
+            </span>
+          )}
+          {exportSummary.returnDestinationLabel !== null && (
+            <span data-export-summary-return="">
+              {' '}
+              · Return to: {exportSummary.returnDestinationLabel}
+            </span>
+          )}
+        </span>
+      )}
 
       {exportError !== null && (
         <span

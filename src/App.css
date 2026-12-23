@@ -6636,6 +6636,11 @@
   flex: 1 1 100%;
 }
 
+.workspace-render-bar__export-summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Left labeled tool rail. */
 .workspace-tool-rail {
   display: flex;
