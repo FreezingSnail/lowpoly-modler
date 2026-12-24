@@ -285,12 +285,24 @@ describe('cinematic operation registry', () => {
       expect(op.unavailableReason).not.toBeNull()
     }
     expect(operations.filter((entry) => !entry.available).map((op) => op.name)).toEqual([
-      'create-flight-path', 'bind-camera-to-subject', 'retime-sequence', 'generate-surface-details',
+      'generate-surface-details',
     ])
+    for (const name of ['create-flight-path', 'bind-camera-to-subject', 'retime-sequence']) {
+      const op = getCinematicOperation(name, 1)
+      expect(op.available, name).toBe(true)
+      expect(op.unavailableReason, name).toBeNull()
+    }
+    expect(getCinematicOperation('create-flight-path').commandTypes).toEqual(
+      expect.arrayContaining(['create-bezier-route', 'create-path-constraint']),
+    )
+    expect(getCinematicOperation('bind-camera-to-subject').commandTypes).toEqual(
+      expect.arrayContaining(['create-camera-rig']),
+    )
+    expect(getCinematicOperation('retime-sequence').commandTypes).toEqual(['remap-clip-time'])
     expect(() => getCinematicOperation('explode-scene')).toThrowError(
       expect.objectContaining({ code: 'unknown-operation' }) as unknown as Error,
     )
-    expect(() => planCinematicOperation(wakeDocument(), 0, 'gen-1', wakeRequest({ operation: 'create-flight-path' })))
+    expect(() => planCinematicOperation(wakeDocument(), 0, 'gen-1', wakeRequest({ operation: 'generate-surface-details' })))
       .toThrowError(expect.objectContaining({ code: 'operation-unavailable' }) as unknown as Error)
   })
 })
@@ -694,7 +706,7 @@ describe('live cinematic plan execution', () => {
     }
     expect(catalog.kind).toBe('cinematic-plan')
     expect(catalog.operations?.find((op) => op.name === 'animate-material-property')?.available).toBe(true)
-    expect(catalog.operations?.find((op) => op.name === 'retime-sequence')?.available).toBe(false)
+    expect(catalog.operations?.find((op) => op.name === 'retime-sequence')?.available).toBe(true)
 
     const planned = api.inspectDetails({
       kind: 'cinematic-plan', action: 'plan', sequenceId: 'clip-wake',
@@ -1489,5 +1501,444 @@ describe('A5 animate-atmosphere', () => {
     expect(validateCinematicCommandExpansion(forged, definition, plan).map((issue) => issue.code)).toEqual([
       'denied-target', 'denied-property', 'denied-command',
     ])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// A4: chase-to-pullback acceptance fixture (reverse thrust + 4 s insert @24/@60)
+// ---------------------------------------------------------------------------
+
+const A4_FPS = [24, 60] as const
+const A4_CLIP_ID = 'clip-a4-flight'
+const A4_SECONDS = 12
+
+function a4Frame(fps: number, seconds: number): number {
+  return Math.round(seconds * fps)
+}
+
+function createA4FixtureDocument(fps: 24 | 60): ProjectDocument {
+  const root = createGroup({ id: 'grp-root', name: 'Root' })
+  const craftGroup = createGroup({ id: 'grp-craft', name: 'Craft', parentGroupId: root.id })
+  const craft = createPrimitivePart({
+    id: 'part-craft', name: 'Craft', kind: 'box', parentGroupId: craftGroup.id,
+    transform: {
+      position: { x: 0, y: 0, z: 0 }, rotation: { ...IDENTITY_QUAT },
+      scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+    },
+  })
+  craft.extras = {
+    modlerCinematic: { version: 1, role: 'hero-craft', semanticId: 'craft', targetIds: ['part-beacon'], cueId: 'cue-entry' },
+  }
+  const beacon = createPrimitivePart({
+    id: 'part-beacon', name: 'Beacon', kind: 'box', parentGroupId: root.id,
+    transform: {
+      position: { x: 0, y: 2, z: 40 }, rotation: { ...IDENTITY_QUAT },
+      scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+    },
+  })
+  beacon.extras = {
+    modlerCinematic: { version: 1, role: 'scan-beacon', semanticId: 'beacon', cueId: 'cue-entry' },
+  }
+  const excluded = createPrimitivePart({
+    id: 'part-excluded', name: 'Excluded', kind: 'box', parentGroupId: root.id,
+    transform: {
+      position: { x: 20, y: 0, z: 0 }, rotation: { ...IDENTITY_QUAT },
+      scale: { x: 1, y: 1, z: 1 }, pivot: { x: 0, y: 0, z: 0 },
+    },
+  })
+  const endFrame = a4Frame(fps, A4_SECONDS)
+  const frame = (seconds: number): number => a4Frame(fps, seconds)
+  return createLamp(createProject({
+    id: 'project-a4-flight',
+    groups: [root, craftGroup],
+    parts: [craft, beacon, excluded],
+    materials: [{ id: 'mat-eye', name: 'Eye', color: [20, 20, 20, 255] }],
+    cameras: [
+      { id: 'cam-chase', name: 'Chase', position: { x: 0, y: 4, z: -10 }, target: { x: 0, y: 0, z: 0 }, fovDegrees: 50 },
+      { id: 'cam-pullback', name: 'Pullback', position: { x: 8, y: 6, z: -16 }, target: { x: 0, y: 0, z: 0 }, fovDegrees: 42 },
+    ],
+    clips: [
+      {
+        id: 'clip-nested', name: 'Nested', fps, endFrame: frame(2), loop: false, tracks: [],
+        markers: [{ id: 'cue-nested', name: 'Nested cue', frame: frame(1) }],
+      },
+      {
+        id: A4_CLIP_ID, name: 'Chase to pullback', fps, endFrame, loop: false,
+        tracks: [
+          {
+            nodeId: 'part-craft',
+            keys: [
+              { frame: 0, position: { x: 0, y: 0, z: 0 }, rotation: { ...IDENTITY_QUAT } },
+              { frame: endFrame, position: { x: 0, y: 0, z: 0 }, rotation: { ...IDENTITY_QUAT } },
+            ],
+          },
+          {
+            nodeId: 'part-excluded',
+            keys: [
+              { frame: 0, position: { x: 20, y: 0, z: 0 }, rotation: { ...IDENTITY_QUAT } },
+              { frame: endFrame, position: { x: 20, y: 0, z: 0 }, rotation: { ...IDENTITY_QUAT } },
+            ],
+          },
+        ],
+        cameraCuts: [
+          { id: 'cut-entry', cameraId: 'cam-chase', frame: 0 },
+          { id: 'cut-pullback', cameraId: 'cam-pullback', frame: frame(6) },
+        ],
+        markers: [
+          { id: 'cue-entry', name: 'Entry', frame: 0 },
+          { id: 'cue-chase', name: 'Chase', frame: frame(2) },
+          { id: 'cue-pullback', name: 'Pullback', frame: frame(6) },
+          { id: 'cue-hold', name: 'Hold', frame: frame(10) },
+        ],
+        propertyTracks: [{
+          targetKind: 'material', targetId: 'mat-eye', property: 'emissiveStrength',
+          keys: [{ frame: frame(2), value: 0 }, { frame: frame(6), value: 2.5 }],
+        }],
+        instances: [{
+          id: 'inst-nested', sourceClipId: 'clip-nested', startFrame: frame(3),
+          trimInFrame: 0, trimOutFrame: frame(2), repeatCount: 1,
+        }],
+      },
+    ],
+  }), {
+    lampId: 'lamp-craft', kind: 'spot', parentNodeId: 'part-craft',
+    position: { x: 0, y: 1, z: 0 }, aimTargetNodeId: 'part-beacon',
+    enabled: true, intensity: 2, range: 60, innerAngleDegrees: 10, outerAngleDegrees: 25,
+  })
+}
+
+function a4Setup(document: ProjectDocument = createA4FixtureDocument(24), lockedPartIds: string[] = []) {
+  const session = new EditorSession(document)
+  const api = createLiveEditorApi({
+    session,
+    getPartViewState: () => createPartViewState({ lockedPartIds }),
+  })
+  return { session, api }
+}
+
+function a4PlanRequest(
+  operation: string,
+  role: string,
+  params: Record<string, unknown>,
+  extra: Partial<CinematicPlanRequestInput> = {},
+): CinematicPlanRequestInput {
+  return {
+    generation: 'gen-a4', revision: 0, sequenceId: A4_CLIP_ID,
+    operation, role,
+    ...(operation === 'retime-sequence' ? {} : { nodeIds: ['part-craft'] }),
+    params, ...extra,
+  }
+}
+
+/** Plan through the live API so the short-lived store owns the handle. */
+function a4LivePlan(api: LiveEditorApi, input: CinematicPlanRequestInput) {
+  const planned = api.planCinematic!(input)
+  expect(planned.ok, planned.message).toBe(true)
+  return planned.plan!
+}
+
+const A4_FLIGHT_POINTS = [
+  { x: 0, y: 0, z: 0 },
+  { x: 0, y: 1, z: 10 },
+  { x: 2, y: 2, z: 20 },
+  { x: 0, y: 0, z: 30 },
+]
+
+describe('A4 create-flight-path', () => {
+  for (const fps of A4_FPS) {
+    it(`creates an editable reverse-thrust Bezier route + path constraint with facing separated from travel at ${fps} fps (one undo, no proxy parts)`, () => {
+      const document = createA4FixtureDocument(fps)
+      const { session, api } = a4Setup(document)
+      const stamp = api.getInspectionStamp!()
+      const before = JSON.stringify(session.committedDocument)
+      const plan = a4LivePlan(api, a4PlanRequest(
+        'create-flight-path', 'animation',
+        {
+          subjectNodeId: 'part-craft',
+          points: A4_FLIGHT_POINTS,
+          durationSeconds: 4,
+          facingAxis: '+z',
+          velocityMode: 'reverse-thrust',
+          reverseThrustSeconds: 1,
+        },
+        { generation: stamp.generation },
+      ))
+      expect(plan.status).toBe('ready')
+      expect(plan.diff.conflicts).toEqual([])
+      expect(plan.diff.targetDiff?.durationFrames).toBe(4 * fps)
+      expect(plan.diff.targetDiff?.reverseThrust).toEqual({
+        startFrame: 3 * fps, endFrame: 4 * fps, distanceMeters: expect.any(Number),
+      })
+      expect(plan.diff.targetDiff?.beamDiagnostics.length).toBeGreaterThan(0)
+      expect(validateCinematicCommandExpansion(plan.commands, getCinematicOperation('create-flight-path'), plan)).toEqual([])
+      const executed = api.executeCinematicPlan!({ handle: plan.handle, digest: plan.digest })
+      expect(executed.ok, executed.message ?? '').toBe(true)
+      expect(session.revision).toBe(1)
+      expect(JSON.stringify(document)).toBe(before)
+      expect(session.document.parts.length).toBe(document.parts.length) // no hidden proxy parts
+      const route = session.document.bezierRoutes![0]
+      const constraint = session.document.pathConstraints![0]
+      expect(route.anchors.map((anchor) => anchor.position)).toEqual(A4_FLIGHT_POINTS)
+      expect(route.distanceCurve).toHaveLength(3)
+      expect(route.distanceCurve![2].distanceMeters).toBeLessThan(route.distanceCurve![1].distanceMeters)
+      expect(constraint.subjectId).toBe('part-craft')
+      expect(constraint.forwardAxis).toBe('+z')
+      expect(constraint.attitude).toBe('path')
+      expect(constraint.pathEndFrame).toBe(4 * fps)
+      const samples = plan.diff.targetDiff!.pathSamples
+      expect(samples.some((sample) => sample.speedMetersPerSecond < 0)).toBe(true) // reverse thrust
+      expect(samples.some((sample) => sample.speedMetersPerSecond > 0)).toBe(true) // outbound travel
+      expect(samples.every((sample) => sample.stationary || sample.forward.z >= 0)).toBe(true)
+      expect(reconcileCinematicPlanOutcome(session.committedDocument, plan, session.revision).status).toBe('applied')
+      expect(session.undo()).toBe(true)
+      expect(JSON.stringify(session.document)).toBe(before)
+    })
+  }
+
+  it('rejects degenerate spans, duplicate subjects and A1-unselected subjects atomically', () => {
+    const document = createA4FixtureDocument(24)
+    const degenerate = planCinematicOperation(document, 0, 'gen-a4', a4PlanRequest('create-flight-path', 'animation', {
+      subjectNodeId: 'part-craft',
+      points: [{ x: 1, y: 1, z: 1 }, { x: 1, y: 1, z: 1 }],
+      durationSeconds: 4,
+    }))
+    expect(degenerate.status).toBe('blocked')
+    expect(degenerate.diff.conflicts.map((conflict) => conflict.code)).toContain('degenerate-span')
+    expect(degenerate.commands).toEqual([])
+
+    const outside = planCinematicOperation(document, 0, 'gen-a4', a4PlanRequest('create-flight-path', 'animation', {
+      subjectNodeId: 'part-excluded',
+      points: A4_FLIGHT_POINTS,
+      durationSeconds: 4,
+    }))
+    expect(outside.status).toBe('blocked')
+    expect(outside.diff.conflicts.map((conflict) => conflict.code)).toContain('denied-target')
+
+    const existingConstraint: ProjectDocument = {
+      ...document,
+      bezierRoutes: [{
+        version: 1, id: 'existing-route', name: 'Existing', closed: false, space: 'world',
+        anchors: [
+          { id: 'a0', position: { x: 0, y: 0, z: 0 }, handleIn: { x: 0, y: 0, z: 0 }, handleOut: { x: 0, y: 0, z: 1 } },
+          { id: 'a1', position: { x: 0, y: 0, z: 10 }, handleIn: { x: 0, y: 0, z: 9 }, handleOut: { x: 0, y: 0, z: 10 } },
+        ],
+      }],
+      pathConstraints: [{
+        version: 1, id: 'existing-flight', subjectId: 'part-craft',
+        clipId: A4_CLIP_ID, pathRouteId: 'existing-route', attitude: 'path',
+      }],
+    }
+    const duplicate = planCinematicOperation(existingConstraint, 0, 'gen-a4', a4PlanRequest('create-flight-path', 'animation', {
+      subjectNodeId: 'part-craft', points: A4_FLIGHT_POINTS, durationSeconds: 4,
+    }))
+    expect(duplicate.status).toBe('blocked')
+    expect(duplicate.diff.conflicts.map((conflict) => conflict.code)).toContain('duplicate-subject')
+  })
+})
+
+describe('A4 bind-camera-to-subject', () => {
+  it('previews chase-to-pullback composition and seam, reports authored-key collisions and executes under cinematographer (one undo)', () => {
+    const document = createA4FixtureDocument(24)
+    const { session, api } = a4Setup(document)
+    const stamp = api.getInspectionStamp!()
+    const before = JSON.stringify(session.committedDocument)
+    const request = a4PlanRequest('bind-camera-to-subject', 'cinematographer', {
+      cameraId: 'cam-chase',
+      subjectNodeId: 'part-craft',
+      profile: 'chase',
+      offsetSpace: 'subject-local',
+      lens: { kind: 'fixed', fovDegrees: 52 },
+      blendInterval: { startFrame: 0, endFrame: 48 },
+      pullbackCameraId: 'cam-pullback',
+      sampleFrames: [0, 24, 48],
+    }, { generation: stamp.generation, range: { startFrame: 0, endFrame: 48 } })
+    const sdProposal = a4LivePlan(api, { ...request, role: 'sequence-director' })
+    expect(sdProposal.diff.outOfScopeProposals).toEqual([{
+      operation: 'bind-camera-to-subject', ownerRole: 'cinematographer',
+      requestingRole: 'sequence-director', authorizedRoles: ['cinematographer'],
+    }])
+    const executedAsSD = api.executeCinematicPlan!({ handle: sdProposal.handle })
+    expect(executedAsSD.code).toBe('denied-role')
+
+    const plan = a4LivePlan(api, request)
+    expect(plan.status).toBe('ready')
+    expect(plan.diff.cameraDiff?.poses.length).toBe(3)
+    expect(plan.diff.cameraDiff?.seam.length).toBeGreaterThan(1)
+    expect(plan.diff.cameraDiff?.seam[0].projection).toBe('perspective')
+    expect(validateCinematicCommandExpansion(plan.commands, getCinematicOperation('bind-camera-to-subject'), plan)).toEqual([])
+    const executed = api.executeCinematicPlan!({ handle: plan.handle, digest: plan.digest, role: 'cinematographer' })
+    expect(executed.ok).toBe(true)
+    expect(session.document.cameraRigs).toHaveLength(1)
+    expect(session.document.cameraRigs![0].profile).toBe('chase')
+    expect(session.document.cameraRigs![0].cameraId).toBe('cam-chase')
+    expect(reconcileCinematicPlanOutcome(session.committedDocument, plan, session.revision).status).toBe('applied')
+    expect(session.undo()).toBe(true)
+    expect(JSON.stringify(session.document)).toBe(before)
+  })
+
+  it('reports authored camera-key collisions and rejects unsupported rigs/offset spaces with capability feedback', () => {
+    const document = createA4FixtureDocument(24)
+    const withKeys: ProjectDocument = {
+      ...document,
+      clips: [{
+        ...document.clips[1],
+        cameraTracks: [{
+          cameraId: 'cam-chase',
+          keys: [{ frame: 12, eye: { x: 0, y: 3, z: -9 }, rotation: { ...IDENTITY_QUAT }, fovDegrees: 50, focus: 9 }],
+        }],
+      }, document.clips[0]],
+    }
+    const collision = planCinematicOperation(withKeys, 0, 'gen-a4', a4PlanRequest('bind-camera-to-subject', 'cinematographer', {
+      cameraId: 'cam-chase', subjectNodeId: 'part-craft', profile: 'chase',
+      blendInterval: { startFrame: 0, endFrame: 48 },
+      bake: true,
+    }))
+    expect(collision.status).toBe('blocked')
+    expect(collision.diff.cameraDiff?.keyCollisions.length).toBeGreaterThan(0)
+    expect(collision.diff.conflicts.map((conflict) => conflict.code)).toContain('camera-key-collision')
+
+    for (const [profile, space, code] of [
+      ['orbit', 'subject-local', 'unsupported-rig'],
+      ['chase', 'world', 'unsupported-offset-space'],
+    ] as const) {
+      const plan = planCinematicOperation(document, 0, 'gen-a4', a4PlanRequest('bind-camera-to-subject', 'cinematographer', {
+        cameraId: 'cam-chase', subjectNodeId: 'part-craft', profile, offsetSpace: space,
+        blendInterval: { startFrame: 0, endFrame: 48 },
+      }))
+      expect(plan.status, profile).toBe('blocked')
+      expect(plan.diff.conflicts.map((conflict) => conflict.code)).toContain(code)
+      expect(plan.diff.conflicts[0].message).toContain('cinematographer')
+      expect(plan.diff.conflicts[0].message).toContain('create-camera-rig')
+      expect(plan.commands).toEqual([])
+    }
+  })
+})
+
+describe('A4 retime-sequence', () => {
+  for (const fps of A4_FPS) {
+    it(`inserts exactly 4 s (+${4 * fps} frames) at ${fps} fps with linked cues/cuts/nested mappings and byte-identical excluded lanes`, () => {
+      const document = createA4FixtureDocument(fps)
+      const { session, api } = a4Setup(document)
+      const stamp = api.getInspectionStamp!()
+      const before = JSON.stringify(session.committedDocument)
+      const protectedLanes = ['pose:part-excluded', 'property:material:mat-eye:emissiveStrength']
+      const plan = a4LivePlan(api, a4PlanRequest('retime-sequence', 'sequence-director', {
+        durationDeltaSeconds: 4,
+        rippleScope: 'selected',
+        protectedLanes,
+        operationKind: 'insert-gap',
+        atFrame: 2 * fps,
+      }, { generation: stamp.generation, range: { startFrame: 0, endFrame: 12 * fps } }))
+      expect(plan.status, plan.diff.conflicts.map((conflict) => conflict.message).join(' | ')).toBe('ready')
+      expect(plan.diff.timeDiff?.durationDeltaFrames).toBe(4 * fps)
+      expect(plan.diff.timeDiff?.after?.endFrame).toBe(16 * fps)
+      expect(plan.diff.timeDiff?.linkedCues.map((cue) => [cue.id, cue.beforeFrame, cue.afterFrame])).toEqual([
+        ['cue-entry', 0, 0],
+        ['cue-chase', 2 * fps, 6 * fps],
+        ['cue-pullback', 6 * fps, 10 * fps],
+        ['cue-hold', 10 * fps, 14 * fps],
+      ])
+      expect(plan.diff.timeDiff?.cuts.map((cut) => [cut.id, cut.beforeFrame, cut.afterFrame])).toEqual([
+        ['cut-entry', 0, 0],
+        ['cut-pullback', 6 * fps, 10 * fps],
+      ])
+      expect(plan.diff.timeDiff?.nestedMappings).toHaveLength(1)
+      expect(plan.diff.timeDiff?.nestedMappings[0].beforeStartFrame).toBe(3 * fps)
+      expect(plan.diff.timeDiff?.nestedMappings[0].afterStartFrame).toBe(7 * fps)
+      expect(plan.diff.timeDiff?.nestedMappings[0].beforeSourceFrame).toBe(1)
+      expect(plan.diff.timeDiff?.nestedMappings[0].afterSourceFrame).toBe(1)
+      expect(plan.diff.timeDiff?.untouchedLaneIds).toEqual(expect.arrayContaining(protectedLanes))
+      expect(validateCinematicCommandExpansion(plan.commands, getCinematicOperation('retime-sequence'), plan)).toEqual([])
+      const executed = api.executeCinematicPlan!({ handle: plan.handle, digest: plan.digest })
+      expect(executed.ok).toBe(true)
+      expect(session.revision).toBe(1)
+      expect(JSON.stringify(document)).toBe(before) // pure planner
+      const nextClip = session.document.clips.find((clip) => clip.id === A4_CLIP_ID)!
+      expect(nextClip.endFrame).toBe(16 * fps)
+      expect(nextClip.markers?.find((marker) => marker.id === 'cue-pullback')?.frame).toBe(10 * fps)
+      expect(nextClip.cameraCuts?.find((cut) => cut.id === 'cut-pullback')?.frame).toBe(10 * fps)
+      expect(nextClip.instances?.[0].startFrame).toBe(7 * fps)
+      for (const laneId of protectedLanes) {
+        const beforeLane = document.clips[1].propertyTracks?.find((lane) => `${lane.targetKind}:${lane.targetId}:${lane.property}` === laneId)
+          ?? document.clips[1].tracks.find((track) => `pose:${track.nodeId}` === laneId)
+        const afterLane = nextClip.propertyTracks?.find((lane) => `${lane.targetKind}:${lane.targetId}:${lane.property}` === laneId)
+          ?? nextClip.tracks.find((track) => `pose:${track.nodeId}` === laneId)
+        expect(JSON.stringify(afterLane)).toBe(JSON.stringify(beforeLane))
+      }
+      expect(reconcileCinematicPlanOutcome(session.committedDocument, plan, session.revision).status).toBe('applied')
+      expect(session.undo()).toBe(true)
+      expect(JSON.stringify(session.document)).toBe(before)
+    })
+  }
+
+  it('rejects unrepresentable nested key collisions atomically and protects locked lanes', () => {
+    const fps = 24
+    const document = createA4FixtureDocument(fps)
+    // An inserted gap inside the nested instance span [72, 120) bends the
+    // mapping across the instance; M07 cannot represent that with one rate.
+    const crossing = planCinematicOperation(document, 0, 'gen-a4', a4PlanRequest('retime-sequence', 'sequence-director', {
+      durationDeltaSeconds: 4, rippleScope: 'all', operationKind: 'insert-gap', atFrame: 4 * fps,
+    }))
+    expect(crossing.status, crossing.diff.conflicts.map((conflict) => conflict.code).join(',')).toBe('blocked')
+    expect(crossing.diff.conflicts.map((conflict) => conflict.code)).toContain('retime-remap-apply-failed')
+    expect(crossing.diff.conflicts[0].message).toContain('crossed by a remap boundary')
+    expect(crossing.commands).toEqual([])
+
+    const locked = planCinematicOperation(document, 0, 'gen-a4', a4PlanRequest('retime-sequence', 'sequence-director', {
+      durationDeltaSeconds: 4, rippleScope: 'all', protectedLanes: ['pose:part-excluded'], atFrame: 2 * fps,
+    }))
+    expect(locked.status).toBe('blocked')
+    expect(locked.diff.conflicts.map((conflict) => conflict.code)).toContain('retime-locked-dependency')
+    expect(locked.commands).toEqual([])
+  })
+
+  it('denies forged A4 expansions (foreign targets, raw batches and nested commands) and routes proposal-only work to owners', () => {
+    const document = createA4FixtureDocument(24)
+    const flight = planCinematicOperation(document, 0, 'gen-a4', a4PlanRequest('create-flight-path', 'animation', {
+      subjectNodeId: 'part-craft', points: A4_FLIGHT_POINTS, durationSeconds: 4,
+    }))
+    const flightDef = getCinematicOperation('create-flight-path')
+    expect(validateCinematicCommandExpansion(flight.commands, flightDef, flight)).toEqual([])
+    expect(validateCinematicCommandExpansion([{
+      type: 'create-path-constraint',
+      constraint: { version: 1, id: 'flight-constraint-part-craft', subjectId: 'part-excluded', clipId: 'clip-other', pathRouteId: 'forged-route' },
+    }], flightDef, flight).map((issue) => issue.code)).toEqual(['denied-target', 'denied-target', 'denied-target'])
+    expect(validateCinematicCommandExpansion([{
+      type: 'create-bezier-route',
+      route: { id: 'flight-route-part-craft', commands: [{ type: 'add-part' }] },
+    }], flightDef, flight).map((issue) => issue.code)).toContain('denied-nested-command')
+
+    const bind = planCinematicOperation(document, 0, 'gen-a4', a4PlanRequest('bind-camera-to-subject', 'cinematographer', {
+      cameraId: 'cam-chase', subjectNodeId: 'part-craft', profile: 'shoulder',
+      blendInterval: { startFrame: 0, endFrame: 48 },
+    }))
+    const bindDef = getCinematicOperation('bind-camera-to-subject')
+    expect(bind.status).toBe('ready')
+    expect(validateCinematicCommandExpansion(bind.commands, bindDef, bind)).toEqual([])
+    expect(validateCinematicCommandExpansion([{
+      type: 'bake-camera-rig', rigId: 'forged-rig', clipId: 'clip-other',
+    }], bindDef, bind).map((issue) => issue.code)).toEqual(['denied-target', 'denied-target'])
+
+    const retime = planCinematicOperation(document, 0, 'gen-a4', a4PlanRequest('retime-sequence', 'sequence-director', {
+      durationDeltaSeconds: 4, rippleScope: 'selected',
+      protectedLanes: ['pose:part-excluded'], atFrame: 2 * 24,
+    }))
+    const retimeDef = getCinematicOperation('retime-sequence')
+    expect(validateCinematicCommandExpansion(retime.commands, retimeDef, retime)).toEqual([])
+    expect(validateCinematicCommandExpansion([{
+      type: 'remap-clip-time', clipId: 'clip-other',
+      operation: { kind: 'insert-gap', atFrame: 0, durationFrames: 96 }, scope: { kind: 'all' },
+    }], retimeDef, retime).map((issue) => issue.code)).toEqual(['denied-target', 'denied-command', 'denied-command'])
+
+    // Out-of-scope proposals are reported with the owning role, never executed by SD.
+    const sdFlight = planCinematicOperation(document, 0, 'gen-a4', a4PlanRequest('create-flight-path', 'sequence-director', {
+      subjectNodeId: 'part-craft', points: A4_FLIGHT_POINTS, durationSeconds: 4,
+    }))
+    expect(sdFlight.diff.outOfScopeProposals).toEqual([{
+      operation: 'create-flight-path', ownerRole: 'animation',
+      requestingRole: 'sequence-director', authorizedRoles: ['animation'],
+    }])
+    expect(() => getCinematicOperation('generate-surface-details').plan).not.toThrow()
+    expect(getCinematicOperation('generate-surface-details').available).toBe(false)
   })
 })

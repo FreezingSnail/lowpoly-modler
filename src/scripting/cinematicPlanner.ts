@@ -24,18 +24,23 @@
  * plan is a fresh-inspection signal; uncertain acknowledgements are
  * reconciled against the actual lanes before any replan/retry.
  *
- * Executable in A3+A5: `animate-material-property` v1 (the material
- * wake cue over A1 target sets + M03 property lanes) plus the A5
- * lighting recipes `attach-spotlight` v1 (parented spot validated
- * against the evaluated rig at entry/mid/departure samples, intensity
- * gated to zero before its cue frame), `create-light-flicker` v1
- * (seeded, seek-stable relay envelope ending in a held final state)
- * and `animate-atmosphere` v1 (explicitly authorized project-singleton
- * ordered-fog density lanes only; sky policy, volume scope and every
- * other presentation global reject by name). The remaining A4/A5
- * catalog entries stay registered as proposed operations so hosts can
- * advertise availability honestly and clients fail closed with
- * `operation-unavailable` instead of guessing.
+ * Executable in A3+A4+A5: `animate-material-property` v1 (the material
+ * wake cue over A1 target sets + M03 property lanes), the A4 movement
+ * recipes `create-flight-path` v1 (editable M08 Bézier route + M09
+ * path constraint with reverse thrust separated from travel facing),
+ * `bind-camera-to-subject` v1 (M10 chase/shoulder rig preview + pullback
+ * seam via the shared cameraRigs evaluator) and `retime-sequence` v1
+ * (M04 one-mapping ripple delegation with linked cues, cuts and nested
+ * time mappings), plus the A5 lighting recipes `attach-spotlight` v1
+ * (parented spot validated against the evaluated rig at entry/mid/
+ * departure samples, intensity gated to zero before its cue frame),
+ * `create-light-flicker` v1 (seeded, seek-stable relay envelope ending
+ * in a held final state) and `animate-atmosphere` v1 (explicitly
+ * authorized project-singleton ordered-fog density lanes only; sky
+ * policy, volume scope and every other presentation global reject by
+ * name). The remaining A5 catalog entry stays registered as a proposed
+ * operation so hosts can advertise availability honestly and clients
+ * fail closed with `operation-unavailable` instead of guessing.
  *
  * This module is pure with respect to the document: planning never
  * mutates it. The store is in-memory and short-lived.
@@ -43,9 +48,49 @@
 
 import {
   documentMaterials,
+  type NamedCameraRecord,
   type ProjectDocument,
   type Vec3,
 } from '../editor/document'
+import type { AnimationClip } from '../editor/animationTypes'
+import {
+  BEZIER_DEGENERATE_LENGTH_METERS,
+  MAX_BEZIER_ROUTE_ANCHORS,
+  bezierRouteArcLength,
+  createBezierPathRecord,
+  sampleBezierRouteMotion,
+  validateBezierPathRecord,
+} from '../editor/bezierRoutes'
+import {
+  PATH_CONSTRAINT_VERSION,
+  preflightPathConstraints,
+  validatePathConstraintRecords,
+  type PathConstraintRecord,
+} from '../editor/pathConstraints'
+import {
+  CAMERA_RIG_PROFILE_CONTROLS,
+  CAMERA_RIG_PROFILE_KINDS,
+  CAMERA_RIG_VERSION,
+  applyCameraRigBake,
+  cameraRigReferencedNodeIds,
+  diagnoseCameraRigClearance,
+  diagnoseCameraRigOwnership,
+  sampleCameraRig,
+  sampleCameraRigTransition,
+  validateCameraRigRecord,
+  type CameraRigPositionDriver,
+  type CameraRigRecord,
+} from '../editor/cameraRigs'
+import { resolveClipFps, secondsToFrame, type Rational } from '../editor/clipClock'
+import {
+  clipContentDigest,
+  enumerateTimeLanes,
+  planDocumentTimeRemap,
+  type TimeRemapOperation,
+  type TimeRemapPlan,
+  type TimeRemapScope,
+} from '../editor/timeRemap'
+import { mapNestedInstanceFrame } from '../editor/nestedClips'
 import {
   attachLamp,
   createLamp,
@@ -152,9 +197,24 @@ function checkIdList(value: unknown, field: string): string[] {
   return [...value]
 }
 
-function distinctInOrder(values: Iterable<string>): string[] {
+/** Lane ids are composite M04 identifiers such as `pose:part-craft`. */
+function checkLaneIdList(value: unknown, field: string): string[] {
+  if (!Array.isArray(value)) fail('invalid-arguments', `${field} must be an array of lane id strings`)
+  if (value.length > 256) fail('invalid-arguments', `${field} must contain at most 256 lane ids`)
   const seen = new Set<string>()
-  const out: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry.trim().length === 0 || entry.length > 256) {
+      fail('invalid-arguments', `${field} entries must be nonblank lane id strings`)
+    }
+    if (seen.has(entry)) fail('invalid-arguments', `${field} entries must be distinct (duplicate "${entry}")`)
+    seen.add(entry)
+  }
+  return [...value]
+}
+
+function distinctInOrder<T>(values: Iterable<T>): T[] {
+  const seen = new Set<T>()
+  const out: T[] = []
   for (const value of values) {
     if (!seen.has(value)) {
       seen.add(value)
@@ -339,6 +399,101 @@ export interface CinematicOperationExpansion {
   conflicts: CinematicPlanConflict[]
   /** Extra stable ids the diff names as dependencies (lamps, sockets…). */
   dependencies?: string[]
+  /** Optional recipe-specific bounded diff views (A4 time/camera/target). */
+  beats?: CinematicPlanDiff['beats']
+  timeDiff?: CinematicPlanTimeDiff
+  cameraDiff?: CinematicPlanCameraDiff
+  targetDiff?: CinematicPlanTargetDiff
+}
+
+/** Bounded endpoint of one clip clock (from M04 `TimeRemapEndpoint`). */
+export interface CinematicPlanTimeEndpoint {
+  fps: number | null
+  endFrame: number
+  durationSeconds: Rational | null
+}
+
+/** Bounded time diff of one `retime-sequence` plan (no remap math in the recipe). */
+export interface CinematicPlanTimeDiff {
+  before: CinematicPlanTimeEndpoint | null
+  after: CinematicPlanTimeEndpoint | null
+  /** Content digest of the M04 nextClip (ground truth for reconcile). */
+  nextClipDigest: string | null
+  durationDeltaSeconds: number
+  durationDeltaFrames: number
+  operation: TimeRemapOperation
+  scope: TimeRemapScope
+  protectedLaneIds: string[]
+  /** Linked cue markers with before/after frames. */
+  linkedCues: Array<{ id: string; name: string; beforeFrame: number; afterFrame: number }>
+  /** Authored camera cuts with before/after frames. */
+  cuts: Array<{ id: string | null; cameraId: string; beforeFrame: number; afterFrame: number }>
+  /** Nested instance start + exact source-frame mapping through the M07 core. */
+  nestedMappings: Array<{
+    instanceId: string
+    sourceClipId: string
+    beforeStartFrame: number
+    afterStartFrame: number
+    beforeRate: Rational
+    afterRate: Rational
+    sampleParentFrame: number | null
+    beforeSourceFrame: number | null
+    afterSourceFrame: number | null
+  }>
+  movedLanes: Array<{ laneId: string; ownerKind: string; movedCount: number; unchangedCount: number }>
+  untouchedLaneIds: string[]
+  warnings: string[]
+}
+
+/** Bounded camera preview and pullback seam diff of `bind-camera-to-subject`. */
+export interface CinematicPlanCameraDiff {
+  cameraId: string
+  rigId: string | null
+  profile: string
+  blendInterval: { startFrame: number; endFrame: number }
+  pullbackCameraId: string | null
+  poses: Array<{
+    frame: number
+    eye: Vec3
+    target: Vec3
+    fovDegrees: number | null
+    orthoHeight: number | null
+    shift: { x: number; y: number }
+  }>
+  seam: Array<{
+    frame: number
+    blend: number
+    eye: Vec3
+    target: Vec3
+    eyeDeltaMeters: number
+    angleDegrees: number
+    projection: string
+  }>
+  keyCollisions: Array<{ frame: number; channels: string[] }>
+  clearance: Array<{ frame: number; code: string; message: string }>
+}
+
+/** Bounded target/path/beam/clearance diff of `create-flight-path`. */
+export interface CinematicPlanTargetDiff {
+  subjectNodeId: string | null
+  routeId: string | null
+  constraintId: string | null
+  distanceMeters: number | null
+  durationFrames: number | null
+  facingAxis: string | null
+  velocityMode: string
+  reverseThrust: { startFrame: number; endFrame: number; distanceMeters: number } | null
+  pathSamples: Array<{
+    frame: number
+    timeSeconds: number
+    distanceMeters: number
+    speedMetersPerSecond: number
+    point: Vec3
+    forward: Vec3
+    stationary: boolean
+  }>
+  beamDiagnostics: Array<{ frame: number; lampId: string; code: string; message: string }>
+  clearanceDiagnostics: Array<{ frame: number; rigId: string; code: string; message: string }>
 }
 
 interface PlannedLaneKey {
@@ -1650,12 +1805,1251 @@ function planAnimateMaterialProperty(ctx: CinematicOperationPlanContext): Cinema
   return { commands, tracks, sharedConsumers, conflicts }
 }
 
+// ---------------------------------------------------------------------------
+// A4 shared helpers (bounded samples, frame ranges, vectors)
+// ---------------------------------------------------------------------------
+
+const CINEMATIC_A4_MAX_PREVIEW_SAMPLES = 16
+
+function parseFrameRangeValue(value: unknown, field: string): { startFrame: number; endFrame: number } {
+  if (!isRecord(value)) fail('invalid-arguments', `${field} must be {startFrame,endFrame}`)
+  for (const key of Object.keys(value)) {
+    if (key !== 'startFrame' && key !== 'endFrame') {
+      fail('invalid-arguments', `${field}: unknown field "${key}"`)
+    }
+  }
+  if (!Number.isSafeInteger(value.startFrame) || (value.startFrame as number) < 0) {
+    fail('invalid-arguments', `${field}.startFrame must be a nonnegative safe integer`)
+  }
+  if (!Number.isSafeInteger(value.endFrame) || (value.endFrame as number) < (value.startFrame as number)) {
+    fail('invalid-arguments', `${field}.endFrame must be a safe integer >= startFrame`)
+  }
+  return { startFrame: value.startFrame as number, endFrame: value.endFrame as number }
+}
+
+/** Bounded ordered sample frames inside `[start, end]` (endpoints always included). */
+function boundedSampleFrames(start: number, end: number, max = CINEMATIC_A4_MAX_PREVIEW_SAMPLES): number[] {
+  if (end < start) return []
+  const span = end - start
+  const count = Math.min(Math.max(1, span + 1), Math.max(2, max))
+  const frames: number[] = []
+  for (let index = 0; index < count; index += 1) {
+    frames.push(Math.round(start + (span * index) / (count - 1)))
+  }
+  return distinctInOrder(frames)
+}
+
+function vecDistance(a: Vec3, b: Vec3): number {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+function vecAngleDegrees(a: Vec3, b: Vec3): number {
+  const na = Math.hypot(a.x, a.y, a.z)
+  const nb = Math.hypot(b.x, b.y, b.z)
+  if (!(na > 1e-9) || !(nb > 1e-9)) return 0
+  const dot = (a.x * b.x + a.y * b.y + a.z * b.z) / (na * nb)
+  return (Math.acos(Math.min(1, Math.max(-1, dot))) * 180) / Math.PI
+}
+
 /**
- * The A4/A5 catalog registered up front. `animate-material-property`,
- * `attach-spotlight`, `create-light-flicker` and `animate-atmosphere`
- * carry executable planners (A3 + A5); the remaining A4 entries and
- * the surface proposal advertise honestly as unavailable so clients
- * never improvise writes.
+ * Resolve an explicit node id inside the A1 target set. Cameras and lanes
+ * are separate namespaces; subjects are always typed nodes.
+ */
+function resolveA4Subject(
+  subjectNodeId: string,
+  ctx: CinematicOperationPlanContext,
+  conflicts: CinematicPlanConflict[],
+): void {
+  const allowed = new Set<string>([
+    ...ctx.targetSet.subjectNodeIds,
+    ...ctx.targetSet.targetNodeIds,
+    ...ctx.targetSet.ownerNodeIds,
+    ...ctx.targetSet.affectedNodeIds,
+  ])
+  const exists =
+    ctx.document.parts.some((part) => part.id === subjectNodeId) ||
+    ctx.document.groups.some((group) => group.id === subjectNodeId)
+  if (!exists) {
+    conflicts.push({
+      code: 'unknown-node',
+      message: `subject node "${subjectNodeId}" does not exist in the document`,
+      targetIds: [subjectNodeId],
+    })
+  } else if (!allowed.has(subjectNodeId)) {
+    conflicts.push({
+      code: 'denied-target',
+      message: `subject node "${subjectNodeId}" is outside the A1-resolved binding target set; select it explicitly (nodeIds/semanticId) before directing it`,
+      targetIds: [subjectNodeId],
+    })
+  }
+  if (ctx.lockedPartIds.has(subjectNodeId)) {
+    conflicts.push({ code: 'locked-target', message: `subject node "${subjectNodeId}" is locked`, targetIds: [subjectNodeId] })
+  }
+}
+
+function findNamedCamera(document: ProjectDocument, cameraId: string): NamedCameraRecord | undefined {
+  return (document.cameras ?? []).find((camera) => camera.id === cameraId)
+}
+
+function vec3From(value: unknown, field: string): Vec3 {
+  if (!isFiniteVec3(value)) fail('invalid-arguments', `${field} must be a finite {x,y,z} vector`)
+  return { x: value.x, y: value.y, z: value.z }
+}
+
+// ---------------------------------------------------------------------------
+// A4: create-flight-path
+// ---------------------------------------------------------------------------
+
+export const FLIGHT_PATH_VELOCITY_MODES = ['constant', 'ease-in-out', 'reverse-thrust'] as const
+export type FlightPathVelocityMode = (typeof FLIGHT_PATH_VELOCITY_MODES)[number]
+
+export const FLIGHT_FACING_AXES = ['+x', '-x', '+y', '-y', '+z', '-z'] as const
+export type FlightFacingAxis = (typeof FLIGHT_FACING_AXES)[number]
+
+export const FLIGHT_ATTITUDES = ['path', 'path-banked'] as const
+export type FlightAttitude = (typeof FLIGHT_ATTITUDES)[number]
+
+/** Typed parameters of `create-flight-path` (canonical form). */
+export interface CreateFlightPathParams {
+  subjectNodeId: string
+  points: Vec3[]
+  /** Derived once from `durationSeconds` at the clip's source rate. */
+  durationSeconds: number
+  durationFrames: number
+  startFrame: number
+  endFrame: number
+  facingAxis: FlightFacingAxis
+  upAxis: FlightFacingAxis
+  attitude: FlightAttitude
+  bankMaxDegrees: number
+  velocityMode: FlightPathVelocityMode
+  reverseThrustSeconds: number
+  reverseThrustMeters: number | null
+  routeSpace: 'world' | 'local'
+  parentId: string | null
+  routeId: string
+  constraintId: string
+  onConflict: 'reject' | 'overwrite'
+  sampleFrames: number[] | null
+  clearanceRadiusMeters: number | null
+  beamTargetNodeId: string | null
+  beamToleranceDegrees: number
+  strictBeam: boolean
+}
+
+const FLIGHT_PATH_FIELDS = new Set([
+  'subjectNodeId', 'points', 'durationSeconds', 'durationFrames', 'startFrame',
+  'facingAxis', 'upAxis', 'attitude', 'bankMaxDegrees', 'velocityMode',
+  'reverseThrustSeconds', 'reverseThrustMeters', 'routeSpace', 'parentId',
+  'routeId', 'constraintId', 'onConflict', 'sampleFrames',
+  'clearanceRadiusMeters', 'beamTargetNodeId', 'beamToleranceDegrees', 'strictBeam',
+])
+
+function parseFlightPathParams(params: Record<string, unknown>): CreateFlightPathParams {
+  rejectUnknownParams(params, FLIGHT_PATH_FIELDS, 'create-flight-path')
+  if (!isStableId(params.subjectNodeId)) fail('invalid-arguments', 'subjectNodeId must be a stable id')
+  if (!Array.isArray(params.points) || params.points.length < 2 || params.points.length > MAX_BEZIER_ROUTE_ANCHORS) {
+    fail('invalid-arguments', `points must contain 2..${MAX_BEZIER_ROUTE_ANCHORS} ordered finite {x,y,z} vectors`)
+  }
+  const points = params.points.map((point, index) => vec3From(point, `points[${index}]`))
+  if (params.durationSeconds !== undefined && params.durationFrames !== undefined) {
+    fail('invalid-arguments', 'durationSeconds and durationFrames are aliases; supply only one')
+  }
+  let durationSeconds: number
+  let durationFrames: number
+  if (params.durationFrames !== undefined) {
+    if (!Number.isSafeInteger(params.durationFrames) || (params.durationFrames as number) < 1) {
+      fail('invalid-arguments', 'durationFrames must be a positive safe integer')
+    }
+    durationFrames = params.durationFrames as number
+    durationSeconds = NaN
+  } else {
+    durationSeconds = parseOptionalNumber(params, 'durationSeconds', NaN)
+    if (!(Number.isFinite(durationSeconds) && durationSeconds > 0)) {
+      fail('invalid-arguments', 'durationSeconds must be finite and > 0')
+    }
+    durationFrames = Math.round(durationSeconds * 24)
+  }
+  const facingAxis = (params.facingAxis ?? '+z') as FlightFacingAxis
+  const upAxis = (params.upAxis ?? '+y') as FlightFacingAxis
+  if (!(FLIGHT_FACING_AXES as readonly string[]).includes(facingAxis)) {
+    fail('invalid-arguments', `facingAxis must be one of ${FLIGHT_FACING_AXES.join(', ')}`)
+  }
+  if (!(FLIGHT_FACING_AXES as readonly string[]).includes(upAxis)) {
+    fail('invalid-arguments', `upAxis must be one of ${FLIGHT_FACING_AXES.join(', ')}`)
+  }
+  const attitude = (params.attitude ?? 'path') as FlightAttitude
+  if (!(FLIGHT_ATTITUDES as readonly string[]).includes(attitude)) {
+    fail('invalid-arguments', `attitude must be one of ${FLIGHT_ATTITUDES.join(', ')}`)
+  }
+  const velocityMode = (params.velocityMode ?? 'constant') as FlightPathVelocityMode
+  if (!(FLIGHT_PATH_VELOCITY_MODES as readonly string[]).includes(velocityMode)) {
+    fail('invalid-arguments', `velocityMode must be one of ${FLIGHT_PATH_VELOCITY_MODES.join(', ')}`)
+  }
+  const routeSpace = (params.routeSpace ?? 'world') as 'world' | 'local'
+  if (routeSpace !== 'world' && routeSpace !== 'local') {
+    fail('invalid-arguments', 'routeSpace must be world or local')
+  }
+  if (params.parentId !== undefined && !isStableId(params.parentId)) {
+    fail('invalid-arguments', 'parentId must be a stable id')
+  }
+  const subjectNodeId = params.subjectNodeId as string
+  let sampleFrames: number[] | null = null
+  if (params.sampleFrames !== undefined) {
+    if (!Array.isArray(params.sampleFrames) || params.sampleFrames.length < 1 || params.sampleFrames.length > CINEMATIC_A4_MAX_PREVIEW_SAMPLES) {
+      fail('invalid-arguments', `sampleFrames must contain 1..${CINEMATIC_A4_MAX_PREVIEW_SAMPLES} nonnegative safe integers`)
+    }
+    for (const frame of params.sampleFrames) {
+      if (!Number.isSafeInteger(frame) || (frame as number) < 0) {
+        fail('invalid-arguments', 'sampleFrames entries must be nonnegative safe integers')
+      }
+    }
+    sampleFrames = distinctInOrder([...(params.sampleFrames as number[])].sort((a, b) => a - b))
+  }
+  return {
+    subjectNodeId,
+    points,
+    durationSeconds,
+    durationFrames,
+    startFrame: parseOptionalNonnegativeInt(params, 'startFrame', 0),
+    endFrame: 0,
+    facingAxis,
+    upAxis,
+    attitude,
+    bankMaxDegrees: parseOptionalNumber(params, 'bankMaxDegrees', 25),
+    velocityMode,
+    reverseThrustSeconds: parseOptionalNumber(params, 'reverseThrustSeconds', 0),
+    reverseThrustMeters: params.reverseThrustMeters === undefined
+      ? null
+      : parseOptionalNumber(params, 'reverseThrustMeters', 0),
+    routeSpace,
+    parentId: params.parentId !== undefined ? params.parentId as string : null,
+    routeId: isStableId(params.routeId) ? params.routeId as string : `flight-route-${subjectNodeId}`,
+    constraintId: isStableId(params.constraintId) ? params.constraintId as string : `flight-constraint-${subjectNodeId}`,
+    onConflict: parseOnConflict(params),
+    sampleFrames,
+    clearanceRadiusMeters: params.clearanceRadiusMeters === undefined || params.clearanceRadiusMeters === null
+      ? null
+      : parseOptionalNumber(params, 'clearanceRadiusMeters', 0),
+    beamTargetNodeId: isStableId(params.beamTargetNodeId) ? params.beamTargetNodeId as string : null,
+    beamToleranceDegrees: parseOptionalNumber(params, 'beamToleranceDegrees', 5),
+    strictBeam: params.strictBeam === true,
+  }
+}
+
+function planCreateFlightPath(ctx: CinematicOperationPlanContext): CinematicOperationExpansion {
+  const input = parseFlightPathParams(ctx.params)
+  const conflicts: CinematicPlanConflict[] = []
+  const push = (code: string, message: string, extra: Partial<CinematicPlanConflict> = {}): void => {
+    conflicts.push({ code, message, ...extra })
+  }
+  const clip = ctx.document.clips.find((candidate) => candidate.id === ctx.sequenceId)
+  if (clip === undefined) fail('unknown-clip', `unknown sequence clip "${ctx.sequenceId}"`)
+  const fps = resolveClipFps(clip)
+  if (!Number.isFinite(input.durationSeconds)) input.durationSeconds = input.durationFrames / fps
+  else {
+    const fromSeconds = secondsToFrame(input.durationSeconds, fps)
+    if (!Number.isSafeInteger(fromSeconds) || fromSeconds < 1) {
+      push('invalid-value', `durationSeconds ${input.durationSeconds} is not a whole frame count at ${fps} fps`)
+    } else {
+      input.durationFrames = fromSeconds
+    }
+  }
+  input.endFrame = input.startFrame + input.durationFrames
+  resolveA4Subject(input.subjectNodeId, ctx, conflicts)
+
+  if (input.facingAxis === input.upAxis) {
+    push('invalid-axis', `facingAxis and upAxis must differ (both "${input.facingAxis}")`)
+  }
+  if (input.routeSpace === 'local' && input.parentId === null) {
+    input.parentId = input.subjectNodeId
+  }
+  if (input.routeSpace === 'local' && input.parentId !== null) {
+    const parentExists =
+      ctx.document.parts.some((part) => part.id === input.parentId) ||
+      ctx.document.groups.some((group) => group.id === input.parentId)
+    if (!parentExists) push('unknown-node', `route parentId "${input.parentId}" does not exist`, { targetIds: [input.parentId] })
+  }
+  if (input.endFrame > clip.endFrame) {
+    push('range-outside', `flight path end frame ${input.endFrame} exceeds clip "${clip.id}" endFrame ${clip.endFrame}`, { frame: input.endFrame })
+  }
+  if (input.startFrame < ctx.range.startFrame || input.endFrame > ctx.range.endFrame) {
+    push('range-outside', `flight path range ${input.startFrame}..${input.endFrame} is outside the affected range ${ctx.range.startFrame}..${ctx.range.endFrame}`)
+  }
+  if (input.attitude === 'path-banked' && !(input.bankMaxDegrees > 0 && input.bankMaxDegrees <= 90)) {
+    push('invalid-value', `bankMaxDegrees ${input.bankMaxDegrees} is outside (0, 90]`)
+  }
+  if (!(input.beamToleranceDegrees > 0 && input.beamToleranceDegrees <= 15)) {
+    push('invalid-value', `beamToleranceDegrees ${input.beamToleranceDegrees} is outside (0, 15]`)
+  }
+  if (input.clearanceRadiusMeters !== null && !(input.clearanceRadiusMeters > 0)) {
+    push('invalid-value', 'clearanceRadiusMeters must be finite and > 0')
+  }
+
+  // Degenerate span checks: adjacent coincident points or an entirely
+  // zero-length route are refused before any record is written.
+  let degenerate = false
+  for (let index = 1; index < input.points.length; index += 1) {
+    if (vecDistance(input.points[index - 1], input.points[index]) <= BEZIER_DEGENERATE_LENGTH_METERS) {
+      push('degenerate-span', `points[${index - 1}] and points[${index}] coincide (span <= ${BEZIER_DEGENERATE_LENGTH_METERS} m)`)
+      degenerate = true
+    }
+  }
+
+  let route: ReturnType<typeof createBezierPathRecord> | null = null
+  let arcLength = 0
+  let distanceCurve: Array<{ id: string; timeSeconds: number; distanceMeters: number; easing?: 'linear' | 'ease-out' | 'ease-in-out' }> = []
+  let reverseThrust: CinematicPlanTargetDiff['reverseThrust'] = null
+  if (!degenerate) {
+    try {
+      route = createBezierPathRecord({
+        id: input.routeId,
+        name: `Flight ${input.subjectNodeId}`,
+        points: input.points,
+        closed: false,
+        space: input.routeSpace,
+        ...(input.parentId !== null ? { parentId: input.parentId } : {}),
+      })
+      const routeIssues = validateBezierPathRecord(route)
+      if (routeIssues.length > 0) {
+        push('degenerate-span', `flight route "${input.routeId}" is invalid: ${routeIssues.join('; ')}`)
+        route = null
+      } else {
+        arcLength = bezierRouteArcLength(route)
+        if (!(arcLength > BEZIER_DEGENERATE_LENGTH_METERS) || !Number.isFinite(arcLength)) {
+          push('degenerate-span', `flight route "${input.routeId}" total length ${arcLength} m is degenerate (<= ${BEZIER_DEGENERATE_LENGTH_METERS} m)`)
+          route = null
+        }
+      }
+    } catch (error) {
+      push('degenerate-span', `flight route "${input.routeId}" cannot be built: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  if (route !== null) {
+    if (input.velocityMode === 'reverse-thrust') {
+      const reverseSeconds = input.reverseThrustSeconds > 0
+        ? input.reverseThrustSeconds
+        : input.durationSeconds * 0.25
+      const reverseMeters = input.reverseThrustMeters ?? arcLength * 0.25
+      const outboundSeconds = input.durationSeconds - reverseSeconds
+      if (!(reverseSeconds > 0 && outboundSeconds > 0)) {
+        push('invalid-value', `reverseThrustSeconds ${input.reverseThrustSeconds} must be strictly inside durationSeconds ${input.durationSeconds}`)
+      } else if (!(reverseMeters > 0 && reverseMeters <= arcLength)) {
+        push('invalid-value', `reverseThrustMeters ${reverseMeters} must be in (0, ${arcLength.toFixed(6)}]`)
+      } else {
+        // Decreasing distance authors reverse thrust; M09 path-forward
+        // attitude keeps the declared engine facing axis through the reversal.
+        distanceCurve = [
+          { id: 'dist-start', timeSeconds: 0, distanceMeters: 0, easing: 'linear' },
+          { id: 'dist-apex', timeSeconds: outboundSeconds, distanceMeters: arcLength, easing: 'linear' },
+          { id: 'dist-reverse', timeSeconds: input.durationSeconds, distanceMeters: arcLength - reverseMeters },
+        ]
+        const fpsOutbound = Math.round((outboundSeconds / input.durationSeconds) * input.durationFrames)
+        reverseThrust = {
+          startFrame: input.startFrame + fpsOutbound,
+          endFrame: input.endFrame,
+          distanceMeters: reverseMeters,
+        }
+      }
+    } else {
+      distanceCurve = [
+        { id: 'dist-start', timeSeconds: 0, distanceMeters: 0, easing: input.velocityMode === 'ease-in-out' ? 'ease-in-out' : 'linear' },
+        { id: 'dist-end', timeSeconds: input.durationSeconds, distanceMeters: arcLength },
+      ]
+    }
+    if (distanceCurve.length > 0) {
+      route = {
+        ...route,
+        distanceCurve: distanceCurve.map((key) => ({ ...key })),
+      }
+    }
+  }
+
+  // Constraint topology, duplicate subject and binding cycles: delegate to
+  // the M09 validators on the candidate collection (no parallel graph).
+  const existingRoutes = ctx.document.bezierRoutes ?? []
+  const existingConstraints = ctx.document.pathConstraints ?? []
+  const routeExists = existingRoutes.some((entry) => entry.id === input.routeId)
+  const constraintExists = existingConstraints.some((entry) => entry.id === input.constraintId)
+  if (routeExists && input.onConflict === 'reject') {
+    push('key-conflict', `bezier route "${input.routeId}" already exists; supply onConflict "overwrite" to replace it`)
+  }
+  if (constraintExists && input.onConflict === 'reject') {
+    push('key-conflict', `path constraint "${input.constraintId}" already exists; supply onConflict "overwrite" to replace it`)
+  }
+  const commands: EditCommand[] = []
+  if (route !== null) {
+    commands.push({
+      type: routeExists ? 'modify-bezier-route' : 'create-bezier-route',
+      ...(routeExists ? { routeId: input.routeId } : {}),
+      route,
+    } as EditCommand)
+  }
+  const constraint: PathConstraintRecord | null = route !== null && distanceCurve.length > 0
+    ? {
+        version: PATH_CONSTRAINT_VERSION,
+        id: input.constraintId,
+        name: `Flight constraint ${input.subjectNodeId}`,
+        subjectId: input.subjectNodeId,
+        clipId: ctx.sequenceId,
+        forwardAxis: input.facingAxis,
+        upAxis: input.upAxis,
+        pathRouteId: input.routeId,
+        pathStartFrame: input.startFrame,
+        pathEndFrame: input.endFrame,
+        attitude: input.attitude,
+        ...(input.attitude === 'path-banked' ? { bank: { maxDegrees: input.bankMaxDegrees } } : {}),
+      }
+    : null
+  if (constraint !== null) {
+    commands.push({
+      type: constraintExists ? 'modify-path-constraint' : 'create-path-constraint',
+      ...(constraintExists ? { constraintId: input.constraintId } : {}),
+      constraint,
+    } as EditCommand)
+    const candidateRoutes = routeExists
+      ? existingRoutes.map((entry) => entry.id === input.routeId ? route! : entry)
+      : [...existingRoutes, route!]
+    const candidateConstraints = constraintExists
+      ? existingConstraints.map((entry) => entry.id === input.constraintId ? constraint : entry)
+      : [...existingConstraints, constraint]
+    try {
+      preflightPathConstraints(candidateConstraints, ctx.document, candidateRoutes)
+      const issues = validatePathConstraintRecords(candidateConstraints, ctx.document, candidateRoutes)
+      for (const issue of issues) push('invalid-constraint', issue)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const code = error instanceof Error && 'code' in error ? String((error as { code: unknown }).code) : 'INVALID_RECORD'
+      push(
+        code === 'CONSTRAINT_CYCLE' || code === 'CONSTRAINT_OBSERVES_DESCENDANT' ? 'binding-cycle'
+          : code === 'DUPLICATE_SUBJECT' ? 'duplicate-subject'
+            : 'invalid-constraint',
+        `[${code}] ${message}`,
+      )
+    }
+  }
+
+  // Bounded path sampling, beam and clearance diagnostics on a pure
+  // candidate document (no hidden proxy parts, no document mutation).
+  const sampleFrames = input.sampleFrames ?? boundedSampleFrames(input.startFrame, input.endFrame)
+  const targetDiff: CinematicPlanTargetDiff = {
+    subjectNodeId: input.subjectNodeId,
+    routeId: route?.id ?? null,
+    constraintId: constraint?.id ?? null,
+    distanceMeters: route !== null ? arcLength : null,
+    durationFrames: input.durationFrames,
+    facingAxis: input.facingAxis,
+    velocityMode: input.velocityMode,
+    reverseThrust,
+    pathSamples: [],
+    beamDiagnostics: [],
+    clearanceDiagnostics: [],
+  }
+  let candidate: ProjectDocument | null = null
+  if (route !== null && constraint !== null) {
+    const candidateRoutes = routeExists
+      ? existingRoutes.map((entry) => entry.id === input.routeId ? route! : entry)
+      : [...existingRoutes, route!]
+    const candidateConstraints = constraintExists
+      ? existingConstraints.map((entry) => entry.id === input.constraintId ? constraint : entry)
+      : [...existingConstraints, constraint]
+    candidate = {
+      ...ctx.document,
+      bezierRoutes: candidateRoutes,
+      pathConstraints: candidateConstraints,
+    }
+    try {
+      const times = sampleFrames.map((frame) =>
+        ((frame - input.startFrame) / input.durationFrames) * input.durationSeconds,
+      )
+      const samples = sampleBezierRouteMotion(route, distanceCurve, times, { orientation: 'path-forward' })
+      targetDiff.pathSamples = samples.map((sample, index) => ({
+        frame: sampleFrames[index],
+        timeSeconds: sample.timeSeconds,
+        distanceMeters: sample.distanceMeters,
+        speedMetersPerSecond: sample.speedMetersPerSecond,
+        point: sample.point,
+        forward: sample.forward,
+        stationary: sample.stationary,
+      }))
+    } catch (error) {
+      push('invalid-motion', `flight distance curve cannot be sampled: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    // Beam diagnostics: evaluate any existing spot parented to the subject
+    // (or to the declared beam target) at the sampled frames.
+    const subjectDescendants = descendantOrSelfNodeIds(ctx.document, [input.subjectNodeId])
+    const spots = documentTypedLights(ctx.document).filter(
+      (lamp) =>
+        lamp.kind === 'spot' &&
+        lamp.parentNodeId != null && subjectDescendants.has(lamp.parentNodeId) &&
+        (input.beamTargetNodeId === null || (lamp.aimTargetNodeId ?? null) === input.beamTargetNodeId),
+    )
+    for (const frame of sampleFrames) {
+      let rig: ReturnType<typeof evaluateClipLightRig>
+      try {
+        rig = evaluateClipLightRig(candidate, clip, frame, { registry: SPOTLIGHT_EVALUATION_REGISTRY })
+      } catch (error) {
+        targetDiff.beamDiagnostics.push({
+          frame,
+          lampId: spots[0]?.id ?? 'none',
+          code: 'beam-unresolved',
+          message: `evaluated light rig unavailable at frame ${frame}: ${error instanceof Error ? error.message : String(error)}`,
+        })
+        continue
+      }
+      for (const lamp of spots) {
+        const entry = rig.lights.find((candidateLight) => candidateLight.id === lamp.id)
+        if (entry === undefined || !entry.worldPoseResolved || entry.worldPosition === null || entry.direction === null || entry.aimPoint === null) {
+          targetDiff.beamDiagnostics.push({ frame, lampId: lamp.id, code: 'beam-unresolved', message: `spotlight "${lamp.id}" has no resolved world pose/aim at frame ${frame}` })
+          continue
+        }
+        const toAim = {
+          x: entry.aimPoint.x - entry.worldPosition.x,
+          y: entry.aimPoint.y - entry.worldPosition.y,
+          z: entry.aimPoint.z - entry.worldPosition.z,
+        }
+        const distance = Math.hypot(toAim.x, toAim.y, toAim.z)
+        if (!(distance > 1e-6)) {
+          targetDiff.beamDiagnostics.push({ frame, lampId: lamp.id, code: 'degenerate-aim', message: `frame ${frame}: socket coincides with aim point` })
+          if (input.strictBeam) push('beam-misaligned', `frame ${frame}: spotlight "${lamp.id}" beam axis is undefined`, { frame, targetIds: [lamp.id] })
+          continue
+        }
+        const angle = vecAngleDegrees(entry.direction, toAim)
+        const code = angle > input.beamToleranceDegrees ? 'beam-misaligned' : 'beam-aligned'
+        const message = angle > input.beamToleranceDegrees
+          ? `frame ${frame}: spotlight "${lamp.id}" beam is ${angle.toFixed(3)}° off its aim axis (tolerance ${input.beamToleranceDegrees}°)`
+          : `frame ${frame}: spotlight "${lamp.id}" beam within ${angle.toFixed(3)}° of aim (${distance.toFixed(3)} m)`
+        targetDiff.beamDiagnostics.push({ frame, lampId: lamp.id, code, message })
+        if (code === 'beam-misaligned' && input.strictBeam) {
+          push('beam-misaligned', message, { frame, targetIds: [lamp.id] })
+        }
+      }
+    }
+    // Clearance diagnostics: reuse the M10 rig evaluator for rigs observing
+    // the subject, passing the candidate route/constraint collection.
+    const observingRigs = (ctx.document.cameraRigs ?? []).filter((rig) =>
+      cameraRigReferencedNodeIds(rig).includes(input.subjectNodeId),
+    )
+    for (const rig of observingRigs) {
+      try {
+        const report = diagnoseCameraRigClearance(candidate, rig, clip, {
+          routes: candidateRoutes,
+          pathConstraints: candidateConstraints,
+          frames: sampleFrames,
+          ...(input.clearanceRadiusMeters !== null ? { subjectRadiusMeters: input.clearanceRadiusMeters } : {}),
+        })
+        for (const diagnostic of report.diagnostics) {
+          const frame = diagnostic.frame ?? input.startFrame
+          targetDiff.clearanceDiagnostics.push({ frame, rigId: rig.id, code: diagnostic.code, message: diagnostic.message })
+          if (input.clearanceRadiusMeters !== null) {
+            push('clearance-violation', diagnostic.message, { frame, targetIds: [rig.id] })
+          }
+        }
+      } catch (error) {
+        targetDiff.clearanceDiagnostics.push({
+          frame: input.startFrame,
+          rigId: rig.id,
+          code: 'clearance-unresolved',
+          message: `rig "${rig.id}" clearance could not be evaluated: ${error instanceof Error ? error.message : String(error)}`,
+        })
+      }
+    }
+  }
+  return {
+    commands: conflicts.length === 0 ? commands : [],
+    tracks: [],
+    sharedConsumers: [],
+    conflicts,
+    dependencies: distinctInOrder([
+      input.subjectNodeId,
+      ...(route !== null ? [input.routeId] : []),
+      ...(constraint !== null ? [input.constraintId] : []),
+    ]),
+    targetDiff,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A4: bind-camera-to-subject
+// ---------------------------------------------------------------------------
+
+export const CAMERA_SUBJECT_PROFILES = ['chase', 'shoulder'] as const
+export type CameraSubjectProfile = (typeof CAMERA_SUBJECT_PROFILES)[number]
+export const CAMERA_SUBJECT_OFFSET_SPACES = ['subject-local'] as const
+export type CameraSubjectOffsetSpace = (typeof CAMERA_SUBJECT_OFFSET_SPACES)[number]
+
+export interface CameraSubjectLens {
+  kind: 'saved' | 'fixed' | 'ramp'
+  fovDegrees?: number
+  orthoHeight?: number
+  startFovDegrees?: number
+  endFovDegrees?: number
+  startOrthoHeight?: number
+  endOrthoHeight?: number
+}
+
+/** Typed parameters of `bind-camera-to-subject` (canonical form). */
+export interface BindCameraToSubjectParams {
+  cameraId: string
+  subjectNodeId: string
+  profile: string
+  offsetSpace: string
+  offset: Vec3 | null
+  lens: CameraSubjectLens
+  blendInterval: { startFrame: number; endFrame: number }
+  pullbackCameraId: string | null
+  framingShift: { x: number; y: number } | null
+  aimLeadMeters: number
+  dampingLambdaPerSecond: number | null
+  rigId: string
+  onConflict: 'reject' | 'overwrite'
+  bake: boolean
+  sampleFrames: number[] | null
+  subjectRadiusMeters: number | null
+}
+
+const BIND_CAMERA_FIELDS = new Set([
+  'cameraId', 'subjectNodeId', 'profile', 'offsetSpace', 'offset', 'lens',
+  'blendInterval', 'pullbackCameraId', 'framingShift', 'aimLeadMeters',
+  'dampingLambdaPerSecond', 'rigId', 'onConflict', 'bake',
+  'sampleFrames', 'subjectRadiusMeters',
+])
+
+function parseCameraSubjectLens(value: unknown): CameraSubjectLens {
+  if (value === undefined || value === null || value === 'saved') return { kind: 'saved' }
+  if (typeof value === 'number') return { kind: 'fixed', fovDegrees: value }
+  if (!isRecord(value)) fail('invalid-arguments', 'lens must be "saved", a numeric fovDegrees, or a typed lens object')
+  const kind = (value.kind ?? 'fixed') as string
+  if (kind !== 'fixed' && kind !== 'ramp' && kind !== 'saved') {
+    fail('invalid-arguments', 'lens.kind must be saved, fixed or ramp')
+  }
+  const allowed = new Set(['kind', 'fovDegrees', 'orthoHeight', 'startFovDegrees', 'endFovDegrees', 'startOrthoHeight', 'endOrthoHeight'])
+  rejectUnknownParams(value, allowed, 'bind-camera-to-subject lens')
+  const out: CameraSubjectLens = { kind: kind as CameraSubjectLens['kind'] }
+  for (const field of ['fovDegrees', 'orthoHeight', 'startFovDegrees', 'endFovDegrees', 'startOrthoHeight', 'endOrthoHeight'] as const) {
+    if (value[field] !== undefined) out[field] = parseOptionalNumber(value as Record<string, unknown>, field, NaN)
+  }
+  return out
+}
+
+function parseBindCameraParams(
+  params: Record<string, unknown>,
+  range: { startFrame: number; endFrame: number },
+): BindCameraToSubjectParams {
+  rejectUnknownParams(params, BIND_CAMERA_FIELDS, 'bind-camera-to-subject')
+  if (!isStableId(params.cameraId)) fail('invalid-arguments', 'cameraId must be a stable id')
+  if (!isStableId(params.subjectNodeId)) fail('invalid-arguments', 'subjectNodeId must be a stable id')
+  const profile = typeof params.profile === 'string' ? params.profile : 'chase'
+  const offsetSpace = typeof params.offsetSpace === 'string' ? params.offsetSpace : 'subject-local'
+  if (params.framingShift !== undefined && !isRecord(params.framingShift)) {
+    fail('invalid-arguments', 'framingShift must be {x,y}')
+  }
+  let framingShift: { x: number; y: number } | null = null
+  if (isRecord(params.framingShift)) {
+    for (const key of Object.keys(params.framingShift)) {
+      if (key !== 'x' && key !== 'y') fail('invalid-arguments', `framingShift: unknown field "${key}"`)
+    }
+    framingShift = {
+      x: parseOptionalNumber(params.framingShift as Record<string, unknown>, 'x', NaN),
+      y: parseOptionalNumber(params.framingShift as Record<string, unknown>, 'y', NaN),
+    }
+  }
+  let sampleFrames: number[] | null = null
+  if (params.sampleFrames !== undefined) {
+    if (!Array.isArray(params.sampleFrames) || params.sampleFrames.length < 1 || params.sampleFrames.length > CINEMATIC_A4_MAX_PREVIEW_SAMPLES) {
+      fail('invalid-arguments', `sampleFrames must contain 1..${CINEMATIC_A4_MAX_PREVIEW_SAMPLES} nonnegative safe integers`)
+    }
+    for (const frame of params.sampleFrames) {
+      if (!Number.isSafeInteger(frame) || (frame as number) < 0) {
+        fail('invalid-arguments', 'sampleFrames entries must be nonnegative safe integers')
+      }
+    }
+    sampleFrames = distinctInOrder([...(params.sampleFrames as number[])].sort((a, b) => a - b))
+  }
+  const blendInterval = params.blendInterval !== undefined
+    ? parseFrameRangeValue(params.blendInterval, 'blendInterval')
+    : { startFrame: range.startFrame, endFrame: range.endFrame }
+  return {
+    cameraId: params.cameraId as string,
+    subjectNodeId: params.subjectNodeId as string,
+    profile,
+    offsetSpace,
+    offset: params.offset === undefined || params.offset === null ? null : vec3From(params.offset, 'offset'),
+    lens: parseCameraSubjectLens(params.lens),
+    blendInterval,
+    pullbackCameraId: isStableId(params.pullbackCameraId) ? params.pullbackCameraId as string : null,
+    framingShift,
+    aimLeadMeters: parseOptionalNumber(params, 'aimLeadMeters', 0),
+    dampingLambdaPerSecond: params.dampingLambdaPerSecond === undefined || params.dampingLambdaPerSecond === null
+      ? null
+      : parseOptionalNumber(params, 'dampingLambdaPerSecond', 0),
+    rigId: isStableId(params.rigId) ? params.rigId as string : `rig-${params.cameraId as string}-${params.subjectNodeId as string}`,
+    onConflict: parseOnConflict(params),
+    bake: params.bake === true,
+    sampleFrames,
+    subjectRadiusMeters: params.subjectRadiusMeters === undefined || params.subjectRadiusMeters === null
+      ? null
+      : parseOptionalNumber(params, 'subjectRadiusMeters', 0),
+  }
+}
+
+/**
+ * Unsupported profiles/offset spaces fail closed with actionable capability
+ * feedback naming the owning specialist and the exact native M10 recipe, so
+ * clients never invent unsupported rig drivers.
+ */
+function unsupportedRigFeedback(profile: string): string {
+  const known = (CAMERA_RIG_PROFILE_KINDS as readonly string[]).includes(profile)
+  const controls = known
+    ? CAMERA_RIG_PROFILE_CONTROLS[profile as keyof typeof CAMERA_RIG_PROFILE_CONTROLS].join(', ')
+    : 'see M10 profile controls'
+  return `rig profile "${profile}" is not supported by bind-camera-to-subject v1 (supported: ${CAMERA_SUBJECT_PROFILES.join(', ')}); the cinematographer owns other M10 rigs via create-camera-rig (controls: ${controls}) and bake-camera-rig — propose the rig to cinematographer instead of executing it here`
+}
+
+function planBindCameraToSubject(ctx: CinematicOperationPlanContext): CinematicOperationExpansion {
+  const input = parseBindCameraParams(ctx.params, ctx.range)
+  const conflicts: CinematicPlanConflict[] = []
+  const push = (code: string, message: string, extra: Partial<CinematicPlanConflict> = {}): void => {
+    conflicts.push({ code, message, ...extra })
+  }
+  const clip = ctx.document.clips.find((candidate) => candidate.id === ctx.sequenceId)
+  if (clip === undefined) fail('unknown-clip', `unknown sequence clip "${ctx.sequenceId}"`)
+  const camera = findNamedCamera(ctx.document, input.cameraId)
+  if (camera === undefined) {
+    push('unknown-camera', `camera "${input.cameraId}" does not exist in the document`, { targetIds: [input.cameraId] })
+  }
+  resolveA4Subject(input.subjectNodeId, ctx, conflicts)
+  if (input.pullbackCameraId !== null && findNamedCamera(ctx.document, input.pullbackCameraId) === undefined) {
+    push('unknown-camera', `pullbackCameraId "${input.pullbackCameraId}" does not exist`, { targetIds: [input.pullbackCameraId] })
+  }
+  const cameraDiff: CinematicPlanCameraDiff = {
+    cameraId: input.cameraId,
+    rigId: input.rigId,
+    profile: input.profile,
+    blendInterval: input.blendInterval,
+    pullbackCameraId: input.pullbackCameraId,
+    poses: [],
+    seam: [],
+    keyCollisions: [],
+    clearance: [],
+  }
+
+  if (!(CAMERA_SUBJECT_PROFILES as readonly string[]).includes(input.profile)) {
+    push('unsupported-rig', unsupportedRigFeedback(input.profile))
+  }
+  if (!(CAMERA_SUBJECT_OFFSET_SPACES as readonly string[]).includes(input.offsetSpace)) {
+    const message = input.offsetSpace === 'world'
+      ? `offsetSpace "world" is not supported by chase/shoulder rigs (their position driver is subject-local); the cinematographer can author a world-space binding offset via create-camera-rig with a "binding" position driver and space "world", or supply a subject-local offset here`
+      : `offsetSpace "${input.offsetSpace}" is not supported by bind-camera-to-subject v1 (supported: ${CAMERA_SUBJECT_OFFSET_SPACES.join(', ')}); propose rail/guide-frame rigs to cinematographer via create-camera-rig`
+    push('unsupported-offset-space', message)
+  }
+  if (input.blendInterval.endFrame <= input.blendInterval.startFrame) {
+    push('invalid-value', `blendInterval must end after its start (${input.blendInterval.startFrame}..${input.blendInterval.endFrame})`)
+  }
+  if (input.blendInterval.endFrame > clip.endFrame) {
+    push('range-outside', `blendInterval end ${input.blendInterval.endFrame} exceeds clip "${clip.id}" endFrame ${clip.endFrame}`, { frame: input.blendInterval.endFrame })
+  }
+  if (input.aimLeadMeters < 0 || !Number.isFinite(input.aimLeadMeters)) {
+    push('invalid-value', 'aimLeadMeters must be finite and >= 0')
+  }
+  if (input.dampingLambdaPerSecond !== null && !(input.dampingLambdaPerSecond > 0)) {
+    push('invalid-value', 'dampingLambdaPerSecond must be finite and > 0')
+  }
+  if (input.subjectRadiusMeters !== null && !(input.subjectRadiusMeters > 0)) {
+    push('invalid-value', 'subjectRadiusMeters must be finite and > 0')
+  }
+  if (input.bake && camera?.locked === true) {
+    push('locked-camera', `camera "${camera.id}" is locked; unlock it before baking rig keys`, { targetIds: [camera.id] })
+  }
+
+  // Lens domain checks against the saved camera projection.
+  const expectsFov = (camera?.projection ?? 'perspective') === 'perspective'
+  const lensFields = Object.entries(input.lens).filter(([key, value]) => key !== 'kind' && value !== undefined)
+  for (const [field, value] of lensFields) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || (field.toLowerCase().includes('fov') && value >= 179)) {
+      push('invalid-value', `lens.${field} ${String(value)} is outside the camera lens domain`)
+    }
+    if (expectsFov !== field.toLowerCase().includes('fov')) {
+      push('rig-invalid', `lens.${field} does not match the ${expectsFov ? 'perspective' : 'orthographic'} camera "${input.cameraId}"`)
+    }
+  }
+
+  const isChase = input.profile === 'chase'
+  const offset = input.offset ?? (isChase
+    ? { x: 0, y: 2.5, z: -8 }
+    : { x: 1.2, y: 0.6, z: -4 })
+  if (isChase && !(offset.z < 0)) {
+    push('invalid-value', `chase offset.z ${offset.z} must be negative (camera behind the subject; distance = -offset.z, height = offset.y)`)
+  }
+  if (!isChase && Math.abs(offset.x) <= 1e-9) {
+    push('invalid-value', 'shoulder offset.x must be nonzero to choose the frame side')
+  }
+  const shift = input.framingShift ?? (isChase ? null : { x: 0.15, y: 0 })
+  if (!isChase && shift === null) {
+    push('rig-invalid', 'shoulder rig requires an explicit fixed framingShift (framing shift channel)')
+  }
+
+  const existingRigs = ctx.document.cameraRigs ?? []
+  const rigExists = existingRigs.some((rig) => rig.id === input.rigId)
+  if (rigExists && input.onConflict === 'reject') {
+    push('key-conflict', `camera rig "${input.rigId}" already exists; supply onConflict "overwrite" to replace it`)
+  }
+  const startFrame = input.blendInterval.startFrame
+  const endFrame = Math.max(input.blendInterval.endFrame, startFrame + 1)
+  const position: CameraRigPositionDriver = { kind: 'subject', subjectId: input.subjectNodeId, offset: { ...offset } }
+  const lensDriver = input.lens.kind === 'saved'
+    ? { kind: 'saved' as const }
+    : input.lens.kind === 'fixed'
+      ? {
+          kind: 'fixed' as const,
+          ...(expectsFov ? { fovDegrees: input.lens.fovDegrees ?? camera?.fovDegrees ?? 50 } : { orthoHeight: input.lens.orthoHeight ?? camera?.orthoHeight ?? 10 }),
+        }
+      : {
+          kind: 'ramp' as const,
+          ...(expectsFov
+            ? { startFovDegrees: input.lens.startFovDegrees ?? camera?.fovDegrees ?? 50, endFovDegrees: input.lens.endFovDegrees ?? camera?.fovDegrees ?? 50 }
+            : { startOrthoHeight: input.lens.startOrthoHeight ?? camera?.orthoHeight ?? 10, endOrthoHeight: input.lens.endOrthoHeight ?? camera?.orthoHeight ?? 10 }),
+        }
+  const rig: CameraRigRecord = {
+    version: CAMERA_RIG_VERSION,
+    id: input.rigId,
+    name: `${input.profile} ${input.cameraId} -> ${input.subjectNodeId}`,
+    cameraId: input.cameraId,
+    clipId: ctx.sequenceId,
+    profile: input.profile as CameraRigRecord['profile'],
+    startFrame,
+    endFrame,
+    position,
+    aim: {
+      kind: 'subject',
+      subjectId: input.subjectNodeId,
+      ...(input.aimLeadMeters > 0 ? { leadMeters: input.aimLeadMeters } : {}),
+    },
+    lens: lensDriver,
+    shift: shift === null ? { kind: 'saved' } : { kind: 'fixed', shift: { ...shift } },
+    ...(input.dampingLambdaPerSecond !== null
+      ? { secondary: { damping: { lambdaPerSecond: input.dampingLambdaPerSecond } } }
+      : {}),
+  }
+
+  const structuralIssues = validateCameraRigRecord(rig)
+  for (const issue of structuralIssues) push('rig-invalid', `camera rig "${rig.id}": ${issue}`)
+  const peers = rigExists ? existingRigs : [...existingRigs, rig]
+  const diagnostics = diagnoseCameraRigOwnership(ctx.document, rig, {
+    clip,
+    routes: ctx.document.bezierRoutes ?? [],
+    peers,
+  })
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.severity === 'error') {
+      push('rig-invalid', `[${diagnostic.code}] ${diagnostic.message}`)
+    } else if (diagnostic.code === 'RIG_CHANNEL_CONFLICT_CAMERA_KEYS') {
+      const frames = diagnostic.frames ?? []
+      cameraDiff.keyCollisions.push({ frame: frames[0] ?? startFrame, channels: [diagnostic.channel ?? 'position'] })
+      if (input.onConflict === 'reject' && input.bake) {
+        push('camera-key-collision', diagnostic.message, { frame: frames[0], targetIds: [input.cameraId] })
+      }
+    }
+  }
+  const commands: EditCommand[] = []
+  if (conflicts.length === 0) {
+    commands.push({
+      type: rigExists ? 'modify-camera-rig' : 'create-camera-rig',
+      ...(rigExists ? { rigId: rig.id } : {}),
+      rig,
+    } as EditCommand)
+    if (input.bake) {
+      commands.push({
+        type: 'bake-camera-rig',
+        rigId: rig.id,
+        clipId: ctx.sequenceId,
+        confirmReplace: input.onConflict === 'overwrite',
+      } as EditCommand)
+    }
+  }
+
+  // M10 evaluator preview + pullback seam on a pure candidate document.
+  if (camera !== undefined && conflicts.length === 0) {
+    const candidateRigs = rigExists ? existingRigs.map((entry) => entry.id === rig.id ? rig : entry) : [...existingRigs, rig]
+    let candidate: ProjectDocument = { ...ctx.document, cameraRigs: candidateRigs }
+    if (input.bake) {
+      try {
+        candidate = applyCameraRigBake(candidate, rig, clip, { confirmReplace: input.onConflict === 'overwrite' })
+      } catch (error) {
+        push('rig-bake-failed', `camera rig bake preview failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    const sampleFrames = input.sampleFrames ?? boundedSampleFrames(rig.startFrame, rig.endFrame, 8)
+    const sampleOptions = {
+      routes: ctx.document.bezierRoutes ?? [],
+      pathConstraints: ctx.document.pathConstraints ?? [],
+      ...(input.subjectRadiusMeters !== null ? { subjectRadiusMeters: input.subjectRadiusMeters } : {}),
+    }
+    for (const frame of sampleFrames) {
+      try {
+        const pose = sampleCameraRig(candidate, rig, clip, frame, sampleOptions)
+        if (pose !== null) {
+          cameraDiff.poses.push({
+            frame,
+            eye: pose.eye,
+            target: pose.target,
+            fovDegrees: pose.fovDegrees,
+            orthoHeight: pose.orthoHeight,
+            shift: pose.shift,
+          })
+          for (const diagnostic of pose.diagnostics) {
+            if (diagnostic.severity === 'warning' || diagnostic.code.startsWith('RIG_CLEARANCE')) {
+              cameraDiff.clearance.push({ frame, code: diagnostic.code, message: diagnostic.message })
+            }
+          }
+        }
+      } catch (error) {
+        push('rig-preview-failed', `M10 evaluator failed at frame ${frame}: ${error instanceof Error ? error.message : String(error)}`, { frame })
+      }
+    }
+    // Pullback seam: blend from the new rig into the authored pullback
+    // camera (or the camera's own saved/keyed pose) across blendInterval.
+    const seamFrames = boundedSampleFrames(input.blendInterval.startFrame, input.blendInterval.endFrame, 6)
+    const transition = {
+      outgoingRigId: rig.id,
+      outgoingCameraId: input.cameraId,
+      incomingCameraId: input.pullbackCameraId ?? input.cameraId,
+      startFrame: input.blendInterval.startFrame,
+      endFrame: input.blendInterval.endFrame,
+    }
+    let previous: CinematicPlanCameraDiff['seam'][number] | null = null
+    for (const frame of seamFrames) {
+      try {
+        const pose = sampleCameraRigTransition(candidate, clip, transition, frame, {
+          rigs: candidateRigs,
+          routes: sampleOptions.routes,
+          pathConstraints: sampleOptions.pathConstraints,
+        })
+        const current: CinematicPlanCameraDiff['seam'][number] = {
+          frame,
+          blend: pose.blend,
+          eye: pose.eye,
+          target: pose.target,
+          eyeDeltaMeters: 0,
+          angleDegrees: 0,
+          projection: pose.projection,
+        }
+        if (previous !== null) {
+          current.eyeDeltaMeters = vecDistance(previous.eye, current.eye)
+          const prevForward = { x: previous.target.x - previous.eye.x, y: previous.target.y - previous.eye.y, z: previous.target.z - previous.eye.z }
+          const nextForward = { x: current.target.x - current.eye.x, y: current.target.y - current.eye.y, z: current.target.z - current.eye.z }
+          current.angleDegrees = vecAngleDegrees(prevForward, nextForward)
+        }
+        cameraDiff.seam.push(current)
+        previous = current
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        push('pullback-seam-invalid', `M10 pullback seam cannot be sampled at frame ${frame}: ${message} (projection changes belong at a hard cut)`, { frame })
+        break
+      }
+    }
+  }
+
+  return {
+    commands: conflicts.length === 0 ? commands : [],
+    tracks: [],
+    sharedConsumers: [],
+    conflicts,
+    dependencies: distinctInOrder([
+      input.cameraId,
+      input.subjectNodeId,
+      input.rigId,
+      ...(input.pullbackCameraId !== null ? [input.pullbackCameraId] : []),
+    ]),
+    cameraDiff,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A4: retime-sequence (delegates all mapping math to M04 timeRemap)
+// ---------------------------------------------------------------------------
+
+export const RETIME_RIPPLE_SCOPES = ['all', 'selected'] as const
+export type RetimeRippleScope = (typeof RETIME_RIPPLE_SCOPES)[number]
+
+/** Typed parameters of `retime-sequence` (canonical form). */
+export interface RetimeSequenceParams {
+  beatRange: { startFrame: number; endFrame: number }
+  durationDeltaSeconds: number
+  durationDeltaFrames: number
+  rippleScope: RetimeRippleScope
+  includedLanes: string[] | null
+  protectedLanes: string[]
+  operationKind: 'insert-gap' | 'stretch-interval'
+  atFrame: number
+}
+
+const RETIME_FIELDS = new Set([
+  'beatRange', 'durationDeltaSeconds', 'durationDeltaFrames', 'rippleScope',
+  'includedLanes', 'protectedLanes', 'operationKind', 'atFrame',
+])
+
+function parseRetimeParams(
+  params: Record<string, unknown>,
+  range: { startFrame: number; endFrame: number },
+): RetimeSequenceParams {
+  rejectUnknownParams(params, RETIME_FIELDS, 'retime-sequence')
+  if (params.durationDeltaSeconds !== undefined && params.durationDeltaFrames !== undefined) {
+    fail('invalid-arguments', 'durationDeltaSeconds and durationDeltaFrames are aliases; supply only one')
+  }
+  let durationDeltaSeconds: number
+  let durationDeltaFrames: number
+  if (params.durationDeltaFrames !== undefined) {
+    if (!Number.isSafeInteger(params.durationDeltaFrames) || (params.durationDeltaFrames as number) < 1) {
+      fail('invalid-arguments', 'durationDeltaFrames must be a positive safe integer')
+    }
+    durationDeltaFrames = params.durationDeltaFrames as number
+    durationDeltaSeconds = NaN
+  } else {
+    durationDeltaSeconds = parseOptionalNumber(params, 'durationDeltaSeconds', NaN)
+    if (!(Number.isFinite(durationDeltaSeconds) && durationDeltaSeconds > 0)) {
+      fail('invalid-arguments', 'durationDeltaSeconds must be finite and > 0 (e.g. 4 for a four-second insert)')
+    }
+    durationDeltaFrames = Math.round(durationDeltaSeconds * 24)
+  }
+  const rippleScope = (params.rippleScope ?? 'all') as RetimeRippleScope
+  if (!(RETIME_RIPPLE_SCOPES as readonly string[]).includes(rippleScope)) {
+    fail('invalid-arguments', `rippleScope must be one of ${RETIME_RIPPLE_SCOPES.join(', ')}`)
+  }
+  const operationKind = (params.operationKind ?? 'insert-gap') as 'insert-gap' | 'stretch-interval'
+  if (operationKind !== 'insert-gap' && operationKind !== 'stretch-interval') {
+    fail('invalid-arguments', 'operationKind must be insert-gap or stretch-interval')
+  }
+  const beatRange = params.beatRange !== undefined
+    ? parseFrameRangeValue(params.beatRange, 'beatRange')
+    : { ...range }
+  return {
+    beatRange,
+    durationDeltaSeconds,
+    durationDeltaFrames,
+    rippleScope,
+    includedLanes: params.includedLanes !== undefined ? checkLaneIdList(params.includedLanes, 'includedLanes') : null,
+    protectedLanes: params.protectedLanes !== undefined ? checkLaneIdList(params.protectedLanes, 'protectedLanes') : [],
+    operationKind,
+    atFrame: parseOptionalNonnegativeInt(params, 'atFrame', beatRange.startFrame),
+  }
+}
+
+function timeDiffFromPlan(
+  input: RetimeSequenceParams,
+  remap: TimeRemapPlan,
+  clip: AnimationClip,
+  nextClip: AnimationClip,
+  clipsById: ReadonlyMap<string, AnimationClip>,
+  scope: TimeRemapScope,
+  protectedLanes: string[],
+): CinematicPlanTimeDiff {
+  const entriesByLane = new Map(remap.lanes.map((lane) => [lane.laneId, lane]))
+  const cues = (clip.markers ?? []).map((marker) => {
+    const entry = entriesByLane.get(`marker:${marker.id}`)?.entries[0]
+    return {
+      id: marker.id,
+      name: marker.name,
+      beforeFrame: marker.frame,
+      afterFrame: entry?.targetFrame ?? marker.frame,
+    }
+  })
+  const cuts = (clip.cameraCuts ?? []).map((cut, index) => {
+    const entry = entriesByLane.get('camera-cuts')?.entries[index]
+    return {
+      id: cut.id ?? null,
+      cameraId: cut.cameraId,
+      beforeFrame: cut.frame,
+      afterFrame: entry?.targetFrame ?? cut.frame,
+    }
+  })
+  const beforeInstances = new Map((clip.instances ?? []).map((instance) => [instance.id, instance]))
+  const afterInstances = new Map((nextClip.instances ?? []).map((instance) => [instance.id, instance]))
+  const nestedMappings: CinematicPlanTimeDiff['nestedMappings'] = []
+  for (const lane of remap.lanes) {
+    if (lane.ownerKind !== 'nested-instance') continue
+    const instanceId = lane.laneId.replace(/^nested:/, '')
+    const before = beforeInstances.get(instanceId)
+    const after = afterInstances.get(instanceId)
+    if (before === undefined || after === undefined) continue
+    const source = clipsById.get(before.sourceClipId)
+    const sampleParentFrame = before.startFrame + 1
+    let beforeSourceFrame: number | null = null
+    let afterSourceFrame: number | null = null
+    if (source !== undefined) {
+      try {
+        beforeSourceFrame = mapNestedInstanceFrame(clip, source, before, sampleParentFrame)?.sourceFrame ?? null
+        afterSourceFrame = mapNestedInstanceFrame(nextClip, source, after, after.startFrame + 1)?.sourceFrame ?? null
+      } catch {
+        beforeSourceFrame = null
+        afterSourceFrame = null
+      }
+    }
+    nestedMappings.push({
+      instanceId,
+      sourceClipId: before.sourceClipId,
+      beforeStartFrame: before.startFrame,
+      afterStartFrame: after.startFrame,
+      beforeRate: before.rate ?? { numerator: 1, denominator: 1 },
+      afterRate: after.rate ?? { numerator: 1, denominator: 1 },
+      sampleParentFrame,
+      beforeSourceFrame,
+      afterSourceFrame,
+    })
+  }
+  return {
+    before: remap.before,
+    after: remap.after,
+    nextClipDigest: remap.ok && remap.nextClip !== null ? clipContentDigest(remap.nextClip) : null,
+    durationDeltaSeconds: input.durationDeltaSeconds,
+    durationDeltaFrames: input.durationDeltaFrames,
+    operation: remap.operation,
+    scope,
+    protectedLaneIds: [...protectedLanes],
+    linkedCues: cues,
+    cuts,
+    nestedMappings,
+    movedLanes: remap.lanes
+      .filter((lane) => lane.inScope && lane.movedCount > 0)
+      .map((lane) => ({ laneId: lane.laneId, ownerKind: lane.ownerKind, movedCount: lane.movedCount, unchangedCount: lane.unchangedCount })),
+    untouchedLaneIds: [...remap.untouchedLaneIds],
+    warnings: remap.warnings.slice(0, CINEMATIC_A4_MAX_PREVIEW_SAMPLES).map((warning) => `[${warning.code}] ${warning.message}`),
+  }
+}
+
+function planRetimeSequence(ctx: CinematicOperationPlanContext): CinematicOperationExpansion {
+  const input = parseRetimeParams(ctx.params, ctx.range)
+  const conflicts: CinematicPlanConflict[] = []
+  const push = (code: string, message: string, extra: Partial<CinematicPlanConflict> = {}): void => {
+    conflicts.push({ code, message, ...extra })
+  }
+  const clip = ctx.document.clips.find((candidate) => candidate.id === ctx.sequenceId)
+  if (clip === undefined) fail('unknown-clip', `unknown sequence clip "${ctx.sequenceId}"`)
+  const fps = resolveClipFps(clip)
+  if (!Number.isFinite(input.durationDeltaSeconds)) input.durationDeltaSeconds = input.durationDeltaFrames / fps
+  else {
+    const exactFrames = secondsToFrame(input.durationDeltaSeconds, fps)
+    if (!Number.isSafeInteger(exactFrames) || exactFrames < 1) {
+      push('invalid-value', `durationDeltaSeconds ${input.durationDeltaSeconds} is not a whole frame count at ${fps} fps; exact frame deltas avoid silent quantization`)
+    } else {
+      input.durationDeltaFrames = exactFrames
+    }
+  }
+  if (input.beatRange.startFrame > clip.endFrame || input.beatRange.endFrame > clip.endFrame) {
+    push('range-outside', `beatRange ${input.beatRange.startFrame}..${input.beatRange.endFrame} exceeds clip "${clip.id}" endFrame ${clip.endFrame}`)
+  }
+  if (input.operationKind === 'stretch-interval' && input.beatRange.endFrame <= input.beatRange.startFrame) {
+    push('invalid-value', `stretch-interval beatRange [${input.beatRange.startFrame}, ${input.beatRange.endFrame}) must be non-empty`)
+  }
+  if (input.operationKind === 'insert-gap' && input.atFrame > clip.endFrame) {
+    push('range-outside', `atFrame ${input.atFrame} exceeds clip "${clip.id}" endFrame ${clip.endFrame}`, { frame: input.atFrame })
+  }
+
+  // Lane scope: every M04 time owner is enumerated through the built-in
+  // registry; protected lanes are either excluded from the ripple scope
+  // (`selected`) or locked (`all`, which rejects atomically if they would move).
+  const enumerated = enumerateTimeLanes(clip)
+  const knownLanes = new Set(enumerated.lanes.map((lane) => lane.laneId))
+  for (const laneId of input.protectedLanes) {
+    if (!knownLanes.has(laneId)) {
+      push('unknown-lane', `protected lane "${laneId}" is not a time owner of clip "${clip.id}"`, { targetIds: [laneId] })
+    }
+  }
+  const scope: TimeRemapScope = input.rippleScope === 'all'
+    ? { kind: 'all' }
+    : {
+        kind: 'selected',
+        laneIds: input.includedLanes ?? enumerated.lanes
+          .map((lane) => lane.laneId)
+          .filter((laneId) => !input.protectedLanes.includes(laneId)),
+      }
+  if (scope.kind === 'selected') {
+    for (const laneId of scope.laneIds) {
+      if (!knownLanes.has(laneId)) {
+        push('unknown-lane', `ripple lane "${laneId}" is not a time owner of clip "${clip.id}"`, { targetIds: [laneId] })
+      }
+      if (input.protectedLanes.includes(laneId)) {
+        push('protected-lane-conflict', `lane "${laneId}" is both included in the ripple scope and protected`, { targetIds: [laneId] })
+      }
+    }
+    if (scope.laneIds.length === 0) {
+      push('empty-scope', 'selected ripple scope includes no lanes')
+    }
+  }
+
+  const operation: TimeRemapOperation = input.operationKind === 'insert-gap'
+    ? { kind: 'insert-gap', atFrame: input.atFrame, durationFrames: input.durationDeltaFrames }
+    : {
+        kind: 'stretch-interval',
+        startFrame: input.beatRange.startFrame,
+        endFrameExclusive: input.beatRange.endFrame,
+        durationFrames: input.beatRange.endFrame - input.beatRange.startFrame + input.durationDeltaFrames,
+      }
+
+  // Single delegation point to the M04 planner: no frame mapping math here.
+  const remap = planDocumentTimeRemap(ctx.document, ctx.sequenceId, operation, {
+    scope,
+    lockedLaneIds: input.protectedLanes,
+  })
+  for (const issue of remap.errors) {
+    push(`retime-${issue.code}`, `[${issue.code}] ${issue.message}`, {
+      frame: issue.sourceFrame,
+      targetIds: issue.laneId !== undefined ? [issue.laneId] : undefined,
+    })
+  }
+  for (const collision of remap.collisions) {
+    push('retime-key-collision', `lane "${collision.laneId}" collides at frame ${collision.targetFrame}: distinct source frames ${collision.sourceFrames.join(', ')} map together; refusing atomically`, {
+      frame: collision.targetFrame,
+      targetIds: [collision.laneId],
+    })
+  }
+  const clipsById = new Map<string, AnimationClip>(
+    ctx.document.clips.map((candidate) => [candidate.id, candidate] as const),
+  )
+  const timeDiff = timeDiffFromPlan(
+    input,
+    remap,
+    clip,
+    remap.nextClip ?? clip,
+    clipsById,
+    scope,
+    input.protectedLanes,
+  )
+  const commands: EditCommand[] = remap.ok && remap.nextClip !== null && conflicts.length === 0
+    ? [{
+        type: 'remap-clip-time',
+        clipId: ctx.sequenceId,
+        operation: { ...operation },
+        scope: { ...scope, ...(scope.kind === 'selected' ? { laneIds: [...scope.laneIds] } : {}) },
+        ...(input.protectedLanes.length > 0 ? { lockedLaneIds: [...input.protectedLanes] } : {}),
+      } as EditCommand]
+    : []
+
+  return {
+    commands,
+    tracks: [],
+    sharedConsumers: [],
+    conflicts,
+    beats: timeDiff.linkedCues.map((cue) => ({
+      cueId: cue.id,
+      startFrame: cue.afterFrame,
+      endFrame: cue.afterFrame,
+    })),
+    dependencies: distinctInOrder([
+      ctx.sequenceId,
+      ...timeDiff.linkedCues.map((cue) => cue.id),
+      ...input.protectedLanes,
+    ]),
+    timeDiff,
+  }
+}
+
+/**
+ * The A4/A5 catalog registered up front. All A4 recipes and the A3+A5
+ * lighting recipes carry executable planners; `generate-surface-details`
+ * stays a proposal so clients advertise it honestly and never improvise
+ * geometry writes.
  */
 export const CINEMATIC_OPERATIONS: readonly CinematicOperationDefinition[] = [
   {
@@ -1674,33 +3068,33 @@ export const CINEMATIC_OPERATIONS: readonly CinematicOperationDefinition[] = [
     version: 1,
     ownerRole: 'animation',
     authorizedRoles: ['animation'],
-    commandTypes: ['create-clip', 'set-key'],
-    available: false,
-    unavailableReason: 'recipe-not-landed (A4)',
-    summary: 'Editable subject flight path and constraint keys.',
-    plan: null,
+    commandTypes: ['create-bezier-route', 'modify-bezier-route', 'create-path-constraint', 'modify-path-constraint'],
+    available: true,
+    unavailableReason: null,
+    summary: 'Editable M08 Bézier route + M09 constraint with engine facing axis, reverse thrust separated from travel, and beam/clearance diagnostics.',
+    plan: planCreateFlightPath,
   },
   {
     name: 'bind-camera-to-subject',
     version: 1,
     ownerRole: 'cinematographer',
     authorizedRoles: ['cinematographer'],
-    commandTypes: ['set-key'],
-    available: false,
-    unavailableReason: 'recipe-not-landed (A4)',
-    summary: 'Chase/shoulder camera rig bound to a subject with blend interval.',
-    plan: null,
+    commandTypes: ['create-camera-rig', 'modify-camera-rig', 'bake-camera-rig'],
+    available: true,
+    unavailableReason: null,
+    summary: 'M10 chase/shoulder rig bound to a subject with offset space, lens and pullback seam preview; authored-key collisions reported, unsupported rigs refused with capability feedback.',
+    plan: planBindCameraToSubject,
   },
   {
     name: 'retime-sequence',
     version: 1,
     ownerRole: 'sequence-director',
     authorizedRoles: ['sequence-director'],
-    commandTypes: ['move-key', 'set-key'],
-    available: false,
-    unavailableReason: 'recipe-not-landed (A4)',
-    summary: 'Ripple retiming of a beat range across linked cues and lanes.',
-    plan: null,
+    commandTypes: ['remap-clip-time'],
+    available: true,
+    unavailableReason: null,
+    summary: 'Delegated M04 one-mapping ripple retiming with linked cues, cuts and nested time mappings, protected lanes and atomic collision refusal.',
+    plan: planRetimeSequence,
   },
   {
     name: 'attach-spotlight',
@@ -1871,6 +3265,10 @@ export interface CinematicPlanDiff {
     maxKeysPerLane: number
   }
   conflicts: CinematicPlanConflict[]
+  /** A4 recipe-specific bounded diffs (absent on A3/A5 property recipes). */
+  timeDiff?: CinematicPlanTimeDiff
+  cameraDiff?: CinematicPlanCameraDiff
+  targetDiff?: CinematicPlanTargetDiff
 }
 
 export type CinematicPlanStatus = 'ready' | 'blocked' | 'oversized'
@@ -1976,7 +3374,7 @@ export function resolveCinematicPlanRequest(
   let range = input.range !== undefined
     ? { startFrame: input.range.startFrame, endFrame: input.range.endFrame }
     : null
-  const clipForRange = (): { endFrame: number } => {
+  const clipForRange = (): { endFrame: number; fps?: unknown } => {
     const clip = document.clips.find((candidate) => candidate.id === input.sequenceId)
     if (clip === undefined) fail('unknown-clip', `unknown sequence clip "${input.sequenceId}"`)
     return clip
@@ -2007,6 +3405,28 @@ export function resolveCinematicPlanRequest(
     if (range === null) {
       const frames = atmosphere.values.map((entry) => entry.frame)
       range = { startFrame: Math.min(...frames), endFrame: Math.max(...frames) }
+    }
+  } else if (definition.name === 'create-flight-path') {
+    const flight = parseFlightPathParams(input.params)
+    const fps = resolveClipFps(clipForRange())
+    const durationFrames = Number.isFinite(flight.durationSeconds)
+      ? secondsToFrame(flight.durationSeconds, fps)
+      : flight.durationFrames
+    const startFrame = input.params.startFrame !== undefined
+      ? flight.startFrame
+      : (range !== null ? range.startFrame : 0)
+    if (range === null) {
+      range = { startFrame, endFrame: startFrame + durationFrames }
+    }
+  } else if (definition.name === 'bind-camera-to-subject') {
+    const bind = parseBindCameraParams(input.params, range ?? { startFrame: 0, endFrame: clipForRange().endFrame })
+    if (range === null) {
+      range = { startFrame: bind.blendInterval.startFrame, endFrame: bind.blendInterval.endFrame }
+    }
+  } else if (definition.name === 'retime-sequence') {
+    const retime = parseRetimeParams(input.params, range ?? { startFrame: 0, endFrame: clipForRange().endFrame })
+    if (range === null) {
+      range = { ...retime.beatRange }
     }
   }
   if (range === null) fail('invalid-arguments', 'range is required for this operation')
@@ -2063,6 +3483,76 @@ export function resolveCinematicPlanRequest(
         easing: entry.easing ?? atmosphere.easing,
       })),
     }
+  } else if (definition.name === 'create-flight-path') {
+    const flight = parseFlightPathParams(input.params)
+    const fps = resolveClipFps(clipForRange())
+    const durationFrames = Number.isFinite(flight.durationSeconds)
+      ? secondsToFrame(flight.durationSeconds, fps)
+      : flight.durationFrames
+    const startFrame = input.params.startFrame !== undefined
+      ? flight.startFrame
+      : range.startFrame
+    canonicalParams = {
+      subjectNodeId: flight.subjectNodeId,
+      points: flight.points.map((point) => ({ ...point })),
+      durationFrames,
+      startFrame,
+      facingAxis: flight.facingAxis,
+      upAxis: flight.upAxis,
+      attitude: flight.attitude,
+      bankMaxDegrees: flight.bankMaxDegrees,
+      velocityMode: flight.velocityMode,
+      reverseThrustSeconds: flight.reverseThrustSeconds,
+      ...(flight.reverseThrustMeters !== null ? { reverseThrustMeters: flight.reverseThrustMeters } : {}),
+      routeSpace: flight.routeSpace,
+      ...(flight.parentId !== null ? { parentId: flight.parentId } : {}),
+      routeId: flight.routeId,
+      constraintId: flight.constraintId,
+      onConflict: flight.onConflict,
+      ...(flight.sampleFrames !== null ? { sampleFrames: [...flight.sampleFrames] } : {}),
+      ...(flight.clearanceRadiusMeters !== null ? { clearanceRadiusMeters: flight.clearanceRadiusMeters } : {}),
+      ...(flight.beamTargetNodeId !== null ? { beamTargetNodeId: flight.beamTargetNodeId } : {}),
+      beamToleranceDegrees: flight.beamToleranceDegrees,
+      strictBeam: flight.strictBeam,
+    }
+  } else if (definition.name === 'bind-camera-to-subject') {
+    const bind = parseBindCameraParams(input.params, range)
+    const isChase = bind.profile === 'chase'
+    canonicalParams = {
+      cameraId: bind.cameraId,
+      subjectNodeId: bind.subjectNodeId,
+      profile: bind.profile,
+      offsetSpace: bind.offsetSpace,
+      offset: { ...(bind.offset ?? (isChase ? { x: 0, y: 2.5, z: -8 } : { x: 1.2, y: 0.6, z: -4 })) },
+      lens: { ...bind.lens },
+      blendInterval: { ...bind.blendInterval },
+      ...(bind.pullbackCameraId !== null ? { pullbackCameraId: bind.pullbackCameraId } : {}),
+      ...(bind.framingShift !== null || !isChase
+        ? { framingShift: { ...(bind.framingShift ?? { x: 0.15, y: 0 }) } }
+        : {}),
+      aimLeadMeters: bind.aimLeadMeters,
+      ...(bind.dampingLambdaPerSecond !== null ? { dampingLambdaPerSecond: bind.dampingLambdaPerSecond } : {}),
+      rigId: bind.rigId,
+      onConflict: bind.onConflict,
+      bake: bind.bake,
+      ...(bind.sampleFrames !== null ? { sampleFrames: [...bind.sampleFrames] } : {}),
+      ...(bind.subjectRadiusMeters !== null ? { subjectRadiusMeters: bind.subjectRadiusMeters } : {}),
+    }
+  } else if (definition.name === 'retime-sequence') {
+    const retime = parseRetimeParams(input.params, range)
+    const fps = resolveClipFps(clipForRange())
+    const durationDeltaFrames = Number.isFinite(retime.durationDeltaSeconds)
+      ? secondsToFrame(retime.durationDeltaSeconds, fps)
+      : retime.durationDeltaFrames
+    canonicalParams = {
+      beatRange: { ...retime.beatRange },
+      durationDeltaFrames,
+      rippleScope: retime.rippleScope,
+      ...(retime.includedLanes !== null ? { includedLanes: [...retime.includedLanes] } : {}),
+      protectedLanes: [...retime.protectedLanes],
+      operationKind: retime.operationKind,
+      atFrame: retime.atFrame,
+    }
   }
   const request: ResolvedCinematicPlanRequest = {
     generation: input.generation,
@@ -2112,15 +3602,16 @@ export function planCinematicOperation(
   const clip = document.clips.find((candidate) => candidate.id === request.sequenceId)
   if (clip === undefined) fail('unknown-clip', `unknown sequence clip "${request.sequenceId}"`)
 
-  // `animate-atmosphere` targets the project fog singleton and needs
-  // no node subjects: with no binding selector at all it resolves an
-  // explicitly empty target set (any selector supplied is still
-  // resolved and validated normally).
+  // `animate-atmosphere` targets the project fog singleton and
+  // `retime-sequence` targets the clip clock/lanes; neither needs node
+  // subjects. With no binding selector at all they resolve an explicitly
+  // empty target set (any selector supplied is still resolved and
+  // validated normally).
   const hasBindingSelector =
     request.nodeIds !== null || request.semanticId !== null || request.cueId !== null ||
     request.ownerId !== null || request.targetId !== null || request.subjectRole !== null
   let targetSet: CinematicBindingTargetSet
-  if (request.operation === 'animate-atmosphere' && !hasBindingSelector) {
+  if ((request.operation === 'animate-atmosphere' || request.operation === 'retime-sequence') && !hasBindingSelector) {
     if (options.signal?.aborted) fail('cancelled', 'cinematic planning cancelled')
     targetSet = {
       revision,
@@ -2290,7 +3781,7 @@ export function planCinematicOperation(
       affectedNodeIds: targetSet.affectedNodeIds,
     },
     diff: {
-      beats: (targetSet.cueIds.length > 0 ? targetSet.cueIds : [null]).map((cueId) => ({
+      beats: expansion.beats ?? (targetSet.cueIds.length > 0 ? targetSet.cueIds : [null]).map((cueId) => ({
         cueId,
         startFrame: request.range.startFrame,
         endFrame: request.range.endFrame,
@@ -2322,6 +3813,9 @@ export function planCinematicOperation(
         maxKeysPerLane: CINEMATIC_PLAN_MAX_KEYS_PER_LANE,
       },
       conflicts,
+      ...(expansion.timeDiff !== undefined ? { timeDiff: expansion.timeDiff } : {}),
+      ...(expansion.cameraDiff !== undefined ? { cameraDiff: expansion.cameraDiff } : {}),
+      ...(expansion.targetDiff !== undefined ? { targetDiff: expansion.targetDiff } : {}),
     },
     commands,
     costs: {
@@ -2411,6 +3905,98 @@ export function validateCinematicCommandExpansion(
       return
     }
     walk(Object.fromEntries(Object.entries(command).filter(([key]) => key !== 'type')), path)
+    // A4 record commands carry the pinned ids inside their nested record
+    // (routes/constraints/rigs), not as top-level clipId fields.
+    if (definition.name === 'create-flight-path') {
+      const pinnedRoute = typeof plan.request.params.routeId === 'string' ? plan.request.params.routeId : null
+      const pinnedConstraint = typeof plan.request.params.constraintId === 'string' ? plan.request.params.constraintId : null
+      const pinnedSubject = typeof plan.request.params.subjectNodeId === 'string' ? plan.request.params.subjectNodeId : null
+      if (type === 'create-bezier-route' || type === 'modify-bezier-route') {
+        const route = isRecord(command.route) ? command.route : null
+        if (route === null || route.id !== pinnedRoute) {
+          issues.push({ code: 'denied-target', message: `${path} route id "${String(route?.id)}" is not the plan-pinned route "${String(pinnedRoute)}"`, path })
+        }
+      } else if (type === 'create-path-constraint' || type === 'modify-path-constraint') {
+        const constraint = isRecord(command.constraint) ? command.constraint : null
+        if (constraint === null || constraint.id !== pinnedConstraint) {
+          issues.push({ code: 'denied-target', message: `${path} constraint id "${String(constraint?.id)}" is not the plan-pinned constraint "${String(pinnedConstraint)}"`, path })
+        } else {
+          if (constraint.subjectId !== pinnedSubject) {
+            issues.push({ code: 'denied-target', message: `${path} constraint subject "${String(constraint.subjectId)}" is not the plan-pinned subject "${String(pinnedSubject)}"`, path })
+          }
+          if (constraint.clipId !== plan.sequenceId) {
+            issues.push({ code: 'denied-target', message: `${path} constraint clip "${String(constraint.clipId)}" is not the plan sequence "${plan.sequenceId}"`, path })
+          }
+          if (constraint.pathRouteId !== pinnedRoute) {
+            issues.push({ code: 'denied-target', message: `${path} constraint route "${String(constraint.pathRouteId)}" is not the plan-pinned route "${String(pinnedRoute)}"`, path })
+          }
+        }
+      }
+      return
+    }
+    if (definition.name === 'bind-camera-to-subject') {
+      const pinnedRig = typeof plan.request.params.rigId === 'string' ? plan.request.params.rigId : null
+      const pinnedCamera = typeof plan.request.params.cameraId === 'string' ? plan.request.params.cameraId : null
+      const pinnedProfile = typeof plan.request.params.profile === 'string' ? plan.request.params.profile : null
+      const pinnedSubject = typeof plan.request.params.subjectNodeId === 'string' ? plan.request.params.subjectNodeId : null
+      if (type === 'create-camera-rig' || type === 'modify-camera-rig') {
+        const rig = isRecord(command.rig) ? command.rig : null
+        if (rig === null || rig.id !== pinnedRig) {
+          issues.push({ code: 'denied-target', message: `${path} rig id "${String(rig?.id)}" is not the plan-pinned rig "${String(pinnedRig)}"`, path })
+          return
+        }
+        if (rig.cameraId !== pinnedCamera) {
+          issues.push({ code: 'denied-target', message: `${path} rig camera "${String(rig.cameraId)}" is not the plan-pinned camera "${String(pinnedCamera)}"`, path })
+        }
+        if (rig.clipId !== plan.sequenceId) {
+          issues.push({ code: 'denied-target', message: `${path} rig clip "${String(rig.clipId)}" is not the plan sequence "${plan.sequenceId}"`, path })
+        }
+        if (rig.profile !== pinnedProfile) {
+          issues.push({ code: 'denied-command', message: `${path} rig profile "${String(rig.profile)}" is not the plan-pinned profile "${String(pinnedProfile)}"`, path })
+        }
+        const position = isRecord(rig.position) ? rig.position : null
+        if (position?.kind === 'subject' && position.subjectId !== pinnedSubject) {
+          issues.push({ code: 'denied-target', message: `${path} rig subject "${String(position.subjectId)}" is not the plan-pinned subject "${String(pinnedSubject)}"`, path })
+        }
+      } else if (type === 'bake-camera-rig') {
+        if (command.rigId !== pinnedRig) {
+          issues.push({ code: 'denied-target', message: `${path} bake rig "${String(command.rigId)}" is not the plan-pinned rig "${String(pinnedRig)}"`, path })
+        }
+        if (command.clipId !== plan.sequenceId) {
+          issues.push({ code: 'denied-target', message: `${path} bake clip "${String(command.clipId)}" is not the plan sequence "${plan.sequenceId}"`, path })
+        }
+      }
+      return
+    }
+    if (definition.name === 'retime-sequence' && type === 'remap-clip-time') {
+      if (command.clipId !== plan.sequenceId) {
+        issues.push({ code: 'denied-target', message: `${path} remap clip "${String(command.clipId)}" is not the plan sequence "${plan.sequenceId}"`, path })
+      }
+      const operation = isRecord(command.operation) ? command.operation : null
+      const expectedKind = plan.request.params.operationKind
+      if (operation === null || operation.kind !== expectedKind) {
+        issues.push({ code: 'denied-command', message: `${path} remap kind "${String(operation?.kind)}" is not the plan-pinned "${String(expectedKind)}"`, path })
+      } else if (operation.kind === 'insert-gap') {
+        if (operation.durationFrames !== plan.request.params.durationDeltaFrames || operation.atFrame !== plan.request.params.atFrame) {
+          issues.push({ code: 'denied-command', message: `${path} remap gap/duration differs from the plan-pinned delta`, path })
+        }
+      } else if (operation.kind === 'stretch-interval') {
+        const beatRange = plan.request.params.beatRange as Record<string, unknown> | undefined
+        const span = beatRange !== undefined ? (beatRange.endFrame as number) - (beatRange.startFrame as number) : 0
+        if (
+          operation.startFrame !== beatRange?.startFrame ||
+          operation.endFrameExclusive !== beatRange?.endFrame ||
+          operation.durationFrames !== span + (plan.request.params.durationDeltaFrames as number)
+        ) {
+          issues.push({ code: 'denied-command', message: `${path} stretch range/duration differs from the plan-pinned beat range`, path })
+        }
+      }
+      const scope = isRecord(command.scope) ? command.scope : null
+      if (scope === null || scope.kind !== plan.request.params.rippleScope) {
+        issues.push({ code: 'denied-command', message: `${path} ripple scope differs from the plan-pinned scope`, path })
+      }
+      return
+    }
     // Lamp commands carry no clipId: pin them to the planned lamp,
     // socket and aim instead (attach-spotlight only; every other op
     // already denied lamp types via the allowlist above).
@@ -2567,7 +4153,7 @@ export interface CinematicReconcileResult {
  */
 export function reconcileCinematicPlanOutcome(
   document: ProjectDocument,
-  plan: Pick<CinematicPlan, 'sequenceId' | 'revision' | 'commands'>,
+  plan: Pick<CinematicPlan, 'sequenceId' | 'revision' | 'commands'> & { readonly diff?: CinematicPlanDiff },
   currentRevision: number,
 ): CinematicReconcileResult {
   if (plan.commands.length === 0) {
@@ -2622,6 +4208,58 @@ export function reconcileCinematicPlanOutcome(
       if (candidate.position !== undefined && !matches(candidate.position, record.position)) ok = false
       if (candidate.color !== undefined && !matches(candidate.color, record.color)) ok = false
       if (ok) present += 1
+      continue
+    }
+    if (
+      command.type === 'create-bezier-route' || command.type === 'modify-bezier-route' ||
+      command.type === 'create-path-constraint' || command.type === 'modify-path-constraint' ||
+      command.type === 'create-camera-rig' || command.type === 'modify-camera-rig'
+    ) {
+      applicable += 1
+      const isRoute = command.type.endsWith('bezier-route')
+      const isConstraint = command.type.endsWith('path-constraint')
+      const raw = command as unknown as Record<string, unknown>
+      const record = isRecord(raw.route) ? raw.route
+        : isRecord(raw.constraint) ? raw.constraint
+          : isRecord(raw.rig) ? raw.rig : null
+      const stored = isRoute
+        ? (document.bezierRoutes ?? []).find((entry) => entry.id === record?.id)
+        : isConstraint
+          ? (document.pathConstraints ?? []).find((entry) => entry.id === record?.id)
+          : (document.cameraRigs ?? []).find((entry) => entry.id === record?.id)
+      if (record !== null && stored !== undefined && valuesEqual(stored, record)) present += 1
+      continue
+    }
+    if (command.type === 'bake-camera-rig') {
+      applicable += 1
+      const rig = (document.cameraRigs ?? []).find((entry) => entry.id === command.rigId)
+      if (rig !== undefined) {
+        try {
+          const baked = applyCameraRigBake({ ...document, cameraRigs: [rig] }, rig, clip, {
+            confirmReplace: true,
+            routes: document.bezierRoutes ?? [],
+            pathConstraints: document.pathConstraints ?? [],
+          })
+          const bakedClip = baked.clips.find((entry) => entry.id === clip.id)
+          if (bakedClip !== undefined && clipContentDigest(bakedClip) === clipContentDigest(clip)) present += 1
+        } catch {
+          // Unresolvable rig snapshot: outcome remains uncertain.
+        }
+      }
+      continue
+    }
+    if (command.type === 'remap-clip-time') {
+      applicable += 1
+      const expectedDigest = plan.diff?.timeDiff?.nextClipDigest ?? null
+      const expectedEnd = plan.diff?.timeDiff?.after?.endFrame
+      if (
+        expectedDigest !== null &&
+        expectedEnd !== undefined &&
+        clipContentDigest(clip) === expectedDigest &&
+        clip.endFrame === expectedEnd
+      ) {
+        present += 1
+      }
     }
   }
   const missing = applicable - present
