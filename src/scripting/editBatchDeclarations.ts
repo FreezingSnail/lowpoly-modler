@@ -738,6 +738,7 @@ export type EditFieldSchemaKind =
   | 'nullableGrain'
   | 'nullableDirectionSpace'
   | 'assetOrigin'
+  | 'skinRowList'
 
 /** One command field: name, presence, schema kind and kind-specific bounds. */
 export interface EditFieldDeclaration {
@@ -2871,6 +2872,116 @@ export const CLEAR_SHARED_RIG_DECLARATION: EditCommandDeclaration = {
   ],
   description:
     'Removes the Shared Rig declaration only. Pivot groups, meshes and clips stay in the editable project; clearing an absent declaration is a no-op.',
+}
+
+/** Scoped-weight modes accepted by `set-skin-weights` (W1). */
+export const SKIN_WEIGHT_MODE_VALUES = ['rigid', 'two-joint', 'envelope'] as const
+/** Bounds for `bind-skin` rows (one committed revision per accepted bind). */
+export const MAX_SKIN_ROWS_PER_COMMAND = 2048
+export const MAX_SKIN_INFLUENCES_PER_ROW = 32
+
+/** `bind-skin`: explicit weighted rows for one part (rig adopt via adoptFamilyRevision). */
+export const BIND_SKIN_DECLARATION: EditCommandDeclaration = {
+  type: 'bind-skin',
+  schemaName: 'bindSkin',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bind-skin' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'rows', required: true, kind: 'skinRowList' },
+    { name: 'adoptFamilyRevision', required: false, kind: 'boolean' },
+  ],
+  description:
+    'Binds (or rebinds) one part to the document Shared Rig with explicit per-vertex influence rows in one committed revision. Rebinding a part stamped with a differing family revision requires adoptFamilyRevision true.',
+}
+
+/** `set-skin-weights`: scoped W1 weight authoring (rigid/two-joint/envelope). */
+export const SET_SKIN_WEIGHTS_DECLARATION: EditCommandDeclaration = {
+  type: 'set-skin-weights',
+  schemaName: 'setSkinWeights',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-skin-weights' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'operationId', required: true, kind: 'stableId' },
+    { name: 'mode', required: true, kind: 'enum', values: SKIN_WEIGHT_MODE_VALUES },
+    { name: 'bindingName', required: false, kind: 'clipName' },
+    { name: 'bindingA', required: false, kind: 'clipName' },
+    { name: 'bindingB', required: false, kind: 'clipName' },
+    { name: 'weightA', required: false, kind: 'number' },
+    { name: 'radius', required: false, kind: 'number' },
+    { name: 'vertexIds', required: false, kind: 'referenceIdList' },
+    { name: 'lockedVertexIds', required: false, kind: 'referenceIdList' },
+  ],
+  description:
+    'Applies one scoped weight-authoring operation (W1) to the named vertices (default: all vertices of the part). rigid needs bindingName; two-joint needs bindingA/bindingB/weightA; envelope needs radius and uses the rig joint segments derived from the document. Provenance operationId must cover every touched vertex.',
+}
+
+/** `bind-procedural-chain`: bind a recipe-owned loft part from its persisted cross sections (W2). */
+export const BIND_PROCEDURAL_CHAIN_DECLARATION: EditCommandDeclaration = {
+  type: 'bind-procedural-chain',
+  schemaName: 'bindProceduralChain',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bind-procedural-chain' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Plans and binds one recipe-owned procedural loft part (W2) from its persisted longitudinal-loft recipe cross sections, in one committed revision. A part without a matching recipe rejects because row guessing across topology is refused.',
+}
+
+/** `transfer-weights`: project weights from a skinned source to a fitted target (W3). */
+export const TRANSFER_WEIGHTS_DECLARATION: EditCommandDeclaration = {
+  type: 'transfer-weights',
+  schemaName: 'transferWeights',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'transfer-weights' },
+    { name: 'sourcePartId', required: true, kind: 'referenceId' },
+    { name: 'targetPartId', required: true, kind: 'referenceId' },
+    { name: 'maxDistance', required: true, kind: 'number' },
+    { name: 'minNormalDot', required: true, kind: 'number' },
+    { name: 'targetVertexIds', required: false, kind: 'referenceIdList' },
+    { name: 'sourceVertexIds', required: false, kind: 'referenceIdList' },
+    { name: 'sourceFaceIds', required: false, kind: 'referenceIdList' },
+    { name: 'sourceBindings', required: false, kind: 'referenceIdList' },
+    { name: 'allowedBindings', required: false, kind: 'referenceIdList' },
+    { name: 'adoptFamilyRevision', required: false, kind: 'boolean' },
+  ],
+  description:
+    'Transfers weights (W3) from a skinned source part to a fitted target part in the same document by rest-space closest projection, bounded by explicit maxDistance and minNormalDot, in one committed revision.',
+}
+
+/** `replace-component`: rigid component swap into a rig slot from a same-document source root (R5). */
+export const REPLACE_COMPONENT_DECLARATION: EditCommandDeclaration = {
+  type: 'replace-component',
+  schemaName: 'replaceComponent',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'replace-component' },
+    { name: 'slotId', required: true, kind: 'referenceId' },
+    { name: 'sourceRootId', required: true, kind: 'referenceId' },
+    { name: 'sourceId', required: false, kind: 'referenceId' },
+    { name: 'sourceRevision', required: false, kind: 'integer', minimum: 0 },
+    { name: 'expectedSourceRevision', required: false, kind: 'integer', minimum: 0 },
+    { name: 'rollDegrees', required: false, kind: 'number' },
+    { name: 'offset', required: false, kind: 'vec3' },
+    { name: 'prefix', required: false, kind: 'stableId' },
+  ],
+  description:
+    'Replaces the occupant of one Shared Rig slot (R5) with a rigid component rooted at an existing group in the same document, in one committed revision. Cross-document sources stay with the native picker/component tools; no filesystem path is accepted.',
+}
+
+/** `exchange-weighted-module`: install a weighted module extracted from a same-document donor root (M1). */
+export const EXCHANGE_WEIGHTED_MODULE_DECLARATION: EditCommandDeclaration = {
+  type: 'exchange-weighted-module',
+  schemaName: 'exchangeWeightedModule',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'exchange-weighted-module' },
+    { name: 'slotId', required: true, kind: 'referenceId' },
+    { name: 'sourceRootId', required: true, kind: 'referenceId' },
+    { name: 'componentId', required: false, kind: 'referenceId' },
+    { name: 'sourceRevision', required: false, kind: 'integer', minimum: 0 },
+    { name: 'expectedSourceRevision', required: false, kind: 'integer', minimum: 0 },
+    { name: 'prefix', required: false, kind: 'stableId' },
+  ],
+  description:
+    'Extracts a weighted or rigid module from an existing donor root in the same document and exchanges it into the named rig slot (M1) in one committed revision, preserving the source skins under fresh ids.',
 }
 
 /** `close-loop`: copies resolved frame-zero poses to the end of open tracks. */
@@ -6284,6 +6395,12 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_GROUP_PIVOT_DECLARATION,
   CAPTURE_SHARED_RIG_DECLARATION,
   CLEAR_SHARED_RIG_DECLARATION,
+  BIND_SKIN_DECLARATION,
+  SET_SKIN_WEIGHTS_DECLARATION,
+  BIND_PROCEDURAL_CHAIN_DECLARATION,
+  TRANSFER_WEIGHTS_DECLARATION,
+  REPLACE_COMPONENT_DECLARATION,
+  EXCHANGE_WEIGHTED_MODULE_DECLARATION,
   CLOSE_LOOP_DECLARATION,
   REPEAT_NODE_TRACKS_DECLARATION,
   SET_EDGE_LENGTH_DECLARATION,
@@ -6569,6 +6686,30 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'clear-shared-rig',
     rule: 'Removes only the declaration; clearing an absent declaration is a no-op.',
+  },
+  {
+    command: 'bind-skin',
+    rule: 'partId must name an existing part (unknown-part); locked parts reject with part-locked. Rows must be 1..2048 exact {vertexId, influences[{bindingName, weight}]} records with finite weights (invalid-skin-row); duplicate vertex rows, unknown vertices/bindings and a missing Shared Rig reject with invalid-skin-bind; rebinding a differing family stamp without adoptFamilyRevision rejects with invalid-skin-bind. One committed revision per accepted bind; a replayed batch rejects stale-revision first.',
+  },
+  {
+    command: 'set-skin-weights',
+    rule: 'partId must name an existing part (unknown-part) with registered bindings; locked parts reject with part-locked and lockedVertexIds are never changed. mode rigid requires bindingName, two-joint requires bindingA/bindingB and weightA in (0,1), envelope requires radius > 0 (invalid-skin-weights); unknown bindings/vertices and uncovered provenance reject with invalid-skin-weights. Envelope segments are derived from the document rig joint segments, never caller geometry.',
+  },
+  {
+    command: 'bind-procedural-chain',
+    rule: 'partId must name an existing recipe-owned longitudinal-loft part (unknown-part, invalid-procedural-chain without a matching recipe); locked parts reject with part-locked. Topology/ownership is re-verified against the persisted recipe at planning; a count or provenance mismatch rejects with invalid-procedural-chain and no rows are guessed.',
+  },
+  {
+    command: 'transfer-weights',
+    rule: 'sourcePartId/targetPartId must name existing parts (unknown-part); a viewState-locked targetPartId rejects with part-locked (the source is read-only and a locked source does not block). Distinctness and every other transfer refusal surface as invalid-weight-transfer. maxDistance must be finite > 0 and minNormalDot finite in [-1,1] (invalid-weight-transfer); the source must be skinned and the plan revalidates family stamps (adoptFamilyRevision) before any row lands.',
+  },
+  {
+    command: 'replace-component',
+    rule: 'slotId must name a Shared Rig slot (unknown-slot) and sourceRootId, when supplied, an existing same-document group or part root (unknown-group when absent from both; a part root is accepted exactly as the planner accepts it). A viewState-locked sourceRootId or slot occupant rejects with part-locked, as does a planner locked-node. Source identity/revision pins reject stale-source; role/socket/prefix mismatches reject with the component-replacement diagnostics surfaced as invalid-component-replacement. Cross-document sources are picker-only; no path field exists.',
+  },
+  {
+    command: 'exchange-weighted-module',
+    rule: 'slotId must name a Shared Rig slot (unknown-slot, including a planner missing-slot) and sourceRootId an existing same-document donor group or part root (unknown-group when absent from both). A viewState-locked sourceRootId or slot occupant rejects with part-locked. Stale source pins reject stale-source (field sourceRootId at extraction). Every other extraction/exchange diagnostic surfaces as invalid-weighted-module. Installed skins keep source rows under fresh part ids in one committed revision.',
   },
   {
     command: 'close-loop',
@@ -7387,6 +7528,36 @@ function uvOffsetSchema(): Record<string, unknown> {
   }
 }
 
+function skinRowListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: 1,
+    maxItems: MAX_SKIN_ROWS_PER_COMMAND,
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['vertexId', 'influences'],
+      properties: {
+        vertexId: refSchema('referenceId'),
+        influences: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_SKIN_INFLUENCES_PER_ROW,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['bindingName', 'weight'],
+            properties: {
+              bindingName: { type: 'string', minLength: 1, maxLength: 120 },
+              weight: { type: 'number', minimum: 0 },
+            },
+          },
+        },
+      },
+    },
+  }
+}
+
 function sheetRegionListSchema(): Record<string, unknown> {
   return {
     type: 'array',
@@ -8146,6 +8317,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'sheetRegionList':
         schema = sheetRegionListSchema()
+        break
+      case 'skinRowList':
+        schema = skinRowListSchema()
         break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)

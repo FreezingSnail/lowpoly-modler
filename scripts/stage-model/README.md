@@ -82,6 +82,75 @@ artifacts (verified by the test suite on a textured fixture).
 | 4 | destination exists and is not empty |
 | 5 | model-only export (or decoded-GLB counting) failed |
 
+## Family mode (`--family`, R7)
+
+Opt-in rigid family package. Default model-only behavior and receipt v1
+above are unchanged.
+
+```sh
+npm run stage:model -- <base.lowpoly> --out <dir> --family \
+  [--variant <input.lowpoly>]... \
+  [--module <input.lowpoly>[@<rootGroupId>]]... \
+  [--family-id <id>] [--godot <bin>] [--require-engine]
+npm run stage:model:family:demo   # shared-car demo, real Godot when available
+```
+
+Layout under `<out>` (fresh/empty destination only; staged in a temp
+sibling, validated from disk, then renamed into place):
+
+```text
+source/base.lowpoly, source/variant-*.lowpoly, source/module-*.lowpoly
+models/base.glb, models/variant-*.glb        model-only per variant
+animations/library.glb                       one shared rigid library
+modules/module-*.glb                         standalone projections
+manifest.json  validation.json  receipt.json (v2)
+```
+
+- Every variant must declare a Shared Rig compatible with the base
+  (R3 `compareRigFamilies`); mismatch fails before publication.
+- Module projections subtree-project `@<rootGroupId>` (or the whole
+  module document), remap owned ids, re-root keeping the authored
+  local transform as the mount, strip clips/rig, and carry
+  self-contained materials/textures. Slot contracts come from the
+  canonical rig (or the source root's slot occupancy).
+- `manifest.json` names family version, layout/required-slots digests,
+  canonical controls/rests, slot contracts, units/profile, stable clip
+  records (fps 24, end frame, duration seconds, loop, root binding,
+  displacement, markers as frame+seconds, runtime names, unsupported
+  lanes, excluded clips) and per-artifact sha256/byteLength/decoded
+  counts. `receipt.json` v2 lists every file except itself (sorted
+  relative paths; no timestamps or absolute paths).
+- `validation.json` records R3 compares, final-byte library decode and
+  binding resolution, the R6 game-delivery verdict, and the engine
+  pair result. The R2 pair check runs headless Godot (`pair.gd`) on
+  the final staged files when a binary is found (`--godot`,
+  `$GODOT_BIN`, `/Applications/Godot.app/...`, or `godot` on PATH)
+  and applies full R2 parity (`evaluatePairReport` in
+  `scripts/godot-roundtrip/compare.mjs` against `pairExpectedSpec()`
+  from `scripts/godot-roundtrip/pipeline.ts`): expected tracks for
+  both clips, rests, sampled transforms at the pair times, and
+  durations within 1ms. A changed library — altered keys, a dropped
+  track/channel, a shifted rest — fails even when clip names,
+  durations and target resolution still look right; clips outside
+  the expected spec never fall back to a presence-only check.
+  Missing engine => status `unverified`, never a fabricated pass
+  (`--require-engine` refuses instead). A failed pairing is named in
+  stderr/`failedPairing`, exits 7, and publishes nothing.
+  Family validation failures exit 6; write failures exit 1 and clean
+  the staging directory. Existing nonempty destinations exit 4.
+
+## Mixed family mode (V2, additive)
+
+`--mixed <config.json> --out <dir>` publishes rigid + skeletal
+models, shared libraries, rigid/weighted modules and qualified-only
+LOD through the shared `src/export/familyDelivery.ts` planner (same
+planner as the editor panel). See
+`docs/planning/2026-12-23-game-assets/mixed-family.md`. Demo:
+`node scripts/stage-model/mixed-demo.mjs`.
+
+Tests: `npx vitest run scripts/stage-model`; real-Godot family e2e:
+`LOWPOLY_STAGE_FAMILY_E2E=1 npx vitest run scripts/stage-model/family.test.mjs`.
+
 ## Development
 
 `planner.mjs` is the pure argument parser; `pipeline.ts` is the

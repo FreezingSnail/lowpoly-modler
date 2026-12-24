@@ -2752,6 +2752,73 @@ so `fill-face` paints the whole-sheet polygon. GLB export names
 imported images after their source name with nearest sampler filtering
 (the exporter propagates texture names onto image definitions).
 
+### Game-asset authoring discovery (`skin-authoring`, A3)
+
+`inspect_scene` query `{kind: "skin-authoring"}` (pure planner
+`summarizeSkinAuthoring`/`discoverGameAssetOperations` in
+`gameAssetAuthoring.ts`; never edits) returns the operation catalog
+for a capability `profile` (`full` default, `limited`, `legacy` —
+old hosts/generations get discovery and clip sampling only, limited
+profiles get diagnostics/coverage/delivery-check but every mutation
+operation reports unavailable with the limiting reason), document
+totals, and paged per-part skin summaries: skinned flag, family stamp,
+weighted-row **count**, sorted joint names, vertex/face counts,
+procedural-recipe flag and capped validation diagnostics. Rows never
+carry per-vertex weight rows or positions, so a smaller agent pages
+parts (64-row host cap, revision-pinned `nextCursor`; stale cursors
+reject `stale-revision`) without downloading every vertex. Optional
+exact `partId` xor `groupId` (+`includeDescendants`) scope and an
+optional `clipId`/`frame` sample (track/key counts and node ids only;
+unknown ids reject `unknown-part`/`unknown-group`/`unknown-clip`).
+Cancellation is cooperative: an aborted execution signal or a moved
+generation returns no partial page.
+
+The catalog names the surface each operation rides on; every mutation
+is a real revision-pinned edit-batch command (one committed revision
+per accepted action, duplicate applies rejected by the batch revision
+pin, stale plans rejected by planner tokens):
+
+- `rig-create` — `capture-shared-rig`; `rig-adopt`/`envelope-bind`
+  base — `bind-skin` (`partId`, bounded `rows`
+  `{vertexId, influences[{bindingName, weight}]}`, optional
+  `adoptFamilyRevision` for adopting a differing family stamp).
+- `scoped-weights`/`envelope-bind` — `set-skin-weights` (`partId`,
+  `operationId`, `mode: rigid|two-joint|envelope`, per-mode binding /
+  `weightA` / `radius` fields, optional `vertexIds` scope and
+  `lockedVertexIds`; envelope segments derive from the document rig).
+- `chain-bind` — `bind-procedural-chain` (`partId`): plans from the
+  part's persisted longitudinal-loft recipe and binds in one commit.
+- `weight-transfer` — `transfer-weights` (`sourcePartId`,
+  `targetPartId`, explicit `maxDistance`/`minNormalDot`, optional
+  vertex/face/binding scopes and `adoptFamilyRevision`).
+- `rigid-swap` — `replace-component` (`slotId`, same-document
+  `sourceRootId`, optional source pins/`rollDegrees`/`offset`/`prefix`).
+- `weighted-swap`/`module-exchange` — `exchange-weighted-module`
+  (`slotId`, same-document donor `sourceRootId`, optional
+  `componentId`/source pins/`prefix`): extracts then exchanges in one
+  commit, preserving source skins under fresh ids.
+- `coverage` — the `motion-analysis` inspection query;
+  `delivery-check` — the `asset-check` inspection query;
+  `clip-sample` — the `skin-authoring` query itself.
+
+All six commands are declared in `editBatchDeclarations.ts`, so the
+generated `apply_edits` schema (full and compact catalogs), the
+runtime validator, and `edit-batch-preflight` inspection all agree;
+old/compact hosts that do not advertise a command reject it as
+unknown. Lock and error-code semantics match the published runtime
+rules exactly: a viewState-locked `partId` (bind/weights/chain), locked
+slot occupant or locked `sourceRootId` (swap/exchange), and a locked
+`transfer-weights` target (its source is read-only) reject
+`part-locked` before any planner runs; unknown parts reject
+`unknown-part`, an absent `sourceRootId` rejects `unknown-group`,
+mismatched source pins reject `stale-source`, and unknown slots reject
+`unknown-slot` — every other planner refusal surfaces as the command's
+`invalid-*` code. In role-configured MCP catalogs the six commands
+belong to the Animation specialist role only. Cancellation of a `skin-authoring` read surfaces the distinct
+`cancelled` inspection code, never `invalid-arguments`. The query has
+no filesystem fields: native import/open stays with the picker-only
+host tools, and arbitrary paths are rejected as unknown fields.
+
 The `asset-check` inspection query and the GLB export dialog report
 share one pure checker, `analyzeAsset(document, rootGroupId, limits?)`
 in `assetCheck.ts` (never mutates, never auto-repairs): ground-contact
@@ -2761,9 +2828,20 @@ position; descendants must be named; socket names must be unique;
 socket `spanM` values must not exceed the caller-supplied
 `maxSpanM` (equality passes); the subtree world AABB must be finite
 with positive XZ extents (an empty subtree fails); and, only when
-limits are supplied, scoped `countModelExport` on
-`scopeDocumentToGroup(root)` must stay within `maxMeshes` /
-`maxSurfaces`. Checks needing the profile report `skipped` with an
+limits are supplied, `countModelExport` on a read-only measurement
+view of the selected subtree (`measurementDocumentToGroup`, never the
+file-producing `scopeDocumentToGroup`) must stay within `maxMeshes` /
+`maxSurfaces` (equality passes; overages name the exceeded field). A
+Shared Rig root therefore measures its delivered model-only geometry
+without slicing the rig for a static subgroup export, which stays
+rejected. The result carries `coverage` (`full` when the subtree
+contains every document part, else `partial` with delivered counts
+and a `partial-coverage` diagnostic) and a `measurement` block
+(`state` measured/skipped/unavailable, `scope`, counts,
+`exceededFields`); a root cutting the Shared Rig without being its
+root measures read-only but reports `incomplete` with a
+`partial-shared-rig` diagnostic. Legacy `pass` stays true unless a
+check fails. Checks needing the profile report `skipped` with an
 `absent-metadata` diagnostic when the root has no valid
 `extras.assetProfile` — absent metadata is never a failure. Each
 check carries capped `nodeIds` (64) plus `totalCount`; diagnostics
@@ -2771,7 +2849,17 @@ cap at 64. Unknown roots reject `unknown-group`, part ids
 `unknown-part`. The dialog (`GlbExportDialog`) offers profiled
 top-level roots (falling back to all top-level groups), optional
 limit inputs and a Refresh recompute on the snapshot; normal GLB
-export availability is unaffected.
+export availability is unaffected. R6 adds an additive `delivery`
+field (same `planGameDeliveryCheck` planner the dialog uses, legacy
+profile here): verdict (`pass|fail|incomplete|unavailable|stale`),
+scope/coverage, measured counts, typed issues with stable
+node/clip ids, and per-clip displacement/unsupported-lane summaries.
+Missing engine evidence is `unavailable`, never a pass; legacy `pass`
+above is unchanged. Additive query fields: `limits.maxTriangles`,
+`maxMaterials`, `maxTextures`; `selectedClipIds` (validated; unknown ids
+fail `clip-selection`, and in `animation-library` mode only selected clips
+count toward rig eligibility); and `mode`. Position/rotation/scale lanes
+are supported GLB channels, not unsupported lanes.
 
 The `uv-layout` inspection query and the Paint panel warnings share
 one pure analysis, `analyzeUvLayout(document, textureId)` in

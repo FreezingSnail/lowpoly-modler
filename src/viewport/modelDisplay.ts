@@ -20,6 +20,7 @@ import {
 } from '../ui/viewportDisplay'
 import { ModelEdgeOverlay } from './modelEdgeOverlay'
 import type { ModelEdgeMode } from './modelEdges'
+import type { SkinEvaluationProvider } from './skinnedEvaluation'
 
 export const MODEL_DISPLAY_ROOT_NAME = 'ModelDisplayOverlay'
 export const MODEL_DISPLAY_DEPTH_MATERIAL_NAME = 'ModelDisplayDepthOccluder'
@@ -95,6 +96,8 @@ export interface ModelDisplayControllerOptions {
   readonly width?: number
   readonly height?: number
   readonly pixelRatio?: number
+  /** Scene's shared skin provider; omitted uses overlay default singleton. */
+  readonly skinProvider?: SkinEvaluationProvider
 }
 
 export interface ModelDisplaySyncOptions {
@@ -108,6 +111,8 @@ export interface ModelDisplaySyncOptions {
   readonly modelEdgeMode?: ModelEdgeMode
   /** Project lifecycle generation; a change disposes and rebuilds the overlay. */
   readonly projectGeneration?: number
+  /** Scene-shared skin provider; a change rebuilds the overlay onto it. */
+  readonly skinProvider?: SkinEvaluationProvider
   readonly width?: number
   readonly height?: number
   readonly pixelRatio?: number
@@ -136,6 +141,7 @@ export class ModelDisplayController {
   private viewportWidth: number
   private viewportHeight: number
   private pixelRatio: number
+  private skinProvider: SkinEvaluationProvider | undefined
   private disposed = false
 
   constructor(options: ModelDisplayControllerOptions = {}) {
@@ -144,6 +150,7 @@ export class ModelDisplayController {
     this.viewportWidth = finitePositiveOr(options.width, 1)
     this.viewportHeight = finitePositiveOr(options.height, 1)
     this.pixelRatio = finitePositiveOr(options.pixelRatio, 1)
+    this.skinProvider = options.skinProvider
     this.root.name = MODEL_DISPLAY_ROOT_NAME
     this.root.userData.editorOverlay = true
     this.root.userData.pickable = false
@@ -175,6 +182,11 @@ export class ModelDisplayController {
     return this.currentOverlay.entryCount
   }
 
+  /** Provider the live overlay samples (scene-shared when wired). */
+  get skinEvaluationProvider(): SkinEvaluationProvider {
+    return this.currentOverlay.skinEvaluationProvider
+  }
+
   get isDisposed(): boolean {
     return this.disposed
   }
@@ -199,6 +211,14 @@ export class ModelDisplayController {
         changed = true
       }
       this.generation = generation
+    }
+    if (
+      options.skinProvider !== undefined &&
+      options.skinProvider !== this.skinProvider
+    ) {
+      this.skinProvider = options.skinProvider
+      this.replaceOverlay(options.edgeStyle)
+      changed = true
     }
 
     const nextMeshMode = options.meshMode ?? this.meshMode
@@ -302,6 +322,7 @@ export class ModelDisplayController {
       width: this.viewportWidth,
       height: this.viewportHeight,
       pixelRatio: this.pixelRatio,
+      ...(this.skinProvider === undefined ? {} : { skinProvider: this.skinProvider }),
       ...(edgeStyle === undefined ? {} : { style: edgeStyle }),
     })
   }

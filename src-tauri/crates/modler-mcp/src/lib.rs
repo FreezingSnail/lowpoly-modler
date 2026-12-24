@@ -1366,7 +1366,14 @@ fn reference_category(name: &str) -> &'static str {
         | "save-camera" => "creation",
         "create-material" | "update-material" | "delete-material" | "assign-material"
         | "detach-material" => "material",
-        "capture-shared-rig" | "clear-shared-rig" => "rig",
+        "capture-shared-rig"
+        | "clear-shared-rig"
+        | "bind-skin"
+        | "set-skin-weights"
+        | "bind-procedural-chain"
+        | "transfer-weights"
+        | "replace-component"
+        | "exchange-weighted-module" => "rig",
         "set-metadata" | "set-asset-profile" | "set-sheet-layout" | "set-presentation" => {
             "metadata"
         }
@@ -3575,6 +3582,15 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["asset", "check", "placement", "export", "root"],
     },
     ReferenceQueryIntent {
+        kind: "skin-authoring",
+        phrases: &[
+            "skin authoring operations",
+            "discover bind operations",
+            "game asset authoring diagnostics",
+        ],
+        keywords: &["skin", "authoring", "bind", "rig", "weights", "operations"],
+    },
+    ReferenceQueryIntent {
         kind: "materials",
         phrases: &["list materials", "named materials", "material list"],
         keywords: &["materials", "named", "list", "appearance", "flags"],
@@ -5606,6 +5622,16 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "checks",
             "diagnostics",
         ],
+        "skin-authoring" => vec![
+            "kind",
+            "revision",
+            "profile",
+            "totals",
+            "operations",
+            "items",
+            "clipSample",
+            "nextCursor",
+        ],
         "materials" => vec!["kind", "revision", "items", "nextCursor"],
         "relief-pages" => vec![
             "kind",
@@ -6142,6 +6168,18 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
                 "Read-only; never edits. checks have id, pass/fail/skipped status, message, nodeIds and totalCount; diagnostics carry code/message/nodeIds.",
             ],
             paginated: false,
+            projection: None,
+        },
+        "skin-authoring" => ReferenceQueryMeta {
+            title: "Discover game-asset authoring operations and page skin summaries",
+            units: "Counts are integers; rowCount is a weighted vertex-row count (rows are never returned); joints are sorted binding names; frame/endFrame are clip frames at 24 fps.",
+            scope: "Optional exact partId or groupId scope (mutually exclusive; includeDescendants expands a group), optional clipId sample of track/key counts, and a capability profile (full, limited or legacy; default full). Operations report availability for the document state and profile; legacy profiles get discovery and clip sample only. No filesystem path fields exist; mutations ride the existing revision-pinned edit batches and planner edits, one commit per accepted action.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same scope fields until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 part rows.",
+            notes: &[
+                "Read-only; never edits and never returns per-vertex weight rows or vertex positions.",
+                "Unknown part/group/clip ids reject unknown-part, unknown-group or unknown-clip; a cancelled or stale summary returns no partial page.",
+            ],
+            paginated: true,
             projection: None,
         },
         "materials" => ReferenceQueryMeta {
@@ -9616,6 +9654,100 @@ mod tests {
     }
 
     #[test]
+    fn embedded_schema_advertises_skin_authoring_commands() {
+        // A3: the six authoring commands must route through the embedded
+        // apply_edits schema in BOTH the full and compact catalogs, with
+        // closed objects and no filesystem path fields (picker-only hosts).
+        // Compact catalog inlines commands (no $defs): assert the type enum.
+        {
+            let compact: Value = serde_json::from_str(COMPACT_TOOLS_SCHEMA).unwrap();
+            let apply = compact["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "apply_edits")
+                .expect("compact catalog must advertise apply_edits");
+            let kinds = apply["inputSchema"]["properties"]["commands"]["items"]["properties"]["type"]["enum"]
+                .as_array()
+                .unwrap();
+            for kind in [
+                "bind-skin",
+                "set-skin-weights",
+                "bind-procedural-chain",
+                "transfer-weights",
+                "replace-component",
+                "exchange-weighted-module",
+            ] {
+                assert!(kinds.iter().any(|value| value == kind), "compact catalog must route {kind}");
+            }
+        }
+        for (label, catalog) in [("full", SCENE_TOOLS_SCHEMA)] {
+            let value: Value = serde_json::from_str(catalog).unwrap();
+            let apply = value["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == "apply_edits")
+                .unwrap_or_else(|| panic!("{label} catalog must advertise apply_edits"));
+            let defs = apply["inputSchema"]["$defs"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{label} apply_edits schema must carry $defs"));
+            for (def, required) in [
+                ("bindSkin", vec!["type", "partId", "rows"]),
+                ("setSkinWeights", vec!["type", "partId", "operationId", "mode"]),
+                ("bindProceduralChain", vec!["type", "partId"]),
+                (
+                    "transferWeights",
+                    vec!["type", "sourcePartId", "targetPartId", "maxDistance", "minNormalDot"],
+                ),
+                ("replaceComponent", vec!["type", "slotId", "sourceRootId"]),
+                ("exchangeWeightedModule", vec!["type", "slotId", "sourceRootId"]),
+            ] {
+                let schema = defs.get(def).unwrap_or_else(|| {
+                    panic!("{label} apply_edits schema must define {def}")
+                });
+                assert_eq!(schema["type"], "object", "{label} {def} must be an object");
+                assert_eq!(
+                    schema["additionalProperties"], false,
+                    "{label} {def} must be closed"
+                );
+                let got: Vec<&str> = schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|field| field.as_str().unwrap())
+                    .collect();
+                assert_eq!(got, required, "{label} {def} required fields");
+                for forbidden in ["path", "sourcePath", "uri", "file"] {
+                    assert!(
+                        schema["properties"][forbidden].is_null(),
+                        "{label} {def} must not accept a {forbidden} field"
+                    );
+                }
+            }
+            // bind-skin rows carry planner bindingName influences, bounded.
+            let rows = &defs["bindSkin"]["properties"]["rows"];
+            assert_eq!(rows["type"], "array");
+            assert_eq!(rows["minItems"], 1);
+            let influence = &rows["items"]["properties"]["influences"]["items"];
+            assert!(influence["properties"]["bindingName"].is_object());
+            assert!(influence["properties"]["joint"].is_null());
+            // set-skin-weights modes are the W1 trio.
+            let modes = defs["setSkinWeights"]["properties"]["mode"]["enum"]
+                .as_array()
+                .unwrap();
+            for mode in ["rigid", "two-joint", "envelope"] {
+                assert!(modes.iter().any(|value| value == mode), "{label} mode {mode}");
+            }
+        }
+        // Discovery routing: skin-authoring stays an advertised query kind.
+        assert!(reference_query_rows()
+            .iter()
+            .any(|row| row.kind == "skin-authoring"));
+        assert!(reference_query_meta("skin-authoring").is_some());
+    }
+
+    #[test]
     fn embedded_schema_advertises_assign_normal_map() {
         let value: Value = serde_json::from_str(SCENE_TOOLS_SCHEMA).unwrap();
         let assign = value["tools"]
@@ -10194,6 +10326,7 @@ mod tests {
                 "#/$defs/viewportStatsQuery",
                 "#/$defs/nodeMetadataQuery",
                 "#/$defs/assetCheckQuery",
+                "#/$defs/skinAuthoringQuery",
                 "#/$defs/materialsQuery",
                 "#/$defs/reliefPagesQuery",
                 "#/$defs/spatialQuery",
@@ -10932,6 +11065,12 @@ mod tests {
                 "set-group-pivot",
                 "capture-shared-rig",
                 "clear-shared-rig",
+                "bind-skin",
+                "set-skin-weights",
+                "bind-procedural-chain",
+                "transfer-weights",
+                "replace-component",
+                "exchange-weighted-module",
                 "close-loop",
                 "repeat-node-tracks",
                 "set-edge-length",
@@ -11045,13 +11184,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 131 commands (143 $defs entries).
+        // envelope and all 137 commands (149 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 143);
+        assert_eq!(generated_defs.len(), 149);
 
         // Bounded relief commands (7t3.8): generation scope, height
         // shapes, strength/enabled/remove on one page; no PNG fields.
@@ -14361,7 +14500,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 131);
+        assert_eq!(expected.len(), 137);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -15055,7 +15194,7 @@ mod tests {
         let available = catalog_available_query_kinds();
         assert_eq!(
             available.len(),
-            45,
+            46,
             "every advertised query kind is covered"
         );
         let examples_registry: Value = serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
@@ -16806,7 +16945,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 45);
+        assert_eq!(query_rows.len(), 46);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),
@@ -17962,7 +18101,7 @@ mod tests {
         let compact_caps = diagnose::extract_capabilities(apply_schema);
         assert_eq!(compact_caps.command_types, full_caps.command_types);
         assert_eq!(compact_caps.command_count, full_caps.command_count);
-        assert_eq!(full_caps.command_count, 131);
+        assert_eq!(full_caps.command_count, 137);
     }
 
     #[test]

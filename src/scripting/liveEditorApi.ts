@@ -61,6 +61,7 @@ import type {
   SheetLayoutInspectionResult,
   UvLayoutInspectionResult,
   AssetCheckInspectionResult,
+  SkinAuthoringInspectionResult,
   FaceSelector,
   GradientStop,
   FacesInspectionResult,
@@ -658,6 +659,30 @@ import {
   type SharedRigDiagnostic,
 } from '../editor/sharedRig'
 import {
+  applySkinBindPlan,
+  assertSkinEditAllowed,
+  planSkinBind,
+  skinnedPartIds,
+  skinnedPartIdsUnderGroup,
+  type SkinTopologyOperation,
+} from '../editor/partSkin'
+import {
+  applyWeightPreview,
+  jointSegmentsForPart,
+  previewEnvelope,
+  previewRigidAssignment,
+  previewTwoJointBlend,
+} from '../editor/weightAuthoring'
+import { applyWeightTransferPlan, planWeightTransfer } from '../editor/weightTransfer'
+import { bindProceduralChain, planProceduralChainForPart } from '../editor/proceduralChainBinding'
+import { applyComponentReplacement, planComponentReplacement } from '../editor/componentReplacement'
+import {
+  applyWeightedModuleExchange,
+  extractWeightedModule,
+  planWeightedModuleExchange,
+} from '../editor/weightedModule'
+import type { ParametricLoftInput } from '../editor/procedural/parametricLoft'
+import {
   evaluateSharedRigClipEligibility,
   sharedRigContainerName,
   sharedRigControlPaths,
@@ -700,6 +725,11 @@ import {
   DEFAULT_SOLID_ISLAND_SIZE,
 } from '../paint/packTextureSheet'
 import { AssetCheckError, analyzeAsset } from './assetCheck'
+import { planGameDeliveryCheck } from './gameDeliveryCheck'
+import {
+  GameAssetAuthoringError,
+  summarizeSkinAuthoring,
+} from './gameAssetAuthoring'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels, drawShapesPixels } from '../paint/shapes'
@@ -1440,7 +1470,10 @@ export interface LiveEditorApi {
    * Export one GLB of the committed document pinned to `baseRevision`.
    * Omitted mode keeps the legacy bundled model; `model-only` and
    * `animation-library` (with stored `clipIds`) select the other editor
-   * export shapes. Small payloads (at or below the 8 MiB inline cap) keep
+   * export shapes. Optional `profile: 'skeletal'` (S6) selects the
+   * skin-v1 bundled/model-only export or the mesh-free skin-declared
+   * skeletal animation library (Godot 4.7.2 `animation_library` gated);
+   * mixed rigid/skeletal profiles are refused by name. Small payloads (at or below the 8 MiB inline cap) keep
    * the legacy inline shape. A larger payload with a host `exportGlbFile`
    * hook returns `{ok:true,outcome:'pending',requestId}` and is delivered
    * locally through the editor-owned native save picker; poll with exactly
@@ -1705,6 +1738,12 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'set-group-pivot',
   'capture-shared-rig',
   'clear-shared-rig',
+  'bind-skin',
+  'set-skin-weights',
+  'bind-procedural-chain',
+  'transfer-weights',
+  'replace-component',
+  'exchange-weighted-module',
   'close-loop',
   'set-edge-length',
   'set-face-shading',
@@ -3228,8 +3267,57 @@ function inspectAssetCheck(
     rootGroupId: result.rootGroupId,
     assetId: result.assetId,
     pass: result.pass,
+    coverage: result.coverage,
+    measurement: result.measurement,
     checks: result.checks,
     diagnostics: result.diagnostics,
+    // R6: same planner the GLB dialog uses (legacy profile here so the
+    // historical `pass` semantics above stay the headline verdict).
+    delivery: planGameDeliveryCheck({
+      document,
+      profile: 'legacy',
+      mode: query.mode ?? 'model-with-animations',
+      rootGroupId: query.rootGroupId,
+      limits: query.limits ?? {},
+      selectedClipIds: query.selectedClipIds,
+      revision,
+    }) as unknown as AssetCheckInspectionResult['delivery'],
+  }
+}
+
+function inspectSkinAuthoring(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'skin-authoring' }>,
+  execution: LiveEditorExecutionContext = {},
+): SkinAuthoringInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  try {
+    const summary = summarizeSkinAuthoring(document, revision, {
+      partId: query.partId,
+      groupId: query.groupId,
+      includeDescendants: query.includeDescendants,
+      clipId: query.clipId,
+      frame: query.frame,
+      profile: query.profile,
+      cursor: query.cursor,
+      signal: execution.signal,
+      isCurrent: execution.isCurrent,
+    })
+    return {
+      kind: 'skin-authoring',
+      revision,
+      ...summary,
+    } as SkinAuthoringInspectionResult
+  } catch (error) {
+    if (error instanceof GameAssetAuthoringError) {
+      // Cancellation surfaces with its distinct code, never a partial page.
+      if (error.code === 'cancelled') {
+        failInspection('cancelled', 'inspection cancelled')
+      }
+      failInspection(error.code, error.message)
+    }
+    throw error
   }
 }
 
@@ -22387,6 +22475,218 @@ function applyClearSharedRig(working: ProjectDocument): ProjectDocument {
   return clearSharedRig(working)
 }
 
+/** A3: derived loft input from a persisted recipe, mirroring the W2 provenance mapping. */
+function loftInputFromRecipe(working: ProjectDocument, partId: string): ParametricLoftInput | null {
+  const recipe = (working.recipes ?? []).find(
+    (r): r is Extract<typeof r, { kind: 'longitudinal-loft' }> => r.kind === 'longitudinal-loft' && r.partId === partId,
+  )
+  if (!recipe) return null
+  const params = recipe.params as unknown as Record<string, unknown>
+  const stations = (params.stations as Array<Record<string, unknown>>).map((s) => {
+    const station: Record<string, unknown> = {
+      at: s.at, width: (s.width as number | undefined) ?? 1,
+      offsetX: s.offsetX ?? 0, offsetY: s.offsetY ?? 0,
+    }
+    if (s.upperHeight !== undefined) { station.upperHeight = s.upperHeight; station.lowerHeight = s.lowerHeight }
+    else station.height = (s.height as number | undefined) ?? 1
+    if (s.exponent !== undefined) station.exponent = s.exponent
+    if (s.shape !== undefined) station.shape = s.shape
+    if (s.rotationDegrees !== undefined) station.rotationDegrees = s.rotationDegrees
+    if (s.out !== undefined) station.out = s.out
+    if (s.in !== undefined) station.in = s.in
+    return station
+  })
+  return {
+    stations: stations as unknown as ParametricLoftInput['stations'],
+    segments: params.segments as number,
+    axis: (params.axis as 'x' | 'y' | 'z' | undefined) ?? 'z',
+    interpolation: (params.interpolation as 'linear' | 'smooth' | 'catmull-rom' | 'bezier' | undefined) ?? 'linear',
+    subdivisions: params.subdivisions as ParametricLoftInput['subdivisions'],
+    caps: params.caps as boolean,
+  }
+}
+
+function skinFail(index: number, field: string, code: EditDslIssueCode, message: string): never {
+  return fail(issue(code, `commands[${index}].${field}`, index, field, message))
+}
+
+/** Lock guard for the skin-authoring family: a viewState-locked target
+ * (itself, or a locked descendant of a group root) rejects part-locked
+ * before any planner runs, matching every other mutating command. */
+function skinLockGuard(working: ProjectDocument, viewState: PartViewState, index: number, field: string, id: string): void {
+  requireUnlocked(nodeLockedBlock(working, id, viewState), `commands[${index}]`, index, field)
+}
+
+/** Occupant roots removed by a slot swap: viewState locks on the slot
+ * occupant reject part-locked on slotId, like the planner's locked-node. */
+function skinOccupantLockGuard(working: ProjectDocument, viewState: PartViewState, index: number, slotId: string): void {
+  for (const group of working.groups) {
+    const occ = (group.extras as { rigSlotOccupancy?: { slotId?: string } } | undefined)?.rigSlotOccupancy
+    if (occ?.slotId === slotId) skinLockGuard(working, viewState, index, 'slotId', group.id)
+  }
+}
+
+/** A named source root that exists neither as group nor part rejects
+ * unknown-group before the planners collapse it to missing-source-root. */
+function skinSourceRootGuard(working: ProjectDocument, index: number, sourceRootId: string | undefined): void {
+  if (sourceRootId === undefined) return
+  if (!working.groups.some((g) => g.id === sourceRootId) && !working.parts.some((p) => p.id === sourceRootId)) {
+    skinFail(index, 'sourceRootId', 'unknown-group', `unknown group "${sourceRootId}"`)
+  }
+}
+
+function applyBindSkin(working: ProjectDocument, command: Extract<EditCommand, { type: 'bind-skin' }>, index: number, viewState: PartViewState, affected: MutableAffected): ProjectDocument {
+  if (!working.parts.some((p) => p.id === command.partId)) skinFail(index, 'partId', 'unknown-part', `unknown part "${command.partId}"`)
+  skinLockGuard(working, viewState, index, 'partId', command.partId)
+  const plan = planSkinBind(working, command.partId, command.rows, { adoptFamilyRevision: command.adoptFamilyRevision === true })
+  if (!plan.ok) skinFail(index, 'rows', 'invalid-skin-bind', plan.errors.join('; ') || 'skin bind is not applicable')
+  try {
+    const next = applySkinBindPlan(working, plan)
+    recordAffected(affected, 'part', command.partId)
+    return next
+  } catch (e) { return skinFail(index, 'rows', 'invalid-skin-bind', e instanceof Error ? e.message : 'skin bind failed') }
+}
+
+function applySetSkinWeights(working: ProjectDocument, command: Extract<EditCommand, { type: 'set-skin-weights' }>, index: number, viewState: PartViewState, affected: MutableAffected): ProjectDocument {
+  if (!working.parts.some((p) => p.id === command.partId)) skinFail(index, 'partId', 'unknown-part', `unknown part "${command.partId}"`)
+  skinLockGuard(working, viewState, index, 'partId', command.partId)
+  const opts = {
+    provenance: { operationId: command.operationId, sourceVertexIds: command.vertexIds ?? working.parts.find((p) => p.id === command.partId)!.mesh.vertices.map((v) => v.id) },
+    ...(command.lockedVertexIds ? { locks: { lockedVertexIds: command.lockedVertexIds } } : {}),
+  }
+  const preview = command.mode === 'rigid'
+    ? previewRigidAssignment(working, command.partId, { bindingName: command.bindingName!, ...(command.vertexIds ? { vertexIds: command.vertexIds } : {}) }, opts)
+    : command.mode === 'two-joint'
+      ? previewTwoJointBlend(working, command.partId, { bindingA: command.bindingA!, bindingB: command.bindingB!, weightA: command.weightA!, ...(command.vertexIds ? { vertexIds: command.vertexIds } : {}) }, opts)
+      : previewEnvelope(working, command.partId, { segments: jointSegmentsForPart(working, command.partId), radius: command.radius!, ...(command.vertexIds ? { vertexIds: command.vertexIds } : {}) }, opts)
+  if (!preview.ok) skinFail(index, 'mode', 'invalid-skin-weights', preview.errors.join('; ') || 'weight preview is not applicable')
+  try {
+    const next = applyWeightPreview(working, preview)
+    for (const id of preview.report.changedVertexIds) recordAffected(affected, 'vertex', id)
+    recordAffected(affected, 'part', command.partId)
+    return next
+  } catch (e) { return skinFail(index, 'mode', 'invalid-skin-weights', e instanceof Error ? e.message : 'weight edit failed') }
+}
+
+function applyBindProceduralChain(working: ProjectDocument, command: Extract<EditCommand, { type: 'bind-procedural-chain' }>, index: number, viewState: PartViewState, affected: MutableAffected): ProjectDocument {
+  if (!working.parts.some((p) => p.id === command.partId)) skinFail(index, 'partId', 'unknown-part', `unknown part "${command.partId}"`)
+  skinLockGuard(working, viewState, index, 'partId', command.partId)
+  const input = loftInputFromRecipe(working, command.partId)
+  if (!input) skinFail(index, 'partId', 'invalid-procedural-chain', `part "${command.partId}" has no persisted longitudinal-loft recipe; regenerate with a recipe first`)
+  const partPlan = planProceduralChainForPart(working, command.partId, input!)
+  if (!partPlan.ok) skinFail(index, 'partId', 'invalid-procedural-chain', partPlan.issues.map((i) => i.message).join('; ') || 'procedural chain plan refused')
+  const bound = bindProceduralChain(working, partPlan)
+  if (!bound.ok) skinFail(index, 'partId', 'invalid-procedural-chain', bound.errors.join('; ') || 'procedural chain bind refused')
+  recordAffected(affected, 'part', command.partId)
+  return bound.document
+}
+
+function applyTransferWeights(working: ProjectDocument, command: Extract<EditCommand, { type: 'transfer-weights' }>, index: number, viewState: PartViewState, affected: MutableAffected): ProjectDocument {
+  for (const [f, id] of [['sourcePartId', command.sourcePartId], ['targetPartId', command.targetPartId]] as const) {
+    if (!working.parts.some((p) => p.id === id)) skinFail(index, f, 'unknown-part', `unknown part "${id}"`)
+  }
+  // The target is rewritten; the source is read-only, mirroring duplicate-part.
+  skinLockGuard(working, viewState, index, 'targetPartId', command.targetPartId)
+  const plan = planWeightTransfer(working, {
+    sourcePartId: command.sourcePartId, targetPartId: command.targetPartId,
+    maxDistance: command.maxDistance, minNormalDot: command.minNormalDot,
+    ...(command.targetVertexIds ? { targetVertexIds: command.targetVertexIds } : {}),
+    ...(command.sourceVertexIds ? { sourceVertexIds: command.sourceVertexIds } : {}),
+    ...(command.sourceFaceIds ? { sourceFaceIds: command.sourceFaceIds } : {}),
+    ...(command.sourceBindings ? { sourceBindings: command.sourceBindings } : {}),
+    ...(command.allowedBindings ? { allowedBindings: command.allowedBindings } : {}),
+    ...(command.adoptFamilyRevision ? { adoptFamilyRevision: true } : {}),
+  })
+  if (!plan.ok) skinFail(index, 'targetPartId', 'invalid-weight-transfer', plan.errors.join('; ') || 'weight transfer plan is not applicable')
+  try {
+    const next = applyWeightTransferPlan(working, plan)
+    recordAffected(affected, 'part', command.targetPartId)
+    return next
+  } catch (e) { return skinFail(index, 'targetPartId', 'invalid-weight-transfer', e instanceof Error ? e.message : 'weight transfer failed') }
+}
+
+function applyReplaceComponent(working: ProjectDocument, command: Extract<EditCommand, { type: 'replace-component' }>, index: number, baseRevision: number, viewState: PartViewState, affected: MutableAffected): ProjectDocument {
+  skinSourceRootGuard(working, index, command.sourceRootId)
+  if (command.sourceRootId !== undefined) skinLockGuard(working, viewState, index, 'sourceRootId', command.sourceRootId)
+  skinOccupantLockGuard(working, viewState, index, command.slotId)
+  const res = planComponentReplacement(working, {
+    slotId: command.slotId, sourceDocument: working, sourceKind: 'project',
+    sourceRootId: command.sourceRootId,
+    sourceId: command.sourceId ?? working.id,
+    ...(command.sourceRevision !== undefined ? { sourceRevision: command.sourceRevision } : {}),
+    ...(command.expectedSourceRevision !== undefined ? { expectedSourceRevision: command.expectedSourceRevision } : {}),
+    ...(command.rollDegrees !== undefined ? { rollDegrees: command.rollDegrees } : {}),
+    ...(command.offset ? { offset: command.offset } : {}),
+    ...(command.prefix ? { prefix: command.prefix } : {}),
+    hostRevision: baseRevision, previewRevision: baseRevision,
+  })
+  if (!res.ok || !res.plan) {
+    const diag = res.diagnostics[0]
+    const code: EditDslIssueCode = diag?.code === 'unknown-slot' ? 'unknown-slot'
+      : diag?.code === 'stale-source' ? 'stale-source'
+      : diag?.code === 'missing-source-root' ? 'unknown-group'
+      : diag?.code === 'locked-node' ? 'part-locked'
+      : 'invalid-component-replacement'
+    const field = diag?.code === 'missing-source-root' ? 'sourceRootId' : diag?.code === 'locked-node' ? 'sourceRootId' : 'slotId'
+    skinFail(index, field, code, res.diagnostics.map((d) => `[${d.code}] ${d.message}`).join('; ') || 'component replacement refused')
+  }
+  try {
+    const next = applyComponentReplacement(working, res.plan!, {
+      revision: baseRevision, sourceDocument: working,
+      sourceRevision: command.sourceRevision, expectedSourceRevision: command.expectedSourceRevision ?? command.sourceRevision,
+    })
+    for (const id of res.plan!.addedPartIds) recordAffected(affected, 'part', id)
+    for (const id of res.plan!.removedPartIds) recordAffected(affected, 'part', id)
+    for (const id of res.plan!.addedGroupIds) recordAffected(affected, 'group', id)
+    return next
+  } catch (e) { return skinFail(index, 'slotId', 'invalid-component-replacement', e instanceof Error ? e.message : 'component replacement failed') }
+}
+
+function applyExchangeWeightedModule(working: ProjectDocument, command: Extract<EditCommand, { type: 'exchange-weighted-module' }>, index: number, baseRevision: number, viewState: PartViewState, affected: MutableAffected): ProjectDocument {
+  skinSourceRootGuard(working, index, command.sourceRootId)
+  skinLockGuard(working, viewState, index, 'sourceRootId', command.sourceRootId)
+  skinOccupantLockGuard(working, viewState, index, command.slotId)
+  const extracted = extractWeightedModule(working, {
+    slotId: command.slotId, sourceRootId: command.sourceRootId,
+    ...(command.componentId ? { componentId: command.componentId } : {}),
+    ...(command.sourceRevision !== undefined ? { sourceRevision: command.sourceRevision } : {}),
+    ...(command.expectedSourceRevision !== undefined ? { expectedSourceRevision: command.expectedSourceRevision } : {}),
+  })
+  if (!extracted.ok || !extracted.module) {
+    const diag = extracted.diagnostics[0]
+    const code: EditDslIssueCode = diag?.code === 'stale-source' ? 'stale-source'
+      : diag?.code === 'missing-source-root' ? 'unknown-group'
+      : diag?.code === 'missing-slot' ? 'unknown-slot'
+      : 'invalid-weighted-module'
+    const field = diag?.code === 'missing-slot' ? 'slotId' : 'sourceRootId'
+    skinFail(index, field, code, extracted.diagnostics.map((d) => `[${d.code}] ${d.message}`).join('; ') || 'weighted module extraction refused')
+  }
+  const res = planWeightedModuleExchange(working, {
+    slotId: command.slotId, module: extracted.module!,
+    ...(command.sourceRevision !== undefined ? { sourceRevision: command.sourceRevision } : {}),
+    ...(command.expectedSourceRevision !== undefined ? { expectedSourceRevision: command.expectedSourceRevision } : {}),
+    ...(command.prefix ? { prefix: command.prefix } : {}),
+    hostRevision: baseRevision, previewRevision: baseRevision,
+  })
+  if (!res.ok || !res.plan) {
+    const diag = res.diagnostics[0]
+    const code: EditDslIssueCode = diag?.code === 'stale-source' ? 'stale-source'
+      : diag?.code === 'missing-slot' || diag?.code === 'unknown-slot' ? 'unknown-slot'
+      : diag?.code === 'missing-source-root' ? 'unknown-group'
+      : 'invalid-weighted-module'
+    skinFail(index, 'slotId', code, res.diagnostics.map((d) => `[${d.code}] ${d.message}`).join('; ') || 'weighted module exchange refused')
+  }
+  try {
+    const next = applyWeightedModuleExchange(working, res.plan!, {
+      revision: baseRevision, module: extracted.module!,
+      sourceRevision: command.sourceRevision, expectedSourceRevision: command.expectedSourceRevision ?? command.sourceRevision,
+    })
+    for (const id of res.plan!.installedSkinPartIds) recordAffected(affected, 'part', id)
+    for (const id of res.plan!.innerPlan.addedPartIds) recordAffected(affected, 'part', id)
+    return next
+  } catch (e) { return skinFail(index, 'slotId', 'invalid-weighted-module', e instanceof Error ? e.message : 'weighted module exchange failed') }
+}
+
 /**
  * Close every open loop seam in a looping clip through the editor's
  * loop-closing operation. Animation authoring bypasses the part lock
@@ -27494,6 +27794,9 @@ function applyBulkEditParts(
     command.translation !== undefined ||
     command.rotation !== undefined ||
     command.scale !== undefined
+  if (moving) {
+    skinGuardFail(working, resolved.partIds, 'rest-move', commandPath, index, 'scope')
+  }
   const partIndexById = new Map<string, number>()
   working.parts.forEach((part, partIndex) => {
     partIndexById.set(part.id, partIndex)
@@ -28201,6 +28504,8 @@ async function applyWeldParts(
   onCandidate?: (index: number, candidate: PreparedWeldCandidate) => void,
 ): Promise<ProjectDocument> {
   const commandPath = `commands[${index}]`
+
+  skinGuardFail(working, command.partIds, 'merge', commandPath, index, 'partIds')
 
   if (!command.partIds.includes(command.destinationId)) {
     fail(
@@ -29233,6 +29538,19 @@ function linkedInstanceGuard(
       return
     case 'capture-shared-rig':
       checkNode(command.rootGroupId, 'rootGroupId', false)
+      return
+    case 'bind-skin':
+    case 'set-skin-weights':
+    case 'bind-procedural-chain':
+      checkNode(command.partId, 'partId', false)
+      return
+    case 'transfer-weights':
+      checkNode(command.sourcePartId, 'sourcePartId', false)
+      checkNode(command.targetPartId, 'targetPartId', false)
+      return
+    case 'replace-component':
+    case 'exchange-weighted-module':
+      checkNode(command.sourceRootId, 'sourceRootId', true)
       return
     case 'fill-face':
     case 'draw-face-shape':
@@ -30434,6 +30752,220 @@ function propagateLinkedCopies(
   return result
 }
 
+/**
+ * S3 native-skin guard for the scripting mutation paths. A command that
+ * would move a bound part's rest placement, reparent it, clear its rig,
+ * regenerate/weld/simplify/cut its topology, merge it, or delete it is
+ * refused atomically with the partSkin reason naming the weight loss.
+ * Duplicate (shape-preserving) rekeys rows in copyPart and stays allowed;
+ * vertex moves, UV and material edits are never guarded. Documents without
+ * skins are completely unaffected.
+ */
+function skinGuardFail(
+  working: ProjectDocument,
+  partIds: readonly string[],
+  operation: SkinTopologyOperation,
+  commandPath: string,
+  index: number,
+  field: string,
+): void {
+  if ((working.skins?.length ?? 0) === 0 || partIds.length === 0) return
+  try {
+    assertSkinEditAllowed(working, partIds, operation)
+  } catch (error) {
+    fail(issue(
+      'skinned-edit-blocked',
+      `${commandPath}.${field}`,
+      index,
+      field,
+      error instanceof Error ? error.message : 'edit blocked by native skin protection',
+    ))
+  }
+}
+
+function skinCommandGuard(working: ProjectDocument, command: EditCommand, index: number): void {
+  if ((working.skins?.length ?? 0) === 0) return
+  const commandPath = `commands[${index}]`
+  const c = command as unknown as Record<string, unknown>
+  const strings = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+  const partIdsOf = (...ids: string[]): string[] => {
+    const out: string[] = []
+    for (const id of ids) {
+      if (working.parts.some((p) => p.id === id)) out.push(id)
+      if (working.groups.some((g) => g.id === id)) out.push(...skinnedPartIdsUnderGroup(working, id))
+    }
+    return out
+  }
+  const fromFields = (...fields: string[]): string[] =>
+    partIdsOf(...fields.flatMap((f) => {
+      const v = c[f]
+      if (typeof v === 'string') return [v]
+      if (Array.isArray(v)) return strings(v)
+      if (v !== null && typeof v === 'object') {
+        const inner = (v as Record<string, unknown>).partId
+        return typeof inner === 'string' ? [inner] : []
+      }
+      return []
+    }))
+  const recipePartIds = (): string[] => {
+    // Recipe commands name their owner directly: partId for annular/loft
+    // recipes, sourceGroupId for radial assemblies. A paired-control hull
+    // part is named by its recipe when the owner part carries one.
+    const ownerIds = fromFields('partId', 'sourceGroupId')
+    const recipe = (working.recipes ?? []).find(
+      (r) => 'partId' in r && r.partId === c.partId,
+    )
+    if (recipe?.kind === 'paired-control-surfaces') {
+      ownerIds.push(...partIdsOf(recipe.params.hullPartId))
+    }
+    return ownerIds
+  }
+  switch (command.type) {
+    case 'set-part': {
+      // set-part carries only name/baseColor metadata: never a rest move.
+      // Block only if a foreign field would change placement/mesh/skin;
+      // name/baseColor alone stay allowed on bound parts.
+      const geometric = Object.keys(c).filter(
+        (k) => !['type', 'partId', 'name', 'baseColor'].includes(k),
+      )
+      if (geometric.length > 0) {
+        skinGuardFail(working, fromFields('partId'), 'rest-move', commandPath, index, geometric[0])
+      }
+      return
+    }
+    case 'transform-part':
+    case 'set-pivot':
+    case 'resize-part':
+    case 'set-dimensions':
+    case 'fit-between':
+    case 'place-on-face':
+    case 'set-world-transform':
+      skinGuardFail(working, fromFields('partId', 'nodeId'), 'rest-move', commandPath, index, 'partId')
+      return
+    case 'rotate-node':
+    case 'look-at':
+    case 'offset-along-axis':
+    case 'attach-to-node':
+    case 'align-axis':
+    case 'distribute-along-axis':
+    case 'rotate-around-point':
+      skinGuardFail(working, fromFields('nodeId', 'nodeIds', 'partId'), 'rest-move', commandPath, index, 'nodeId')
+      return
+    case 'transform-parts':
+    case 'align-parts':
+      skinGuardFail(working, fromFields('partIds'), 'rest-move', commandPath, index, 'partIds')
+      return
+    case 'scatter-parts':
+      skinGuardFail(working, fromFields('partId', 'partIds', 'groupId'), 'rest-move', commandPath, index, 'partId')
+      return
+    case 'reparent-node':
+      skinGuardFail(working, fromFields('nodeId'), 'reparent', commandPath, index, 'nodeId')
+      return
+    case 'transform-group':
+    case 'rotate-group':
+    case 'set-group-pivot':
+      skinGuardFail(working, fromFields('groupId'), 'rest-move', commandPath, index, 'groupId')
+      return
+    case 'delete-part':
+      skinGuardFail(working, fromFields('partId'), 'delete-part', commandPath, index, 'partId')
+      return
+    case 'delete-group':
+      skinGuardFail(working, fromFields('groupId'), 'delete-part', commandPath, index, 'groupId')
+      return
+    case 'duplicate-part':
+      if (typeof c.mirrorAxis === 'string') {
+        skinGuardFail(working, fromFields('partId'), 'mirror', commandPath, index, 'mirrorAxis')
+      }
+      return
+    case 'linear-array':
+    case 'radial-array':
+    case 'radial-group-array': {
+      // Copies are offset from the source rest placement, so a rekeyed
+      // record's snapshot would be stale; refuse skinned sources outright.
+      const ids = fromFields('partId', 'groupId', 'sourceGroupId')
+      if (ids.length > 0) {
+        fail(issue(
+          'skinned-edit-blocked',
+          `${commandPath}.type`,
+          index,
+          'type',
+          `arraying bound part(s) ${ids.map((id) => `"${id}"`).join(', ')} would place copies at a different rest placement than their meshToRigAtBind snapshot; duplicate explicitly at the same placement or unbind first`,
+        ))
+      }
+      return
+    }
+    case 'cut-face':
+      skinGuardFail(working, fromFields('partId'), 'cut-face', commandPath, index, 'partId')
+      return
+    case 'bevel-edge':
+      skinGuardFail(working, fromFields('partId', 'edgeRef'), 'bevel-edge', commandPath, index, 'partId')
+      return
+    case 'inset-face':
+      skinGuardFail(working, fromFields('partId'), 'face-inset', commandPath, index, 'partId')
+      return
+    case 'pull-face':
+      skinGuardFail(working, fromFields('partId'), 'pull-face', commandPath, index, 'partId')
+      return
+    case 'subdivide-part':
+      skinGuardFail(working, fromFields('partId'), 'subdivide', commandPath, index, 'partId')
+      return
+    case 'shell-part':
+      skinGuardFail(working, fromFields('partId'), 'shell', commandPath, index, 'partId')
+      return
+    case 'conform-part':
+      skinGuardFail(working, fromFields('partId'), 'conform', commandPath, index, 'partId')
+      return
+    case 'bridge-loops':
+    case 'connect-points':
+      skinGuardFail(working, fromFields('partId', 'partIds', 'targetPartId'), 'bridge', commandPath, index, 'partId')
+      return
+    case 'detail-preset':
+      skinGuardFail(working, fromFields('partId', 'partIds'), 'detail-preset', commandPath, index, 'partId')
+      return
+    case 'set-primitive-segments':
+      skinGuardFail(working, fromFields('partId', 'groupId'), 'generator-refresh', commandPath, index, 'partId')
+      return
+    case 'simplify-parts': {
+      const ids = typeof c.partId === 'string' || typeof c.groupId === 'string'
+        ? fromFields('partId', 'groupId')
+        : skinnedPartIds(working)
+      skinGuardFail(working, ids, 'simplify', commandPath, index, 'type')
+      return
+    }
+    case 'weld-parts':
+      skinGuardFail(working, fromFields('partIds', 'destinationId'), 'merge', commandPath, index, 'partIds')
+      return
+    case 'update-annular-recipe':
+    case 'update-longitudinal-loft':
+    case 'bake-recipe':
+    case 'update-radial-assembly':
+      skinGuardFail(working, recipePartIds(), 'generator-refresh', commandPath, index, 'partId')
+      return
+    case 'refresh-instances': {
+      const ids = Object.values(c).flatMap((v) =>
+        typeof v === 'string' ? partIdsOf(v) : [])
+      skinGuardFail(working, ids, 'linked-refresh', commandPath, index, 'type')
+      return
+    }
+    case 'clear-shared-rig': {
+      const ids = skinnedPartIds(working)
+      if (ids.length > 0) {
+        fail(issue(
+          'skinned-edit-blocked',
+          `${commandPath}.type`,
+          index,
+          'type',
+          `clearing the shared rig would leave skin(s) on part(s) ${ids.map((id) => `"${id}"`).join(', ')} referencing unregistered bindings; unbind explicitly first`,
+        ))
+      }
+      return
+    }
+    default:
+      return
+  }
+}
+
 function applyPlannedCommand(
   working: ProjectDocument,
   command: EditCommand,
@@ -30444,6 +30976,7 @@ function applyPlannedCommand(
   generatedProfile = false,
 ): ProjectDocument {
   linkedInstanceGuard(working, command, index)
+  skinCommandGuard(working, command, index)
   switch (command.type) {
     case 'add-part':
       return applyAddPart(working, command, index, baseRevision, affected)
@@ -30557,6 +31090,18 @@ function applyPlannedCommand(
       return applyCaptureSharedRig(working, command, index)
     case 'clear-shared-rig':
       return applyClearSharedRig(working)
+    case 'bind-skin':
+      return applyBindSkin(working, command, index, viewState, affected)
+    case 'set-skin-weights':
+      return applySetSkinWeights(working, command, index, viewState, affected)
+    case 'bind-procedural-chain':
+      return applyBindProceduralChain(working, command, index, viewState, affected)
+    case 'transfer-weights':
+      return applyTransferWeights(working, command, index, viewState, affected)
+    case 'replace-component':
+      return applyReplaceComponent(working, command, index, baseRevision, viewState, affected)
+    case 'exchange-weighted-module':
+      return applyExchangeWeightedModule(working, command, index, baseRevision, viewState, affected)
     case 'close-loop':
       return applyCloseLoop(working, command, index, affected)
     case 'animate-rotation':
@@ -33196,6 +33741,8 @@ export function createLiveEditorApi(
           return inspectUvLayout(document, revision, query)
         case 'asset-check':
           return inspectAssetCheck(document, revision, query)
+        case 'skin-authoring':
+          return inspectSkinAuthoring(document, revision, query, execution)
         case 'intersections':
           return inspectIntersections(document, revision, query)
         case 'contact-graph':

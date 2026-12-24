@@ -893,6 +893,24 @@
       }
     },
     {
+      "name": "recipe-skin-authoring-example",
+      "query": {
+        "kind": "skin-authoring",
+        "profile": "full"
+      }
+    },
+    {
+      "name": "recipe-skin-authoring-next-page",
+      "query": {
+        "kind": "skin-authoring",
+        "profile": "full",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
       "name": "recipe-materials-example",
       "query": {
         "kind": "materials"

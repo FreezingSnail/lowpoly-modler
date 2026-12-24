@@ -5,6 +5,21 @@ import { clipPoseOverrides } from './animationPose'
 import { collectGroupPartIds, findNode } from './groupNodes'
 import { createNodeWorldMatrix } from '../scene/sceneMath'
 
+// A2 actual-configuration clearance review lives in animatedClearanceReview
+// (shared sampled palettes/bounds, bounded exact pair tests, explicit
+// coverage); re-exported here beside the trail sampler for discoverability.
+export {
+  AnimatedClearanceError,
+  assertAnimatedClearanceFresh,
+  reviewAnimatedClearance,
+  type AnimatedClearanceErrorCode,
+  type AnimatedClearanceFinding,
+  type AnimatedClearanceOptions,
+  type AnimatedClearancePairRow,
+  type AnimatedClearanceReview,
+  type AnimatedClearanceSpec,
+} from './animatedClearanceReview'
+
 export type MotionReviewSample = {
   frame: number
   pivot: Vec3

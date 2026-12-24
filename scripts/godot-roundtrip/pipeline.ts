@@ -17,14 +17,16 @@ import { createGroup, createIdentityTransform, createProject, type ProjectDocume
 import { createPrimitivePart } from '../../src/editor/primitives'
 import { derivePartGeometry } from '../../src/viewport/meshGeometry'
 import { countModelExport, exportProjectGlb } from '../../src/export/exportGlb'
+import { CAR_CLIP_IDS, CAR_CLIP_NAMES, CAR_REST, CAR_RIG_PATHS, GODOT_WORKFLOW_TOLERANCES, createCarDocument } from '../../src/export/godotWorkflowFixture'
+import { captureSharedRig } from '../../src/editor/sharedRig'
 import { appendImportedModel, importModelFiles, type GltfImportFile } from '../../src/import/modelImport'
 import { decodeProjectArchive, encodeProjectArchive } from '../../src/storage/projectArchive'
 // @ts-expect-error plain-JS modules have no declarations
-import { compareReports, evaluateExpectations } from './compare.mjs'
+import { compareReports, evaluateExpectations, evaluatePairReport } from './compare.mjs'
 // @ts-expect-error plain-JS modules have no declarations
 import { discoverGodot, EXIT_CODES, gltfCompanionNames, LIT_LIGHTS, parseArgs, usageText, validateExpectation, validateModeFlags } from './planner.mjs'
 // @ts-expect-error plain-JS modules have no declarations
-import { createSystemRunner, parseEngineVersion, parseGodotLitReport, parseGodotReport } from './runner.mjs'
+import { createSystemRunner, parseEngineVersion, parseGodotLitReport, parseGodotPairReport, parseGodotReport } from './runner.mjs'
 // @ts-expect-error plain-JS modules have no declarations
 import { compareNormalState, decodePngPixels, embeddedPngSizes, evaluateLitSpec, gltfSourceCounts, parseGlbJson, summarizeSurfaceNormals } from './normals.mjs'
 
@@ -58,6 +60,8 @@ export interface RoundtripOptions {
   captures?: string | null
   /** Test injection: lit spec object (default: shipped fixture spec). */
   litSpec?: Record<string, unknown>
+  /** R2: verify one animation library against both production car models. */
+  pair?: boolean
 }
 
 export interface RoundtripDeps {
@@ -436,6 +440,355 @@ function runLitScenario({ deps, stage, stagedBasename, spec, capturesDir }: LitS
   }
 }
 
+// --- R2 model/library pair verification (--pair) ---
+
+export const PAIR_TIMES = [0, 0.25, 0.5, 0.75, 1] as const
+export const PAIR_LIBRARY_FILE = 'animations.glb'
+const [CAR_PATH, WHEEL_PATH, DOOR_PATH] = CAR_RIG_PATHS
+
+export const PAIR_IMPORTER_PROFILE = {
+  engine: '4.7.2',
+  libraryImportMode: 'animation_library',
+  modelImportMode: 'scene',
+  animationFps: 120,
+  optimizerEnabled: false,
+  trimming: false,
+} as const
+
+export interface PairScenarioSpec {
+  id: string
+  file: string
+  expected: 'pass' | 'fail'
+  requiredFailureKind?: string
+  requiredPathIncludes?: string
+  requiredField?: string
+}
+
+export const PAIR_SCENARIOS: PairScenarioSpec[] = [
+  { id: 'model-a', file: 'model-a.glb', expected: 'pass' },
+  { id: 'model-b', file: 'model-b.glb', expected: 'pass' },
+  { id: 'display-rename-b', file: 'model-display-rename-b.glb', expected: 'pass' },
+  {
+    id: 'negative-binding-b', file: 'model-negative-binding-b.glb', expected: 'fail',
+    requiredFailureKind: 'missing-target', requiredPathIncludes: 'driver_door_Pivot',
+  },
+  {
+    id: 'negative-rest-b', file: 'model-negative-rest-b.glb', expected: 'fail',
+    requiredFailureKind: 'rest-mismatch', requiredPathIncludes: 'driver_door_Pivot', requiredField: 'position',
+  },
+]
+
+function rotAxisQuat(axis: 'x' | 'y' | 'z', degrees: number): [number, number, number, number] {
+  const half = (degrees * Math.PI) / 180 / 2
+  const s = Math.sin(half)
+  const c = Math.cos(half)
+  return axis === 'x' ? [s, 0, 0, c] : axis === 'y' ? [0, s, 0, c] : [0, 0, s, c]
+}
+
+/** Expected-spec for compare.mjs, derived from the production car fixture. */
+export function pairExpectedSpec(): Record<string, unknown> {
+  const identity: [number, number, number, number] = [0, 0, 0, 1]
+  const rests: Record<string, unknown> = {
+    [CAR_PATH]: { position: [CAR_REST.car.x, CAR_REST.car.y, CAR_REST.car.z], quaternion: identity, scale: [1, 1, 1] },
+    [WHEEL_PATH]: { position: [CAR_REST.wheel.x, CAR_REST.wheel.y, CAR_REST.wheel.z], quaternion: identity, scale: [1, 1, 1] },
+    [DOOR_PATH]: { position: [CAR_REST.door.x, CAR_REST.door.y, CAR_REST.door.z], quaternion: identity, scale: [1, 1, 1] },
+  }
+  const samples: Record<string, Record<string, Record<string, unknown>>> = {
+    [CAR_CLIP_NAMES.drive]: {},
+    [CAR_CLIP_NAMES.door]: {},
+  }
+  for (const time of PAIR_TIMES) {
+    const key = String(time)
+    const bodyY = CAR_REST.car.y + (time <= 0.5 ? 0.2 * time : 0.2 * (1 - time))
+    samples[CAR_CLIP_NAMES.drive][key] = {
+      [CAR_PATH]: { position: [CAR_REST.car.x, bodyY, CAR_REST.car.z], quaternion: identity },
+      [WHEEL_PATH]: { position: [CAR_REST.wheel.x, CAR_REST.wheel.y, CAR_REST.wheel.z], quaternion: rotAxisQuat('z', 360 * time) },
+      [DOOR_PATH]: { position: [CAR_REST.door.x, CAR_REST.door.y, CAR_REST.door.z], quaternion: rotAxisQuat('y', -45 * time) },
+    }
+    samples[CAR_CLIP_NAMES.door][key] = {
+      [CAR_PATH]: { position: [CAR_REST.car.x, CAR_REST.car.y, CAR_REST.car.z], quaternion: identity },
+      [WHEEL_PATH]: { position: [CAR_REST.wheel.x, CAR_REST.wheel.y, CAR_REST.wheel.z], quaternion: identity },
+      [DOOR_PATH]: { position: [CAR_REST.door.x, CAR_REST.door.y, CAR_REST.door.z], quaternion: rotAxisQuat('y', -60 * time) },
+    }
+  }
+  return {
+    clips: [CAR_CLIP_NAMES.drive, CAR_CLIP_NAMES.door],
+    duration: 1,
+    times: [...PAIR_TIMES],
+    tolerances: {
+      metres: GODOT_WORKFLOW_TOLERANCES.metres,
+      degrees: GODOT_WORKFLOW_TOLERANCES.degrees,
+      seconds: GODOT_WORKFLOW_TOLERANCES.seconds,
+      scale: GODOT_WORKFLOW_TOLERANCES.scale,
+    },
+    rests,
+    tracks: {
+      [CAR_CLIP_NAMES.drive]: [...CAR_RIG_PATHS],
+      [CAR_CLIP_NAMES.door]: [...CAR_RIG_PATHS],
+    },
+    samples,
+  }
+}
+
+function cloneCarVariant(variant: 'a' | 'b'): ProjectDocument {
+  return structuredClone(createCarDocument(variant)) as ProjectDocument
+}
+
+function stripRig(document: ProjectDocument): ProjectDocument {
+  const clone = structuredClone(document) as ProjectDocument
+  delete clone.sharedRig
+  return clone
+}
+
+function renameGroup(document: ProjectDocument, groupId: string, name: string): ProjectDocument {
+  return {
+    ...document,
+    groups: document.groups.map((g) => (g.id === groupId ? { ...g, name } : g)),
+  }
+}
+
+/**
+ * Scenario documents: positives (a, b, display-rename-after-capture) and
+ * negatives built from variant b — Pilot Door renamed BEFORE an
+ * independent recapture under namespace `car` (binding becomes
+ * pilot_door, so the library's driver_door_Pivot misses), and same-path
+ * door rest shifted +0.25x then recaptured (paths intact, rest wrong).
+ */
+export function buildPairScenarioDocuments(): { id: string; file: string; document: ProjectDocument }[] {
+  const displayRename = renameGroup(cloneCarVariant('b'), 'g-door-b', 'Pilot Door')
+  const negativeBindingRaw = renameGroup(stripRig(cloneCarVariant('b')), 'g-door-b', 'Pilot Door')
+  const negativeBinding = captureSharedRig(negativeBindingRaw, 'g-car-b', 'car')
+  const restBase = stripRig(cloneCarVariant('b'))
+  const negativeRestRaw: ProjectDocument = {
+    ...restBase,
+    groups: restBase.groups.map((g) =>
+      g.id === 'g-door-b'
+        ? { ...g, position: { ...g.position, x: g.position.x + 0.25 } }
+        : g,
+    ),
+  }
+  const negativeRest = captureSharedRig(negativeRestRaw, 'g-car-b', 'car')
+  return [
+    { id: 'model-a', file: 'model-a.glb', document: createCarDocument('a') },
+    { id: 'model-b', file: 'model-b.glb', document: createCarDocument('b') },
+    { id: 'display-rename-b', file: 'model-display-rename-b.glb', document: displayRename },
+    { id: 'negative-binding-b', file: 'model-negative-binding-b.glb', document: negativeBinding },
+    { id: 'negative-rest-b', file: 'model-negative-rest-b.glb', document: negativeRest },
+  ]
+}
+
+const PROJECT_GODOT_PAIR = `; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="godot-roundtrip-pair"
+
+[importer_defaults]
+scene={
+"animation/fps": 120.0,
+"animation/trimming": false,
+"_subresources": {
+"nodes": {
+"PATH:AnimationPlayer": {
+"optimizer/enabled": false
+},
+"AnimationPlayer": {
+"optimizer/enabled": false
+}
+}
+}
+}
+`
+
+/** Pre-written .import sidecar forcing animation-library import. */
+function libraryImportSidecar(): string {
+  return `[remap]
+
+importer="animation_library"
+importer_version=1
+type="AnimationLibrary"
+path="res://.godot/imported/${PAIR_LIBRARY_FILE}-pair.res"
+
+[deps]
+
+source_file="res://${PAIR_LIBRARY_FILE}"
+dest_files=["res://.godot/imported/${PAIR_LIBRARY_FILE}-pair.res"]
+
+[params]
+
+nodes/root_type=""
+nodes/root_name=""
+nodes/root_script=null
+mesh_library/use_node_names_as_mesh_names=false
+array_mesh/deduplicate_surfaces=true
+nodes/apply_root_scale=true
+nodes/root_scale=1.0
+nodes/import_as_skeleton_bones=false
+nodes/use_name_suffixes=true
+nodes/use_node_type_suffixes=true
+meshes/ensure_tangents=true
+meshes/generate_lods=true
+meshes/create_shadow_meshes=true
+meshes/light_baking=1
+meshes/lightmap_texel_size=0.2
+meshes/force_disable_compression=false
+skins/use_named_skins=true
+animation/import=true
+animation/fps=120.0
+animation/trimming=false
+animation/remove_immutable_tracks=true
+animation/import_rest_as_RESET=false
+import_script/path=""
+materials/extract=0
+materials/extract_format=0
+materials/extract_path=""
+_subresources={
+"nodes": {
+"AnimationPlayer": {
+"optimizer/enabled": false
+},
+"PATH:AnimationPlayer": {
+"optimizer/enabled": false
+}
+}
+}
+gltf/naming_version=2
+gltf/embedded_image_handling=1
+gltf/texture_map_mode=1
+`
+}
+
+interface PairFailure { kind: string; model: string | null; clip?: string; time?: number; path: string; field?: string; message: string }
+
+export async function runPairRoundtrip(
+  options: RoundtripOptions,
+  deps: RoundtripDeps,
+): Promise<RoundtripOutcome> {
+  if (options.documentOverride !== undefined) {
+    return { exitCode: EXIT_CODES.USAGE_ENV, error: '--pair cannot be combined with a document override (pair mode generates its own fixtures)' }
+  }
+  const versionResult = deps.runCommand(deps.godotBin, ['--version'])
+  const engineVersion = versionResult.status === 0 ? parseEngineVersion(versionResult.stdout) : null
+  if (engineVersion === null) {
+    const report = {
+      mode: 'pair',
+      status: 'unavailable',
+      engineVersion: null,
+      importerProfile: PAIR_IMPORTER_PROFILE,
+      scenarios: [],
+      library: null,
+      verdict: { pass: false, failures: [`godot engine unavailable: ${(versionResult.stderr || versionResult.stdout).trim().split('\n')[0] ?? 'unknown error'}`] },
+    }
+    return { exitCode: EXIT_CODES.USAGE_ENV, report, error: report.verdict.failures[0] }
+  }
+
+  const stage = mkdtempSync(join(tmpdir(), 'lowpoly-godot-pair-'))
+  const keptStage = options.keep ? stage : undefined
+  try {
+    writeFileSync(join(stage, 'project.godot'), PROJECT_GODOT_PAIR)
+    writeFileSync(join(stage, 'pair.gd'), readFileSync(join(SCRIPT_DIR, 'pair.gd')))
+    writeFileSync(join(stage, `${PAIR_LIBRARY_FILE}.import`), libraryImportSidecar())
+    const master = createCarDocument('a')
+    const libraryBytes = await exportProjectGlb(master, {
+      mode: 'animation-library',
+      clipIds: [CAR_CLIP_IDS.drive, CAR_CLIP_IDS.door],
+    })
+    writeFileSync(join(stage, PAIR_LIBRARY_FILE), new Uint8Array(libraryBytes))
+    for (const scenario of buildPairScenarioDocuments()) {
+      const document = roundTripDocument(scenario.document)
+      const bytes = await exportProjectGlb(document, { mode: 'model-only' })
+      writeFileSync(join(stage, scenario.file), new Uint8Array(bytes))
+    }
+
+    const importResult = deps.runCommand(deps.godotBin, [
+      '--headless', '--editor', '--import', '--path', stage,
+    ])
+    if (importResult.status !== 0) {
+      return {
+        exitCode: EXIT_CODES.IMPORT_FAIL,
+        error: `godot editor import failed (exit ${importResult.status}): ${importResult.stderr.trim().split('\n').slice(-1)[0] ?? ''}`,
+        report: { mode: 'pair', status: 'fail', engineVersion, importerProfile: PAIR_IMPORTER_PROFILE, scenarios: [], library: null, verdict: { pass: false, failures: ['godot editor import failed'] } },
+        keptStage,
+      }
+    }
+    const modelFiles = PAIR_SCENARIOS.map((s) => s.file)
+    const pairResult = deps.runCommand(deps.godotBin, [
+      '--headless', '--path', stage, '--script', 'pair.gd', '--', PAIR_LIBRARY_FILE, ...modelFiles,
+    ])
+    const observed = pairResult.status === 0 ? parseGodotPairReport(pairResult.stdout) : null
+    if (observed === null) {
+      return {
+        exitCode: EXIT_CODES.IMPORT_FAIL,
+        error: `godot pair script refused (exit ${pairResult.status}): ${(pairResult.stderr || pairResult.stdout).trim().split('\n').slice(-1)[0] ?? 'no pair report'}`,
+        report: { mode: 'pair', status: 'fail', engineVersion, importerProfile: PAIR_IMPORTER_PROFILE, scenarios: [], library: null, verdict: { pass: false, failures: ['godot pair script produced no parseable report'] } },
+        keptStage,
+      }
+    }
+
+    const failures = evaluatePairReport(pairExpectedSpec(), observed) as PairFailure[]
+    const libraryFailures = failures.filter((f) => f.model === null)
+    const modelsByFile = new Map(((observed.models ?? []) as { file: string }[]).map((m) => [m.file, m]))
+    const scenarios = PAIR_SCENARIOS.map((spec) => {
+      const own = failures.filter((f) => f.model === spec.file)
+      const present = modelsByFile.has(spec.file)
+      let detected = false
+      if (spec.expected === 'fail') {
+        detected = own.some((f) =>
+          f.kind === spec.requiredFailureKind &&
+          (spec.requiredPathIncludes === undefined || f.path.includes(spec.requiredPathIncludes)) &&
+          (spec.requiredField === undefined || f.field === spec.requiredField))
+      }
+      const pass = spec.expected === 'pass' ? (present && own.length === 0) : detected
+      const model = modelsByFile.get(spec.file) as Record<string, unknown> | undefined
+      const sampleAt = (clip: string, time: string, path: string) => {
+        const byClip = (model?.samples as Record<string, Record<string, Record<string, unknown>>> | undefined)?.[clip]
+        return byClip?.[time]?.[path] ?? byClip?.[time === '1' ? '1.0' : time]?.[path] ?? null
+      }
+      return {
+        id: spec.id,
+        file: spec.file,
+        expected: spec.expected,
+        status: pass ? 'pass' : 'fail',
+        pass,
+        detected: spec.expected === 'fail' ? detected : undefined,
+        failures: own,
+        evidence: {
+          driveDoorQuaternionAt0_5s: sampleAt(CAR_CLIP_NAMES.drive, '0.5', DOOR_PATH),
+          driveWheelQuaternionAt0_5s: sampleAt(CAR_CLIP_NAMES.drive, '0.5', WHEEL_PATH),
+          doorOpenDoorQuaternionAt1s: sampleAt(CAR_CLIP_NAMES.door, '1', DOOR_PATH),
+          driveCarPositionAt0_5s: sampleAt(CAR_CLIP_NAMES.drive, '0.5', CAR_PATH),
+          doorResolved: (model?.resolved as Record<string, Record<string, boolean>> | undefined)?.[CAR_CLIP_NAMES.door]?.[DOOR_PATH] ?? null,
+          doorRest: (model?.rests as Record<string, unknown> | undefined)?.[DOOR_PATH] ?? null,
+        },
+      }
+    })
+    const allScenariosPass = scenarios.every((s) => s.pass)
+    const pass = allScenariosPass && libraryFailures.length === 0
+    const verdictFailures = [
+      ...libraryFailures.map((f) => f.message),
+      ...scenarios.filter((s) => !s.pass).map((s) =>
+        s.expected === 'fail'
+          ? `scenario ${s.id}: negative case was NOT detected (expected localized ${PAIR_SCENARIOS.find((p) => p.id === s.id)?.requiredFailureKind} failure) — silent pass is a harness failure`
+          : `scenario ${s.id}: ${s.failures[0]?.message ?? 'model missing from Godot report'}`),
+    ]
+    const report: Record<string, unknown> = {
+      mode: 'pair',
+      status: pass ? 'pass' : 'fail',
+      engineVersion,
+      importerProfile: PAIR_IMPORTER_PROFILE,
+      library: observed.library ?? null,
+      scenarios,
+      verdict: { pass, failures: verdictFailures },
+    }
+    return { exitCode: pass ? EXIT_CODES.OK : EXIT_CODES.COMPARE_FAIL, report, keptStage }
+  } finally {
+    if (!options.keep) {
+      rmSync(stage, { recursive: true, force: true })
+    }
+  }
+}
+
 export async function runRoundtrip(
   options: RoundtripOptions,
   deps: RoundtripDeps,
@@ -443,6 +796,9 @@ export async function runRoundtrip(
   const modeError = validateModeFlags(options)
   if (modeError !== null) {
     return { exitCode: EXIT_CODES.USAGE_ENV, error: modeError }
+  }
+  if (options.pair === true) {
+    return runPairRoundtrip(options, deps)
   }
   const wantsDirect = options.direct === true || options.lit === true
   if (wantsDirect && options.documentOverride !== undefined) {
@@ -739,6 +1095,21 @@ async function main(): Promise<void> {
       spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], { encoding: 'utf8' }).status === 0,
   })
   if (godotBin === null) {
+    if (parsed.options.pair === true) {
+      const report = {
+        mode: 'pair',
+        status: 'unavailable',
+        engineVersion: null,
+        importerProfile: PAIR_IMPORTER_PROFILE,
+        scenarios: [],
+        library: null,
+        verdict: { pass: false, failures: ['godot executable not found (pass --godot <path>, set GODOT_BIN, install /Applications/Godot.app, or put godot on PATH)'] },
+      }
+      console.log(JSON.stringify(report, null, 2))
+      if (parsed.options.out !== null) {
+        writeFileSync(parsed.options.out, `${JSON.stringify(report, null, 2)}\n`)
+      }
+    }
     console.error(
       'error: Godot executable not found (pass --godot <path>, set GODOT_BIN, install /Applications/Godot.app, or put godot on PATH)',
     )

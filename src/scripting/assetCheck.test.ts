@@ -15,11 +15,15 @@ import {
 import { createPrimitivePart } from '../editor/primitives'
 import { EditorSession } from '../editor/session'
 import { analyzeAsset, AssetCheckError } from './assetCheck'
+import { countModelExport, exportProjectGlb } from '../export/exportGlb'
+import { createCarDocument } from '../export/godotWorkflowFixture'
+import { scopeDocumentToGroup } from './sceneExport'
 import { validateInspectionQuery } from './editDsl'
 import { createLiveEditorApi } from './liveEditorApi'
 import {
   assetCheckRootOptions,
   summarizeAssetCheck,
+  summarizeAssetCheckCoverage,
 } from '../ui/glbExportDialogModel'
 import GlbExportDialog from '../ui/GlbExportDialog'
 
@@ -312,6 +316,262 @@ describe('analyzeAsset core', () => {
     const result = analyzeAsset(doc, 'root-asset', { maxSpanM: 1.8 })
     expect(result.pass).toBe(false)
     expect(doc).toEqual(before)
+  })
+})
+
+class TestFileReader {
+  result: ArrayBuffer | null = null
+  onloadend: (() => void) | null = null
+  readAsArrayBuffer(blob: Blob): void {
+    void blob.arrayBuffer().then((buffer) => {
+      this.result = buffer
+      this.onloadend?.()
+    })
+  }
+}
+
+/** Mesh/primitive counts decoded from actual model-only GLB bytes. */
+async function decodedModelCounts(document: ProjectDocument) {
+  vi.stubGlobal('FileReader', TestFileReader)
+  let bytes: ArrayBuffer
+  try {
+    bytes = await exportProjectGlb(document, { mode: 'model-only' })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+  const view = new DataView(bytes)
+  expect(view.getUint32(0, true)).toBe(0x46546c67) // glTF
+  const jsonLength = view.getUint32(12, true)
+  const json = JSON.parse(
+    new TextDecoder().decode(bytes.slice(20, 20 + jsonLength)),
+  ) as { meshes: { primitives: unknown[] }[] }
+  return {
+    meshes: json.meshes.length,
+    surfaces: json.meshes.reduce((sum, mesh) => sum + mesh.primitives.length, 0),
+  }
+}
+
+describe('Shared Rig geometry measurement (R1)', () => {
+  it.each([
+    ['a', 3, 3],
+    ['b', 4, 4],
+  ] as const)(
+    'car %s measures %i/%i at 100/100 and matches the decoded model-only GLB',
+    async (variant, meshes, surfaces) => {
+      const doc = createCarDocument(variant)
+      const root = doc.sharedRig!.rootGroupId
+      const result = analyzeAsset(doc, root, {
+        maxMeshes: 100,
+        maxSurfaces: 100,
+      })
+      expect(result.pass).toBe(true)
+      expect(result.coverage).toBe('full')
+      expect(result.measurement).toMatchObject({
+        state: 'measured',
+        scope: 'delivered-document',
+        meshes,
+        surfaces,
+        deliveredMeshes: meshes,
+        deliveredSurfaces: surfaces,
+        exceededFields: [],
+      })
+      expect(check(result, 'export-limits').status).toBe('pass')
+      expect(check(result, 'export-limits').message).toContain(
+        `meshes ${meshes}`,
+      )
+      // Measurement equals the independently decoded delivered file.
+      expect(await decodedModelCounts(doc)).toEqual({ meshes, surfaces })
+      expect(countModelExport(doc)).toMatchObject({
+        meshes,
+        primitives: surfaces,
+      })
+    },
+  )
+
+  it('exact limits pass; one below fails naming the exceeded field (both cars)', () => {
+    for (const [variant, meshes, surfaces] of [
+      ['a', 3, 3],
+      ['b', 4, 4],
+    ] as const) {
+      const doc = createCarDocument(variant)
+      const root = doc.sharedRig!.rootGroupId
+
+      const exact = analyzeAsset(doc, root, {
+        maxMeshes: meshes,
+        maxSurfaces: surfaces,
+      })
+      expect(exact.pass).toBe(true)
+      expect(check(exact, 'export-limits').status).toBe('pass')
+      expect(exact.measurement.exceededFields).toEqual([])
+
+      const belowMeshes = analyzeAsset(doc, root, {
+        maxMeshes: meshes - 1,
+        maxSurfaces: surfaces,
+      })
+      expect(belowMeshes.pass).toBe(false)
+      expect(check(belowMeshes, 'export-limits').status).toBe('fail')
+      expect(check(belowMeshes, 'export-limits').message).toContain('maxMeshes')
+      expect(belowMeshes.measurement.exceededFields).toEqual(['maxMeshes'])
+      expect(belowMeshes.measurement.state).toBe('measured')
+
+      const belowSurfaces = analyzeAsset(doc, root, {
+        maxMeshes: meshes,
+        maxSurfaces: surfaces - 1,
+      })
+      expect(belowSurfaces.pass).toBe(false)
+      expect(check(belowSurfaces, 'export-limits').message).toContain(
+        'maxSurfaces',
+      )
+      expect(belowSurfaces.measurement.exceededFields).toEqual(['maxSurfaces'])
+    }
+  })
+
+  it('absent profile skips ground contacts but export geometry is still measured', () => {
+    const doc = createCarDocument('a')
+    const result = analyzeAsset(doc, doc.sharedRig!.rootGroupId, {
+      maxMeshes: 100,
+      maxSurfaces: 100,
+    })
+    expect(result.assetId).toBeNull()
+    expect(check(result, 'ground-contacts').status).toBe('skipped')
+    expect(
+      result.diagnostics.some((d) => d.code === 'absent-metadata'),
+    ).toBe(true)
+    expect(result.measurement.state).toBe('measured')
+    expect(result.measurement.meshes).toBe(3)
+    expect(result.pass).toBe(true)
+  })
+
+  it('no limits -> measurement skipped (not measured, not failed)', () => {
+    const doc = createCarDocument('a')
+    const result = analyzeAsset(doc, doc.sharedRig!.rootGroupId)
+    expect(check(result, 'export-limits').status).toBe('skipped')
+    expect(result.measurement.state).toBe('skipped')
+    expect(result.measurement.meshes).toBeNull()
+  })
+
+  it('partial rig cut: measured read-only, incomplete, guard still rejects static slicing', () => {
+    const doc = createCarDocument('a')
+    const rigRoot = doc.sharedRig!.rootGroupId
+    const wheelGroupId = doc.sharedRig!.controls.find((c) =>
+      c.bindingName.includes('wheel'),
+    )!.groupId
+
+    const result = analyzeAsset(doc, wheelGroupId, {
+      maxMeshes: 100,
+      maxSurfaces: 100,
+    })
+    expect(result.coverage).toBe('partial')
+    expect(result.measurement).toMatchObject({
+      state: 'measured',
+      scope: 'selected-root',
+      meshes: 1,
+      surfaces: 1,
+      deliveredMeshes: 3,
+      deliveredSurfaces: 3,
+    })
+    expect(check(result, 'export-limits').status).toBe('incomplete')
+    expect(
+      result.diagnostics.some((d) => d.code === 'partial-shared-rig'),
+    ).toBe(true)
+    expect(
+      result.diagnostics.some((d) => d.code === 'partial-coverage'),
+    ).toBe(true)
+    expect(summarizeAssetCheckCoverage(result)).toContain('partial')
+
+    // A measured overage on the cut still fails as a measured violation.
+    const over = analyzeAsset(doc, wheelGroupId, { maxMeshes: 0 })
+    expect(check(over, 'export-limits').status).toBe('fail')
+    expect(over.measurement.exceededFields).toEqual(['maxMeshes'])
+
+    // The file-producing guard is intact for both the cut and the rig root.
+    expect(() => scopeDocumentToGroup(doc, wheelGroupId)).toThrow(
+      /Shared Rig/,
+    )
+    expect(() => scopeDocumentToGroup(doc, rigRoot)).toThrow(/Shared Rig/)
+  })
+
+  it('unrelated root measures its own subtree with partial-coverage diagnostics; static scope still allowed', () => {
+    const car = createCarDocument('a')
+    const doc: ProjectDocument = {
+      ...car,
+      groups: [
+        ...car.groups,
+        createGroup({ id: 'g-prop', name: 'Prop' }),
+      ],
+      parts: [...car.parts, boxPart('part-prop', 'g-prop')],
+    }
+    const result = analyzeAsset(doc, 'g-prop', {
+      maxMeshes: 100,
+      maxSurfaces: 100,
+    })
+    expect(result.coverage).toBe('partial')
+    expect(result.measurement).toMatchObject({
+      state: 'measured',
+      scope: 'selected-root',
+      meshes: 1,
+      surfaces: 1,
+      deliveredMeshes: 4,
+      deliveredSurfaces: 4,
+    })
+    expect(check(result, 'export-limits').status).toBe('pass')
+    const partial = result.diagnostics.find(
+      (d) => d.code === 'partial-coverage',
+    )
+    expect(partial).toBeDefined()
+    expect(partial!.message).toContain('delivered')
+    expect(summarizeAssetCheckCoverage(result)).toContain('partial')
+    // Unrelated static scope remains exportable (guard untouched).
+    expect(scopeDocumentToGroup(doc, 'g-prop').parts).toHaveLength(1)
+  })
+
+  it('empty subtree with limits -> measurement unavailable, distinct from fail/skipped', () => {
+    const doc = createProject({
+      groups: [createGroup({ id: 'g-empty', name: 'Empty' })],
+    })
+    const result = analyzeAsset(doc, 'g-empty', { maxMeshes: 10 })
+    expect(result.measurement.state).toBe('unavailable')
+    expect(result.measurement.reason).toMatch(/no parts/)
+    expect(check(result, 'export-limits').status).toBe('unavailable')
+    expect(check(result, 'footprint').status).toBe('fail')
+  })
+
+  it('inspection query exposes coverage + measurement for a rigged asset', () => {
+    const doc = createCarDocument('b')
+    const { api, session } = setup(doc)
+    const result = api.inspectDetails({
+      kind: 'asset-check',
+      rootGroupId: doc.sharedRig!.rootGroupId,
+      limits: { maxMeshes: 100, maxSurfaces: 100 },
+    })
+    expect(result).toMatchObject({
+      kind: 'asset-check',
+      revision: session.revision,
+      pass: true,
+      coverage: 'full',
+      measurement: {
+        state: 'measured',
+        scope: 'delivered-document',
+        meshes: 4,
+        surfaces: 4,
+      },
+    })
+  })
+
+  it('dialog SSR shows the coverage line for a rigged document', () => {
+    const doc = createCarDocument('a')
+    const markup = renderToStaticMarkup(
+      createElement(GlbExportDialog, {
+        snapshot: { document: doc, generation: 0 },
+        onClose: vi.fn(),
+        onStatus: vi.fn(),
+        onExport: vi.fn(async () => ({ status: 'cancelled' as const })),
+      }),
+    )
+    expect(markup).toContain('data-asset-check-coverage=""')
+    expect(markup).toContain('data-asset-check-coverage-state="full"')
+    expect(markup).toContain('data-asset-check-measurement-state="skipped"')
+    expect(markup).toContain('Coverage: full')
   })
 })
 

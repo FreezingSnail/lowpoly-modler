@@ -307,6 +307,16 @@ export async function runStage(
 // --- CLI entry (main.mjs bootstraps this file under tsx) ---
 
 async function main(): Promise<void> {
+  if (process.argv.slice(2).some((a) => a === '--mixed' || a.startsWith('--mixed=') || a === '--verify')) {
+    const { mainMixed } = await import('./mixed.ts')
+    process.exitCode = await mainMixed(process.argv.slice(2))
+    return
+  }
+  if (process.argv.slice(2).includes('--family')) {
+    const { mainFamily } = await import('./family.ts')
+    process.exitCode = await mainFamily(process.argv.slice(2))
+    return
+  }
   const parsed = parseArgs(process.argv.slice(2))
   if (!parsed.ok) {
     console.error(`error: ${parsed.error}\n\n${usageText()}`)

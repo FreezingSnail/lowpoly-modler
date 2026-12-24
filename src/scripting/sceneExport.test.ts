@@ -303,6 +303,23 @@ describe('export_scene request parsing', () => {
       clipIds: ['clip-drive', 'clip-second'],
     })
     expect(library.clipIds).not.toBe(libraryIds)
+    // S6: skeletal profile parses and threads through; bad values refuse.
+    expect(
+      parseSceneExportRequest({
+        baseRevision: 5,
+        mode: 'animation-library',
+        profile: 'skeletal',
+        clipIds: ['bend'],
+      }),
+    ).toEqual({
+      baseRevision: 5,
+      mode: 'animation-library',
+      profile: 'skeletal',
+      clipIds: ['bend'],
+    })
+    expect(() =>
+      parseSceneExportRequest({ baseRevision: 0, profile: 'skinned' }),
+    ).toThrow(/profile/)
     expect(
       parseSceneExportRequest({ baseRevision: 4, requestId: 'export-1' }),
     ).toEqual({ baseRevision: 4, requestId: 'export-1' })

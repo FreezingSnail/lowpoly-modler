@@ -1021,6 +1021,10 @@ export interface RigTreeRow {
   readonly isolationRoot: boolean
   readonly masks: Readonly<Record<RigMaskKind, RigRowMaskState>>
   readonly bindingName: string | null
+  /** Skeletal (skin-v1) joint flag; bindingName stays stable across display renames. */
+  readonly isSkeletalJoint?: boolean
+  /** End-guide hit id (`end:<jointId>`) for skeletal joints, when present. */
+  readonly endGuideId?: string | null
   readonly jointKind: RigJointKind | null
   readonly sources: readonly RigJointSource[]
   readonly clipIds: readonly string[]
@@ -1125,7 +1129,10 @@ export function buildRigTreeView(
       kind: entry.kind,
       maskKind: entry.kind === 'joint' ? 'controls' : 'mesh',
       name: entry.name,
-      label: entry.accessibleName,
+      label:
+        joint?.isSkeletalJoint && joint.bindingName && joint.bindingName !== entry.accessibleName
+          ? `${entry.accessibleName} (${joint.bindingName})`
+          : entry.accessibleName,
       pathNames: entry.pathNames,
       parentId: entry.parentId,
       parentKey: entry.parentKey,
@@ -1144,6 +1151,12 @@ export function buildRigTreeView(
       isolationRoot: own.isolationRoot,
       masks: { controls, mesh },
       bindingName: joint?.bindingName ?? null,
+      ...(joint?.isSkeletalJoint
+        ? {
+            isSkeletalJoint: true,
+            endGuideId: joint.endWorldPosition ? `end:${entry.id}` : null,
+          }
+        : {}),
       jointKind: joint?.kind ?? null,
       sources: joint?.sources ?? [],
       clipIds: joint?.clipIds ?? [],

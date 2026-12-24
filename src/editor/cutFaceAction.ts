@@ -16,6 +16,7 @@ import { isPartHidden } from './editability'
 import { cutFaceEdit, type CutFaceDirection } from './cutFace'
 import { partLockedBlock } from './editPolicy'
 import type { EditorSession } from './session'
+import { skinEditBlockReason } from './partSkin'
 
 export interface CutFaceActionInput {
   session: EditorSession
@@ -91,6 +92,11 @@ export function runCutFaceAction(
       newFaceId: null,
       status: 'Hidden part · show it to edit',
     }
+  }
+
+  const skinReason = skinEditBlockReason(session.document, partId, 'cut-face')
+  if (skinReason !== null) {
+    return { applied: false, retainedFaceId: null, newFaceId: null, status: skinReason }
   }
 
   // Claim-check the exact new face id the pure edit will allocate so the

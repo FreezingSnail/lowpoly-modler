@@ -33,6 +33,7 @@ import {
 } from './document'
 import { computeNodesBounds } from './groupNodes'
 import { clearCameraBindingsForDeletedNodes } from './cameraBindings'
+import { skinEditBlockReason, skinPartIdsBoundToGroup } from './partSkin'
 import type { DocumentEdit } from './session'
 
 export interface GroupSiblingsOptions {
@@ -442,6 +443,23 @@ export function deleteNode(
           .map((candidate) => candidate.id)
       : [part.id],
   )
+
+  // Native skins (S3): never let a deletion dangle skin records or joint
+  // references. Unbind explicitly first; the reason names the weight loss.
+  if ((document.skins?.length ?? 0) > 0) {
+    for (const deletedPartId of deletedPartIds) {
+      const reason = skinEditBlockReason(document, deletedPartId, 'delete-part')
+      if (reason !== null) throw new Error(reason)
+    }
+    for (const deletedGroupId of deletedGroupIds) {
+      const bound = skinPartIdsBoundToGroup(document, deletedGroupId)
+      if (bound.length > 0) {
+        throw new Error(
+          `deleting rig control "${deletedGroupId}" would leave skin(s) on part(s) ${bound.map((id) => `"${id}"`).join(', ')} referencing unregistered bindings; unbind explicitly first`,
+        )
+      }
+    }
+  }
 
   const groups = document.groups.filter(
     (candidate) => !deletedGroupIds.has(candidate.id),

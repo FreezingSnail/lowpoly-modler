@@ -64,6 +64,9 @@ function copiedExtras(node: NodeRecord): Pick<NodeRecord, 'extras'> | {} {
 }
 import type { DocumentEdit } from './session'
 import {
+  clonePartSkins, duplicateSkinRecordForPart, skinEditBlockReason, skinRecordFor,
+} from './partSkin'
+import {
   allocateUv,
   isProjectAtlasTexture,
   PaintAllocationError,
@@ -962,6 +965,25 @@ function copyPartStructure(
     )
   }
 
+  // S3 skins: a shape-preserving duplicate rekeys every weight row onto the
+  // copy's fresh vertex ids (same world placement, same rest snapshot), so
+  // the copy is bound exactly like the source. Mirroring reflects bound
+  // geometry and invalidates the rest snapshot, so it is refused instead of
+  // silently dropping or misattaching weights.
+  const skinRecord = skinRecordFor(document, source.id)
+  if (skinRecord !== undefined) {
+    if (kind === 'mirror') {
+      throw new Error(skinEditBlockReason(document, source.id, 'mirror')!)
+    }
+    nextDocument = {
+      ...nextDocument,
+      skins: [
+        ...clonePartSkins(nextDocument.skins ?? []),
+        duplicateSkinRecordForPart(skinRecord, partId, copy.vertexIdBySourceId),
+      ],
+    }
+  }
+
   return {
     document: nextDocument,
     partId,
@@ -1185,6 +1207,24 @@ function remapGroupSubtree(
     }
   }
 
+  // S3 skins: a shape-preserving group duplicate rekeys each skinned part's
+  // rows (below, per part). A mirror reflects bound geometry, and a root
+  // offset shifts the copy's world rest placement — both invalidate the
+  // meshToRigAtBind snapshot, so both are refused atomically.
+  const subtreeSkinned = subtree.parts
+    .filter((part) => skinRecordFor(document, part.id) !== undefined)
+  if (subtreeSkinned.length > 0) {
+    if (axis !== null) {
+      throw new Error(skinEditBlockReason(document, subtreeSkinned[0].id, 'mirror')!)
+    }
+    if (rootOffset !== undefined && (rootOffset.x !== 0 || rootOffset.y !== 0 || rootOffset.z !== 0)) {
+      throw new Error(
+        `duplicating group "${groupId}" with a root offset would shift the rest placement of bound part "${subtreeSkinned[0].id}"; ` +
+        'offset duplicates of skinned parts need an explicit rebind',
+      )
+    }
+  }
+
   const nameFor = (node: NodeRecord): string => {
     const supplied = options.nameBySourceId?.get(node.id)
     if (supplied !== undefined) {
@@ -1305,6 +1345,16 @@ function remapGroupSubtree(
         part.id === source.id ? [part, newPart] : [part],
       ),
       textures: [...working.textures, ...textures.records],
+    }
+    const sourceSkin = skinRecordFor(document, source.id)
+    if (sourceSkin !== undefined) {
+      working = {
+        ...working,
+        skins: [
+          ...clonePartSkins(working.skins ?? []),
+          duplicateSkinRecordForPart(sourceSkin, newPartId, copy.vertexIdBySourceId),
+        ],
+      }
     }
 
     if (copy.atlasFacesToAllocate.length > 0) {
@@ -1649,6 +1699,18 @@ export function duplicateAlongAxis(
   )
   if (options.count === 1) {
     return { document, copiedRootIds: [] }
+  }
+
+  // Offset copies would carry a stale meshToRigAtBind snapshot (rekeyed
+  // rows, wrong rest placement); refuse skinned subtrees atomically.
+  for (const partId of subtree.partIds) {
+    const skinReason = skinEditBlockReason(document, partId, 'duplicate')
+    if (skinReason !== null) {
+      throw new Error(
+        `Cannot duplicate along axis "${nodeId}": ${skinReason}; ` +
+        'offset copies would place bound geometry at a different rest placement than its meshToRigAtBind snapshot — duplicate at the same placement or unbind first',
+      )
+    }
   }
 
   // Finite preflight: every stepped root position must be finite before

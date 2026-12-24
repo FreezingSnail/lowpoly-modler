@@ -17,7 +17,7 @@ const VALUE_FLAGS = new Set(['--input', '--godot', '--out', '--expect', '--captu
 export function parseArgs(argv) {
   const options = {
     help: false, input: null, godot: null, out: null, keep: false, expect: null,
-    direct: false, normals: false, lit: false, captures: null,
+    direct: false, normals: false, lit: false, captures: null, pair: false,
   }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -31,6 +31,8 @@ export function parseArgs(argv) {
       options.normals = true
     } else if (arg === '--lit') {
       options.lit = true
+    } else if (arg === '--pair') {
+      options.pair = true
     } else if (VALUE_FLAGS.has(arg)) {
       const value = argv[i + 1]
       if (value === undefined || value.startsWith('--')) {
@@ -230,6 +232,13 @@ export function validateModeFlags(options) {
   if (options.lit && options.expect !== null && options.expect !== undefined) {
     return '--lit cannot be combined with --expect (lit mode compares captures against the fixture spec)'
   }
+  if (options.pair) {
+    if (options.direct) return '--pair cannot be combined with --direct (pair mode generates its own model/library fixtures)'
+    if (options.lit) return '--pair cannot be combined with --lit (pair mode generates its own model/library fixtures)'
+    if (options.input !== null && options.input !== undefined) return '--pair cannot be combined with --input (pair mode generates its own model/library fixtures)'
+    if (options.expect !== null && options.expect !== undefined) return '--pair cannot be combined with --expect (pair mode uses its built-in car specification)'
+    if (options.normals) return '--pair cannot be combined with --normals (pair mode checks animation bindings, not normal state)'
+  }
   return null
 }
 
@@ -238,7 +247,7 @@ export const LIT_LIGHTS = Object.freeze(['left', 'right', 'up', 'down'])
 export function usageText() {
   return [
     'Usage: godot:roundtrip [--input <path.glb|.gltf>] [--expect <path>] [--godot <path>] [--out <path>] [--keep]',
-    '                        [--direct] [--normals] [--lit [--captures <dir>]]',
+    '                        [--direct] [--normals] [--lit [--captures <dir>]] [--pair]',
     '',
     'Runs a headless Godot round-trip report for the model-only GLB export:',
     'synthetic chair by default, or --input <path> for a local glTF/GLB',
@@ -263,6 +272,13 @@ export function usageText() {
     '                   Lit rendering needs a windowed GL driver (opengl3); the',
     '                   headless dummy driver cannot produce pixels',
     '  --captures <dir> copy lit PNG captures into this directory',
+    '  --pair           verify one shared animation library against the production',
+    '                   car fixtures (variants a/b) in a clean Godot stage: track',
+    '                   paths, rest transforms, durations and Drive/DoorOpen samples',
+    '                   at 0, 0.25, 0.5, 0.75, 1s, plus Pilot-Door binding and',
+    '                   shifted-rest negatives (must fail localized; a silent pass',
+    '                   fails the run). A display rename after capture stays positive.',
+    '                   Missing engine reports status "unavailable" (exit 2), never a pass',
     '  --help           show this text',
     '',
     'Exit codes: 0 pass, 1 compare mismatch, 2 usage/environment, 3 import failure.',

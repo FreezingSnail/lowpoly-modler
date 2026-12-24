@@ -14,8 +14,25 @@ import type { NodeRecord, ProjectDocument } from '../editor/document'
 import { useId, useState, type ReactNode } from 'react'
 import {
   evaluateSharedRigCompatibility,
+  isSkeletalSharedRig,
   sharedRigBindingNameForLabel,
+  validateSharedRigSlots,
+  type SharedRigSlot,
 } from '../editor/sharedRig'
+import {
+  planSkeletalConversion,
+  skeletalExportBlockReason,
+  type SkeletalConversionPlan,
+} from '../editor/skeletalRig'
+import {
+  buildRigRestGuide,
+  decodeRigProjectSource,
+  isRigReferencePart,
+  previewRigProject,
+  rigProjectSourceSummary,
+  type CreateRigProjectOptions,
+} from '../editor/rigProject'
+import { decodeProjectArchive } from '../storage/projectArchive'
 import { savedPoses } from '../editor/poseLibrary'
 import {
   compatibleSavedPoses,
@@ -173,6 +190,109 @@ export interface AnimationRigPanelProps {
   branchResetSummary?: string | null
   /** Optional visible key/bake reason surfaced near the Pose actions. */
   keyActionReason?: string | null
+  /**
+   * R4 App-integration contract (later App wiring owns persistence/session):
+   * - `rigProjectSourceDocument`: explicitly chosen rig source (current doc
+   *   or a picked native project); `null` = none chosen yet.
+   * - `onPickRigProjectSource(source|null)`: picker/cancel reports the new
+   *   explicit source; App stores it (e.g. in state) without touching the
+   *   live document until creation.
+   * - `onCreateRigProject(source, options)`: App calls
+   *   `createProjectFromRig(source, {...options, projectId})` and installs
+   *   the result via project lifecycle (new project / save dialog there).
+   * - `rigProjectClipIds`/`onRigProjectClipIdsChange`: regular source clip
+   *   selection (passed as `clipIds`); library selection passes `libraryClipIds`.
+   * - `onRemoveRigReferenceGeometry`: App applies removeRigReferenceGeometry.
+   * - `rigProjectLibraryClipIds`/`onRigProjectLibraryClipIdsChange` and
+   *   `rigProjectIncludeReferenceGeometry`/`on...Change`: controlled
+   *   library-clip + reference-geometry selection; uncontrolled (local
+   *   state) when the change callback is omitted.
+   * - `onCancelRigProject`: explicit cancel; App clears its stored source.
+   * - `decodeRigProjectArchive`: injectable archive decoder for the picker
+   *   (defaults to storage `decodeProjectArchive`).
+   */
+  rigProjectSourceDocument?: ProjectDocument | null
+  onPickRigProjectSource?: (source: ProjectDocument | null) => void
+  onCreateRigProject?: (source: ProjectDocument, options: CreateRigProjectOptions) => void
+  onCancelRigProject?: () => void
+  rigProjectLibraryClipIds?: readonly string[]
+  onRigProjectLibraryClipIdsChange?: (ids: readonly string[]) => void
+  /** Regular (non-library) source clip ids selected for the created project; uncontrolled when callback omitted. */
+  rigProjectClipIds?: readonly string[]
+  onRigProjectClipIdsChange?: (ids: readonly string[]) => void
+  /**
+   * Remove all `extras.rigReference` parts from the current document
+   * (App applies `removeRigReferenceGeometry` as one undoable edit).
+   * Omitted = button visible but disabled with a not-wired reason.
+   */
+  onRemoveRigReferenceGeometry?: () => void
+  rigProjectIncludeReferenceGeometry?: boolean
+  onRigProjectIncludeReferenceGeometryChange?: (value: boolean) => void
+  decodeRigProjectArchive?: (bytes: Uint8Array) => ProjectDocument
+  onDeclareRigSlot?: (slot: SharedRigSlot) => void
+  /**
+   * S1 skeletal conversion: App applies the dry-run plan as one undoable
+   * edit (e.g. `applySkeletalConversion`). Omitted = preview-only, Apply
+   * disabled with a reason. Cancel only clears the local preview.
+   */
+  onApplySkeletalPlan?: (plan: SkeletalConversionPlan) => void
+}
+
+export interface RigProjectSourcePickerProps {
+  /** Currently chosen source; shown by name/id/namespace. */
+  sourceDocument?: ProjectDocument | null
+  /** Reports a decoded picked source, or null on cancel/clear. */
+  onPick?: (source: ProjectDocument | null) => void
+  /** Archive decoder; defaults to storage decodeProjectArchive. */
+  decodeArchive?: (bytes: Uint8Array) => ProjectDocument
+}
+
+/**
+ * Reusable native-source picker for R4 rig projects: accepts a picked
+ * native `.lowpoly` archive (File/bytes via the OS picker), decodes and
+ * validates it with {@link decodeRigProjectSource}, and reports the
+ * decoded document. No App/session coupling.
+ */
+export function RigProjectSourcePicker({
+  sourceDocument = null,
+  onPick,
+  decodeArchive = decodeProjectArchive,
+}: RigProjectSourcePickerProps) {
+  const [error, setError] = useState<string | null>(null)
+  const summary = sourceDocument === null ? null : rigProjectSourceSummary(sourceDocument)
+  return (
+    <div data-rig-project-source-picker="">
+      <label>
+        Rig source project (.lowpoly)
+        <input
+          type="file"
+          accept=".lowpoly,application/octet-stream"
+          aria-label="Rig source project file"
+          data-rig-project-source-file=""
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            if (file === undefined) return
+            void file.arrayBuffer().then((buffer) => {
+              try {
+                const decoded = decodeRigProjectSource(new Uint8Array(buffer), decodeArchive)
+                setError(null)
+                onPick?.(decoded)
+              } catch (e) {
+                setError(e instanceof Error ? e.message : String(e))
+                onPick?.(null)
+              }
+            })
+          }}
+        />
+      </label>
+      {summary !== null && (
+        <p data-rig-project-source="">
+          Source: {summary.name} ({summary.id}) · rig {summary.namespace} · {summary.controlCount} controls · {summary.libraryClipCount} library clip(s)
+        </p>
+      )}
+      {error !== null && <p role="status" data-rig-project-source-error="">{error}</p>}
+    </div>
+  )
 }
 
 function selectedNode(
@@ -242,13 +362,37 @@ export default function AnimationRigPanel({
   onApplyBranchReset,
   branchResetSummary = null,
   keyActionReason = null,
+  rigProjectSourceDocument = null,
+  onPickRigProjectSource,
+  onCreateRigProject,
+  onCancelRigProject,
+  rigProjectLibraryClipIds,
+  onRigProjectLibraryClipIdsChange,
+  rigProjectClipIds,
+  onRigProjectClipIdsChange,
+  onRemoveRigReferenceGeometry,
+  rigProjectIncludeReferenceGeometry,
+  onRigProjectIncludeReferenceGeometryChange,
+  decodeRigProjectArchive,
+  onDeclareRigSlot,
+  onApplySkeletalPlan,
 }: AnimationRigPanelProps) {
+  const [skeletalPreview, setSkeletalPreview] = useState<SkeletalConversionPlan | null>(null)
+  const [skeletalIncludeIntervening, setSkeletalIncludeIntervening] = useState(false)
+  const [pickedSource, setPickedSource] = useState<ProjectDocument | null>(null)
+  const [localLibraryClipIds, setLocalLibraryClipIds] = useState<readonly string[]>([])
+  const [localClipIds, setLocalClipIds] = useState<readonly string[]>([])
+  const [localIncludeReference, setLocalIncludeReference] = useState(false)
   const [subset, setSubset] = useState('')
   const [poseName, setPoseName] = useState('')
   const [poseId, setPoseId] = useState('')
   const [counterpartMap, setCounterpartMap] = useState('left_arm:right_arm')
   // X14 trial: null means "all bindings of the selected pose".
   const [subsetSelection, setSubsetSelection] = useState<readonly string[] | null>(null)
+  const [slotId, setSlotId] = useState('')
+  const [slotAnchor, setSlotAnchor] = useState('')
+  const [slotKind, setSlotKind] = useState<'rigid' | 'skin'>('rigid')
+  const [slotRequired, setSlotRequired] = useState(false)
   const switchReasonId = useId()
   const poseReasonsId = useId()
   const rigReasonsId = useId()
@@ -812,6 +956,32 @@ export default function AnimationRigPanel({
           <span>Preserve motion on attach/detach</span>
         </label>
 
+        {(() => {
+          const refCount = document.parts.filter(isRigReferencePart).length
+          const removeRefReason =
+            onRemoveRigReferenceGeometry === undefined
+              ? 'Removing reference geometry is not wired yet.'
+              : refCount === 0
+                ? 'No rig reference geometry in the current document.'
+                : null
+          return (
+            <div data-rig-reference-geometry-remove="">
+              <button
+                type="button"
+                data-remove-rig-reference-geometry=""
+                disabled={removeRefReason !== null}
+                title={removeRefReason ?? undefined}
+                onClick={onRemoveRigReferenceGeometry}
+              >
+                Remove reference geometry{refCount > 0 ? ` (${refCount})` : ''}
+              </button>
+              {removeRefReason !== null && (
+                <p role="status" data-remove-rig-reference-geometry-reason="">{removeRefReason}</p>
+              )}
+            </div>
+          )
+        })()}
+
         <div
           className="rig-shared"
           data-shared-rig=""
@@ -893,6 +1063,119 @@ export default function AnimationRigPanel({
                 .join(', ')}
             </p>
           )}
+          <div data-skeletal-rig-section="">
+            <h4>Skeletal profile</h4>
+            {isSkeletalSharedRig(sharedRig) && sharedRig !== undefined ? (
+              <>
+                <p data-skeletal-profile-status="">
+                  skin-v1 · root {sharedRig.skeletal!.rootBinding} ·{' '}
+                  {sharedRig.skeletal!.joints.length} joint(s)
+                </p>
+                <p role="status" data-skeletal-export-block="">
+                  {skeletalExportBlockReason(sharedRig)}
+                </p>
+              </>
+            ) : (
+              <p data-skeletal-profile-status="">rigid-v1 (legacy carrier)</p>
+            )}
+            {(() => {
+              const rootCandidate =
+                sharedRig?.rootGroupId ??
+                (selectedIsTopLevelGroup && node !== null ? node.id : null)
+              const previewReason =
+                rootCandidate === null
+                  ? 'Select a top-level pivot group (or capture a shared rig) as the explicit skeletal root.'
+                  : onApplySkeletalPlan === undefined
+                    ? 'Skeletal conversion apply is not wired yet; dry-run preview only.'
+                    : rigReason('createSharedRig')
+              return (
+                <>
+                  <label>
+                    <input
+                      type="checkbox"
+                      data-skeletal-include-intervening=""
+                      checked={skeletalIncludeIntervening}
+                      onChange={(e) => setSkeletalIncludeIntervening(e.target.checked)}
+                    />{' '}
+                    Include intervening ancestor groups
+                  </label>
+                  <div className="rig-shared-actions">
+                    <button
+                      type="button"
+                      data-skeletal-preview=""
+                      disabled={rootCandidate === null}
+                      title={rootCandidate === null ? 'Select a top-level pivot group first.' : undefined}
+                      onClick={() => {
+                        setSkeletalPreview(
+                          planSkeletalConversion(document, {
+                            rootGroupId: rootCandidate ?? undefined,
+                            includeIntervening: skeletalIncludeIntervening,
+                          }),
+                        )
+                      }}
+                    >
+                      Preview skeletal conversion
+                    </button>
+                    <button
+                      type="button"
+                      data-skeletal-apply=""
+                      disabled={
+                        skeletalPreview === null ||
+                        !skeletalPreview.ok ||
+                        previewReason !== null
+                      }
+                      title={
+                        previewReason ??
+                        (skeletalPreview !== null && !skeletalPreview.ok
+                          ? 'Conversion has blocking diagnostics; see preview below.'
+                          : undefined)
+                      }
+                      onClick={() => {
+                        if (skeletalPreview !== null && skeletalPreview.ok) {
+                          onApplySkeletalPlan?.(skeletalPreview)
+                          setSkeletalPreview(null)
+                        }
+                      }}
+                    >
+                      Apply skeletal profile
+                    </button>
+                    <button
+                      type="button"
+                      data-skeletal-cancel=""
+                      disabled={skeletalPreview === null}
+                      onClick={() => setSkeletalPreview(null)}
+                    >
+                      Cancel conversion
+                    </button>
+                  </div>
+                  {previewReason !== null && onApplySkeletalPlan !== undefined && (
+                    <p role="status" data-skeletal-reason="">{previewReason}</p>
+                  )}
+                  {skeletalPreview !== null && (
+                    <div data-skeletal-preview-result="">
+                      <p data-skeletal-preview-summary="">
+                        {skeletalPreview.ok ? 'Ready' : 'Blocked'}: {skeletalPreview.mapping.length} joint(s)
+                        {skeletalPreview.mapping.length > 0 &&
+                          ` · ${skeletalPreview.mapping.map((m) => m.bindingName).join(', ')}`}
+                      </p>
+                      <ul data-skeletal-preview-diagnostics="">
+                        {skeletalPreview.diagnostics.map((d, i) => (
+                          <li key={`${d.kind}-${i}`} data-skeletal-diagnostic-kind={d.kind} data-skeletal-diagnostic-severity={d.severity}>
+                            {d.message}
+                          </li>
+                        ))}
+                      </ul>
+                      {skeletalPreview.excludedGroupIds.length > 0 && (
+                        <p data-skeletal-excluded="">
+                          Excluded: {skeletalPreview.excludedGroupIds.join(', ')}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </>
+              )
+            })()}
+          </div>
           {sharedRigCompatibility !== null &&
             sharedRigCompatibility.status === 'changed' && (
               <ul
@@ -908,6 +1191,169 @@ export default function AnimationRigPanel({
                 ))}
               </ul>
             )}
+          {(onCreateRigProject || onDeclareRigSlot || onPickRigProjectSource) && (
+            <div data-rig-project-section="">
+              <h4>Reusable rig project &amp; slots</h4>
+              {(() => {
+                const source = rigProjectSourceDocument ?? pickedSource ?? document
+                const selectedLibraryClipIds = rigProjectLibraryClipIds ?? localLibraryClipIds
+                const selectedClipIds = rigProjectClipIds ?? localClipIds
+                const includeReference = rigProjectIncludeReferenceGeometry ?? localIncludeReference
+                const preview = previewRigProject(source, { projectId: 'preview', clipIds: selectedClipIds, libraryClipIds: selectedLibraryClipIds, includeReferenceGeometry: includeReference })
+                const restGuide = buildRigRestGuide(source)
+                const libraryClips = source.sharedRig?.libraryClips ?? []
+                const createReason =
+                  source.sharedRig === undefined
+                    ? 'Source project has no shared rig to copy.'
+                    : preview.issues[0] ?? null
+                const anchor = slotAnchor || sharedRig?.controls[0]?.bindingName || ''
+                const draft: SharedRigSlot = { id: slotId.trim(), anchorBinding: anchor, kinds: [slotKind], required: slotRequired }
+                const draftIssue: string | null = sharedRig === undefined ? 'No shared rig.' : (validateSharedRigSlots([draft], new Set(sharedRig.controls.map((c) => c.bindingName)))[0]?.message ?? null)
+                const slotReason = !onDeclareRigSlot ? 'Slot declaring is unavailable.' : draftIssue
+                const fmtVec = (v: { x: number; y: number; z: number }) => `${round(v.x)}, ${round(v.y)}, ${round(v.z)}`
+                return (
+                  <>
+                    <RigProjectSourcePicker
+                      sourceDocument={source}
+                      decodeArchive={decodeRigProjectArchive}
+                      onPick={(picked) => {
+                        setPickedSource(picked)
+                        onPickRigProjectSource?.(picked)
+                      }}
+                    />
+                    <p data-rig-project-preview="">
+                      {source.sharedRig === undefined
+                        ? 'No rig source selected.'
+                        : `Source ${source.name} (${source.id}) · rig ${source.sharedRig.exportNamespace}: ${preview.controls.filter((c) => c.included).length}/${preview.controls.length} controls, ${preview.slots.filter((s) => s.included).length} slot(s). Socket subtrees excluded.`}
+                    </p>
+                    <ul data-rig-project-controls="">
+                      {preview.controls.map((c) => (
+                        <li key={c.bindingName} data-rig-project-control={c.bindingName}>
+                          {c.bindingName} · parent {c.parentBinding ?? '—'} · {c.included ? 'included' : `excluded: ${c.excludedReason ?? 'excluded'}`}
+                        </li>
+                      ))}
+                    </ul>
+                    <ul data-rig-project-rest-guide="">
+                      {restGuide.map((row) => (
+                        <li key={row.bindingName}>
+                          {row.bindingName} · parent {row.parentBinding ?? '—'} · pos {fmtVec(row.position)} · pivot {fmtVec(row.pivot)} · scale {fmtVec(row.scale)}
+                        </li>
+                      ))}
+                    </ul>
+                    {preview.socketSlots.length > 0 && (
+                      <p data-rig-project-socket-slots="">
+                        Socket slots: {preview.socketSlots.map((s) => `${s.id}→${s.anchorBinding}${s.required ? ' (required)' : ''}`).join(', ')}
+                      </p>
+                    )}
+                    {preview.clips.length > 0 && (
+                      <ul data-rig-project-clip-rows="">
+                        {preview.clips.map((clip) => (
+                          <li key={`${clip.source}:${clip.id}`} data-rig-project-clip-row={clip.id} data-rig-project-clip-source={clip.source}>
+                            {clip.name} ({clip.source}) · {clip.included ? 'included' : `excluded: ${clip.reason ?? 'excluded'}`}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {preview.poses.length > 0 && (
+                      <ul data-rig-project-poses="">
+                        {preview.poses.map((pose) => (
+                          <li key={pose.id} data-rig-project-pose={pose.id}>
+                            {pose.name} · {pose.included ? 'pose included' : `pose omitted: ${pose.reason ?? 'incompatible'}`}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {source.clips.length > 0 && (
+                      <fieldset data-rig-project-clips="">
+                        <legend>Clips to copy</legend>
+                        {source.clips.map((clip) => (
+                          <label key={clip.id}>
+                            <input
+                              type="checkbox"
+                              data-rig-clip={clip.id}
+                              checked={selectedClipIds.includes(clip.id)}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...selectedClipIds, clip.id]
+                                  : selectedClipIds.filter((id) => id !== clip.id)
+                                if (onRigProjectClipIdsChange) onRigProjectClipIdsChange(next)
+                                else setLocalClipIds(next)
+                              }}
+                            />
+                            <span>{clip.name}</span>
+                          </label>
+                        ))}
+                      </fieldset>
+                    )}
+                    {libraryClips.length > 0 && (
+                      <fieldset data-rig-project-library-clips="">
+                        <legend>Library clips to copy</legend>
+                        {libraryClips.map((clip) => (
+                          <label key={clip.id}>
+                            <input
+                              type="checkbox"
+                              data-rig-library-clip={clip.id}
+                              checked={selectedLibraryClipIds.includes(clip.id)}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...selectedLibraryClipIds, clip.id]
+                                  : selectedLibraryClipIds.filter((id) => id !== clip.id)
+                                if (onRigProjectLibraryClipIdsChange) onRigProjectLibraryClipIdsChange(next)
+                                else setLocalLibraryClipIds(next)
+                              }}
+                            />
+                            <span>{clip.name}</span>
+                          </label>
+                        ))}
+                      </fieldset>
+                    )}
+                    <label>
+                      <input
+                        type="checkbox"
+                        data-rig-project-reference-geometry=""
+                        checked={includeReference}
+                        onChange={(e) => {
+                          if (onRigProjectIncludeReferenceGeometryChange) onRigProjectIncludeReferenceGeometryChange(e.target.checked)
+                          else setLocalIncludeReference(e.target.checked)
+                        }}
+                      />
+                      <span>Copy removable reference geometry ({preview.referenceParts.filter((p) => p.included).length} part(s))</span>
+                    </label>
+                    {onCreateRigProject && (
+                      <button type="button" data-create-rig-project="" disabled={createReason !== null} title={createReason ?? undefined} onClick={() => onCreateRigProject(source, { projectId: `${source.id}-rig-copy`, clipIds: selectedClipIds, libraryClipIds: selectedLibraryClipIds, includeReferenceGeometry: includeReference, deriveSocketSlots: true })}>
+                        Create project from rig
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-cancel-rig-project=""
+                      onClick={() => {
+                        setPickedSource(null)
+                        onPickRigProjectSource?.(null)
+                        onCancelRigProject?.()
+                      }}
+                    >
+                      Cancel rig project
+                    </button>
+                    {createReason !== null && source.sharedRig !== undefined && <p role="status" data-rig-project-reason="">{createReason}</p>}
+                    {onDeclareRigSlot && (
+                      <div>
+                        <label>Slot id<input aria-label="Rig slot id" data-rig-slot-id="" value={slotId} onChange={(e) => setSlotId(e.target.value)} /></label>
+                        <label>Anchor binding<select aria-label="Rig slot anchor" data-rig-slot-anchor="" value={anchor} onChange={(e) => setSlotAnchor(e.target.value)}>{(sharedRig?.controls ?? []).map((c) => <option key={c.bindingName} value={c.bindingName}>{c.bindingName}</option>)}</select></label>
+                        <label>Kind<select aria-label="Rig slot kind" data-rig-slot-kind="" value={slotKind} onChange={(e) => setSlotKind(e.target.value as 'rigid' | 'skin')}><option value="rigid">rigid</option><option value="skin">skin</option></select></label>
+                        <label><input type="checkbox" data-rig-slot-required="" checked={slotRequired} onChange={(e) => setSlotRequired(e.target.checked)} /> Required</label>
+                        <button type="button" data-declare-rig-slot="" disabled={slotReason !== null} title={slotReason ?? undefined} onClick={() => onDeclareRigSlot(draft)}>Add slot</button>
+                        {slotReason !== null && slotId.trim() !== '' && <p role="status" data-rig-slot-reason="">{slotReason}</p>}
+                      </div>
+                    )}
+                    {sharedRig !== undefined && (sharedRig.slots?.length ?? 0) > 0 && (
+                      <p data-rig-slots="">{sharedRig.slots!.map((s) => `${s.id}→${s.anchorBinding}`).join(', ')}</p>
+                    )}
+                  </>
+                )
+              })()}
+            </div>
+          )}
         </div>
       </section>
 

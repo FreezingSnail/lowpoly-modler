@@ -22,7 +22,7 @@ import {
 import { collectGroupPartIds } from '../editor/groupNodes'
 import { createNodeWorldMatrix } from '../viewport/meshGeometry'
 import { countModelExport } from '../export/exportGlb'
-import { scopeDocumentToGroup } from './sceneExport'
+import { measurementDocumentToGroup } from './sceneExport'
 
 export interface AssetCheckLimits {
   maxSpanM?: number
@@ -30,7 +30,44 @@ export interface AssetCheckLimits {
   maxSurfaces?: number
 }
 
-export type AssetCheckStatus = 'pass' | 'fail' | 'skipped'
+export type AssetCheckStatus =
+  | 'pass'
+  | 'fail'
+  | 'skipped'
+  | 'incomplete'
+  | 'unavailable'
+
+/** Whether the measured subtree is the whole delivered document. */
+export type AssetCheckCoverage = 'full' | 'partial'
+
+/** Explicit state of the export-limits measurement. */
+export type AssetCheckMeasurementState =
+  | 'measured'
+  | 'skipped'
+  | 'unavailable'
+
+export interface AssetCheckMeasurement {
+  state: AssetCheckMeasurementState
+  /**
+   * `delivered-document` when the selected root's subtree contains every
+   * part in the document (measured counts are the model-only delivery
+   * counts); otherwise `selected-root` (counts cover only the subtree).
+   */
+  scope: 'selected-root' | 'delivered-document'
+  coverage: AssetCheckCoverage
+  /** Measured meshes under the selected root; null unless measured. */
+  meshes: number | null
+  /** Measured surfaces (primitives) under the selected root. */
+  surfaces: number | null
+  /** Model-only counts for the full document; set when partial+measured. */
+  deliveredMeshes: number | null
+  deliveredSurfaces: number | null
+  limits: { maxMeshes?: number; maxSurfaces?: number }
+  /** Limit fields actually exceeded by the measured counts. */
+  exceededFields: Array<'maxMeshes' | 'maxSurfaces'>
+  /** Why the measurement is skipped/unavailable, when applicable. */
+  reason?: string
+}
 
 export interface AssetCheckItem {
   id: string
@@ -51,7 +88,17 @@ export interface AssetCheckDiagnostic {
 export interface AssetCheckResult {
   rootGroupId: string
   assetId: string | null
+  /**
+   * Legacy verdict: true unless any check has status `fail`. Skipped,
+   * incomplete and unavailable checks do not fail it — read `coverage`
+   * and `measurement` (and their diagnostics) for what was actually
+   * verified.
+   */
   pass: boolean
+  /** `full` when the selected subtree contains every document part. */
+  coverage: AssetCheckCoverage
+  /** Export-limits measurement state, scope and counts. */
+  measurement: AssetCheckMeasurement
   checks: AssetCheckItem[]
   diagnostics: AssetCheckDiagnostic[]
 }
@@ -160,6 +207,26 @@ export function analyzeAsset(
       (entry): entry is { group: GroupRecord; socket: NonNullable<ReturnType<typeof socketOf>> } =>
         entry.socket !== null,
     )
+
+  // 0. Native skins (S3): the delivered static/rigid export cannot
+  // represent weights, so a skinned document is reported unavailable for
+  // static delivery instead of silently passing as plain geometry. The
+  // delivered model is the full document, so every skin counts.
+  const skinnedDescendants = [...(document.skins ?? [])]
+  if (skinnedDescendants.length > 0) {
+    checks.push({
+      id: 'static-export',
+      status: 'unavailable',
+      message: `static export refused: part(s) ${skinnedDescendants.map((s) => `"${s.partId}"`).join(', ')} carry native skin data the static/rigid exporter cannot represent (weights would be silently dropped)`,
+      nodeIds: skinnedDescendants.map((s) => s.partId),
+      totalCount: skinnedDescendants.length,
+    })
+    diagnostics.push({
+      code: 'skinned-export-unsupported',
+      message: `skinned part(s) ${skinnedDescendants.map((s) => `"${s.partId}" (${s.rows.length} weight rows)`).join(', ')}; static export is refused until the skin-aware exporter is used — unbind explicitly or export unskinned geometry`,
+      nodeIds: skinnedDescendants.map((s) => s.partId),
+    })
+  }
 
   // 1. Ground contacts against the declared plane (horizontal world
   // plane through the profile origin's world position).
@@ -363,60 +430,185 @@ export function analyzeAsset(
     })
   }
 
-  // 6. Export limits on the scoped root document.
+  // 6. Export limits, measured on a read-only measurement view of the
+  // selected subtree — never on the file-producing static scope
+  // (`scopeDocumentToGroup`), which rejects Shared Rig intersections.
+  // Measuring a rigged asset therefore counts the geometry a model-only
+  // delivery of that scope contains, without slicing the rig.
+  const selectedPartIdSet = new Set(descendantPartIds)
+  const excludedPartIds = document.parts
+    .map((part) => part.id)
+    .filter((id) => !selectedPartIdSet.has(id))
+  const coverage: AssetCheckCoverage =
+    excludedPartIds.length === 0 ? 'full' : 'partial'
+  const measurementScope =
+    coverage === 'full' ? 'delivered-document' : 'selected-root'
+
+  // A selected root that intersects the Shared Rig without being its
+  // root is a partial rig cut: its geometry can be measured read-only,
+  // but no static subgroup export of it exists.
+  const rig = document.sharedRig
+  const subtreeGroupIdSet = new Set(subtreeGroupIds(document, rootGroupId))
+  const ancestorGroupIdSet = new Set<string>()
+  {
+    let cursor = root.parentGroupId
+    const groupsById = new Map(document.groups.map((g) => [g.id, g]))
+    while (cursor !== null && groupsById.has(cursor) && !ancestorGroupIdSet.has(cursor)) {
+      ancestorGroupIdSet.add(cursor)
+      cursor = groupsById.get(cursor)?.parentGroupId ?? null
+    }
+  }
+  const rigGroupIds =
+    rig === undefined
+      ? []
+      : [rig.rootGroupId, ...rig.controls.map((control) => control.groupId)]
+  const intersectsRig = rigGroupIds.some(
+    (id) => subtreeGroupIdSet.has(id) || ancestorGroupIdSet.has(id),
+  )
+  const partialRigCut =
+    rig !== undefined && intersectsRig && rootGroupId !== rig.rootGroupId
+
+  const measurement: AssetCheckMeasurement = {
+    state: 'skipped',
+    scope: measurementScope,
+    coverage,
+    meshes: null,
+    surfaces: null,
+    deliveredMeshes: null,
+    deliveredSurfaces: null,
+    limits: {
+      ...(limits.maxMeshes !== undefined ? { maxMeshes: limits.maxMeshes } : {}),
+      ...(limits.maxSurfaces !== undefined
+        ? { maxSurfaces: limits.maxSurfaces }
+        : {}),
+    },
+    exceededFields: [],
+  }
+
   if (limits.maxMeshes === undefined && limits.maxSurfaces === undefined) {
+    measurement.reason = 'no mesh/surface limits supplied'
     checks.push({
       id: 'export-limits',
       status: 'skipped',
-      message: 'no mesh/surface limits supplied',
+      message: 'no mesh/surface limits supplied; export geometry not measured',
       nodeIds: [],
       totalCount: 0,
     })
+  } else if (descendantParts.length === 0) {
+    measurement.state = 'unavailable'
+    measurement.reason =
+      'selected subtree contains no parts to measure'
+    checks.push({
+      id: 'export-limits',
+      status: 'unavailable',
+      message: `export measurement unavailable: ${measurement.reason}`,
+      nodeIds: [rootGroupId],
+      totalCount: 1,
+    })
   } else {
     let counts: ReturnType<typeof countModelExport> | null = null
-    let scopeError: string | null = null
+    let countError: string | null = null
     try {
-      counts = countModelExport(scopeDocumentToGroup(document, rootGroupId))
+      counts = countModelExport(
+        measurementDocumentToGroup(document, rootGroupId),
+      )
     } catch (error) {
-      scopeError = error instanceof Error ? error.message : 'export scope unavailable'
+      countError =
+        error instanceof Error ? error.message : 'export measurement failed'
     }
     if (counts === null) {
+      measurement.state = 'unavailable'
+      measurement.reason = countError ?? 'export measurement failed'
       checks.push({
         id: 'export-limits',
-        status: 'fail',
-        message: scopeError ?? 'export scope unavailable',
+        status: 'unavailable',
+        message: `export measurement unavailable: ${measurement.reason}`,
         nodeIds: [rootGroupId],
         totalCount: 1,
       })
     } else {
+      measurement.state = 'measured'
+      measurement.meshes = counts.meshes
+      measurement.surfaces = counts.primitives
+      if (coverage === 'partial') {
+        try {
+          const delivered = countModelExport(document)
+          measurement.deliveredMeshes = delivered.meshes
+          measurement.deliveredSurfaces = delivered.primitives
+        } catch {
+          // Delivered counts stay null; the partial-coverage diagnostic
+          // below still reports the part-level shortfall.
+        }
+      } else {
+        measurement.deliveredMeshes = counts.meshes
+        measurement.deliveredSurfaces = counts.primitives
+      }
+
       const problems: string[] = []
       if (limits.maxMeshes !== undefined && counts.meshes > limits.maxMeshes) {
+        measurement.exceededFields.push('maxMeshes')
         problems.push(
-          `meshes ${counts.meshes} exceeds limit ${limits.maxMeshes}`,
+          `maxMeshes exceeded: meshes ${counts.meshes} exceeds limit ${limits.maxMeshes}`,
         )
       }
       if (limits.maxSurfaces !== undefined && counts.primitives > limits.maxSurfaces) {
+        measurement.exceededFields.push('maxSurfaces')
         problems.push(
-          `surfaces ${counts.primitives} exceeds limit ${limits.maxSurfaces}`,
+          `maxSurfaces exceeded: surfaces ${counts.primitives} exceeds limit ${limits.maxSurfaces}`,
         )
       }
+      const deliveredNote =
+        coverage === 'partial' && measurement.deliveredMeshes !== null
+          ? `; partial coverage: delivered document has ${measurement.deliveredMeshes} meshes, ${measurement.deliveredSurfaces} surfaces`
+          : ''
       checks.push({
         id: 'export-limits',
-        status: problems.length === 0 ? 'pass' : 'fail',
+        // A measured overage always fails. A partial rig cut can never
+        // pass as a deliverable scope: within limits it is only
+        // incomplete (measured read-only, not statically exportable).
+        status:
+          problems.length > 0 ? 'fail' : partialRigCut ? 'incomplete' : 'pass',
         message:
-          problems.length === 0
+          (problems.length === 0
             ? `meshes ${counts.meshes}, surfaces ${counts.primitives} within limits`
-            : problems.join('; '),
+            : problems.join('; ')) + deliveredNote,
         nodeIds: problems.length === 0 ? [] : [rootGroupId],
         totalCount: problems.length === 0 ? 0 : 1,
       })
     }
   }
 
+  if (coverage === 'partial') {
+    diagnostics.push({
+      code: 'partial-coverage',
+      message:
+        `measured scope covers ${descendantPartIds.length} of ${document.parts.length} document part(s) under root "${rootGroupId}"; ` +
+        `the delivered model-only document includes ${excludedPartIds.length} part(s) outside the selected root` +
+        (measurement.deliveredMeshes !== null
+          ? ` (delivered: ${measurement.deliveredMeshes} meshes, ${measurement.deliveredSurfaces} surfaces)`
+          : ''),
+      nodeIds: excludedPartIds.slice(0, MAX_LISTED_NODE_IDS),
+    })
+  }
+  if (partialRigCut) {
+    diagnostics.push({
+      code: 'partial-shared-rig',
+      message:
+        `selected root "${rootGroupId}" intersects the Shared Rig but is not its root ("${rig!.rootGroupId}"); ` +
+        'static subgroup export of this scope is rejected — counts are a read-only measurement of the selected subtree, not a sliced rig export',
+      nodeIds: [rootGroupId],
+    })
+  }
+
   return {
     rootGroupId,
     assetId: profile?.assetId ?? null,
+    // Legacy verdict: only a hard `fail` check fails it. `incomplete`,
+    // `unavailable` and `skipped` are reported explicitly via
+    // coverage/measurement instead of being folded into `pass`.
     pass: checks.every((check) => check.status !== 'fail'),
+    coverage,
+    measurement,
     checks,
     diagnostics: diagnostics.slice(0, MAX_DIAGNOSTICS),
   }

@@ -2091,7 +2091,7 @@ mod tests {
         );
         assert_eq!(checkout.catalog_fingerprint, embedded.catalog_fingerprint);
         let capabilities = extract_capabilities(&embedded.apply_edits_schema);
-        assert_eq!(capabilities.command_count, 131);
+        assert_eq!(capabilities.command_count, 137);
         assert_eq!(capabilities.command_count, capabilities.command_types.len());
         assert!(capabilities
             .command_types

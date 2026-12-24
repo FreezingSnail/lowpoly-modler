@@ -1,0 +1,7 @@
+{
+  "familyId": "flexible-chain",
+  "sources": { "hose": "hose.lowpoly" },
+  "models": [{ "id": "hose", "profile": "skeletal", "sourceId": "hose" }],
+  "libraries": [{ "id": "bend", "profile": "skeletal", "sourceId": "hose" }],
+  "modules": []
+}

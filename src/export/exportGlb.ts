@@ -53,9 +53,18 @@ import {
 import { createAnimatedClips } from './projectAnimationExport'
 import { glbAssetExtrasForDocument } from './lightingLimitations'
 import {
+  compareDecodedGlbGeometry,
+  consolidateRigidGeometry,
+  type ConsolidateRigidGeometryOptions,
+  type DecodedGlbComparison,
+  type RigidConsolidationResult,
+} from './rigidConsolidation'
+import {
   createRuntimeNameAllocator,
   sanitizeRuntimeName,
 } from './runtimeNames'
+import { nativeSkinRecords, skinnedExportBlockReason } from '../editor/partSkin'
+import { isSkeletalSharedRig } from '../editor/sharedRig'
 import {
   assertSharedRigCompatible,
   SharedRigExportError,
@@ -65,7 +74,19 @@ import {
   validateAnimationLibraryClipSelection,
   type ExportProjectGlbOptions,
   type GlbExportMode,
+  type GlbExportProfile,
 } from './sharedRigExport'
+import {
+  buildSkeletalSkinAttributes,
+  familyInverseBindMatrices,
+  planSkeletalExport,
+  skeletalLibraryExpectation,
+  skeletalLibrarySkinName,
+  summarizeSkeletalExport,
+  validateSkeletalLibraryBytes,
+  type SkeletalExportCounts,
+  type SkeletalExportPlan,
+} from './skeletalExport'
 
 export {
   SharedRigExportError,
@@ -82,19 +103,70 @@ export {
   validateAnimationLibraryClipSelection,
 } from './sharedRigExport'
 export type {
+  ConsolidateRigidGeometryExportOptions,
   ExportProjectGlbOptions,
   GlbExportMode,
+  GlbExportProfile,
   SharedRigClipEligibility,
   SharedRigClipIneligibilityReason,
   SharedRigControlExportPath,
   SharedRigExportErrorCode,
 } from './sharedRigExport'
+export {
+  compareDecodedGlbGeometry,
+  consolidateRigidGeometry,
+  summarizeDecodedGlb,
+} from './rigidConsolidation'
+export type {
+  ConsolidateRigidGeometryOptions,
+  DecodedGlbComparison,
+  DecodedGlbSummary,
+  RigidConsolidationExclusion,
+  RigidConsolidationExclusionReason,
+  RigidConsolidationMerge,
+  RigidConsolidationResult,
+} from './rigidConsolidation'
 
 const GLB_EXPORT_MODES: ReadonlySet<string> = new Set<GlbExportMode>([
   'model-with-animations',
   'model-only',
   'animation-library',
 ])
+
+const GLB_EXPORT_PROFILES: ReadonlySet<string> = new Set<GlbExportProfile>([
+  'rigid',
+  'skeletal',
+])
+
+export {
+  assertSkeletalPairCompatible,
+  buildSkeletalSkinAttributes,
+  canonicalSkeletalJointOrder,
+  compareSkeletalModelAndLibrary,
+  describeGlbProfile,
+  evaluateSkeletalImporterEvidence,
+  familyInverseBindMatrices,
+  familyJointRestMatrices,
+  parseGlbBytes,
+  planSkeletalExport,
+  skeletalLibraryExpectation,
+  skeletalLibrarySkinName,
+  skeletalLibraryTracks,
+  summarizeSkeletalExport,
+  validateSkeletalLibraryBytes,
+} from './skeletalExport'
+export type {
+  GlbArtifactDescription,
+  GlbArtifactProfile,
+  SkeletalExportCounts,
+  SkeletalExportPlan,
+  SkeletalImporterEvidence,
+  SkeletalJointPlan,
+  SkeletalLibraryExpectation,
+  SkeletalLibraryValidation,
+  SkeletalPartPlan,
+  SkeletalSkinAttributes,
+} from './skeletalExport'
 
 /** A scene built for export plus the resources that must be released. */
 export interface ExportScene {
@@ -399,6 +471,18 @@ interface CreatePartMeshOptions {
    * so each page resolves once; omitted leaves every bucket flat.
    */
   normalResolver?: ExportNormalResolver
+  /**
+   * S5: when present the mesh is a `THREE.SkinnedMesh` bound to this
+   * skeleton (per-mesh inverse binds live on the skeleton), the geometry
+   * gains JOINTS_0/WEIGHTS_0 attributes in derived corner order, and the
+   * mesh node matrix is identity — the bind transform rides the inverse
+   * binds, never a second node transform.
+   */
+  skin?: {
+    skeleton: THREE.Skeleton
+    skinIndex: Uint16Array
+    skinWeight: Float32Array
+  }
 }
 
 interface ExportBucket {
@@ -680,14 +764,48 @@ function createPartMesh(
     derived.geometry.setIndex(indices)
   }
 
-  const mesh = new THREE.Mesh(derived.geometry, materials)
+  if (options.skin !== undefined) {
+    const positionCount = (derived.geometry.getAttribute('position') as THREE.BufferAttribute).count
+    if (
+      options.skin.skinIndex.length !== positionCount * 4 ||
+      options.skin.skinWeight.length !== positionCount * 4
+    ) {
+      throw new SharedRigExportError(
+        'skinned-export-unsupported',
+        `Part "${part.id}" skin attribute length does not match its derived corner count (${positionCount})`,
+      )
+    }
+    derived.geometry.setAttribute(
+      'skinIndex',
+      new THREE.BufferAttribute(options.skin.skinIndex, 4),
+    )
+    derived.geometry.setAttribute(
+      'skinWeight',
+      new THREE.BufferAttribute(options.skin.skinWeight, 4),
+    )
+  }
+
+  const mesh =
+    options.skin === undefined
+      ? new THREE.Mesh(derived.geometry, materials)
+      : new THREE.SkinnedMesh(derived.geometry, materials)
+  if (options.skin !== undefined && mesh instanceof THREE.SkinnedMesh) {
+    // Identity bind matrix: exported inverse binds are
+    // skeleton.boneInverses · bindMatrix = boneInverses verbatim.
+    mesh.bind(options.skin.skeleton, new THREE.Matrix4())
+  }
   mesh.name = options.name ?? part.name
   // B3: GLTFExporter serializes object.userData verbatim as node extras.
   if (part.extras !== undefined) {
     mesh.userData = cloneJsonRecord(part.extras)
   }
 
-  if (options.pivotOffset === undefined) {
+  if (options.skin !== undefined) {
+    // S5: part-local geometry + inverse binds carry the rest placement;
+    // an identity mesh node avoids a double transform in engines.
+    mesh.matrixAutoUpdate = false
+    mesh.matrix.identity()
+  } else if (options.pivotOffset === undefined) {
     mesh.matrixAutoUpdate = false
     mesh.matrix.copy(createNodeLocalMatrix(part))
   } else {
@@ -722,7 +840,25 @@ function createGroupObject(group: GroupRecord): THREE.Group {
 /**
  * Build the asset-only scene. Call `dispose` once the export has completed.
  */
-export function createExportScene(document: ProjectDocument): ExportScene {
+export interface CreateExportSceneOptions {
+  /** O1 opt-in rigid consolidation projection (default off, byte-identical). */
+  consolidateRigidGeometry?: boolean | ConsolidateRigidGeometryOptions
+}
+
+function maybeConsolidateRigid(
+  document: ProjectDocument,
+  option: CreateExportSceneOptions['consolidateRigidGeometry'],
+): ProjectDocument {
+  if (option === undefined || option === false) return document
+  const options = option === true ? {} : option
+  return consolidateRigidGeometry(document, options).document
+}
+
+export function createExportScene(
+  document: ProjectDocument,
+  options: CreateExportSceneOptions = {},
+): ExportScene {
+  document = maybeConsolidateRigid(document, options.consolidateRigidGeometry)
   if (document.sharedRig !== undefined) {
     // A declared rig always builds through the shared carrier subtree so
     // model-only exports expose the same stable control paths as the
@@ -927,10 +1063,21 @@ export function applyGlbImageNames(buffer: ArrayBuffer): ArrayBuffer {
   })
 }
 
+export interface SkeletalLibrarySkinDeclaration {
+  joints: readonly THREE.Object3D[]
+  inverseBindMatrices: readonly THREE.Matrix4[]
+  name: string
+}
+
 async function serializeBuiltScene(
   built: ExportScene,
   animations: readonly THREE.AnimationClip[] = [],
-  sceneOptions: { trs?: boolean; assetExtras?: JsonRecord } = {},
+  sceneOptions: {
+    trs?: boolean
+    assetExtras?: JsonRecord
+    /** S6: append a mesh-free skin declaration after normal write (S0). */
+    skeletalLibrarySkin?: SkeletalLibrarySkinDeclaration
+  } = {},
 ): Promise<ArrayBuffer> {
   try {
     const options: Record<string, unknown> = { binary: true }
@@ -944,10 +1091,42 @@ async function serializeBuiltScene(
     if (animations.length > 0) {
       options.animations = animations
     }
-    const result: unknown = await new GLTFExporter().parseAsync(
-      built.scene,
-      options,
-    )
+    const exporter = new GLTFExporter()
+    if (sceneOptions.skeletalLibrarySkin !== undefined) {
+      const declaration = sceneOptions.skeletalLibrarySkin
+      exporter.register((writer) => ({
+        afterParse() {
+          const w = writer as unknown as {
+            json: Record<string, any>
+            nodeMap: Map<unknown, number>
+            processAccessor: (attribute: THREE.BufferAttribute) => number
+          }
+          const jointIndices = declaration.joints.map((joint) => {
+            const index = w.nodeMap.get(joint)
+            if (index === undefined) {
+              throw new SharedRigExportError(
+                'skinned-export-unsupported',
+                `Skeletal library skin declaration: joint "${joint.name}" was not written as a glTF node`,
+              )
+            }
+            return index
+          })
+          const flat = new Float32Array(
+            declaration.inverseBindMatrices.flatMap((m) => Array.from(m.elements)),
+          )
+          w.json.skins = [
+            ...(w.json.skins ?? []),
+            {
+              inverseBindMatrices: w.processAccessor(new THREE.BufferAttribute(flat, 16)),
+              joints: jointIndices,
+              skeleton: jointIndices[0],
+              name: declaration.name,
+            },
+          ]
+        },
+      }))
+    }
+    const result: unknown = await exporter.parseAsync(built.scene, options)
     if (!(result instanceof ArrayBuffer)) {
       throw new Error('GLB export did not produce a binary ArrayBuffer')
     }
@@ -957,6 +1136,28 @@ async function serializeBuiltScene(
       : injectGlbAssetExtras(named, sceneOptions.assetExtras)
   } finally {
     built.dispose()
+  }
+}
+
+/**
+ * Rigid consolidation projects geometry and cannot combine with the
+ * skeletal export (which carries per-vertex skin attributes). Every
+ * export wrapper must enforce this before projecting — clearing the
+ * option for an inner call would otherwise silently bypass the gate.
+ */
+function assertSkeletalConsolidationAllowed(
+  profile: string | undefined,
+  consolidateRigidGeometry: ExportProjectGlbOptions['consolidateRigidGeometry'],
+): void {
+  if (
+    profile === 'skeletal' &&
+    consolidateRigidGeometry !== undefined &&
+    consolidateRigidGeometry !== false
+  ) {
+    throw new SharedRigExportError(
+      'skinned-export-unsupported',
+      'Rigid geometry consolidation cannot be combined with the skeletal export; export without consolidation or use the rigid profile',
+    )
   }
 }
 
@@ -996,9 +1197,94 @@ export async function exportProjectGlb(
     )
   }
 
+  const profile = options.profile ?? 'rigid'
+  if (!GLB_EXPORT_PROFILES.has(profile)) {
+    throw new SharedRigExportError(
+      'invalid-export-mode',
+      `Unknown GLB export profile "${String(profile)}" · expected "rigid" or "skeletal"`,
+    )
+  }
+  if (profile === 'skeletal') {
+    // S5 bundled/model-only + S6 mesh-free skin-declared animation
+    // library (Godot 4.7.2 animation_library profile). Rigid
+    // consolidation (which projects geometry) cannot combine with skins.
+    assertSkeletalConsolidationAllowed(profile, options.consolidateRigidGeometry)
+    if (mode === 'animation-library') {
+      if (!isSkeletalSharedRig(document.sharedRig)) {
+        throw new SharedRigExportError(
+          'skinned-export-unsupported',
+          document.sharedRig !== undefined
+            ? `Mixed export profiles refused: this document declares a rigid (rigid-v1) Shared Rig "${document.sharedRig.exportNamespace}"; a skeletal animation library requires a skin-v1 rig — export the legacy rigid library with profile "rigid" or convert the rig to skin-v1`
+            : 'Mixed export profiles refused: a skeletal animation library requires a skin-v1 Shared Rig; this document declares none — export the legacy rigid library with profile "rigid" or capture a skin-v1 rig',
+        )
+      }
+      const selected = validateAnimationLibraryClipSelection(document, options.clipIds)
+      const selectedIds = new Set(selected.map((clip) => clip.id))
+      // Direct part keys and other non-joint targets are already refused
+      // by library eligibility (targets must be registered controls);
+      // planSkeletalExport additionally refuses skinned-part tracks.
+      const clips = createAnimatedClips(document, { clipIds: selectedIds })
+      const plan = planSkeletalExport(document)
+      const built = createSkeletalLibraryScene(document, clips, plan)
+      const buffer = await serializeBuiltScene(built, built.animations, {
+        trs: true,
+        skeletalLibrarySkin: {
+          joints: plan.joints.map((j) => built.bonesByBinding.get(j.bindingName)!),
+          inverseBindMatrices: familyInverseBindMatrices(plan.joints),
+          name: skeletalLibrarySkinName(plan.definition.exportNamespace),
+        },
+      })
+      // Final-byte gate: the exact bytes must keep the skin declaration,
+      // canonical rests/binds, joint channels and zero geometry.
+      const validation = validateSkeletalLibraryBytes(
+        buffer,
+        skeletalLibraryExpectation(plan, built.animations.map((clip) => clip.name), clips),
+      )
+      if (!validation.ok) {
+        throw new SharedRigExportError(
+          'skinned-export-unsupported',
+          `Skeletal animation-library export failed final-byte validation: ${validation.issues.join('; ')}`,
+        )
+      }
+      return buffer
+    }
+    const clips = mode === 'model-only' ? [] : createAnimatedClips(document)
+    const built = createSkeletalExportScene(document, clips)
+    return serializeBuiltScene(built, built.animations, {
+      trs: true,
+      assetExtras: glbAssetExtrasForDocument(document),
+    })
+  }
+
+  // S6 mixed-profile refusal: a legacy rigid library cannot drive a
+  // skeletal (skin-v1) model and vice versa. Rigid libraries stay
+  // available for rigid-v1 documents (unchanged bytes).
+  if (
+    mode === 'animation-library' &&
+    (isSkeletalSharedRig(document.sharedRig) || nativeSkinRecords(document).length > 0)
+  ) {
+    throw new SharedRigExportError(
+      'skinned-export-unsupported',
+      'Mixed export profiles refused: this document is skeletal (skin-v1); the rigid animation-library profile would drop the skin declaration and Godot could not resolve its tracks — export the skeletal library with profile "skeletal" (mesh-free skin-declared, Godot 4.7.2 animation_library) or export the bundled skeletal model',
+    )
+  }
+
+  // S3: the static/rigid serializer has no skin attributes, so exporting a
+  // skinned document here would silently serialize weighted geometry as
+  // static. Refuse explicitly until the skin-aware (skeletal) exporter lands.
+  // The animation-library mode carries no meshes, so skins are not dropped.
+  if (mode !== 'animation-library') {
+    assertNoSkinnedStaticExport(document)
+  }
+
   if (mode === 'animation-library') {
     return exportProjectGlbAnimationLibrary(document, options.clipIds)
   }
+
+  // O1: opt-in projection on a clone; the caller's document (and therefore
+  // the default-off bytes) is untouched. Keyed/protected parts are never
+  // merged away, so clip resolution below sees the same carriers.
+  document = maybeConsolidateRigid(document, options.consolidateRigidGeometry)
 
   if (mode === 'model-only') {
     if (document.sharedRig !== undefined) {
@@ -1046,8 +1332,59 @@ export async function exportProjectGlb(
 /** Model-only wrapper: rest model, no clips, stable shared paths if declared. */
 export async function exportProjectGlbModelOnly(
   document: ProjectDocument,
+  options: Omit<ExportProjectGlbOptions, 'mode'> = {},
 ): Promise<ArrayBuffer> {
-  return exportProjectGlb(document, { mode: 'model-only' })
+  return exportProjectGlb(document, { ...options, mode: 'model-only' })
+}
+
+export interface ConsolidationExportReport {
+  /** Consolidated GLB bytes (empty array when consolidation was off). */
+  buffer: ArrayBuffer
+  /** Pure projection report; null when consolidation was not requested. */
+  consolidation: RigidConsolidationResult | null
+  /** Decoded before/after comparison; null when consolidation was off. */
+  comparison: DecodedGlbComparison | null
+}
+
+/**
+ * Export with the O1 opt-in consolidation and a decoded measurement
+ * report: the projection (`consolidateRigidGeometry`) plus a world-space
+ * comparison of the decoded consolidated GLB against the decoded legacy
+ * GLB (triangles, winding, UVs, material bindings, bounds, counts).
+ * With `consolidateRigidGeometry` unset/false this is exactly
+ * {@link exportProjectGlb} with null report fields.
+ */
+export async function exportProjectGlbWithConsolidationReport(
+  document: ProjectDocument,
+  options: ExportProjectGlbOptions = {},
+): Promise<ConsolidationExportReport> {
+  assertSkeletalConsolidationAllowed(options.profile, options.consolidateRigidGeometry)
+  const mode = options.mode ?? 'model-with-animations'
+  const requested = options.consolidateRigidGeometry
+  if (
+    requested === undefined ||
+    requested === false ||
+    mode === 'animation-library'
+  ) {
+    const buffer = await exportProjectGlb(document, options)
+    return { buffer, consolidation: null, comparison: null }
+  }
+  // Thread the caller's structured protection options through the planner
+  // and export the projected document it returns, so the report can never
+  // diverge from the bytes that were actually written.
+  const consolidationOptions: ConsolidateRigidGeometryOptions =
+    requested === true ? {} : requested
+  const consolidation = consolidateRigidGeometry(document, consolidationOptions)
+  const buffer = await exportProjectGlb(consolidation.document, {
+    ...options,
+    consolidateRigidGeometry: false,
+  })
+  const before = await exportProjectGlb(document, { ...options, consolidateRigidGeometry: false })
+  return {
+    buffer,
+    consolidation,
+    comparison: compareDecodedGlbGeometry(before, buffer),
+  }
 }
 
 /**
@@ -1059,6 +1396,17 @@ export async function exportProjectGlbAnimationLibrary(
   document: ProjectDocument,
   clipIds: readonly string[] | undefined,
 ): Promise<ArrayBuffer> {
+  // Profile-correct delegation: this legacy wrapper must never emit a
+  // rigid library for a skeletal (skin-v1/skinned) document — that
+  // would drop the skin declaration (mixed-profile drift). Skeletal
+  // documents go through the gated skeletal library path.
+  if (isSkeletalSharedRig(document.sharedRig) || nativeSkinRecords(document).length > 0) {
+    return exportProjectGlb(document, {
+      profile: 'skeletal',
+      mode: 'animation-library',
+      ...(clipIds !== undefined ? { clipIds } : {}),
+    })
+  }
   const selected = validateAnimationLibraryClipSelection(document, clipIds)
   const clips = createAnimatedClips(document, {
     clipIds: new Set(selected.map((clip) => clip.id)),
@@ -1274,7 +1622,9 @@ function makeDispose(
 export function createAnimatedExportScene(
   document: ProjectDocument,
   clips: readonly AnimatedClip[],
+  options: CreateExportSceneOptions = {},
 ): AnimatedExportScene {
+  document = maybeConsolidateRigid(document, options.consolidateRigidGeometry)
   if (document.sharedRig !== undefined) {
     return createSharedRigExportScene(document, clips, { includeMeshes: true })
   }
@@ -1601,6 +1951,253 @@ export function createSharedRigExportScene(
   }
 }
 
+export interface SkeletalExportScene extends AnimatedExportScene {
+  plan: SkeletalExportPlan
+  counts: SkeletalExportCounts
+}
+
+/**
+ * S5 bundled skeletal scene: canonical joint `THREE.Bone` hierarchy under
+ * the identity `<namespace>_Rig` container, one joint-local contents node
+ * per joint (`T(-pivot)`) for rigid attachments, skinned meshes bound at
+ * the scene root with identity node transforms, and clips retargeted from
+ * control carriers to joint-local TRS (position minus parent pivot).
+ * Throws `skinned-export-unsupported` naming the offending
+ * part/vertex/joint/clip for anything unrepresentable.
+ */
+export function createSkeletalExportScene(
+  document: ProjectDocument,
+  clips: readonly AnimatedClip[] = [],
+): SkeletalExportScene {
+  assertSharedRigCompatible(document)
+  const plan = planSkeletalExport(document)
+  const counts = summarizeSkeletalExport(document)
+  const jointGroupIds = new Set(plan.joints.map((j) => j.groupId))
+  const skinnedByPart = new Map(plan.parts.map((p) => [p.partId, p] as const))
+
+  const scene = new THREE.Scene()
+  scene.name = document.name
+  const resources = {
+    geometries: [] as THREE.BufferGeometry[],
+    materials: [] as THREE.Material[],
+    textures: [] as THREE.DataTexture[],
+  }
+  const materialCache = createExportMaterialCache(document.materials ?? [])
+  const normalResolver = createExportNormalResolver(document)
+  const texturesById = new Map<string, THREE.DataTexture>()
+  const textureFor = (textureId: string): THREE.Texture | null => {
+    const existing = texturesById.get(textureId)
+    if (existing !== undefined) return existing
+    const record = document.textures.find((t) => t.id === textureId)
+    if (record === undefined) return null
+    const texture = createExportTexture(record)
+    texturesById.set(textureId, texture)
+    resources.textures.push(texture)
+    return texture
+  }
+
+  const containerName = sharedRigContainerName(plan.definition)
+  const reservedNames = [
+    containerName,
+    ...plan.joints.map((j) => j.bindingName),
+    ...plan.joints.map((j) => sharedRigContentsName({ bindingName: j.bindingName })),
+  ]
+  const allocateName = createRuntimeNameAllocator('Node', reservedNames)
+
+  const container = new THREE.Group()
+  container.name = containerName
+  container.updateMatrix()
+  scene.add(container)
+
+  const bones = new Map<string, THREE.Bone>()
+  const contentsByGroup = new Map<string, THREE.Group>()
+  for (const joint of plan.joints) {
+    const bone = new THREE.Bone()
+    bone.name = joint.bindingName
+    bone.position.set(joint.localPosition.x, joint.localPosition.y, joint.localPosition.z)
+    bone.quaternion.copy(normalizeQuaternion(joint.rest.rotation))
+    bone.scale.set(joint.rest.scale.x, joint.rest.scale.y, joint.rest.scale.z)
+    bone.updateMatrix()
+    const contents = new THREE.Group()
+    contents.name = sharedRigContentsName({ bindingName: joint.bindingName })
+    contents.position.set(-joint.rest.pivot.x, -joint.rest.pivot.y, -joint.rest.pivot.z)
+    contents.updateMatrix()
+    bone.add(contents)
+    bones.set(joint.bindingName, bone)
+    contentsByGroup.set(joint.groupId, contents)
+  }
+  for (const joint of plan.joints) {
+    const bone = bones.get(joint.bindingName)!
+    if (joint.parentBinding === null) {
+      container.add(bone)
+    } else {
+      bones.get(joint.parentBinding)!.add(bone)
+    }
+  }
+
+  const carriers = new Map<string, THREE.Object3D>()
+  for (const joint of plan.joints) carriers.set(joint.groupId, bones.get(joint.bindingName)!)
+
+  const outputNames = new Map<string, { carrier: string; body: string }>()
+  for (const group of document.groups) {
+    if (jointGroupIds.has(group.id)) continue
+    const base = sanitizeRuntimeName(group.name, 'Node')
+    outputNames.set(group.id, {
+      carrier: allocateName(base),
+      body: allocateName(`${base} body`),
+    })
+  }
+  const skinnedMeshNames = new Map<string, string>()
+  for (const part of document.parts) {
+    if (skinnedByPart.has(part.id)) {
+      skinnedMeshNames.set(part.id, allocateName(sanitizeRuntimeName(part.name, 'Node')))
+      continue
+    }
+    const base = sanitizeRuntimeName(part.name, 'Node')
+    outputNames.set(part.id, {
+      carrier: allocateName(base),
+      body: allocateName(`${base} body`),
+    })
+  }
+
+  const bodies = new Map<string, THREE.Object3D>()
+  for (const group of document.groups) {
+    if (jointGroupIds.has(group.id)) continue
+    const names = outputNames.get(group.id)!
+    const carrier = new THREE.Group()
+    configureCarrier(carrier, group, names.carrier)
+    if (group.extras !== undefined) carrier.userData = cloneJsonRecord(group.extras)
+    const body = new THREE.Group()
+    body.name = names.body
+    body.position.set(-group.pivot.x, -group.pivot.y, -group.pivot.z)
+    body.updateMatrix()
+    carrier.add(body)
+    carriers.set(group.id, carrier)
+    bodies.set(group.id, body)
+  }
+
+  const orderedBones = plan.joints.map((j) => bones.get(j.bindingName)!)
+  for (const part of document.parts) {
+    const partPlan = skinnedByPart.get(part.id)
+    if (partPlan !== undefined) {
+      const derived = derivePartGeometry(part, document.materials)
+      const facesById = new Map(part.mesh.faces.map((f) => [f.id, f] as const))
+      const cornerVertexIds: string[] = []
+      for (const triangle of derived.triangles) {
+        const face = facesById.get(triangle.faceId)
+        if (face === undefined) {
+          derived.geometry.dispose()
+          throw new SharedRigExportError(
+            'skinned-export-unsupported',
+            `Part "${part.id}" derived triangle references unknown face "${triangle.faceId}"`,
+          )
+        }
+        for (const cornerIndex of triangle.cornerIndices) {
+          const vertexId = face.vertexIds[cornerIndex]
+          if (vertexId === undefined) {
+            derived.geometry.dispose()
+            throw new SharedRigExportError(
+              'skinned-export-unsupported',
+              `Part "${part.id}" face "${face.id}" corner ${cornerIndex} has no source vertex`,
+            )
+          }
+          cornerVertexIds.push(vertexId)
+        }
+      }
+      const triangleCount = derived.triangles.length
+      derived.geometry.dispose()
+      if (triangleCount === 0) {
+        throw new SharedRigExportError(
+          'skinned-export-unsupported',
+          `Part "${part.id}" is skinned but derives no triangles; refusing to drop its skin silently`,
+        )
+      }
+      const attrs = buildSkeletalSkinAttributes(partPlan, cornerVertexIds, plan.joints.length)
+      const skeleton = new THREE.Skeleton(
+        orderedBones,
+        partPlan.inverseBindMatrices.map((m) => new THREE.Matrix4().fromArray([...m])),
+      )
+      const mesh = createPartMesh(part, textureFor, resources, {
+        name: skinnedMeshNames.get(part.id)!,
+        materials: document.materials,
+        materialCache,
+        normalResolver,
+        skin: { skeleton, skinIndex: attrs.skinIndex, skinWeight: attrs.skinWeight },
+      })
+      if (part.extras !== undefined) mesh.userData = cloneJsonRecord(part.extras)
+      scene.add(mesh)
+      continue
+    }
+    const names = outputNames.get(part.id)!
+    const carrier = new THREE.Group()
+    configureCarrier(carrier, part, names.carrier)
+    const body = createPartMesh(part, textureFor, resources, {
+      name: names.body,
+      pivotOffset: part.pivot,
+      materials: document.materials,
+      materialCache,
+      normalResolver,
+    })
+    carrier.add(body)
+    carriers.set(part.id, carrier)
+    bodies.set(part.id, body)
+  }
+
+  const attach = (nodeId: string, parentGroupId: string | null): void => {
+    const carrier = carriers.get(nodeId)!
+    const parentBody =
+      parentGroupId === null || jointGroupIds.has(parentGroupId)
+        ? null
+        : (bodies.get(parentGroupId) ?? null)
+    if (parentGroupId !== null && jointGroupIds.has(parentGroupId)) {
+      contentsByGroup.get(parentGroupId)!.add(carrier)
+    } else if (parentBody === null) {
+      scene.add(carrier)
+    } else {
+      parentBody.add(carrier)
+    }
+  }
+  for (const group of document.groups) {
+    if (!jointGroupIds.has(group.id)) attach(group.id, group.parentGroupId)
+  }
+  for (const part of document.parts) {
+    if (!skinnedByPart.has(part.id)) attach(part.id, part.parentGroupId)
+  }
+
+  scene.updateMatrixWorld(true)
+
+  // Joint-local animation: T(-c_parent)·T(p)·R·S — only translation shifts.
+  const jointByGroup = new Map(plan.joints.map((j) => [j.groupId, j] as const))
+  const jointClips: AnimatedClip[] = clips.map((clip) => ({
+    name: clip.name,
+    tracks: clip.tracks.map((track) => {
+      const joint = jointByGroup.get(track.nodeId)
+      if (joint === undefined) return track
+      return {
+        nodeId: track.nodeId,
+        keys: track.keys.map((key) => ({
+          ...key,
+          position: {
+            x: key.position.x - joint.parentPivot.x,
+            y: key.position.y - joint.parentPivot.y,
+            z: key.position.z - joint.parentPivot.z,
+          },
+        })),
+      }
+    }),
+  }))
+  const animations = buildAnimationClips(jointClips, carriers)
+
+  return {
+    scene,
+    carriers,
+    animations,
+    plan,
+    counts,
+    dispose: makeDispose(resources, materialCache, normalResolver),
+  }
+}
+
 /** Shared rig model scene: controls plus mesh attachments, with clips. */
 export function createSharedRigModelScene(
   document: ProjectDocument,
@@ -1623,13 +2220,132 @@ export function createSharedRigAnimationLibraryScene(
  * Export the project with resolved animation clips. The static path above is
  * unchanged for projects without tracks.
  */
+/**
+ * Refuse a static/rigid export of a document carrying well-formed native
+ * skin data (see `nativeSkinRecords`). Legacy O1 protection markers in the
+ * `skins` field are not native skin data and keep their existing export
+ * behavior.
+ */
+export function assertNoSkinnedStaticExport(document: ProjectDocument): void {
+  const native = nativeSkinRecords(document)
+  if (native.length === 0) return
+  const reason = skinnedExportBlockReason({ ...document, skins: native })
+  if (reason !== null) {
+    throw new SharedRigExportError('skinned-export-unsupported', reason)
+  }
+}
+
 export async function exportProjectGlbAnimated(
   document: ProjectDocument,
   clips: readonly AnimatedClip[],
 ): Promise<ArrayBuffer> {
+  assertNoSkinnedStaticExport(document)
   const built = createAnimatedExportScene(document, clips)
   return serializeBuiltScene(built, built.animations, {
     trs: document.sharedRig !== undefined,
     assetExtras: glbAssetExtrasForDocument(document),
+  })
+}
+
+/**
+ * S5 wrapper: bundled (or model-only) skinned GLB for a `skin-v1`
+ * document with persisted skins. Equivalent to
+ * `exportProjectGlb(document, { profile: 'skeletal', mode })`.
+ */
+export interface SkeletalLibraryScene extends AnimatedExportScene {
+  plan: SkeletalExportPlan
+  bonesByBinding: ReadonlyMap<string, THREE.Bone>
+}
+
+/**
+ * S6 skeletal library scene: the canonical joint hierarchy only — bone
+ * nodes with the same names/joint-local rests as the bundled model, no
+ * meshes/materials/textures and no contents nodes. Pair with
+ * {@link serializeBuiltScene}'s `skeletalLibrarySkin` declaration (the
+ * S0-proven mesh-free skin) so Godot's animation_library importer
+ * resolves channels to `Skeleton3D:<joint>`.
+ */
+export function createSkeletalLibraryScene(
+  document: ProjectDocument,
+  clips: readonly AnimatedClip[] = [],
+  planned?: SkeletalExportPlan,
+): SkeletalLibraryScene {
+  assertSharedRigCompatible(document)
+  const plan = planned ?? planSkeletalExport(document)
+  const scene = new THREE.Scene()
+  scene.name = document.name
+  const container = new THREE.Group()
+  container.name = sharedRigContainerName(plan.definition)
+  container.updateMatrix()
+  scene.add(container)
+  const bonesByBinding = new Map<string, THREE.Bone>()
+  for (const joint of plan.joints) {
+    const bone = new THREE.Bone()
+    bone.name = joint.bindingName
+    bone.position.set(joint.localPosition.x, joint.localPosition.y, joint.localPosition.z)
+    bone.quaternion.copy(normalizeQuaternion(joint.rest.rotation))
+    bone.scale.set(joint.rest.scale.x, joint.rest.scale.y, joint.rest.scale.z)
+    bone.updateMatrix()
+    bonesByBinding.set(joint.bindingName, bone)
+  }
+  for (const joint of plan.joints) {
+    const bone = bonesByBinding.get(joint.bindingName)!
+    if (joint.parentBinding === null) container.add(bone)
+    else bonesByBinding.get(joint.parentBinding)!.add(bone)
+  }
+  const carriers = new Map<string, THREE.Object3D>()
+  for (const joint of plan.joints) carriers.set(joint.groupId, bonesByBinding.get(joint.bindingName)!)
+  scene.updateMatrixWorld(true)
+  const jointByGroup = new Map(plan.joints.map((j) => [j.groupId, j] as const))
+  const jointClips: AnimatedClip[] = clips.map((clip) => ({
+    name: clip.name,
+    tracks: clip.tracks.map((track) => {
+      const joint = jointByGroup.get(track.nodeId)
+      if (joint === undefined) return track
+      return {
+        nodeId: track.nodeId,
+        keys: track.keys.map((key) => ({
+          ...key,
+          position: {
+            x: key.position.x - joint.parentPivot.x,
+            y: key.position.y - joint.parentPivot.y,
+            z: key.position.z - joint.parentPivot.z,
+          },
+        })),
+      }
+    }),
+  }))
+  const animations = buildAnimationClips(jointClips, carriers)
+  return {
+    scene,
+    carriers,
+    animations,
+    plan,
+    bonesByBinding,
+    dispose: () => {},
+  }
+}
+
+export async function exportProjectGlbSkeletal(
+  document: ProjectDocument,
+  options: Omit<ExportProjectGlbOptions, 'mode' | 'profile' | 'clipIds'> & {
+    mode?: GlbExportMode
+    clipIds?: readonly string[]
+  } = {},
+): Promise<ArrayBuffer> {
+  return exportProjectGlb(document, { ...options, profile: 'skeletal', mode: options.mode ?? 'model-with-animations' })
+}
+
+/** S6 wrapper: mesh-free skin-declared skeletal animation library. */
+export async function exportProjectGlbSkeletalLibrary(
+  document: ProjectDocument,
+  clipIds: readonly string[],
+  options: Omit<ExportProjectGlbOptions, 'mode' | 'profile' | 'clipIds'> = {},
+): Promise<ArrayBuffer> {
+  return exportProjectGlb(document, {
+    ...options,
+    profile: 'skeletal',
+    mode: 'animation-library',
+    clipIds,
   })
 }

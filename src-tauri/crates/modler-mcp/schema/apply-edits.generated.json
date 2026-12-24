@@ -34,6 +34,12 @@
     "set-group-pivot",
     "capture-shared-rig",
     "clear-shared-rig",
+    "bind-skin",
+    "set-skin-weights",
+    "bind-procedural-chain",
+    "transfer-weights",
+    "replace-component",
+    "exchange-weighted-module",
     "close-loop",
     "repeat-node-tracks",
     "set-edge-length",
@@ -295,6 +301,24 @@
             },
             {
               "$ref": "#/$defs/clearSharedRig"
+            },
+            {
+              "$ref": "#/$defs/bindSkin"
+            },
+            {
+              "$ref": "#/$defs/setSkinWeights"
+            },
+            {
+              "$ref": "#/$defs/bindProceduralChain"
+            },
+            {
+              "$ref": "#/$defs/transferWeights"
+            },
+            {
+              "$ref": "#/$defs/replaceComponent"
+            },
+            {
+              "$ref": "#/$defs/exchangeWeightedModule"
             },
             {
               "$ref": "#/$defs/closeLoop"
@@ -710,6 +734,24 @@
                   },
                   {
                     "$ref": "#/$defs/clearSharedRig"
+                  },
+                  {
+                    "$ref": "#/$defs/bindSkin"
+                  },
+                  {
+                    "$ref": "#/$defs/setSkinWeights"
+                  },
+                  {
+                    "$ref": "#/$defs/bindProceduralChain"
+                  },
+                  {
+                    "$ref": "#/$defs/transferWeights"
+                  },
+                  {
+                    "$ref": "#/$defs/replaceComponent"
+                  },
+                  {
+                    "$ref": "#/$defs/exchangeWeightedModule"
                   },
                   {
                     "$ref": "#/$defs/closeLoop"
@@ -2460,6 +2502,287 @@
           }
         },
         "description": "Removes the Shared Rig declaration only. Pivot groups, meshes and clips stay in the editable project; clearing an absent declaration is a no-op."
+      },
+      "bindSkin": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "rows"
+        ],
+        "properties": {
+          "type": {
+            "const": "bind-skin"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "rows": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2048,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "vertexId",
+                "influences"
+              ],
+              "properties": {
+                "vertexId": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "influences": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "bindingName",
+                      "weight"
+                    ],
+                    "properties": {
+                      "bindingName": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                      },
+                      "weight": {
+                        "type": "number",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "adoptFamilyRevision": {
+            "type": "boolean"
+          }
+        },
+        "description": "Binds (or rebinds) one part to the document Shared Rig with explicit per-vertex influence rows in one committed revision. Rebinding a part stamped with a differing family revision requires adoptFamilyRevision true."
+      },
+      "setSkinWeights": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId",
+          "operationId",
+          "mode"
+        ],
+        "properties": {
+          "type": {
+            "const": "set-skin-weights"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "operationId": {
+            "$ref": "#/$defs/stableId"
+          },
+          "mode": {
+            "enum": [
+              "rigid",
+              "two-joint",
+              "envelope"
+            ]
+          },
+          "bindingName": {
+            "$ref": "#/$defs/clipName"
+          },
+          "bindingA": {
+            "$ref": "#/$defs/clipName"
+          },
+          "bindingB": {
+            "$ref": "#/$defs/clipName"
+          },
+          "weightA": {
+            "type": "number"
+          },
+          "radius": {
+            "type": "number"
+          },
+          "vertexIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            }
+          },
+          "lockedVertexIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            }
+          }
+        },
+        "description": "Applies one scoped weight-authoring operation (W1) to the named vertices (default: all vertices of the part). rigid needs bindingName; two-joint needs bindingA/bindingB/weightA; envelope needs radius and uses the rig joint segments derived from the document. Provenance operationId must cover every touched vertex."
+      },
+      "bindProceduralChain": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "partId"
+        ],
+        "properties": {
+          "type": {
+            "const": "bind-procedural-chain"
+          },
+          "partId": {
+            "$ref": "#/$defs/referenceId"
+          }
+        },
+        "description": "Plans and binds one recipe-owned procedural loft part (W2) from its persisted longitudinal-loft recipe cross sections, in one committed revision. A part without a matching recipe rejects because row guessing across topology is refused."
+      },
+      "transferWeights": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "sourcePartId",
+          "targetPartId",
+          "maxDistance",
+          "minNormalDot"
+        ],
+        "properties": {
+          "type": {
+            "const": "transfer-weights"
+          },
+          "sourcePartId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "targetPartId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "maxDistance": {
+            "type": "number"
+          },
+          "minNormalDot": {
+            "type": "number"
+          },
+          "targetVertexIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            }
+          },
+          "sourceVertexIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            }
+          },
+          "sourceFaceIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            }
+          },
+          "sourceBindings": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            }
+          },
+          "allowedBindings": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/referenceId"
+            }
+          },
+          "adoptFamilyRevision": {
+            "type": "boolean"
+          }
+        },
+        "description": "Transfers weights (W3) from a skinned source part to a fitted target part in the same document by rest-space closest projection, bounded by explicit maxDistance and minNormalDot, in one committed revision."
+      },
+      "replaceComponent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "slotId",
+          "sourceRootId"
+        ],
+        "properties": {
+          "type": {
+            "const": "replace-component"
+          },
+          "slotId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "sourceRootId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "sourceId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "sourceRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expectedSourceRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rollDegrees": {
+            "type": "number"
+          },
+          "offset": {
+            "$ref": "#/$defs/vec3"
+          },
+          "prefix": {
+            "$ref": "#/$defs/stableId"
+          }
+        },
+        "description": "Replaces the occupant of one Shared Rig slot (R5) with a rigid component rooted at an existing group in the same document, in one committed revision. Cross-document sources stay with the native picker/component tools; no filesystem path is accepted."
+      },
+      "exchangeWeightedModule": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "slotId",
+          "sourceRootId"
+        ],
+        "properties": {
+          "type": {
+            "const": "exchange-weighted-module"
+          },
+          "slotId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "sourceRootId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "componentId": {
+            "$ref": "#/$defs/referenceId"
+          },
+          "sourceRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expectedSourceRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "prefix": {
+            "$ref": "#/$defs/stableId"
+          }
+        },
+        "description": "Extracts a weighted or rigid module from an existing donor root in the same document and exchanges it into the named rig slot (M1) in one committed revision, preserving the source skins under fresh ids."
       },
       "closeLoop": {
         "type": "object",

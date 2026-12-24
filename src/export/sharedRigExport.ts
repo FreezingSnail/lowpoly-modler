@@ -26,16 +26,63 @@ export type GlbExportMode =
   | 'model-only'
   | 'animation-library'
 
+/**
+ * GLB serializer profile. `'rigid'` (default) is the legacy carrier path —
+ * byte-identical output, and it refuses documents carrying native skins.
+ * `'skeletal'` selects the S5 bundled/model-only skinned path plus,
+ * since S6, the mesh-free skin-declared `animation-library` path
+ * (verified on Godot 4.7.2 `animation_library` importer, fps 120,
+ * trimming off, optimizer off). It requires a `skin-v1` rig with
+ * persisted skins. Mixing profiles (rigid library for a skeletal
+ * document or skeletal library for a rigid one) is refused explicitly;
+ * legacy rigid libraries remain available for rigid-v1 documents.
+ */
+export type GlbExportProfile = 'rigid' | 'skeletal'
+
+/**
+ * Structured form of the O1 consolidation opt-in (mirrors
+ * `ConsolidateRigidGeometryOptions` in `rigidConsolidation.ts` without a
+ * runtime dependency). `true` enables consolidation with default options;
+ * the object form additionally threads caller protection through the
+ * export path so protected/named nodes survive consolidation.
+ */
+export interface ConsolidateRigidGeometryExportOptions {
+  /** Part ids the caller declares externally addressed; never merged. */
+  protectedPartIds?: readonly string[]
+  /** Group ids whose whole subtree is protected. */
+  protectedGroupIds?: readonly string[]
+  /** Minimum compatible siblings required to merge a group. Default 2. */
+  minGroupSize?: number
+}
+
 /** Options for {@link exportProjectGlb} in `exportGlb.ts`. */
 export interface ExportProjectGlbOptions {
   /** Defaults to `'model-with-animations'`, the pre-rig exporter behavior. */
   mode?: GlbExportMode
+  /**
+   * Serializer profile, default `'rigid'` (legacy bytes unchanged). Pass
+   * `'skeletal'` for the bundled/model-only skinned export of a
+   * `skin-v1` document with persisted skins, or (S6) its mesh-free
+   * skin-declared `animation-library` export for sharing one clip file
+   * across model variants.
+   */
+  profile?: GlbExportProfile
   /**
    * Stored clip ids to export. Only valid with
    * `mode: 'animation-library'`; the library rejects unknown, duplicate,
    * empty and ineligible selections instead of silently omitting clips.
    */
   clipIds?: readonly string[]
+  /**
+   * O1 (opt-in, default off): consolidate eligible rigid sibling geometry
+   * via `consolidateRigidGeometry` on a projected copy before building the
+   * scene. Off (the default) the output is byte-identical to the legacy
+   * exporter. Ignored for `animation-library` (which carries no meshes).
+   * Use `exportProjectGlbWithConsolidationReport` for the merge report
+   * and decoded before/after counts. The object form threads
+   * `protectedPartIds`/`protectedGroupIds`/`minGroupSize` through.
+   */
+  consolidateRigidGeometry?: boolean | ConsolidateRigidGeometryExportOptions
 }
 
 export type SharedRigExportErrorCode =
@@ -46,6 +93,7 @@ export type SharedRigExportErrorCode =
   | 'incompatible-clip'
   | 'invalid-clip-selection'
   | 'invalid-export-mode'
+  | 'skinned-export-unsupported'
 
 /**
  * Structured export failure for Shared Rig requests. `code` mirrors the

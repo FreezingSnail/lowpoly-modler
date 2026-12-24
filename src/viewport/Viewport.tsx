@@ -1738,6 +1738,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       width: host.clientWidth,
       height: host.clientHeight,
       pixelRatio: renderer.getPixelRatio(),
+      // S4: overlay samples the scene's shared skin provider (one palette
+      // per rig/sample across surface + edges), not the singleton.
+      skinProvider: documentScene.skinEvaluationProvider,
     })
     // vxdf.3: transient editor-only surface ghosting; restored after each
     // frame so document/export materials are never changed between frames.

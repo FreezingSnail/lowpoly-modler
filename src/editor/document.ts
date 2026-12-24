@@ -14,6 +14,13 @@ import {
   validateSharedRigDefinition,
   type SharedRigDefinition,
 } from './sharedRig'
+import {
+  clonePartSkins,
+  validatePartSkinRecords,
+  type PartSkinRecord,
+} from './partSkin'
+
+export type { PartSkinRecord } from './partSkin'
 
 export const DOCUMENT_VERSION = 1
 
@@ -1743,6 +1750,13 @@ export interface ProjectDocument {
    */
   sharedRig?: SharedRigDefinition
   /**
+   * Native persistent skin records (S3, format v35): per-part weight rows
+   * keyed by source vertex id, the family stamp, and the rest snapshot at
+   * bind time. Omitted on legacy/unskinned documents — absence means no
+   * part is bound and legacy bytes stay identical.
+   */
+  skins?: PartSkinRecord[]
+  /**
    * Imported glTF `asset.extras` source contract (B3), published as GLB
    * root `asset.extras` on export. Absent means none.
    */
@@ -1783,6 +1797,7 @@ export interface CreateProjectOptions {
   textureSize?: TexturePageSize
   clips?: AnimationClip[]
   sharedRig?: SharedRigDefinition
+  skins?: PartSkinRecord[]
   assetExtras?: JsonRecord
   presentation?: ProjectPresentation
   instanceLinks?: InstanceLinkRecord[]
@@ -1857,6 +1872,9 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     ...(options.sharedRig === undefined
       ? {}
       : { sharedRig: cloneSharedRig(options.sharedRig) }),
+    ...(options.skins === undefined
+      ? {}
+      : { skins: clonePartSkins(options.skins) }),
     ...(options.assetExtras === undefined
       ? {}
       : { assetExtras: cloneJsonRecord(options.assetExtras) }),
@@ -5522,6 +5540,15 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
 
   if (value.sharedRig !== undefined) {
     issues.push(...validateSharedRigDefinition(value.sharedRig))
+  }
+
+  if (value.skins !== undefined) {
+    issues.push(...validatePartSkinRecords({
+      parts: Array.isArray(value.parts) ? (value.parts as PartRecord[]) : [],
+      groups: Array.isArray(value.groups) ? (value.groups as GroupRecord[]) : [],
+      sharedRig: value.sharedRig as SharedRigDefinition | undefined,
+      skins: value.skins as PartSkinRecord[],
+    }))
   }
 
   return issues

@@ -18,6 +18,7 @@ import { isPartHidden } from './editability'
 import { bevelEdgeEdit, type BevelSegments } from './bevelEdge'
 import { partLockedBlock } from './editPolicy'
 import type { EditorSession } from './session'
+import { skinEditBlockReason } from './partSkin'
 
 export interface BevelEdgeActionInput {
   session: EditorSession
@@ -101,6 +102,11 @@ export function runBevelEdgeAction(
       stripFaceIds: [],
       status: 'Hidden part · show it to edit',
     }
+  }
+
+  const skinReason = skinEditBlockReason(session.document, partId, 'bevel-edge')
+  if (skinReason !== null) {
+    return { applied: false, stripFaceIds: [], status: skinReason }
   }
 
   // Claim-check the exact new strip ids the pure edit will allocate so the

@@ -11,6 +11,7 @@
 import { editableBlockReason, type PartViewState } from './editability'
 import { insetFaceWithPaintEdit } from './insetFacePaint'
 import type { EditorSession } from './session'
+import { skinEditBlockReason } from './partSkin'
 
 /** Inputs required to run the Inset Face action from the editor. */
 export interface InsetFaceActionInput {
@@ -59,6 +60,11 @@ export function runInsetFaceAction(
   const blockReason = editableBlockReason(partId, viewState)
   if (blockReason !== null) {
     return { applied: false, centerFaceId: null, status: blockReason }
+  }
+
+  const skinReason = skinEditBlockReason(session.document, partId, 'face-inset')
+  if (skinReason !== null) {
+    return { applied: false, centerFaceId: null, status: skinReason }
   }
 
   let applied: boolean

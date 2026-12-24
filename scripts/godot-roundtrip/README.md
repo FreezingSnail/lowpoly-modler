@@ -9,6 +9,8 @@ npm run godot:roundtrip -- --input path/to/model.glb
 npm run godot:roundtrip -- --input path/to/model.gltf --out report.json
 npm run godot:roundtrip -- --direct --normals --input path/to/exported.glb   # outbound diagnosis
 npm run godot:roundtrip -- --lit --normals --captures captures/ --out report.json  # directional-light fixture
+npm run godot:roundtrip -- --pair                                                 # R2 model/library pair verification
+LOWPOLY_GODOT_PAIR_E2E=1 npx vitest run scripts/godot-roundtrip/pair.test.mjs
 LOWPOLY_GODOT_ROUNDTRIP_E2E=1 npx vitest run scripts/godot-roundtrip/roundtrip.test.mjs
 LOWPOLY_GODOT_LIT_E2E=1 npx vitest run scripts/godot-roundtrip/normal-report.test.mjs
 ```
@@ -82,6 +84,59 @@ fabricating captures, while import/material data are still
 reported. A headless metadata pass alone never counts as a
 lighting pass.
 
+### Pair verification (`--pair`, R2)
+
+Generates the production car fixtures (`createCarDocument('a'/'b')` from
+`src/export/godotWorkflowFixture.ts`) via the production exporter, stages
+both model-only GLBs plus one animation-library GLB (from variant `a`,
+clips Drive + DoorOpen) in a clean temp Godot project, and imports with
+the recorded profile (Godot 4.7.2, library `animation_library` mode via a
+pre-written `.import` sidecar, models as Scene, 120 fps bake, optimizer
+off, trimming off). The shipped `pair.gd` attaches the imported library
+to a fresh instance of each model and reports track paths, resolution,
+rest transforms, clip durations and sampled transforms at 0, 0.25, 0.5,
+0.75 and 1 s; `compare.mjs` checks them against the fixture spec
+(1 mm / 0.1° / 1 ms tolerances: body Y 0.1 at 0.5 s, wheel 180° at 0.5 s,
+Drive door −22.5° at 0.5 s, DoorOpen door −60° at 1 s).
+
+Scenarios in one invocation: model a, model b and a display-rename
+after-capture variant must pass; two negatives built from variant b must
+fail localized — (1) Driver Door renamed to Pilot Door *before* an
+independent recapture under namespace `car` (library references
+`driver_door_Pivot` → `missing-target`, while body/wheel tracks still
+resolve), (2) same paths with the door rest shifted +0.25 x before
+recapture (`rest-mismatch`, field `position`). A negative that silently
+passes fails the run. Exit 0 only when positives pass and negatives are
+detected as specified; a missing/unrunnable engine reports
+`status: "unavailable"` with exit 2 (never a pass). The report adds
+`mode`, `status`, `importerProfile`, `library`, per-scenario
+`evidence` (sampled quaternions/positions, door resolution and rest).
+
+### Skeletal demos (S5 bundled model, S6 shared library)
+
+```bash
+npm run godot:skeletal-model    # S5: bundled skin-v1 model (`profile:'skeletal'`)
+npm run godot:skeletal-shared   # S6: one mesh-free skin-declared library, two model variants
+node scripts/godot-roundtrip/skeletal-model-main.mjs [--godot <path>] [--out report.json] [--keep]
+node scripts/godot-roundtrip/skeletal-shared-main.mjs [--godot <path>] [--out report.json] [--keep]
+LOWPOLY_SKELETAL_SHARED_E2E=1 npx vitest run scripts/godot-roundtrip/skeletal-shared.test.mjs
+```
+
+S5 (`skeletal-model-main.mjs`) exports the bound arm + rigid cuff through
+the production skeletal GLB path, imports in Godot 4.7.2 Headless, and
+checks CPU-deformed points against analytic expectations. S6
+(`skeletal-shared-main.mjs`) exports two differently shaped model-only
+GLBs (arm + sleeve, same skin-v1 rig) plus one mesh-free skin-declared
+library, rewrites the library sidecars to the S0-approved
+`animation_library` importer profile (fps 120, trimming off,
+remove-immutable on, rest-as-RESET off, optimizer off — gated in full
+on the final post-rewrite sidecars, missing evidence fails), and
+verifies both variants play `Bend` (`Skeleton3D:<joint>` tracks, 90°
+@1 s) while renamed/stripped libraries are reported, not silently
+still. Final-byte validation against the canonical plan (joint order,
+rest TRS including scale, inverse binds, sampler times/track paths)
+runs before Godot; a missing Godot binary exits 2 (never a pass).
+
 ## Expectations (`--expect`, B4)
 
 `--expect <path.json>` checks semantic bindings against the observed
@@ -141,7 +196,7 @@ vehicle fixture ships at `examples/synthetic-expectation.json`
 | ---- | ------- |
 | 0 | pass (or `--help`) |
 | 1 | compare mismatch (counts, chair expectations, swatch drift > 1 byte/channel, non-finite AABB) |
-| 2 | usage/environment (bad args, Godot not found, missing input/companion, tsx missing) |
+| 2 | usage/environment (bad args, Godot not found, missing input/companion, tsx missing); `--pair` with unavailable engine (`status: "unavailable"`) |
 | 3 | import failure (Modler import refused, Godot version/import/report script failed or said nothing parseable) |
 
 ## Report schema
@@ -180,4 +235,7 @@ LOWPOLY_GODOT_ROUNDTRIP_E2E=1 npx vitest run scripts/godot-roundtrip/roundtrip.t
 LOWPOLY_GODOT_LIT_E2E=1 npx vitest run scripts/godot-roundtrip/normal-report.test.mjs
 ```
 
+`pair.test.mjs` (R2) covers `--pair` planning, pure pair evaluation
+(missing target, shifted rest, duration/sample drift), the
+unavailable-engine state and pipeline pair mode with a fake runner.
 They are skipped in normal CI (no Godot required there).

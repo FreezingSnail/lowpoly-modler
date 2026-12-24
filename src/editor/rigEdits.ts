@@ -45,6 +45,20 @@ import {
 import type { DocumentEdit } from './session'
 import type { AnimationClip, PoseKey } from './animationTypes'
 import { normalizeQuaternion } from './animationPose'
+import { skinBlockReasonForIds, skinnedPartIdsForNodeIds } from './partSkin'
+
+function assertSkinNodeAllowed(
+  document: ProjectDocument,
+  nodeId: string,
+  operation: 'rest-move' | 'reparent',
+): void {
+  const reason = skinBlockReasonForIds(
+    document,
+    skinnedPartIdsForNodeIds(document, [nodeId]),
+    operation,
+  )
+  if (reason !== null) throw new Error(reason)
+}
 
 /** Relative tolerance for comparing a recomposed matrix with the desired one. */
 const MATRIX_EPSILON = 1e-6
@@ -445,6 +459,8 @@ export function setNodePivot(
     return document
   }
 
+  assertSkinNodeAllowed(document, nodeId, 'rest-move')
+
   if (hasAuthoredKeys(document, nodeId)) {
     throw new Error(
       `Cannot move the pivot of keyed node "${nodeId}": remove its animation keys first`,
@@ -497,6 +513,8 @@ export function reparentNode(
   if (newParentGroupId === node.parentGroupId) {
     return document
   }
+
+  assertSkinNodeAllowed(document, nodeId, 'reparent')
 
   let newParent: GroupRecord | null = null
   if (newParentGroupId !== null) {
@@ -759,6 +777,7 @@ export function reparentNodeToFollow(
   if (newParentGroupId === node.parentGroupId) {
     return document
   }
+  assertSkinNodeAllowed(document, nodeId, 'reparent')
   const candidate = document.groups.find(
     (group) => group.id === newParentGroupId,
   )

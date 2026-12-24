@@ -4,6 +4,12 @@ import {
   type AutomaticMotionReview,
   type AutomaticMotionReviewSpec,
 } from '../editor/automaticMotionReview'
+import {
+  assertAnimatedClearanceFresh,
+  reviewAnimatedClearance,
+  type AnimatedClearanceReview,
+  type AnimatedClearanceSpec,
+} from '../editor/animatedClearanceReview'
 
 let nextRequestId = 1
 
@@ -122,7 +128,20 @@ export class MotionReviewWorkerPool {
   }
 
   run(document: ProjectDocument, spec: AutomaticMotionReviewSpec, signal?: AbortSignal): Promise<AutomaticMotionReview> {
-    return new Promise<AutomaticMotionReview>((resolve, reject) => {
+    return this.runKind('automatic', document, spec, signal) as Promise<AutomaticMotionReview>
+  }
+
+  /**
+   * A2: clearance on the actual animated configuration via the same pool.
+   * A response whose generation differs from the spec is rejected as stale;
+   * pool dispose/abort and request-id mismatch behave as in `run`.
+   */
+  runAnimatedClearance(document: ProjectDocument, spec: AnimatedClearanceSpec, signal?: AbortSignal): Promise<AnimatedClearanceReview> {
+    return this.runKind('animated-clearance', document, spec, signal) as Promise<AnimatedClearanceReview>
+  }
+
+  private runKind(kind: 'automatic' | 'animated-clearance', document: ProjectDocument, spec: AutomaticMotionReviewSpec | AnimatedClearanceSpec, signal?: AbortSignal): Promise<AutomaticMotionReview | AnimatedClearanceReview> {
+    return new Promise<AutomaticMotionReview | AnimatedClearanceReview>((resolve, reject) => {
       if (signal?.aborted) return reject(new Error('Review cancelled'))
 
       const generation = this.generation
@@ -179,7 +198,15 @@ export class MotionReviewWorkerPool {
           fail(new Error('Motion review worker returned a malformed response'))
           return
         }
-        succeed(data.result as AutomaticMotionReview)
+        try {
+          if (kind === 'animated-clearance') {
+            succeed(assertAnimatedClearanceFresh(data.result as AnimatedClearanceReview, (spec as AnimatedClearanceSpec).generation))
+          } else {
+            succeed(data.result as AutomaticMotionReview)
+          }
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error('Motion review worker returned a stale result'))
+        }
       }
       const onError = () => fail(new Error('Review interrupted'))
       const onAbort = () => fail(new Error('Review interrupted'))
@@ -221,7 +248,7 @@ export class MotionReviewWorkerPool {
         this.idle = slot
       }
 
-      const succeed = (result: AutomaticMotionReview) => {
+      const succeed = (result: AutomaticMotionReview | AnimatedClearanceReview) => {
         if (settled) return
         settled = true
         detach()
@@ -254,7 +281,7 @@ export class MotionReviewWorkerPool {
       signal?.addEventListener('abort', onAbort, { once: true })
 
       try {
-        worker.postMessage({ document: packAutomaticMotionReviewDocument(document, spec), spec, requestId })
+        worker.postMessage({ kind, document: packAutomaticMotionReviewDocument(document, spec), spec, requestId })
       } catch (error) {
         fail(error instanceof Error ? error : new Error('Could not send motion review'))
       }
@@ -289,4 +316,32 @@ export function runMotionReview(
     return pool.run(document, spec, signal).finally(() => pool.dispose())
   }
   return getSharedMotionReviewPool().run(document, spec, signal)
+}
+
+/**
+ * Direct (non-worker) A2 review for hosts without a Worker: shares the
+ * pool's signal/generation contract — aborted or stale-generation calls
+ * throw `AnimatedClearanceError` instead of returning a false all-clear.
+ */
+export function runAnimatedClearanceReview(
+  document: ProjectDocument,
+  spec: AnimatedClearanceSpec,
+  signal?: AbortSignal,
+  expectedGeneration?: number | string,
+): AnimatedClearanceReview {
+  return reviewAnimatedClearance(document, spec, { signal, expectedGeneration })
+}
+
+export function runAnimatedClearanceInWorker(
+  document: ProjectDocument,
+  spec: AnimatedClearanceSpec,
+  signal?: AbortSignal,
+  options?: MotionReviewPoolOptions & { pool?: MotionReviewWorkerPool },
+): Promise<AnimatedClearanceReview> {
+  if (options?.pool) return options.pool.runAnimatedClearance(document, spec, signal)
+  if (options?.createWorker || options?.idleTimeoutMs !== undefined) {
+    const pool = new MotionReviewWorkerPool(options)
+    return pool.runAnimatedClearance(document, spec, signal).finally(() => pool.dispose())
+  }
+  return getSharedMotionReviewPool().runAnimatedClearance(document, spec, signal)
 }

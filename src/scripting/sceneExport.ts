@@ -29,6 +29,7 @@ import {
   SharedRigExportError,
   type ExportProjectGlbOptions,
   type GlbExportMode,
+  type GlbExportProfile,
 } from '../export/sharedRigExport'
 import { glbFileName } from '../ui/exportFile'
 import { bytesToBase64 } from './sceneRender'
@@ -56,6 +57,7 @@ export type SceneExportFailureCode =
   | 'unknown-group'
   | 'invalid-root-group'
   | 'incompatible-shared-rig'
+  | 'skinned-export-unsupported'
   | 'export-failed'
   | 'scene-too-large'
 
@@ -89,6 +91,14 @@ export interface SceneExportRequest {
    * nonempty array of distinct exact ids.
    */
   clipIds?: string[]
+  /**
+   * Serializer profile (S6). Omitted keeps the legacy rigid behavior
+   * (byte-identical). `'skeletal'` selects the skin-v1 bundled/model-only
+   * export or, with `mode: 'animation-library'`, the mesh-free
+   * skin-declared library verified on Godot 4.7.2's animation_library
+   * importer. Mixed profiles are refused by the exporter by name.
+   */
+  profile?: GlbExportProfile
   /**
    * Scope the model-only export to this group's subtree (plus its
    * transform-only ancestor chain). Requires explicit
@@ -174,6 +184,7 @@ export interface SceneExportOptions {
 const REQUEST_FIELDS = new Set([
   'baseRevision',
   'mode',
+  'profile',
   'clipIds',
   'rootGroupId',
   'requestId',
@@ -307,9 +318,22 @@ export function parseSceneExportRequest(value: unknown): SceneExportRequest {
     rootGroupId = value.rootGroupId
   }
 
+  let profile: GlbExportProfile | undefined
+  if (value.profile !== undefined) {
+    if (value.profile !== 'rigid' && value.profile !== 'skeletal') {
+      throw invalidArguments(
+        'export_scene.profile must be "rigid" or "skeletal".',
+      )
+    }
+    profile = value.profile
+  }
+
   const request: SceneExportRequest = { baseRevision }
   if (mode !== undefined) {
     request.mode = mode
+  }
+  if (profile !== undefined) {
+    request.profile = profile
   }
   if (clipIds !== undefined) {
     request.clipIds = clipIds
@@ -331,9 +355,10 @@ export function parseSceneExportRequest(value: unknown): SceneExportRequest {
  * a wholly disjoint rig simply does not participate. The input
  * document is never mutated.
  */
-export function scopeDocumentToGroup(
+function sliceDocumentToGroup(
   document: ProjectDocument,
   rootGroupId: string,
+  options: { rejectSharedRigIntersection: boolean; requireParts: boolean },
 ): ProjectDocument {
   const groupsById = new Map(document.groups.map((group) => [group.id, group]))
   if (!groupsById.has(rootGroupId)) {
@@ -376,7 +401,7 @@ export function scopeDocumentToGroup(
     }
   }
 
-  if (document.sharedRig !== undefined) {
+  if (options.rejectSharedRigIntersection && document.sharedRig !== undefined) {
     const rigGroupIds = new Set<string>([
       document.sharedRig.rootGroupId,
       ...document.sharedRig.controls.map((control) => control.groupId),
@@ -395,7 +420,7 @@ export function scopeDocumentToGroup(
   const parts = document.parts.filter(
     (part) => part.parentGroupId !== null && subtree.has(part.parentGroupId),
   )
-  if (parts.length === 0) {
+  if (options.requireParts && parts.length === 0) {
     throw new SceneExportError(
       'empty-scene',
       `export_scene.rootGroupId "${rootGroupId}" contains no descendant parts to export.`,
@@ -428,7 +453,50 @@ export function scopeDocumentToGroup(
     ),
     clips: [],
     sharedRig: undefined,
+    // Skin records belong to their parts: keep only records for included
+    // parts so the static-export guard refuses exactly when the scoped
+    // geometry is skinned (a disjoint scope stays exportable).
+    ...(document.skins === undefined
+      ? {}
+      : {
+          skins: document.skins.filter((skin) =>
+            parts.some((part) => part.id === skin.partId)),
+        }),
   }
+}
+
+/**
+ * File-producing scope for one static group export. Rejects any scope
+ * intersecting the declared Shared Rig (see {@link sliceDocumentToGroup}).
+ */
+export function scopeDocumentToGroup(
+  document: ProjectDocument,
+  rootGroupId: string,
+): ProjectDocument {
+  return sliceDocumentToGroup(document, rootGroupId, {
+    rejectSharedRigIntersection: true,
+    requireParts: true,
+  })
+}
+
+/**
+ * Read-only measurement view of one group's subtree for geometry counting
+ * (asset checks): same subtree + ancestor-chain slice as
+ * {@link scopeDocumentToGroup}, clips and Shared Rig declaration stripped,
+ * but a rig intersection is NOT rejected and an empty subtree yields an
+ * empty-parts document instead of `empty-scene`. This view must never be
+ * fed to the file-producing exporter as a sliced rig — it exists so a
+ * rigged asset's delivered (full-document, model-only) geometry can be
+ * measured without slicing the rig for a static subgroup export.
+ */
+export function measurementDocumentToGroup(
+  document: ProjectDocument,
+  rootGroupId: string,
+): ProjectDocument {
+  return sliceDocumentToGroup(document, rootGroupId, {
+    rejectSharedRigIntersection: false,
+    requireParts: false,
+  })
 }
 
 /** Map one shared-rig exporter failure onto its stable MCP-facing code. */
@@ -446,6 +514,8 @@ function sceneExportErrorFrom(error: SharedRigExportError): SceneExportError {
     case 'invalid-clip-selection':
     case 'invalid-export-mode':
       return new SceneExportError('invalid-arguments', error.message)
+    case 'skinned-export-unsupported':
+      return new SceneExportError('skinned-export-unsupported', error.message)
   }
 }
 
@@ -503,10 +573,13 @@ export async function buildSceneGlb(
   const exportOptions: ExportProjectGlbOptions =
     request.rootGroupId !== undefined
       ? { mode: 'model-only' }
-      : request.mode === undefined && request.clipIds === undefined
+      : request.mode === undefined && request.clipIds === undefined && request.profile === undefined
         ? {}
         : {
             mode,
+            ...(request.profile === undefined
+              ? {}
+              : { profile: request.profile }),
             ...(request.clipIds === undefined
               ? {}
               : { clipIds: request.clipIds }),

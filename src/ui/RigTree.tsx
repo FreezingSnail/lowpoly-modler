@@ -109,6 +109,8 @@ export default function RigTree({
       'missing-shared-rig-control': 'A shared control is missing.',
       'shared-rig-parent-changed': 'The shared control has a different parent.',
       'shared-rig-rest-changed': 'The shared rest pose changed.',
+      'zero-length-end-guide': 'The bone end guide has zero length.',
+      'skeletal-disconnected': 'The skeletal joint is disconnected from its parent.',
     }[issue.kind]
     return [path || issue.bindingName, explanation].filter(Boolean).join(' — ')
   }
@@ -529,6 +531,9 @@ export default function RigTree({
                 }
                 data-rig-matches-search={row.matched ? 'true' : 'false'}
                 data-rig-has-diagnostics={row.hasDiagnostics ? 'true' : 'false'}
+                data-rig-skeletal-joint={row.isSkeletalJoint ? 'true' : undefined}
+                data-rig-end-guide={row.endGuideId ?? undefined}
+                data-rig-binding={row.bindingName ?? undefined}
                 title={`${row.kind === 'joint' ? 'Joint' : 'Mesh'}: ${
                   row.pathNames.join(' > ')
                 } (${row.id})${
@@ -567,6 +572,8 @@ export default function RigTree({
                 <span className="rig-tree__meta" aria-hidden="true">
                   {row.kind === 'geometry' ? 'mesh' : (row.jointKind ?? 'joint')}
                   {row.bindingName === null ? '' : ` · ${row.bindingName}`}
+                  {row.isSkeletalJoint ? ' · bone' : ''}
+                  {row.endGuideId ? ' · end guide' : ''}
                   {row.matched ? ' · match' : ''}
                 </span>
                 {row.hasDiagnostics && (

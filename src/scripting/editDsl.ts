@@ -327,6 +327,15 @@ import {
   BEVEL_EDGE_SEGMENT_VALUES,
   CAPTURE_SHARED_RIG_DECLARATION,
   CLEAR_SHARED_RIG_DECLARATION,
+  BIND_SKIN_DECLARATION,
+  SET_SKIN_WEIGHTS_DECLARATION,
+  BIND_PROCEDURAL_CHAIN_DECLARATION,
+  TRANSFER_WEIGHTS_DECLARATION,
+  REPLACE_COMPONENT_DECLARATION,
+  EXCHANGE_WEIGHTED_MODULE_DECLARATION,
+  SKIN_WEIGHT_MODE_VALUES,
+  MAX_SKIN_ROWS_PER_COMMAND,
+  MAX_SKIN_INFLUENCES_PER_ROW,
   CLOSE_LOOP_DECLARATION,
   REPEAT_NODE_TRACKS_DECLARATION,
   CUT_FACE_DECLARATION,
@@ -2245,6 +2254,80 @@ export interface CaptureSharedRigCommand {
 /** Remove the Shared Rig declaration only; absent is a no-op. */
 export interface ClearSharedRigCommand {
   type: 'clear-shared-rig'
+}
+
+/** One explicit skin row for `bind-skin`. */
+export interface SkinRowInput {
+  vertexId: string
+  influences: Array<{ bindingName: string; weight: number }>
+}
+
+/** Bind/rebind one part with explicit rows (rig adopt with adoptFamilyRevision). */
+export interface BindSkinCommand {
+  type: 'bind-skin'
+  partId: string
+  rows: SkinRowInput[]
+  adoptFamilyRevision?: boolean
+}
+
+/** Scoped W1 weight authoring on one part. */
+export interface SetSkinWeightsCommand {
+  type: 'set-skin-weights'
+  partId: string
+  operationId: string
+  mode: 'rigid' | 'two-joint' | 'envelope'
+  bindingName?: string
+  bindingA?: string
+  bindingB?: string
+  weightA?: number
+  radius?: number
+  vertexIds?: string[]
+  lockedVertexIds?: string[]
+}
+
+/** Bind a recipe-owned procedural loft part from its persisted cross sections (W2). */
+export interface BindProceduralChainCommand {
+  type: 'bind-procedural-chain'
+  partId: string
+}
+
+/** Transfer weights from a skinned source to a fitted target (W3). */
+export interface TransferWeightsCommand {
+  type: 'transfer-weights'
+  sourcePartId: string
+  targetPartId: string
+  maxDistance: number
+  minNormalDot: number
+  targetVertexIds?: string[]
+  sourceVertexIds?: string[]
+  sourceFaceIds?: string[]
+  sourceBindings?: string[]
+  allowedBindings?: string[]
+  adoptFamilyRevision?: boolean
+}
+
+/** Rigid component swap into a rig slot from a same-document source root (R5). */
+export interface ReplaceComponentCommand {
+  type: 'replace-component'
+  slotId: string
+  sourceRootId: string
+  sourceId?: string
+  sourceRevision?: number
+  expectedSourceRevision?: number
+  rollDegrees?: number
+  offset?: Vec3
+  prefix?: string
+}
+
+/** Weighted module exchange from a same-document donor root (M1). */
+export interface ExchangeWeightedModuleCommand {
+  type: 'exchange-weighted-module'
+  slotId: string
+  sourceRootId: string
+  componentId?: string
+  sourceRevision?: number
+  expectedSourceRevision?: number
+  prefix?: string
 }
 
 /**
@@ -4923,6 +5006,12 @@ export type EditCommand =
   | SetGroupPivotCommand
   | CaptureSharedRigCommand
   | ClearSharedRigCommand
+  | BindSkinCommand
+  | SetSkinWeightsCommand
+  | BindProceduralChainCommand
+  | TransferWeightsCommand
+  | ReplaceComponentCommand
+  | ExchangeWeightedModuleCommand
   | CloseLoopCommand
   | SetEdgeLengthCommand
   | SetFaceShadingCommand
@@ -6506,6 +6595,7 @@ export type PackPreviewSkipReason =
   | 'hidden'
   | 'locked'
   | 'linked-instance'
+  | 'skinned-edit-blocked'
   | 'layout-locked'
 
 /** One scoped part's eligibility row, in document order. */
@@ -6606,6 +6696,7 @@ export interface DeleteGroupPreviewBlocker {
     | 'keyed-target'
     | 'delete-group-rig-member'
     | 'linked-instance'
+  | 'skinned-edit-blocked'
     | 'part-locked'
   message: string
 }
@@ -7443,6 +7534,9 @@ export interface AssetCheckLimitsInput {
   maxSpanM?: number
   maxMeshes?: number
   maxSurfaces?: number
+  maxTriangles?: number
+  maxMaterials?: number
+  maxTextures?: number
 }
 
 /** Read-only placement/fit/export validation of one asset root. */
@@ -7450,6 +7544,78 @@ export interface AssetCheckInspectionQuery {
   kind: 'asset-check'
   rootGroupId: string
   limits?: AssetCheckLimitsInput
+  /** Clip selection scoping animation-library delivery eligibility. */
+  selectedClipIds?: string[]
+  mode?: 'model-with-animations' | 'model-only' | 'animation-library'
+}
+
+/** Caller capability profile for the skin-authoring discovery query (A3). */
+export type SkinAuthoringProfile = 'full' | 'limited' | 'legacy'
+
+/**
+ * Bounded game-asset authoring discovery/diagnostics (A3): operation
+ * catalog for the caller profile plus paged per-part skin summaries
+ * (counts/joint names only, never per-vertex rows). Read-only; no
+ * filesystem fields — native picking stays with the picker-only tools.
+ */
+export interface SkinAuthoringInspectionQuery {
+  kind: 'skin-authoring'
+  /** Exact stored part scope; mutually exclusive with groupId. */
+  partId?: string
+  /** Exact stored group scope; direct-child parts unless includeDescendants. */
+  groupId?: string
+  includeDescendants?: boolean
+  /** Committed clip to sample (track/key counts only); frame requires it. */
+  clipId?: string
+  frame?: number
+  profile?: SkinAuthoringProfile
+  cursor?: SceneInspectionCursor
+}
+
+/** One operation-catalog row of a skin-authoring result. */
+export interface SkinAuthoringOperation {
+  id: string
+  via: string
+  available: boolean
+  unavailableReason: string | null
+}
+
+/** One paged per-part skin summary row (no per-vertex weight rows). */
+export interface SkinAuthoringPartSummary {
+  partId: string
+  skinned: boolean
+  family: { namespace: string; profile: string; revision: number } | null
+  rowCount: number
+  joints: string[]
+  vertexCount: number
+  faceCount: number
+  procedural: boolean
+  diagnostics: Array<{ code: string; message: string }>
+}
+
+/** Result of a skin-authoring inspection query. */
+export interface SkinAuthoringInspectionResult {
+  kind: 'skin-authoring'
+  revision: ProjectRevision
+  profile: SkinAuthoringProfile
+  totals: {
+    partCount: number
+    skinnedPartCount: number
+    hasSharedRig: boolean
+    clipCount: number
+  }
+  operations: SkinAuthoringOperation[]
+  items: SkinAuthoringPartSummary[]
+  clipSample: {
+    clipId: string
+    frame: number | null
+    endFrame: number
+    trackCount: number
+    keyCount: number
+    nodeIds: string[]
+    truncated: boolean
+  } | null
+  nextCursor: SceneInspectionCursor | null
 }
 
 /** Analyze one texture's UV layout: flags, texel density, overlaps. */
@@ -7588,6 +7754,7 @@ export type SceneInspectionQuery =
   | SheetLayoutInspectionQuery
   | UvLayoutInspectionQuery
   | AssetCheckInspectionQuery
+  | SkinAuthoringInspectionQuery
   | IntersectionsInspectionQuery
   | ContactGraphInspectionQuery
   | SharedRigInspectionQuery
@@ -7860,10 +8027,24 @@ export interface UvLayoutInspectionResult {
 /** One check row of an asset-check result. */
 export interface AssetCheckItem {
   id: string
-  status: 'pass' | 'fail' | 'skipped'
+  status: 'pass' | 'fail' | 'skipped' | 'incomplete' | 'unavailable'
   message: string
   nodeIds: string[]
   totalCount: number
+}
+
+/** Export-limits measurement state/scope/counts of an asset-check result. */
+export interface AssetCheckMeasurementSummary {
+  state: 'measured' | 'skipped' | 'unavailable'
+  scope: 'selected-root' | 'delivered-document'
+  coverage: 'full' | 'partial'
+  meshes: number | null
+  surfaces: number | null
+  deliveredMeshes: number | null
+  deliveredSurfaces: number | null
+  limits: { maxMeshes?: number; maxSurfaces?: number }
+  exceededFields: Array<'maxMeshes' | 'maxSurfaces'>
+  reason?: string
 }
 
 /** One bounded diagnostic of an asset-check result. */
@@ -7880,8 +8061,12 @@ export interface AssetCheckInspectionResult {
   rootGroupId: string
   assetId: string | null
   pass: boolean
+  coverage: 'full' | 'partial'
+  measurement: AssetCheckMeasurementSummary
   checks: AssetCheckItem[]
   diagnostics: AssetCheckDiagnostic[]
+  /** R6 shared game-delivery planner result (additive; see gameDeliveryCheck.ts). */
+  delivery?: unknown
 }
 
 /** Result of a face-paint inspection query. */
@@ -9063,6 +9248,7 @@ export type SceneInspectionQueryResult =
   | SheetLayoutInspectionResult
   | UvLayoutInspectionResult
   | AssetCheckInspectionResult
+  | SkinAuthoringInspectionResult
   | IntersectionsInspectionResult
   | ContactGraphInspectionResult
   | SharedRigInspectionResult
@@ -9082,6 +9268,7 @@ export type InspectionErrorCode =
   | 'unknown-camera'
   | 'missing-texture'
   | 'stale-revision'
+  | 'cancelled'
   | 'simplify-scope-too-large'
   | 'primitive-segments-scope-too-large'
   | 'part-scope-too-large'
@@ -9138,6 +9325,15 @@ export class InspectionQueryValidationError extends InspectionError {
 
 /** Stable machine-readable validation error categories. */
 export type EditDslIssueCode =
+  | 'invalid-skin-row'
+  | 'invalid-skin-bind'
+  | 'invalid-skin-weights'
+  | 'invalid-procedural-chain'
+  | 'invalid-weight-transfer'
+  | 'invalid-component-replacement'
+  | 'invalid-weighted-module'
+  | 'unknown-slot'
+  | 'stale-source'
   | 'invalid-envelope'
   | 'unknown-field'
   | 'missing-field'
@@ -9329,6 +9525,7 @@ export type EditDslIssueCode =
   | 'delete-group-rig-member'
   | 'invalid-link-mode'
   | 'linked-instance'
+  | 'skinned-edit-blocked'
   | 'unknown-instance'
   | 'topology-mismatch'
   | 'paint-override-conflict'
@@ -10037,6 +10234,12 @@ const CAPTURE_SHARED_RIG_FIELDS = CAPTURE_SHARED_RIG_DECLARATION.fields.map(
 const CLEAR_SHARED_RIG_FIELDS = CLEAR_SHARED_RIG_DECLARATION.fields.map(
   (field) => field.name,
 )
+const BIND_SKIN_FIELDS = BIND_SKIN_DECLARATION.fields.map((field) => field.name)
+const SET_SKIN_WEIGHTS_FIELDS = SET_SKIN_WEIGHTS_DECLARATION.fields.map((field) => field.name)
+const BIND_PROCEDURAL_CHAIN_FIELDS = BIND_PROCEDURAL_CHAIN_DECLARATION.fields.map((field) => field.name)
+const TRANSFER_WEIGHTS_FIELDS = TRANSFER_WEIGHTS_DECLARATION.fields.map((field) => field.name)
+const REPLACE_COMPONENT_FIELDS = REPLACE_COMPONENT_DECLARATION.fields.map((field) => field.name)
+const EXCHANGE_WEIGHTED_MODULE_FIELDS = EXCHANGE_WEIGHTED_MODULE_DECLARATION.fields.map((field) => field.name)
 const CLOSE_LOOP_FIELDS = CLOSE_LOOP_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -16764,6 +16967,104 @@ function validateClearSharedRig(
   issues: EditDslIssue[],
 ): void {
   validateKnownFields(command, CLEAR_SHARED_RIG_FIELDS, path, commandIndex, issues)
+}
+
+function validateOptionalRefList(command: Record<string, unknown>, path: string, idx: number, field: string, issues: EditDslIssue[]): void {
+  if (!(''+field in command)) return
+  const v = command[field]
+  if (!Array.isArray(v) || v.length === 0 || v.length > 4096) {
+    issues.push(issue('invalid-id', `${path}.${field}`, idx, field, `expected a nonempty id list for ${field}`)); return
+  }
+  v.forEach((entry, i) => validateReferenceId(entry, `${path}.${field}[${i}]`, idx, field, issues))
+}
+function validateOptionalFinite(command: Record<string, unknown>, path: string, idx: number, field: string, code: EditDslIssueCode, issues: EditDslIssue[]): void {
+  if (!(field in command)) return
+  const v = command[field]
+  if (typeof v !== 'number' || !Number.isFinite(v)) issues.push(issue(code, `${path}.${field}`, idx, field, `expected a finite number for ${field}`))
+}
+function validateBindSkin(command: Record<string, unknown>, path: string, idx: number, issues: EditDslIssue[]): void {
+  validateKnownFields(command, BIND_SKIN_FIELDS, path, idx, issues)
+  validateRequiredReferenceId(command, path, idx, 'partId', issues)
+  if (!('rows' in command)) { issues.push(issue('missing-field', `${path}.rows`, idx, 'rows', 'missing rows')); }
+  else {
+    const rows = command.rows
+    if (!Array.isArray(rows) || rows.length === 0 || rows.length > MAX_SKIN_ROWS_PER_COMMAND) {
+      issues.push(issue('invalid-skin-row', `${path}.rows`, idx, 'rows', `expected 1-${MAX_SKIN_ROWS_PER_COMMAND} skin rows`))
+    } else rows.forEach((row, i) => {
+      const rp = `${path}.rows[${i}]`
+      if (typeof row !== 'object' || row === null || Array.isArray(row)) { issues.push(issue('invalid-skin-row', rp, idx, 'rows', 'expected a skin row record')); return }
+      const rec = row as Record<string, unknown>
+      for (const k of Object.keys(rec)) if (!['vertexId', 'influences'].includes(k)) issues.push(issue('unknown-field', `${rp}.${k}`, idx, k, `unknown field "${k}"`))
+      if (!('vertexId' in rec)) issues.push(issue('missing-field', `${rp}.vertexId`, idx, 'vertexId', 'missing vertexId')); else validateReferenceId(rec.vertexId, `${rp}.vertexId`, idx, 'vertexId', issues)
+      const inf = rec.influences
+      if (!Array.isArray(inf) || inf.length === 0 || inf.length > MAX_SKIN_INFLUENCES_PER_ROW) { issues.push(issue('invalid-skin-row', `${rp}.influences`, idx, 'influences', 'expected 1-32 influences')); return }
+      inf.forEach((e, j) => {
+        const ep = `${rp}.influences[${j}]`
+        if (typeof e !== 'object' || e === null || Array.isArray(e)) { issues.push(issue('invalid-skin-row', ep, idx, 'influences', 'expected an influence record')); return }
+        const er = e as Record<string, unknown>
+        for (const k of Object.keys(er)) if (!['bindingName', 'weight'].includes(k)) issues.push(issue('unknown-field', `${ep}.${k}`, idx, k, `unknown field "${k}"`))
+        if (typeof er.bindingName !== 'string' || er.bindingName.trim().length === 0) issues.push(issue('invalid-skin-row', `${ep}.bindingName`, idx, 'bindingName', 'expected a nonblank binding name'))
+        if (typeof er.weight !== 'number' || !Number.isFinite(er.weight) || er.weight < 0) issues.push(issue('invalid-skin-row', `${ep}.weight`, idx, 'weight', 'expected a finite nonnegative weight'))
+      })
+    })
+  }
+  if ('adoptFamilyRevision' in command && typeof command.adoptFamilyRevision !== 'boolean') issues.push(issue('invalid-skin-bind', `${path}.adoptFamilyRevision`, idx, 'adoptFamilyRevision', 'expected a boolean adoptFamilyRevision'))
+}
+function validateSetSkinWeights(command: Record<string, unknown>, path: string, idx: number, issues: EditDslIssue[]): void {
+  validateKnownFields(command, SET_SKIN_WEIGHTS_FIELDS, path, idx, issues)
+  validateRequiredReferenceId(command, path, idx, 'partId', issues)
+  if (!('operationId' in command)) issues.push(issue('missing-field', `${path}.operationId`, idx, 'operationId', 'missing operationId'))
+  else validateStableId(command.operationId, `${path}.operationId`, idx, 'operationId', issues)
+  const mode = command.mode
+  if (!('mode' in command)) issues.push(issue('missing-field', `${path}.mode`, idx, 'mode', 'missing mode'))
+  else if (!SKIN_WEIGHT_MODE_VALUES.includes(mode as never)) issues.push(issue('invalid-skin-weights', `${path}.mode`, idx, 'mode', 'mode must be rigid, two-joint or envelope'))
+  else {
+    if (mode === 'rigid' && !('bindingName' in command)) issues.push(issue('missing-field', `${path}.bindingName`, idx, 'bindingName', 'rigid mode requires bindingName'))
+    if (mode === 'two-joint') {
+      for (const f of ['bindingA', 'bindingB', 'weightA']) if (!(f in command)) issues.push(issue('missing-field', `${path}.${f}`, idx, f, `two-joint mode requires ${f}`))
+      if ('weightA' in command && (typeof command.weightA !== 'number' || !Number.isFinite(command.weightA) || command.weightA <= 0 || command.weightA >= 1)) issues.push(issue('invalid-skin-weights', `${path}.weightA`, idx, 'weightA', 'weightA must be in (0,1)'))
+    }
+    if (mode === 'envelope' && !('radius' in command)) issues.push(issue('missing-field', `${path}.radius`, idx, 'radius', 'envelope mode requires radius'))
+    if (mode === 'envelope' && 'radius' in command && (typeof command.radius !== 'number' || !Number.isFinite(command.radius) || command.radius <= 0)) issues.push(issue('invalid-skin-weights', `${path}.radius`, idx, 'radius', 'radius must be > 0'))
+  }
+  for (const f of ['bindingName', 'bindingA', 'bindingB']) if (f in command && (typeof command[f] !== 'string' || (command[f] as string).trim().length === 0)) issues.push(issue('invalid-skin-weights', `${path}.${f}`, idx, f, `expected a nonblank ${f}`))
+  validateOptionalRefList(command, path, idx, 'vertexIds', issues)
+  validateOptionalRefList(command, path, idx, 'lockedVertexIds', issues)
+}
+function validateBindProceduralChain(command: Record<string, unknown>, path: string, idx: number, issues: EditDslIssue[]): void {
+  validateKnownFields(command, BIND_PROCEDURAL_CHAIN_FIELDS, path, idx, issues)
+  validateRequiredReferenceId(command, path, idx, 'partId', issues)
+}
+function validateTransferWeights(command: Record<string, unknown>, path: string, idx: number, issues: EditDslIssue[]): void {
+  validateKnownFields(command, TRANSFER_WEIGHTS_FIELDS, path, idx, issues)
+  validateRequiredReferenceId(command, path, idx, 'sourcePartId', issues)
+  validateRequiredReferenceId(command, path, idx, 'targetPartId', issues)
+  for (const f of ['maxDistance', 'minNormalDot']) {
+    if (!(f in command)) issues.push(issue('missing-field', `${path}.${f}`, idx, f, `missing ${f}`))
+    else validateOptionalFinite(command, path, idx, f, 'invalid-weight-transfer', issues)
+  }
+  if ('maxDistance' in command && typeof command.maxDistance === 'number' && !(command.maxDistance > 0)) issues.push(issue('invalid-weight-transfer', `${path}.maxDistance`, idx, 'maxDistance', 'maxDistance must be > 0'))
+  if ('minNormalDot' in command && typeof command.minNormalDot === 'number' && (command.minNormalDot < -1 || command.minNormalDot > 1)) issues.push(issue('invalid-weight-transfer', `${path}.minNormalDot`, idx, 'minNormalDot', 'minNormalDot must be in [-1,1]'))
+  for (const f of ['targetVertexIds', 'sourceVertexIds', 'sourceFaceIds', 'sourceBindings', 'allowedBindings']) validateOptionalRefList(command, path, idx, f, issues)
+  if ('adoptFamilyRevision' in command && typeof command.adoptFamilyRevision !== 'boolean') issues.push(issue('invalid-weight-transfer', `${path}.adoptFamilyRevision`, idx, 'adoptFamilyRevision', 'expected a boolean adoptFamilyRevision'))
+}
+function validateReplaceComponent(command: Record<string, unknown>, path: string, idx: number, issues: EditDslIssue[]): void {
+  validateKnownFields(command, REPLACE_COMPONENT_FIELDS, path, idx, issues)
+  validateRequiredReferenceId(command, path, idx, 'slotId', issues)
+  validateRequiredReferenceId(command, path, idx, 'sourceRootId', issues)
+  if ('sourceId' in command) validateReferenceId(command.sourceId, `${path}.sourceId`, idx, 'sourceId', issues)
+  for (const f of ['sourceRevision', 'expectedSourceRevision']) if (f in command && (typeof command[f] !== 'number' || !Number.isSafeInteger(command[f]) || (command[f] as number) < 0)) issues.push(issue('invalid-component-replacement', `${path}.${f}`, idx, f, `expected a nonnegative safe integer ${f}`))
+  validateOptionalFinite(command, path, idx, 'rollDegrees', 'invalid-component-replacement', issues)
+  if ('offset' in command) validatePosition(command.offset, `${path}.offset`, idx, issues)
+  if ('prefix' in command) validateStableId(command.prefix, `${path}.prefix`, idx, 'prefix', issues)
+}
+function validateExchangeWeightedModule(command: Record<string, unknown>, path: string, idx: number, issues: EditDslIssue[]): void {
+  validateKnownFields(command, EXCHANGE_WEIGHTED_MODULE_FIELDS, path, idx, issues)
+  validateRequiredReferenceId(command, path, idx, 'slotId', issues)
+  validateRequiredReferenceId(command, path, idx, 'sourceRootId', issues)
+  if ('componentId' in command) validateReferenceId(command.componentId, `${path}.componentId`, idx, 'componentId', issues)
+  for (const f of ['sourceRevision', 'expectedSourceRevision']) if (f in command && (typeof command[f] !== 'number' || !Number.isSafeInteger(command[f]) || (command[f] as number) < 0)) issues.push(issue('invalid-weighted-module', `${path}.${f}`, idx, f, `expected a nonnegative safe integer ${f}`))
+  if ('prefix' in command) validateStableId(command.prefix, `${path}.prefix`, idx, 'prefix', issues)
 }
 
 function validateCloseLoop(
@@ -25526,6 +25827,12 @@ function validateCommand(
     case 'clear-shared-rig':
       validateClearSharedRig(value, path, index, issues)
       return
+    case 'bind-skin': validateBindSkin(value, path, index, issues); return
+    case 'set-skin-weights': validateSetSkinWeights(value, path, index, issues); return
+    case 'bind-procedural-chain': validateBindProceduralChain(value, path, index, issues); return
+    case 'transfer-weights': validateTransferWeights(value, path, index, issues); return
+    case 'replace-component': validateReplaceComponent(value, path, index, issues); return
+    case 'exchange-weighted-module': validateExchangeWeightedModule(value, path, index, issues); return
     case 'close-loop':
       validateCloseLoop(value, path, index, issues)
       return
@@ -28315,7 +28622,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
     }
     case 'asset-check': {
       for (const field of Object.keys(value)) {
-        if (!['kind', 'rootGroupId', 'limits'].includes(field)) {
+        if (!['kind', 'rootGroupId', 'limits', 'selectedClipIds', 'mode'].includes(field)) {
           issues.push(
             inspectionQueryIssue(
               `${field}`,
@@ -28324,6 +28631,15 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             ),
           )
         }
+      }
+      if ('selectedClipIds' in value) {
+        const sel = value.selectedClipIds
+        if (!Array.isArray(sel) || sel.some((v) => typeof v !== 'string' || v.trim() === '')) {
+          issues.push(inspectionQueryIssue('selectedClipIds', 'selectedClipIds', 'expected selectedClipIds to be an array of nonblank strings'))
+        }
+      }
+      if ('mode' in value && !['model-with-animations', 'model-only', 'animation-library'].includes(value.mode as string)) {
+        issues.push(inspectionQueryIssue('mode', 'mode', 'expected mode to be model-with-animations, model-only or animation-library'))
       }
       if (!('rootGroupId' in value)) {
         issues.push(
@@ -28340,7 +28656,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           )
         } else {
           for (const field of Object.keys(limits)) {
-            if (!['maxSpanM', 'maxMeshes', 'maxSurfaces'].includes(field)) {
+            if (!['maxSpanM', 'maxMeshes', 'maxSurfaces', 'maxTriangles', 'maxMaterials', 'maxTextures'].includes(field)) {
               issues.push(
                 inspectionQueryIssue(
                   `limits.${field}`,
@@ -28364,7 +28680,7 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
               ),
             )
           }
-          for (const field of ['maxMeshes', 'maxSurfaces'] as const) {
+          for (const field of ['maxMeshes', 'maxSurfaces', 'maxTriangles', 'maxMaterials', 'maxTextures'] as const) {
             if (
               field in limits &&
               (!Number.isSafeInteger(limits[field]) ||
@@ -28381,6 +28697,42 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
           }
         }
       }
+      return issues
+    }
+    case 'skin-authoring': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'partId', 'groupId', 'includeDescendants', 'clipId', 'frame', 'profile', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('partId' in value && 'groupId' in value) {
+        issues.push(inspectionQueryIssue('groupId', 'groupId', 'partId and groupId are mutually exclusive'))
+      }
+      if ('partId' in value) validateInspectionReference(value.partId, 'partId', 'partId', issues)
+      if ('groupId' in value) validateInspectionReference(value.groupId, 'groupId', 'groupId', issues)
+      if ('clipId' in value) validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      if ('includeDescendants' in value && typeof value.includeDescendants !== 'boolean') {
+        issues.push(inspectionQueryIssue('includeDescendants', 'includeDescendants', 'expected includeDescendants to be a boolean'))
+      }
+      if ('frame' in value) {
+        if (!('clipId' in value)) {
+          issues.push(inspectionQueryIssue('frame', 'frame', 'frame requires clipId'))
+        }
+        const frame = value.frame
+        if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) {
+          issues.push(inspectionQueryIssue('frame', 'frame', 'expected a nonnegative safe integer frame'))
+        }
+      }
+      if ('profile' in value && !['full', 'limited', 'legacy'].includes(value.profile as string)) {
+        issues.push(inspectionQueryIssue('profile', 'profile', 'expected profile to be full, limited or legacy'))
+      }
+      if ('cursor' in value) validateInspectionCursor(value.cursor, 'cursor', issues)
       return issues
     }
     case 'uv-layout': {
@@ -29215,7 +29567,11 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'tolerance',
     'clearance',
   ],
-  'asset-check': ['kind', 'rootGroupId', 'limits'],
+  'asset-check': ['kind', 'rootGroupId', 'limits', 'selectedClipIds', 'mode'],
+  'skin-authoring': [
+    'kind', 'partId', 'groupId', 'includeDescendants', 'clipId', 'frame',
+    'profile', 'cursor',
+  ],
   'materials': ['kind', 'cursor'],
   instances: ['kind', 'cursor'],
   'relief-pages': ['kind', 'cursor'],

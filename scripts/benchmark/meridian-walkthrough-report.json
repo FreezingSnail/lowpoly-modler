@@ -29,9 +29,9 @@
       "failuresByErrorCode": {},
       "requestBytes": 1883,
       "responseBytes": 24383,
-      "firstRenderMs": 9.47,
-      "deliveryMs": 35.973,
-      "durationMs": 42.703
+      "firstRenderMs": 18.228,
+      "deliveryMs": 68.425,
+      "durationMs": 83.328
     }
   },
   "baselineComparison": {
@@ -99,7 +99,7 @@
   "nativeReload": {
     "verified": true,
     "byteLength": 2121,
-    "sha256": "dc1be182dca96a03303b87289723dfaea6d58a67c681b6bcb1152b2715abfb9f",
+    "sha256": "1291a457262e468c3559186179cce77f90ba950201172f001f09c11e6d7bc425",
     "parts": 3,
     "groups": 2,
     "clips": 1,

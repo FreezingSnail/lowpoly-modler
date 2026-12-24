@@ -27,6 +27,7 @@ import {
 import { isPartEditable, type PartViewState } from './editability'
 import type { ProjectDocument, TextureRecord } from './document'
 import type { EditorSession } from './session'
+import { skinBlockReasonForIds } from './partSkin'
 import {
   simplifyModel,
   type SimplifyModelResult,
@@ -463,6 +464,11 @@ export function previewSimplifyModelAction(
     return blocked('Simplify Model needs at least one face in scope')
   }
 
+  const skinReason = skinBlockReasonForIds(document, scopePartIds, 'simplify')
+  if (skinReason !== null) {
+    return blocked(skinReason)
+  }
+
   const merge = simplifyModel(document, viewState)
   const geometry = projectGeometry(
     document,
@@ -605,6 +611,10 @@ export function applySimplifyModelPreview(
 
   if (preview.merge === null) {
     return staleResult(preview, operation, preview.status)
+  }
+  const applySkinReason = skinBlockReasonForIds(session.document, preview.scopePartIds, 'simplify')
+  if (applySkinReason !== null) {
+    return staleResult(preview, operation, applySkinReason)
   }
   const merge = preview.merge
 

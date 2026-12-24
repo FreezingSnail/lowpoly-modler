@@ -39,10 +39,17 @@ import {
   type OccludedEdgeMode,
 } from '../ui/viewportDisplay'
 import {
+  deriveModelEdgeConnectivity,
   deriveModelEdgePositions,
+  resolveModelEdgePositions,
   type ModelEdgeMode,
   type ModelEdgePositions,
 } from './modelEdges'
+import {
+  sharedSkinEvaluationProvider,
+  type EvaluatedSkinFrame,
+  type SkinEvaluationProvider,
+} from './skinnedEvaluation'
 
 export const MODEL_EDGE_OVERLAY_NAME = 'ModelEdgeOverlay'
 export const MODEL_EDGE_DEPTH_ROOT_NAME = 'ModelEdgeOverlayDepthTested'
@@ -64,6 +71,19 @@ export interface ModelEdgeOverlayOptions {
   readonly height?: number
   /** Initial device pixel ratio applied to resolution and line width. */
   readonly pixelRatio?: number
+  /**
+   * Shared evaluated-skin provider (palette + frame cache). Defaults to
+   * the process-wide `sharedSkinEvaluationProvider`; pass a scene's
+   * provider (`DocumentScene.skinEvaluationProvider`) so overlay syncs
+   * hit the scene's frames instead of evaluating a second copy.
+   */
+  readonly skinProvider?: SkinEvaluationProvider
+  /** Custom evaluated-frame source; overrides `skinProvider` when given. */
+  readonly skinFrameSource?: (
+    document: ProjectDocument,
+    partId: string,
+    poseOverrides?: PoseOverrideMap,
+  ) => EvaluatedSkinFrame | null
 }
 
 export interface ModelEdgeSyncOptions {
@@ -87,6 +107,8 @@ interface PartOverlayEntry {
   readonly throughLine: LineSegments2
   /** Numeric copy of the last world matrix applied to both lines. */
   matrixElements: readonly number[]
+  /** S4 evaluated-sample key for skinned parts ('' for rigid). */
+  skinKey: string
 }
 
 /**
@@ -247,6 +269,8 @@ export class ModelEdgeOverlay {
   private viewportWidth: number
   private viewportHeight: number
   private pixelRatio: number
+  private readonly skinProvider: SkinEvaluationProvider
+  private readonly skinFrameSource: ModelEdgeOverlayOptions['skinFrameSource']
   private disposed = false
 
   constructor(options: ModelEdgeOverlayOptions = {}) {
@@ -258,6 +282,8 @@ export class ModelEdgeOverlay {
     this.viewportWidth = finitePositiveOr(options.width, 1)
     this.viewportHeight = finitePositiveOr(options.height, 1)
     this.pixelRatio = finitePositiveOr(options.pixelRatio, 1)
+    this.skinProvider = options.skinProvider ?? sharedSkinEvaluationProvider
+    this.skinFrameSource = options.skinFrameSource
 
     this.root.name = MODEL_EDGE_OVERLAY_NAME
     this.root.userData.editorOverlay = true
@@ -290,6 +316,16 @@ export class ModelEdgeOverlay {
   /** Number of visible parts currently contributing line entries. */
   get entryCount(): number {
     return this.entries.size
+  }
+
+  /** Shared skin provider cache/palette counters (diagnostics/tests). */
+  get skinStats() {
+    return this.skinProvider.stats
+  }
+
+  /** Provider this overlay samples (scene-shared when wired by host). */
+  get skinEvaluationProvider(): SkinEvaluationProvider {
+    return this.skinProvider
   }
 
   /**
@@ -332,7 +368,16 @@ export class ModelEdgeOverlay {
       if (hidden.has(part.id)) {
         continue
       }
-      const positions = edgePositionsForPart(part, mode)
+      // S4: skinned parts draw edges at evaluated local positions from
+      // the SHARED provider (one palette per rig/sample, cached frames);
+      // rigid parts keep the mesh-identity cached buffers untouched.
+      const frame = this.skinFrameSource !== undefined
+        ? this.skinFrameSource(document, part.id, options.poseOverrides)
+        : this.skinProvider.getFrame(document, part.id, options.poseOverrides)
+      const skinKey = frame?.cacheKey ?? ''
+      const positions = frame !== null
+        ? resolveModelEdgePositions(deriveModelEdgeConnectivity(part, mode), frame.sourceLocal).positions
+        : edgePositionsForPart(part, mode)
       if (positions.length === 0) {
         if (this.entries.has(part.id)) {
           this.removeEntry(part.id)
@@ -352,9 +397,22 @@ export class ModelEdgeOverlay {
         changed = true
       }
       if (entry === undefined) {
-        entry = this.createEntry(part.id, part.mesh, mode, positions)
+        entry = this.createEntry(part.id, part.mesh, mode, positions, skinKey)
         this.entries.set(part.id, entry)
         changed = true
+      } else if (entry.skinKey !== skinKey) {
+        // New evaluated sample: rewrite the existing line buffers IN
+        // PLACE when topology/vertex counts are unchanged (no
+        // recreate/dispose per pose tick); recreate only on mismatch.
+        if (this.updateEntryPositions(entry, positions)) {
+          entry.skinKey = skinKey
+          changed = true
+        } else {
+          this.removeEntry(part.id)
+          entry = this.createEntry(part.id, part.mesh, mode, positions, skinKey)
+          this.entries.set(part.id, entry)
+          changed = true
+        }
       }
 
       const world = createPartWorldMatrixCached(
@@ -511,6 +569,7 @@ export class ModelEdgeOverlay {
     mesh: Mesh,
     mode: ModelEdgeMode,
     positions: Float32Array,
+    skinKey = '',
   ): PartOverlayEntry {
     const geometry = new LineSegmentsGeometry()
     geometry.setPositions(positions)
@@ -528,9 +587,31 @@ export class ModelEdgeOverlay {
       depthLine,
       throughLine,
       matrixElements: [],
+      skinKey,
     }
     this.updateEntryVisibility(entry)
     return entry
+  }
+
+  /**
+   * Rewrite an entry's interleaved line buffers in place. Returns false
+   * when the vertex/topology count changed (caller recreates + disposes).
+   */
+  private updateEntryPositions(entry: PartOverlayEntry, positions: Float32Array): boolean {
+    const attribute = entry.geometry.getAttribute('instanceStart') as
+      | THREE.InterleavedBufferAttribute
+      | undefined
+    if (attribute === undefined) return false
+    const target = attribute.data.array as Float32Array
+    if (target.length !== positions.length) return false
+    target.set(positions)
+    attribute.data.needsUpdate = true
+    if (entry.geometry.instanceCount !== positions.length / 6) return false
+    // In-place rewrite invalidates bounds cached at setPositions time;
+    // frustum culling reads them, so recompute for the new pose.
+    entry.geometry.computeBoundingBox()
+    entry.geometry.computeBoundingSphere()
+    return true
   }
 
   private removeEntry(partId: string): void {

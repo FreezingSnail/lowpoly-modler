@@ -16,6 +16,7 @@ import {
   joinPartsEdit,
 } from './joinParts'
 import type { EditorSession } from './session'
+import { skinBlockReasonForIds } from './partSkin'
 
 /** Selection and view state needed to judge a Join Parts attempt. */
 export interface JoinPartsSelection {
@@ -89,6 +90,11 @@ export function describeJoinPartsSelection(
     if (blockReason !== null) {
       return blockReason
     }
+  }
+
+  const skinReason = skinBlockReasonForIds(document, partIds, 'merge')
+  if (skinReason !== null) {
+    return skinReason
   }
 
   const keyedPartIds = directlyKeyedPartIds(document)

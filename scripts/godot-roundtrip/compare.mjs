@@ -204,3 +204,122 @@ export function evaluateExpectations(expectation, observed) {
 
   return failures
 }
+
+// --- R2 model/library pair verification ---
+
+/** Angle in degrees between quaternions [x,y,z,w]; q and -q equal; 0..180. */
+export function quaternionAngleDegrees(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== 4 || b.length !== 4) return Number.NaN
+  const dot = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])
+  if (!Number.isFinite(dot)) return Number.NaN
+  return (2 * Math.acos(Math.min(1, dot)) * 180) / Math.PI
+}
+
+/** Signed angle in degrees of `q` about `axis` [x,y,z] (axis part projects). */
+export function signedAngleDegrees(q, axis) {
+  if (!Array.isArray(q) || q.length !== 4 || !q.every(Number.isFinite)) return Number.NaN
+  const angle = 2 * Math.atan2(
+    q[0] * axis[0] + q[1] * axis[1] + q[2] * axis[2],
+    q[3],
+  )
+  return (angle * 180) / Math.PI
+}
+
+function vecDrift(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return Number.NaN
+  return Math.max(...a.map((v, i) => Math.abs(v - b[i])))
+}
+
+/**
+ * Evaluate one observed Godot pair report against an expected spec
+ * (built by pipeline.ts from the production car fixture constants):
+ * { clips, duration, times, tolerances:{metres,degrees,seconds,scale},
+ *   rests:{path:{position,quaternion,scale}},
+ *   tracks:{clip:[nodePath]}, samples:{clip:{timeKey:{path:{position,quaternion}}}} }
+ * observed: { library:{clips:{name:{duration,tracks}}}, models:[...pair.gd] }
+ * Returns structured failures [{kind, model, clip?, time?, path, field?, message}].
+ * Unresolved targets yield kind 'missing-target' (samples for that target
+ * are skipped so the failure stays localized to the binding).
+ */
+export function evaluatePairReport(spec, observed) {
+  const failures = []
+  const tol = spec.tolerances
+  const library = observed?.library ?? {}
+  for (const clip of spec.clips) {
+    const info = library.clips?.[clip]
+    if (info === undefined) {
+      failures.push({ kind: 'missing-clip', model: null, clip, path: clip, message: `library clip "${clip}" not found in Godot AnimationLibrary` })
+      continue
+    }
+    if (!Number.isFinite(info.duration) || Math.abs(info.duration - spec.duration) > tol.seconds) {
+      failures.push({ kind: 'duration-mismatch', model: null, clip, path: clip, field: 'duration', message: `clip "${clip}" duration expected ${spec.duration}s ±${tol.seconds}, got ${info.duration}` })
+    }
+    for (const nodePath of spec.tracks[clip] ?? []) {
+      const needle = `${nodePath}:`
+      if (!(info.tracks ?? []).some((t) => t === nodePath || String(t).startsWith(needle))) {
+        failures.push({ kind: 'missing-track', model: null, clip, path: nodePath, message: `clip "${clip}" has no track for "${nodePath}" (tracks: ${(info.tracks ?? []).join(', ')})` })
+      }
+    }
+  }
+
+  for (const model of observed?.models ?? []) {
+    const file = model.file
+    const unresolved = new Set()
+    for (const clip of spec.clips) {
+      for (const nodePath of spec.tracks[clip] ?? []) {
+        if (model.resolved?.[clip]?.[nodePath] !== true) {
+          unresolved.add(`${clip}\0${nodePath}`)
+          failures.push({ kind: 'missing-target', model: file, clip, path: nodePath, message: `model ${file}: clip "${clip}" track target "${nodePath}" does not resolve in the imported model (library references this binding; check the captured pivot name/rest)` })
+        }
+      }
+    }
+    for (const [nodePath, expected] of Object.entries(spec.rests)) {
+      const actual = model.rests?.[nodePath]
+      if (actual === undefined || actual === null || Object.keys(actual).length === 0) {
+        if (![...unresolved].some((k) => k.endsWith(`\0${nodePath}`))) {
+          failures.push({ kind: 'missing-target', model: file, path: nodePath, field: 'rest', message: `model ${file}: rest target "${nodePath}" missing in imported model` })
+        }
+        continue
+      }
+      const posDrift = vecDrift(actual.position, expected.position)
+      if (!Number.isFinite(posDrift) || posDrift > tol.metres) {
+        failures.push({ kind: 'rest-mismatch', model: file, path: nodePath, field: 'position', message: `model ${file}: rest position mismatch at "${nodePath}" field position: expected ${JSON.stringify(expected.position)} got ${JSON.stringify(actual.position)}` })
+      }
+      const rotDrift = quaternionAngleDegrees(actual.quaternion, expected.quaternion)
+      if (!Number.isFinite(rotDrift) || rotDrift > tol.degrees) {
+        failures.push({ kind: 'rest-mismatch', model: file, path: nodePath, field: 'rotation', message: `model ${file}: rest rotation mismatch at "${nodePath}" field rotation: ${rotDrift}° (expected ${JSON.stringify(expected.quaternion)} got ${JSON.stringify(actual.quaternion)})` })
+      }
+      const scaleDrift = vecDrift(actual.scale, expected.scale)
+      if (!Number.isFinite(scaleDrift) || scaleDrift > tol.scale) {
+        failures.push({ kind: 'rest-mismatch', model: file, path: nodePath, field: 'scale', message: `model ${file}: rest scale mismatch at "${nodePath}" field scale: expected ${JSON.stringify(expected.scale)} got ${JSON.stringify(actual.scale)}` })
+      }
+    }
+    for (const clip of spec.clips) {
+      for (const time of spec.times) {
+        // Godot str(1.0) is "1.0"; JS String(1) is "1" — accept both.
+        const keys = Number.isInteger(time) ? [String(time), `${time}.0`] : [String(time)]
+        const sampleBucket = keys.map((k) => model.samples?.[clip]?.[k]).find((b) => b !== undefined)
+        const key = keys[0]
+        for (const nodePath of spec.tracks[clip] ?? []) {
+          if (unresolved.has(`${clip}\0${nodePath}`)) continue
+          const expected = spec.samples?.[clip]?.[key]?.[nodePath]
+          const actual = sampleBucket?.[nodePath]
+          if (expected === undefined) continue
+          if (actual === undefined || actual === null || Object.keys(actual).length === 0) {
+            failures.push({ kind: 'missing-sample', model: file, clip, time, path: nodePath, message: `model ${file}: clip "${clip}" at ${time}s: no sampled transform for "${nodePath}"` })
+            continue
+          }
+          const posDrift = vecDrift(actual.position, expected.position)
+          if (!Number.isFinite(posDrift) || posDrift > tol.metres) {
+            failures.push({ kind: 'sample-position-mismatch', model: file, clip, time, path: nodePath, field: 'position', message: `model ${file}: clip "${clip}" at ${time}s: position mismatch at "${nodePath}" field position: expected ${JSON.stringify(expected.position)} got ${JSON.stringify(actual.position)}` })
+          }
+          const rotDrift = quaternionAngleDegrees(actual.quaternion, expected.quaternion)
+          if (!Number.isFinite(rotDrift) || rotDrift > tol.degrees) {
+            failures.push({ kind: 'sample-rotation-mismatch', model: file, clip, time, path: nodePath, field: 'rotation', message: `model ${file}: clip "${clip}" at ${time}s: rotation mismatch at "${nodePath}" field rotation: ${rotDrift}° off expected ${JSON.stringify(expected.quaternion)} got ${JSON.stringify(actual.quaternion)}` })
+          }
+        }
+      }
+    }
+  }
+  return failures
+}

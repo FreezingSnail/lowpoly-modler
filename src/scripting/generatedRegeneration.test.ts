@@ -113,6 +113,33 @@ describe('generated document regeneration', () => {
     if (!colorPlan.ok) expect(colorPlan.conflicts.some(conflict => conflict.reason.includes('painted'))).toBe(true)
   })
 
+  it('planGeneratedDocumentRegeneration directly refuses a skinned part transform (not only skinEditBlockReason)', () => {
+    const base = doc(), marker = makeMarker(base)
+    const skinned = {
+      ...base,
+      skins: [{
+        partId: ids.drill,
+        family: { namespace: 'ns', revision: 1, profile: 'skin-v1', layoutDigest: 'a'.repeat(64) },
+        meshToRigAtBind: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+        rows: ['d0', 'd1', 'd2'].map(vertexId => ({ vertexId, influences: [{ joint: 'shoulder', weight: 1 }] })),
+      }],
+    } as unknown as ProjectDocument
+    // Marker written on the unskinned doc first; skins attached by value after
+    // (fake rows have no live rig in this fixture, so plan-time guard only).
+    const current = { ...writeGeneratedComponentMarker(base, ids.root, marker), skins: skinned.skins } as ProjectDocument
+    const before = current
+    const desiredDoc = doc()
+    desiredDoc.parts[1].position.x = 2
+    const desired = makeMarker(desiredDoc, '2')
+    const result = planGeneratedDocumentRegeneration(current, desiredDoc, ids.root, marker, desired)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.conflicts).toContainEqual(expect.objectContaining({ key: 'drill', field: 'transform' }))
+      expect(result.conflicts[0].reason).toMatch(/"gen-instance-drill"|rest placement is fixed while bound/)
+    }
+    expect(current).toBe(before)
+  })
+
   it('reports concurrent authored pivot and generator transform changes by key and field', () => {
     const baselineDoc = doc(), marker = makeMarker(baselineDoc)
     const current = doc()

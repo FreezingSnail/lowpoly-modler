@@ -61,7 +61,11 @@
     "mcp:schema:check": "node scripts/generate-edit-batch-schema.mjs --check",
     "mcp:verify": "node scripts/verify-configured-mcp.mjs",
     "godot:roundtrip": "node scripts/godot-roundtrip/main.mjs",
+    "godot:equip": "node scripts/godot-roundtrip/equip-main.mjs",
     "stage:model": "node scripts/stage-model/main.mjs",
+    "stage:model:family:demo": "node scripts/stage-model/demo.mjs",
+    "stage:model:mixed:demo": "node scripts/stage-model/mixed-demo.mjs",
+    "compare:rigs": "node scripts/compare-rigs/main.mjs",
     "desktop:test:build": "node scripts/desktop-test-build.mjs",
     "desktop:test": "npm run desktop:test:success && npm run desktop:test:cancel && npm run desktop:test:fail && npm run desktop:test:invalid",
     "desktop:test:success": "LOWPOLY_WDIO_FILE_MODE=success wdio run wdio.tauri.conf.mjs",
@@ -84,7 +88,9 @@
     "desktop:test:lighting-preview-exit": "node test/desktop/dom/lighting-preview-exit-flow.mjs",
     "desktop:test:operation-chrome": "node test/desktop/dom/operation-chrome-flow.mjs",
     "desktop:test:lighting-preview-exit:packaged": "LOWPOLY_LIGHTING_PREVIEW_E2E=1 wdio run wdio.tauri.conf.mjs --spec test/desktop/specs/lighting-preview-exit.e2e.mjs",
-    "evidence:fl8.14": "node scripts/evidence/fl8.14-loop-seam-demo.mjs"
+    "evidence:fl8.14": "node scripts/evidence/fl8.14-loop-seam-demo.mjs",
+    "godot:skeletal-model": "node scripts/godot-roundtrip/skeletal-model-main.mjs",
+    "godot:skeletal-shared": "node scripts/godot-roundtrip/skeletal-shared-main.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

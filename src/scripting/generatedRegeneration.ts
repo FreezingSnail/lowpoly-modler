@@ -1,5 +1,6 @@
 import { readGeneratedComponentMarker, validateGeneratedComponentMarker, writeGeneratedComponentMarker, type GeneratedComponentMarker } from '../editor/generatedComponent'
 import { validateProjectDocument, type GroupRecord, type PartRecord, type ProjectDocument } from '../editor/document'
+import { skinEditBlockReason, skinnedPartIdsUnderGroup } from '../editor/partSkin'
 import { advanceGeneratedOwnership, generatedFieldSignature, planGeneratedRegeneration, readGeneratedValuesFromDocument, type GeneratedField, type GeneratedOwnership, type RegenerationConflict } from './generatedOwnership'
 
 export type GeneratedDocumentRegenerationResult =
@@ -71,6 +72,26 @@ export function planGeneratedDocumentRegeneration(currentDocument: ProjectDocume
   }
   const plan = planGeneratedRegeneration({ ownership: marker.ownership, current: currentValues, desired: desiredValues, removalSafety })
   if (plan.conflicts.length) return { ok: false, conflicts: plan.conflicts }
+
+  // S3: a regenerated transform on a bound part (or an ancestor group of one)
+  // would stale its meshToRigAtBind snapshot. Refuse those changes atomically;
+  // same-topology vertex/paint regeneration keeps ids and rows, so it passes.
+  if ((currentDocument.skins?.length ?? 0) > 0) {
+    const skinConflicts: RegenerationConflict[] = []
+    for (const change of plan.changes) {
+      if (change.field !== 'transform') continue
+      const id = marker.ownership.bindings[change.key]
+      if (id === undefined) continue
+      const affected = currentDocument.parts.some((p) => p.id === id)
+        ? [id]
+        : skinnedPartIdsUnderGroup(currentDocument, id)
+      for (const partId of affected) {
+        const reason = skinEditBlockReason(currentDocument, partId, 'rest-move')
+        if (reason !== null) skinConflicts.push({ key: change.key, field: 'transform', reason })
+      }
+    }
+    if (skinConflicts.length) return { ok: false, conflicts: skinConflicts }
+  }
 
   const nextBindings = { ...desiredMarker.ownership.bindings }
   const nextOwnership = advanceGeneratedOwnership(marker.ownership, plan, nextBindings, desiredMarker.generatorVersion)

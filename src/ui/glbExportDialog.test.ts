@@ -1,5 +1,9 @@
-import { createElement } from 'react'
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 import { describe, expect, it, vi } from 'vitest'
 import {
   createGroup,
@@ -13,6 +17,7 @@ import {
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
 import { captureSharedRig } from '../editor/sharedRig'
+import { boundArmDocument } from '../editor/partSkin.fixture'
 import GlbExportDialog from './GlbExportDialog'
 import {
   DEFAULT_GLB_EXPORT_MODE,
@@ -265,6 +270,25 @@ describe('library selection helpers', () => {
       glbExportRequest(plan, 'animation-library', ['clip-drive']),
     ).toEqual({ mode: 'animation-library', clipIds: ['clip-drive'] })
   })
+
+  it('exposes the skeletal profile and gated library for a skin-v1 document (S6)', () => {
+    const plan = buildGlbExportPlan(boundArmDocument())
+    expect(plan.profile).toBe('skeletal')
+    expect(plan.libraryGateNote).toContain('animation_library')
+    expect(plan.eligibleClipIds).toContain('bend')
+    expect(glbExportRequest(plan, 'animation-library', ['bend'])).toEqual({
+      profile: 'skeletal',
+      mode: 'animation-library',
+      clipIds: ['bend'],
+    })
+    expect(glbExportRequest(plan, 'model-only', [])).toEqual({
+      profile: 'skeletal',
+      mode: 'model-only',
+    })
+    const rigidPlan = buildGlbExportPlan(buildCarProject())
+    expect(rigidPlan.profile).toBe('rigid')
+    expect(rigidPlan.libraryGateNote).toBeNull()
+  })
 })
 
 function renderDialog(
@@ -306,6 +330,48 @@ describe('GlbExportDialog', () => {
     // The eligible clip starts checked; blocked clips are disabled.
     expect(markup).toContain('checked=""')
     expect(markup).toContain('disabled=""')
+  })
+
+  it('stale → Refresh reevaluates verdict (not cached stale), extended limit inputs present', () => {
+    // jsdom lacks native dialog methods the shell effect calls.
+    const proto = window.HTMLDialogElement.prototype as unknown as Record<string, unknown>
+    proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', '') }
+    proto.close = function (this: HTMLDialogElement) { this.removeAttribute('open') }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    act(() => {
+      root.render(createElement(GlbExportDialog, {
+        snapshot: { document: buildCarProject(), generation: 0 },
+        onClose: vi.fn(), onStatus: vi.fn(),
+        onExport: vi.fn(async () => ({ status: 'cancelled' as const })),
+      }))
+    })
+    try {
+      // extended limits exposed in dialog
+      expect(container.querySelector('[data-asset-check-max-triangles]')).not.toBeNull()
+      expect(container.querySelector('[data-asset-check-max-materials]')).not.toBeNull()
+      expect(container.querySelector('[data-asset-check-max-textures]')).not.toBeNull()
+      const verdict = () => container.querySelector('[data-game-delivery]')?.getAttribute('data-game-delivery-verdict')
+      expect(verdict()).not.toBe('stale')
+      const input = container.querySelector<HTMLInputElement>('[data-asset-check-max-meshes]')!
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+      act(() => {
+        setter.call(input, '0')
+        input.dispatchEvent(new window.Event('input', { bubbles: true }))
+      })
+      expect(container.querySelector('[data-game-delivery-stale]')).not.toBeNull()
+      expect(verdict()).toBe('stale')
+      act(() => {
+        container.querySelector<HTMLButtonElement>('[data-asset-check-refresh]')!.click()
+      })
+      expect(container.querySelector('[data-game-delivery-stale]')).toBeNull()
+      // reevaluated: maxMeshes=0 fails (1+ meshes), not cached stale verdict
+      expect(verdict()).toBe('fail')
+    } finally {
+      act(() => root.unmount())
+      container.remove()
+    }
   })
 
   it('names the changed rig control in the dialog and blocks export', () => {

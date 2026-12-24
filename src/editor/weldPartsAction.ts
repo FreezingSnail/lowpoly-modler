@@ -47,6 +47,7 @@ import { faceNormal } from './faceGeometry'
 import { editableBlockReason, type PartViewState } from './editability'
 import { directlyKeyedPartIds } from './joinParts'
 import type { EditorSession } from './session'
+import { skinBlockReasonForIds } from './partSkin'
 import {
   prepareWeldOperands,
   type WeldOperand,
@@ -303,6 +304,11 @@ export function describeWeldPartsSelection(
     if (blockReason !== null) {
       return blockReason
     }
+  }
+
+  const skinReason = skinBlockReasonForIds(document, partIds, 'merge')
+  if (skinReason !== null) {
+    return skinReason
   }
 
   const keyedPartIds = directlyKeyedPartIds(document)
@@ -733,6 +739,11 @@ export async function prepareWeldPartsCandidate(
 
   if (input.signal?.aborted) {
     return cancelled()
+  }
+
+  const skinReason = skinBlockReasonForIds(document, partIds, 'merge')
+  if (skinReason !== null) {
+    return { ok: false, kind: 'failed', stage: 'operands', message: skinReason }
   }
 
   const pipelineStartedAt = metricsNowMs()

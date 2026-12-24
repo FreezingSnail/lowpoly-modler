@@ -630,7 +630,7 @@ describe('generated MCP apply_edits schema', () => {
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
     const commands = apply.inputSchema.properties as Record<string, any>
-    expect(commands.commands.items.properties.type.enum).toHaveLength(131)
+    expect(commands.commands.items.properties.type.enum).toHaveLength(137)
     expect(commands.commands.items.properties.type.enum).toContain(
       'create-shape',
     )
@@ -730,6 +730,12 @@ describe('generated MCP apply_edits schema', () => {
       'set-group-pivot',
       'capture-shared-rig',
       'clear-shared-rig',
+      'bind-skin',
+      'set-skin-weights',
+      'bind-procedural-chain',
+      'transfer-weights',
+      'replace-component',
+      'exchange-weighted-module',
       'close-loop',
       'repeat-node-tracks',
       'set-edge-length',
@@ -1583,6 +1589,12 @@ describe('generated MCP apply_edits schema', () => {
           replace: true,
         },
         { type: 'clear-shared-rig' },
+        { type: 'bind-skin', partId: 'part-sign', rows: [{ vertexId: 'vertex-sign-a', influences: [{ bindingName: 'root', weight: 1 }] }] },
+        { type: 'set-skin-weights', partId: 'part-sign', operationId: 'op-weights', mode: 'rigid', bindingName: 'root', vertexIds: ['vertex-sign-a'] },
+        { type: 'bind-procedural-chain', partId: 'part-sign' },
+        { type: 'transfer-weights', sourcePartId: 'part-sign', targetPartId: 'part-planet', maxDistance: 1, minNormalDot: -1 },
+        { type: 'replace-component', slotId: 'slot-sign', sourceRootId: 'group-sign' },
+        { type: 'exchange-weighted-module', slotId: 'slot-sign', sourceRootId: 'group-sign', componentId: 'comp-1' },
         { type: 'close-loop', clipId: 'clip-wave' },
         { type: 'repeat-node-tracks', sourceClipId: 'clip-wave', clipId: 'clip-long', cycles: 4, nodeIds: ['part-planet'] },
         {
@@ -2424,7 +2436,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 131
+    // The generated catalog describes the same batch: the demo covers all 137
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

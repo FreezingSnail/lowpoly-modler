@@ -78,6 +78,29 @@ import {
   type PoseOverrideMap,
 } from '../scene/sceneMath'
 import { socketOf, type AssetSocket } from '../editor/document'
+import { skinRecordFor } from '../editor/partSkin'
+import {
+  SkinEvaluationCache,
+  SkinEvaluationProvider,
+  applyEvaluatedSkinFrame,
+  createSkinnedPartRuntime,
+  evaluateSkinnedPartFrame,
+  evaluatedSkinSourcePositions,
+  resolvePersistedSkinBind,
+  restoreRestSkinGeometry,
+  skinBindFingerprint,
+  skinDocumentKey,
+  skinEvaluationCacheKey,
+  skinMatricesForBind,
+  skinPartBindStateKey,
+  skinRigRestFingerprint,
+  type EvaluatedSkinFrame,
+  type SkinEvaluationStats,
+  type SkinnedPartRuntime,
+} from './skinnedEvaluation'
+
+export type { EvaluatedSkinFrame, SkinEvaluationStats, SkinnedPartRuntime } from './skinnedEvaluation'
+export { SkinEvaluationCache } from './skinnedEvaluation'
 import {
   buildTextureIslandIds,
   decodeHeightMapPixels,
@@ -142,6 +165,13 @@ export interface PartObject {
    * re-anchors the part.
    */
   restTransform: RestTransformUniforms
+  /**
+   * S4 evaluated-skin runtime, present only while this part carries a
+   * persisted skin record. When `bind` is valid the part's derived
+   * geometry/triangles hold the evaluated (part-local deformed) surface
+   * for the current sample; rigid parts never gain this field.
+   */
+  skin?: SkinnedPartRuntime
   dispose(): void
 }
 
@@ -2689,6 +2719,9 @@ export const lightingPreviewStats = { uniformApplications: 0 }
 interface LocalOutlineSegment {
   readonly a: Vec3
   readonly b: Vec3
+  /** Source vertex ids (S4: evaluated-position lookup for skinned parts). */
+  readonly aId: string
+  readonly bId: string
 }
 
 /**
@@ -2769,7 +2802,7 @@ function localOutlineSegmentsForMesh(mesh: Mesh): readonly LocalOutlineSegment[]
       const a = positionById.get(edge.a)
       const b = positionById.get(edge.b)
       if (a !== undefined && b !== undefined) {
-        segments.push({ a, b })
+        segments.push({ a, b, aId: edge.a, bId: edge.b })
       }
     }
   }
@@ -2799,6 +2832,14 @@ export function collectOutlineSegments(
    * refresh never recomposes a shared ancestor.
    */
   parentCache?: ParentWorldMatrixCache,
+  /**
+   * S4 evaluated part-local source positions for skinned parts. When
+   * omitted, evaluated positions are resolved internally per skinned
+   * part (rigid parts keep the rest path); when supplied, parts absent
+   * from the map use rest positions. Endpoints are then transformed by
+   * the posed part world matrix as before.
+   */
+  evaluatedLocalPositionsByPart?: ReadonlyMap<string, ReadonlyMap<string, Vec3>>,
 ): Array<{ x: number; y: number; z: number }> {
   const points: Array<{ x: number; y: number; z: number }> = []
   const point = new THREE.Vector3()
@@ -2816,10 +2857,17 @@ export function collectOutlineSegments(
             groupsById,
             parentCache,
           )
+    const evaluatedLocal =
+      evaluatedLocalPositionsByPart?.get(part.id) ??
+      (evaluatedLocalPositionsByPart === undefined
+        ? evaluatedSkinSourcePositions(document, part.id, poseOverrides)?.local
+        : undefined)
     for (const segment of localOutlineSegmentsForMesh(part.mesh)) {
-      point.set(segment.a.x, segment.a.y, segment.a.z).applyMatrix4(world)
+      const aLocal = evaluatedLocal?.get(segment.aId) ?? segment.a
+      const bLocal = evaluatedLocal?.get(segment.bId) ?? segment.b
+      point.set(aLocal.x, aLocal.y, aLocal.z).applyMatrix4(world)
       points.push({ x: point.x, y: point.y, z: point.z })
-      point.set(segment.b.x, segment.b.y, segment.b.z).applyMatrix4(world)
+      point.set(bLocal.x, bLocal.y, bLocal.z).applyMatrix4(world)
       points.push({ x: point.x, y: point.y, z: point.z })
       if (points.length / 2 >= MAX_OUTLINE_SEGMENTS) {
         return points
@@ -2856,6 +2904,8 @@ export class DocumentScene {
     readonly entries: ReadonlyArray<{
       readonly partId: string
       readonly mesh: Mesh
+      /** S4 evaluated-sample key for skinned parts ('' for rigid). */
+      readonly skinKey: string
       /**
        * World-matrix elements the overlay was built from (F09): retained
        * from the fresh matrix composed for this sync/pose, compared
@@ -2964,6 +3014,15 @@ export class DocumentScene {
   }
   private readonly raycastQueryScratch: RaycastQueryCounters =
     createRaycastQueryCounters()
+  /** S4 bounded evaluated-skin frame cache (see skinnedEvaluation). */
+  private readonly skinCache = new SkinEvaluationCache()
+  /**
+   * Shared frame/palette provider over this scene's cache: overlays and
+   * helpers handed this provider hit the scene's evaluated frames (and
+   * palette counts) instead of re-evaluating per consumer.
+   */
+  readonly skinEvaluationProvider = new SkinEvaluationProvider(this.skinCache)
+  private skinInvalidPartIds: string[] = []
 
   /** Incremented whenever the published visible union actually changes. */
   get boundsVersion(): number {
@@ -3001,6 +3060,180 @@ export class DocumentScene {
   getPartWorldBounds(partId: string): THREE.Box3 | null {
     const entry = this.partWorldBounds.get(partId)
     return entry === undefined ? null : entry.box.clone()
+  }
+
+  /**
+   * S4 cache/palette instrumentation: palette computations (once per rig
+   * per sampled frame with skinned parts), cache hits/misses/evictions.
+   * GPU evaluation is deliberately not enabled: CPU evaluation is the
+   * measured path (see skinnedEvaluation.test.ts perf comparison).
+   */
+  skinEvaluationReport(): SkinEvaluationStats & {
+    readonly skinnedPartIds: string[]
+    readonly invalidSkinnedPartIds: string[]
+    readonly gpuEvaluationEnabled: false
+  } {
+    const skinnedPartIds: string[] = []
+    for (const [partId, partObject] of this.parts) {
+      if (partObject.skin?.bind) skinnedPartIds.push(partId)
+    }
+    return {
+      ...this.skinCache.stats,
+      skinnedPartIds,
+      invalidSkinnedPartIds: [...this.skinInvalidPartIds],
+      gpuEvaluationEnabled: false,
+    }
+  }
+
+  /** Drop cached evaluated skin frames (all, or one part's) and force re-apply. */
+  invalidateSkinEvaluation(partId?: string): void {
+    if (partId === undefined) {
+      this.skinCache.invalidate()
+      for (const partObject of this.parts.values()) {
+        if (partObject.skin !== undefined) {
+          partObject.skin.frame = null
+          partObject.skin.applied = false
+        }
+      }
+    } else {
+      this.skinCache.invalidatePart(partId)
+      const partObject = this.parts.get(partId)
+      if (partObject?.skin !== undefined) {
+        partObject.skin.frame = null
+        partObject.skin.applied = false
+      }
+    }
+  }
+
+  /** Currently applied evaluated frame for a skinned part, or null. */
+  getEvaluatedSkinFrame(partId: string): EvaluatedSkinFrame | null {
+    return this.parts.get(partId)?.skin?.frame ?? null
+  }
+
+  /**
+   * S4: evaluate persisted skins for the current sample and write the
+   * deformed surface into each skinned part's existing derived geometry
+   * (in place — no per-frame geometry/material rebuild). One palette is
+   * resolved for the rig; frames come from the bounded typed cache.
+   * Parts whose record vanished or whose bind turned invalid restore
+   * their captured rest surface and follow the rigid path. Must run
+   * AFTER part world matrices for this sample are stored on the objects
+   * (evaluated local space is defined against the posed matrix), and
+   * before bounds/outlines/instance reconciliation consume geometry.
+   */
+  private updateSkinnedParts(
+    document: ProjectDocument,
+    poseOverrides?: PoseOverrideMap,
+  ): { boundsChangedPartIds: Set<string>; changed: boolean } {
+    const boundsChangedPartIds = new Set<string>()
+    let changed = false
+    const invalid: string[] = []
+    interface Candidate {
+      part: PartRecord
+      partObject: PartObject
+      runtime: SkinnedPartRuntime
+      bind: NonNullable<SkinnedPartRuntime['bind']>
+      record: NonNullable<ReturnType<typeof skinRecordFor>>
+    }
+    const valid: Candidate[] = []
+
+    for (const part of document.parts) {
+      const partObject = this.parts.get(part.id)
+      if (partObject === undefined) continue
+      const record = skinRecordFor(document, part.id)
+      if (record === undefined) {
+        if (partObject.skin !== undefined) {
+          if (partObject.skin.applied) {
+            restoreRestSkinGeometry(partObject.derived, partObject.skin.snapshot)
+            partObject.skin.applied = false
+            boundsChangedPartIds.add(part.id)
+            changed = true
+          }
+          partObject.skin = undefined
+          this.skinCache.invalidatePart(part.id)
+        }
+        continue
+      }
+      let runtime = partObject.skin
+      if (runtime === undefined) {
+        runtime = createSkinnedPartRuntime(partObject.derived)
+        partObject.skin = runtime
+      }
+      runtime.record = record
+      // Value-based bind-state key (record/mesh identity + rig-rest +
+      // record/topology fingerprints): a rig REST move presented on the
+      // same objects re-resolves the bind instead of serving stale frames.
+      const bindKey = skinPartBindStateKey(document, part.id, part.mesh, record)
+      if (runtime.bindKey !== bindKey) {
+        const resolved = resolvePersistedSkinBind(document, part.id)
+        const wasApplied = runtime.applied
+        runtime.bind = resolved.bind
+        runtime.invalidReason = resolved.invalidReason
+        runtime.bindKey = bindKey
+        runtime.frame = null
+        runtime.applied = false
+        this.skinCache.invalidatePart(part.id)
+        if (wasApplied && resolved.bind === null) {
+          restoreRestSkinGeometry(partObject.derived, runtime.snapshot)
+          boundsChangedPartIds.add(part.id)
+          changed = true
+        }
+      }
+      if (runtime.bind !== null) {
+        valid.push({ part, partObject, runtime, bind: runtime.bind, record })
+      } else if (runtime.invalidReason !== null) {
+        invalid.push(part.id)
+      }
+    }
+    this.skinInvalidPartIds = invalid
+    if (valid.length === 0) return { boundsChangedPartIds, changed }
+
+    // Via the shared provider memo: scene + overlay sample of the same
+    // rig/pose compute the palette once total, not once per consumer.
+    const palette = this.skinEvaluationProvider.getSharedPalette(
+      valid.map((c) => c.bind),
+      document,
+      poseOverrides,
+    )
+    if (palette === null) return { boundsChangedPartIds, changed }
+
+    for (const { part, partObject, runtime, bind, record } of valid) {
+      const { skinMatrices, jointWorldPositions } = skinMatricesForBind(
+        bind, palette, document, poseOverrides,
+        () => this.skinCache.recordPaletteComputed(),
+      )
+      const posed = partObject.object.matrix
+      const key = skinEvaluationCacheKey(
+        part.id, part.mesh, record, palette, posed,
+        skinBindFingerprint(bind),
+        skinRigRestFingerprint(document, part.id),
+        skinDocumentKey(document),
+        skinMatrices,
+      )
+      const restDerived: DerivedPartGeometry = {
+        ...partObject.derived,
+        triangles: runtime.snapshot.triangles,
+      }
+      const frame = this.skinCache.getOrCompute(key, () =>
+        evaluateSkinnedPartFrame(
+          document, part, restDerived, bind, skinMatrices, posed, jointWorldPositions,
+        ))
+      if (frame.cacheKey === undefined) {
+        ;(frame as { cacheKey?: string }).cacheKey = key
+      }
+      runtime.lastKey = key
+      if (runtime.frame !== frame || !runtime.applied) {
+        if (applyEvaluatedSkinFrame(partObject.derived, frame)) {
+          runtime.frame = frame
+          runtime.applied = true
+          boundsChangedPartIds.add(part.id)
+          changed = true
+        }
+      } else {
+        runtime.frame = frame
+      }
+    }
+    return { boundsChangedPartIds, changed }
   }
 
   /** Diagnostic snapshot of convex raycast bounds state and query counters. */
@@ -3848,6 +4081,7 @@ export class DocumentScene {
           .map((part) => ({
             partId: part.id,
             mesh: part.mesh,
+            skinKey: this.parts.get(part.id)?.skin?.lastKey ?? '',
             elements:
               precomputedElements?.get(part.id) ??
               (parentCache === undefined
@@ -3875,6 +4109,7 @@ export class DocumentScene {
         return (
           prior.partId === entry.partId &&
           prior.mesh === entry.mesh &&
+          prior.skinKey === entry.skinKey &&
           matrixElementsEqual(prior.elements, entry.elements)
         )
       })
@@ -3887,12 +4122,18 @@ export class DocumentScene {
       disposeObjectTree(child)
     }
     if (this.outlinesEnabled) {
+      const evaluatedLocal = new Map<string, ReadonlyMap<string, Vec3>>()
+      for (const [partId, partObject] of this.parts) {
+        const frame = partObject.skin?.frame
+        if (frame !== null && frame !== undefined) evaluatedLocal.set(partId, frame.sourceLocal)
+      }
       const points = collectOutlineSegments(
         document,
         this.hiddenPartIds,
         poseOverrides,
         groupsById,
         parentCache,
+        evaluatedLocal,
       )
       if (points.length > 0) {
         const positions = new Float32Array(points.length * 3)
@@ -3932,6 +4173,8 @@ export class DocumentScene {
 
   /** Whether a part's current render state can join an instance batch. */
   private instanceEligibilityKey(partObject: PartObject): string | null {
+    // S4: evaluated skin geometry is per-sample; never instance-batch it.
+    if (partObject.skin?.bind) return null
     const derived = partObject.derived
     if (derived.triangles.length === 0 || derived.materials.length !== 1) {
       return null
@@ -4207,6 +4450,12 @@ export class DocumentScene {
       }
     }
 
+    // S4: evaluated skins after matrices are stored, before outlines /
+    // instance reconciliation / bounds consume the geometry.
+    const skinSync = this.updateSkinnedParts(document, poseOverrides)
+    for (const partId of skinSync.boundsChangedPartIds) boundsChangedPartIds.add(partId)
+    if (skinSync.changed) sceneChanged = true
+
     // Rebuild socket guides only when socket set/pose signature changes.
     if (this.refreshSocketGuides(document, poseOverrides, groupsById)) {
       sceneChanged = true
@@ -4412,6 +4661,11 @@ export class DocumentScene {
       }
     }
 
+    // S4: replay the evaluated skin surface for this sample (cached).
+    const skinPose = this.updateSkinnedParts(document, poseOverrides)
+    for (const partId of skinPose.boundsChangedPartIds) boundsChangedPartIds.add(partId)
+    if (skinPose.changed) changed = true
+
     if (
       this.refreshSocketGuides(
         document,
@@ -4465,6 +4719,8 @@ export class DocumentScene {
       disposeObjectTree(child)
     }
     this.outlineInputs = { enabled: false, entries: [] }
+    this.skinCache.dispose()
+    this.skinInvalidPartIds = []
     this.lightingFrameCache = null
     this.poseSnapshot = null
     this.partWorldBounds.clear()

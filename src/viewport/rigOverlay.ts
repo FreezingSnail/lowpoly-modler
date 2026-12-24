@@ -30,6 +30,7 @@ import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeome
 import type { Vec3 } from '../editor/document'
 import {
   RIG_COINCIDENT_EPSILON,
+  RIG_END_GUIDE_ID_PREFIX,
   type RigDisplayModel,
   type RigJoint,
   type RigSegment,
@@ -47,7 +48,7 @@ export type RigVisualState =
   | 'ik'
   | 'locked'
 
-export type RigHitTargetKind = 'joint' | 'segment'
+export type RigHitTargetKind = 'joint' | 'segment' | 'end-guide'
 
 /** Caller-owned id collection; sets are used as-is, arrays are copied. */
 export type RigIdCollection = ReadonlySet<string> | readonly string[]
@@ -324,7 +325,13 @@ function tagOverlayObject(
 
 function readableJointName(joint: RigJoint): string {
   const trimmed = joint.name.trim()
-  return trimmed === '' ? joint.id : trimmed
+  const base = trimmed === '' ? joint.id : trimmed
+  // Skeletal joints: display label first, stable binding in parens so a
+  // rename is visible without masking the binding identity.
+  if (joint.isSkeletalJoint && joint.bindingName && joint.bindingName !== base) {
+    return `${base} (${joint.bindingName})`
+  }
+  return base
 }
 
 function makeStateRecord<T>(factory: (state: RigVisualState) => T): Record<RigVisualState, T> {
@@ -1044,7 +1051,17 @@ export class RigOverlay {
       }
     }
 
-    for (const segment of model.segments) {
+    const drawableSegments: RigSegment[] = [
+      ...model.segments,
+      // Skeletal leaf end guides draw as bone segments (stable end:<joint> ids).
+      ...(model.endGuides ?? [])
+        .filter((g) => !g.zeroLength)
+        .map((g) => ({
+          id: g.id, ownerJointId: g.jointId, parentJointId: g.jointId,
+          childJointId: g.jointId, from: g.from, to: g.to, length: g.length,
+        })),
+    ]
+    for (const segment of drawableSegments) {
       const parentVisible = visibleJointIds.has(segment.parentJointId)
       const childVisible = visibleJointIds.has(segment.ownerJointId)
       if (!parentVisible || !childVisible) {
@@ -1731,7 +1748,7 @@ export class RigOverlay {
     const childName = child === undefined ? segment.ownerJointId : readableJointName(child)
     const target: MutableHitTarget = {
       id: segment.id,
-      kind: 'segment',
+      kind: segment.id.startsWith(RIG_END_GUIDE_ID_PREFIX) ? 'end-guide' : 'segment',
       jointId: segment.ownerJointId,
       parentJointId: segment.parentJointId,
       name: `${parentName} → ${childName}`,

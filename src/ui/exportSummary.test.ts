@@ -192,7 +192,8 @@ describe('resolveExportSummary (X12)', () => {
       clips: [clip(), clip({ id: 'clip-empty', name: 'Empty', tracks: [] })],
     })
     const modelOnly = resolveExportSummary({ document, format: 'glb-model-only' })
-    expect(modelOnly.fields.map((f) => f.id)).toEqual(['mode'])
+    expect(modelOnly.fields.map((f) => f.id)).toEqual(['mode', 'profile'])
+    expect(modelOnly.glbProfile).toBe('rigid')
     expect(modelOnly.cameraLabel).toBeNull()
     expect(modelOnly.glbClipIds).toBeNull()
     expect(modelOnly.disabledReason).toBeNull()
@@ -201,7 +202,7 @@ describe('resolveExportSummary (X12)', () => {
       document,
       format: 'glb-model-with-animations',
     })
-    expect(bundled.fields.map((f) => f.id)).toEqual(['mode', 'clips'])
+    expect(bundled.fields.map((f) => f.id)).toEqual(['mode', 'profile', 'clips'])
     expect(bundled.text).toContain('Walk Cycle')
     expect(bundled.text).not.toContain('Empty')
     expect(bundled.glbClipIds).toEqual(['clip-walk'])
@@ -212,9 +213,19 @@ describe('resolveExportSummary (X12)', () => {
       document,
       format: 'glb-animation-library',
     })
-    expect(library.fields.map((f) => f.id)).toEqual(['mode', 'clips'])
+    expect(library.fields.map((f) => f.id)).toEqual(['mode', 'profile', 'clips'])
     expect(library.disabledReason).not.toBeNull()
     expect(library.glbClipIds).toEqual([])
+  })
+
+  it('GLB delivery threads selection and extended limits', () => {
+    const document = documentWith()
+    const lib = resolveExportSummary({ document, format: 'glb-animation-library', glbLibraryClipIds: ['clip-walk', 'clip-ghost'] })
+    expect(lib.gameDelivery?.unknownSelectedClipIds).toEqual(['clip-ghost'])
+    expect(lib.gameDelivery?.checks.find((c) => c.id === 'clip-selection')?.status).toBe('fail')
+    const limited = resolveExportSummary({ document, format: 'glb-model-only', deliveryRawLimits: { maxTriangles: '1' } })
+    expect(limited.gameDelivery?.limits.maxTriangles).toBe(1)
+    expect(limited.gameDelivery?.checks.find((c) => c.id === 'export-limit-maxTriangles')?.status).toBe('fail')
   })
 
   it('range changes are reflected through planGifExport validation', () => {

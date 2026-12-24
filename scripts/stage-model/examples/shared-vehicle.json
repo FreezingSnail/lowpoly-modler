@@ -1,0 +1,12 @@
+{
+  "familyId": "car-mixed",
+  "exporterVersion": "test",
+  "sources": { "car-a": "car-a.lowpoly", "car-b": "car-b.lowpoly" },
+  "models": [
+    { "id": "car-a", "profile": "rigid", "sourceId": "car-a" },
+    { "id": "car-b", "profile": "rigid", "sourceId": "car-b" }
+  ],
+  "libraries": [{ "id": "drive", "profile": "rigid", "sourceId": "car-a" }],
+  "modules": [{ "id": "wheel", "kind": "rigid", "sourceId": "car-a", "rootGroupId": "g-wheel", "slotId": "wheel", "anchorBinding": "front_left_wheel_Pivot", "replacement": { "sourceId": "car-b", "rootGroupId": "g-wheel-b", "kind": "rigid" } }],
+  "lod": [{ "id": "cheap-wheel", "sourceId": "car-a", "qualified": false, "reason": "unmeasured" }]
+}

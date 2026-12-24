@@ -197,9 +197,50 @@ import {
   captureSharedRig,
   captureSharedRigEdit,
   clearSharedRigEdit,
+  declareRigSlotEdit,
   isValidSharedRigName,
   sharedRigBindingNameForLabel,
+  type SharedRigSlot,
 } from './editor/sharedRig'
+import {
+  createProjectFromRig,
+  decodeRigProjectSource,
+  isRigReferencePart,
+  removeRigReferenceGeometry,
+  type CreateRigProjectOptions,
+} from './editor/rigProject'
+import { SkinDeformationPreview } from './ui/SkinDeformationPreview'
+import { resolveSkinPreviewTarget } from './ui/appSkinPreview'
+import { BindSpaceEditPanel } from './ui/BindSpaceEditPanel'
+import { WeightAuthoringPanel } from './ui/WeightAuthoringPanel'
+import { AnimatedClearanceReviewPanel } from './ui/AnimatedClearanceReviewPanel'
+import {
+  resolveWeightAuthoringTarget,
+  weightAuthoringDisabledReason,
+  parseLockedVertexIds,
+  parseLockedChannelsText,
+  parseWeightVertexRange,
+  parseWeightVertexSelection,
+  selectAllWeightVertices,
+  pruneWeightTransientSelection,
+  parseMirrorPairsText,
+  parseMirrorBindingMapText,
+  commitWeightEdit,
+  weightCancelStatus,
+  runClearanceReviewForApp,
+  clearanceRunStatus,
+  planClearanceJump,
+  type ClearanceRunResult,
+} from './ui/appWeightClearanceIntegration'
+import type { AnimatedClearanceReview } from './editor/animatedClearanceReview'
+import {
+  bindSpaceModeTransition, bindSpacePreviewSummary, buildBindSpaceDraftPlan,
+  commitBindSpacePlan, resolveBindSpaceTarget,
+} from './ui/appBindSpaceEdit'
+import type { BindSpaceEditPlan, SkinEditSpaceMode } from './editor/bindSpaceEdit'
+import { SkinFrameBufferCache } from './editor/skinDeformation'
+import { skinNodeBlockReason } from './ui/appSkinGuards'
+import { decodeProjectArchive } from './storage/projectArchive'
 import { capturePose, removeSavedPose, savedPoses } from './editor/poseLibrary'
 import { planPoseTrial, poseTrialKeyEdit, type PoseTrialPlan } from './editor/poseTrial'
 import {
@@ -452,6 +493,7 @@ import GlbExportDialog, {
   type GlbExportDialogSnapshot,
   type GlbExportOutcome,
 } from './ui/GlbExportDialog'
+import FamilyDeliveryPanel from './ui/FamilyDeliveryPanel'
 import type { ExportProjectGlbOptions } from './export/sharedRigExport'
 import DirtyProjectDialog from './ui/DirtyProjectDialog'
 import {
@@ -651,7 +693,23 @@ import AnimationRigPanel, {
   animationRigPanelActionReasons,
   type AnimationRigPanelActionReasons,
 } from './ui/AnimationRigPanel'
+import RigComponentReplacementPanel, {
+  type RigComponentReplacementSource,
+} from './ui/RigComponentReplacementPanel'
+import {
+  buildRigComponentReplacementSources,
+  orderSlotsForRigReplacement,
+  preferredRigSlotIdForSelection,
+  rigComponentReplacementLiveContext,
+  skeletalPlanSessionEdit,
+} from './ui/appRigIntegration'
+import type { SkeletalConversionPlan } from './editor/skeletalRig'
+import {
+  componentReplacementEdit,
+  type ComponentReplacementPlan,
+} from './editor/componentReplacement'
 import TwoBoneTargetPreview, { type ChainPreview } from './ui/TwoBoneTargetPreview'
+import PoseMotionAuthoringPanel from './ui/PoseMotionAuthoringPanel'
 import GeometryReview from './ui/GeometryReview'
 import {
   AnimationTimelineDock,
@@ -2548,6 +2606,49 @@ export default function App() {
     useState<PendingDirtyReplacement | null>(null)
   const [dirtySaveBusy, setDirtySaveBusy] = useState(false)
   const [dirtySaveMessage, setDirtySaveMessage] = useState<string | null>(null)
+  // R4: explicit rig-project source picked for a new project (never the
+  // live document); controlled library-clip/reference-geometry choices.
+  const [rigProjectSourceDocument, setRigProjectSourceDocument] =
+    useState<ProjectDocument | null>(null)
+  const [rigProjectClipIds, setRigProjectClipIds] =
+    useState<readonly string[]>([])
+  const [rigProjectLibraryClipIds, setRigProjectLibraryClipIds] =
+    useState<readonly string[]>([])
+  const [rigProjectIncludeReferenceGeometry, setRigProjectIncludeReferenceGeometry] =
+    useState(false)
+  // S3 bind-space editing host state: posed-preview default; plan dropped
+  // on mode switch to posed, on target change, on cancel/apply/stale.
+  const [editSpaceMode, setEditSpaceMode] = useState<SkinEditSpaceMode>('posed-preview')
+  const [bindSpacePlan, setBindSpacePlan] = useState<BindSpaceEditPlan | null>(null)
+  // W1/A2 host state (transient only): weight locks/mirror texts + last
+  // clearance review (generation-pinned; cleared on clip/revision change).
+  const [weightLockedText, setWeightLockedText] = useState('')
+  const [weightLockedChannelsText, setWeightLockedChannelsText] = useState('')
+  // W1 Animate-reachable transient vertex selection (Shape corners are
+  // cleared in Animate, so this is the usable source there). Reset on
+  // target-part / project-generation change below.
+  const [weightTransientVertexIds, setWeightTransientVertexIds] = useState<string[]>([])
+  const [weightVertexRangeText, setWeightVertexRangeText] = useState('')
+  const [weightVertexIdsText, setWeightVertexIdsText] = useState('')
+  const [weightMirrorPairsText, setWeightMirrorPairsText] = useState('')
+  const [weightMirrorBindingText, setWeightMirrorBindingText] = useState('')
+  const [animatedClearanceReview, setAnimatedClearanceReview] =
+    useState<AnimatedClearanceReview | null>(null)
+  const [animatedClearanceStatus, setAnimatedClearanceStatus] = useState<string | null>(null)
+  const clearanceRunRef = useRef(0)
+  // S2: read-only skin preview (controlled scrub frame; never writes document).
+  const [skinPreviewFrame, setSkinPreviewFrame] = useState(0)
+  const [skinPreviewVisible, setSkinPreviewVisible] = useState(true)
+  const [skinFrameCache] = useState(() => new SkinFrameBufferCache())
+  // R5: decoded My Props documents feeding the rigid component swap panel;
+  // loaded lazily in Animate. `...ApplyCount` remounts the panel after a
+  // successful swap so its pinned preview cannot be re-applied.
+  const [rigReplacementPropSources, setRigReplacementPropSources] =
+    useState<RigComponentReplacementSource[]>([])
+  const [rigReplacementSourceError, setRigReplacementSourceError] =
+    useState<string | null>(null)
+  const [rigReplacementApplyCount, setRigReplacementApplyCount] = useState(0)
+  const rigReplacementSourcesSignatureRef = useRef<string | null>(null)
   // fpi: the recovered-project banner + writer bookkeeping. The persisted
   // ref starts true only when a snapshot was just recovered; the writer
   // effect below owns every later transition.
@@ -2691,6 +2792,7 @@ export default function App() {
   const [exporting, setExporting] = useState(false)
   const [glbExportSnapshot, setGlbExportSnapshot] =
     useState<GlbExportDialogSnapshot | null>(null)
+  const [familyDeliveryOpen, setFamilyDeliveryOpen] = useState(false)
   const [turntableOpen, setTurntableOpen] = useState(false)
   const [turntableSnapshot, setTurntableSnapshot] =
     useState<TurntableDialogSnapshot | null>(null)
@@ -5921,6 +6023,11 @@ export default function App() {
         setStatus(blockReason)
         return
       }
+      const skinReason = skinNodeBlockReason(document, sharedMovePartIds, 'rest-move')
+      if (skinReason !== null) {
+        setStatus(skinReason)
+        return
+      }
       session.begin(
         transformTool === 'rotate'
           ? 'Rotate parts'
@@ -5948,6 +6055,13 @@ export default function App() {
           'Select an editable part to transform',
       )
       return
+    }
+    if (selectedNodeId !== null) {
+      const skinReason = skinNodeBlockReason(document, [selectedNodeId], 'rest-move')
+      if (skinReason !== null) {
+        setStatus(skinReason)
+        return
+      }
     }
     session.begin(
       transformTool === 'rotate'
@@ -6416,6 +6530,11 @@ export default function App() {
             ? 'Group contains a locked part · unlock it before moving the pivot'
             : 'Select an editable part or group'),
       )
+      return
+    }
+    const pivotSkinReason = skinNodeBlockReason(document, [selectedNodeId], 'rest-move')
+    if (pivotSkinReason !== null) {
+      setStatus(pivotSkinReason)
       return
     }
     session.begin('Move pivot')
@@ -7070,6 +7189,11 @@ export default function App() {
       )
       return false
     }
+    const fieldSkinReason = skinNodeBlockReason(document, [nodeId], 'rest-move')
+    if (fieldSkinReason !== null) {
+      setStatus(fieldSkinReason)
+      return false
+    }
 
     const previousPart = document.parts.find((part) => part.id === nodeId)
     // Raw (unrounded) actual: delta = typed − actual, matching the source
@@ -7149,6 +7273,13 @@ export default function App() {
     if (!primaryPartEditable) {
       setStatus(primaryPartBlockReason ?? 'Select an editable part to reshape')
       return undefined
+    }
+    if (kind === 'pull' && primaryPartId !== null) {
+      const skinReason = skinNodeBlockReason(document, [primaryPartId], 'pull-face')
+      if (skinReason !== null) {
+        setStatus(skinReason)
+        return undefined
+      }
     }
     session.begin(kind === 'pull' ? 'Pull face' : 'Move corners')
     shapeDragBaselineRef.current = session.document
@@ -7316,6 +7447,11 @@ export default function App() {
       }
       if (!primaryPartEditable) {
         setStatus(primaryPartBlockReason ?? 'Locked part · unlock it to reshape')
+        return
+      }
+      const joinSkinReason = skinNodeBlockReason(document, [primaryPartId], 'merge')
+      if (joinSkinReason !== null) {
+        setStatus(joinSkinReason)
         return
       }
 
@@ -10019,6 +10155,466 @@ export default function App() {
     }
   }
 
+  // R4: panel picker (browser file input decoded in the panel) reports the
+  // chosen source here; the live document is never touched until creation.
+  const handlePickRigProjectSource = (source: ProjectDocument | null): void => {
+    setRigProjectSourceDocument(source)
+    setRigProjectClipIds([])
+    setRigProjectLibraryClipIds([])
+    setRigProjectIncludeReferenceGeometry(false)
+    if (source !== null) {
+      setStatus(`Rig source "${source.name}" selected · Create project from rig to use it`)
+    }
+  }
+
+  // R4 desktop: native picker (unstaged, so the active project destination
+  // is untouched), decoded/validated as a rig source. Cancel/failure keeps
+  // the current project and any previously chosen source unchanged.
+  const handlePickRigProjectSourceNative = async (): Promise<void> => {
+    try {
+      const picked = await pickProjectFileBytesDesktop(false)
+      if (picked === null) {
+        setStatus('Rig source pick cancelled · current project unchanged')
+        return
+      }
+      const source = decodeRigProjectSource(picked.bytes, decodeProjectArchive)
+      handlePickRigProjectSource(source)
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Could not pick rig source')
+      setStatus('Rig source pick failed · current project preserved')
+    }
+  }
+
+  // S2: persistent skins win; transient two-joint rows otherwise (read-only).
+  const skinPreviewTarget = useMemo(
+    () => resolveSkinPreviewTarget(document, selectedNodeId),
+    [document, selectedNodeId],
+  )
+  useEffect(() => {
+    setSkinPreviewFrame(animation.frame)
+    setSkinPreviewVisible(true)
+  }, [activeClip?.id, skinPreviewTarget.partId, session.generation]) // eslint-disable-line react-hooks/exhaustive-deps
+  const handleCancelSkinPreview = (): void => {
+    setSkinPreviewVisible(false)
+    setStatus('Skin preview closed · project unchanged')
+  }
+
+  // S3: bind-space host. Target = selected skinned part (first-skinned fallback).
+  const bindSpaceTarget = useMemo(
+    () => resolveBindSpaceTarget(document, selectedNodeId),
+    [document, selectedNodeId],
+  )
+  useEffect(() => { setBindSpacePlan(null) }, [bindSpaceTarget.partId])
+  const handleBindSpaceModeChange = (next: SkinEditSpaceMode): void => {
+    const transition = bindSpaceModeTransition(next)
+    setEditSpaceMode(transition.mode)
+    if (transition.dropPlan) {
+      setBindSpacePlan(null)
+      setStatus('Posed preview · pending bind-space edit discarded · project unchanged')
+    } else {
+      setStatus('Bind-space editing · rest positions author the bind pose, not the posed preview')
+    }
+  }
+  const handleAuthorBindSpaceEdit = (edit: { vertexId: string; position: { x: number; y: number; z: number } }): void => {
+    if (bindSpaceTarget.partId === null) {
+      setStatus(bindSpaceTarget.reason ?? 'Bind-space editing unavailable · no skinned part')
+      return
+    }
+    const plan = buildBindSpaceDraftPlan(document, bindSpaceTarget.partId, edit, editSpaceMode)
+    setBindSpacePlan(plan)
+    setStatus(plan.ok
+      ? `Bind-space preview ready: ${edit.vertexId} → (${edit.position.x}, ${edit.position.y}, ${edit.position.z}) · not applied yet`
+      : `Bind-space edit refused: ${plan.errors.join('; ')} · project unchanged`)
+  }
+  const handleApplyBindSpacePlan = (plan: BindSpaceEditPlan): void => {
+    applyAction(() => {
+      const result = commitBindSpacePlan(session, plan)
+      setBindSpacePlan(null)
+      if (result.error !== null) throw new Error(result.error)
+      setStatus(result.status)
+    }, 'Bind-space edit')
+  }
+  const handleCancelBindSpacePlan = (): void => {
+    setBindSpacePlan(null)
+    setStatus('Bind-space edit cancelled · project unchanged')
+  }
+
+  // W1: skinned target (selected wins, first-skinned fallback), segments from
+  // rest joints, locks/mirror from explicit transient text state.
+  const weightTarget = useMemo(
+    () => resolveWeightAuthoringTarget(document, selectedNodeId, {
+      selectedPartIds, selectedCornerIds,
+      transientVertexIds: weightTransientVertexIds,
+    }),
+    [document, selectedNodeId, selectedPartIds, selectedCornerIds, weightTransientVertexIds],
+  )
+  // Reset transient W1 selection + locks + mirror on target-part / project
+  // change so stale ids/channels/mirror from another part can never author
+  // weights. Render-phase reset clears host state synchronously before the
+  // remounted panel renders (no stale-prop frame); the effect below is a
+  // belt-and-braces re-clear for any post-commit path.
+  const weightTargetPartId = weightTarget.partId
+  const weightResetScope = `${projectGeneration}:${weightTarget.partId ?? 'none'}`
+  const [weightResetKey, setWeightResetKey] = useState(weightResetScope)
+  if (weightResetKey !== weightResetScope) {
+    setWeightResetKey(weightResetScope)
+    setWeightTransientVertexIds([])
+    setWeightVertexRangeText('')
+    setWeightVertexIdsText('')
+    setWeightLockedText('')
+    setWeightLockedChannelsText('')
+    setWeightMirrorPairsText('')
+    setWeightMirrorBindingText('')
+  }
+  useEffect(() => {
+    setWeightTransientVertexIds([])
+    setWeightVertexRangeText('')
+    setWeightVertexIdsText('')
+    setWeightLockedText('')
+    setWeightLockedChannelsText('')
+    setWeightMirrorPairsText('')
+    setWeightMirrorBindingText('')
+  }, [weightTargetPartId, projectGeneration])
+  useEffect(() => {
+    setWeightTransientVertexIds((current) =>
+      pruneWeightTransientSelection(current, weightTarget.allVertexIds) as string[],
+    )
+  }, [weightTarget.allVertexIds])
+  const weightLockedChannels = useMemo(
+    () => parseLockedChannelsText(weightLockedChannelsText),
+    [weightLockedChannelsText],
+  )
+  const weightVertexRange = useMemo(
+    () => parseWeightVertexRange(weightVertexRangeText, weightTarget.allVertexIds),
+    [weightVertexRangeText, weightTarget.allVertexIds],
+  )
+  const handleWeightSelectAllVertices = (): void => {
+    setWeightTransientVertexIds([...selectAllWeightVertices(document, weightTarget.partId)])
+  }
+  const handleWeightSelectRange = (): void => {
+    if (weightVertexRange.error !== null) {
+      setStatus(`Weight vertex range refused: ${weightVertexRange.error} · project unchanged`)
+      return
+    }
+    setWeightTransientVertexIds([...weightVertexRange.vertexIds])
+  }
+  const handleWeightSelectIdsFromText = (): void => {
+    const parsed = parseWeightVertexSelection(weightVertexIdsText, weightTarget.allVertexIds)
+    setWeightTransientVertexIds([...parsed.vertexIds])
+    if (parsed.unknownIds.length > 0) {
+      setStatus(`Weight vertex selection ignored unknown id(s): ${parsed.unknownIds.join(', ')}`)
+    }
+  }
+  const weightMirrorPairs = useMemo(
+    () => parseMirrorPairsText(weightMirrorPairsText),
+    [weightMirrorPairsText],
+  )
+  const weightMirrorBindingMap = useMemo(
+    () => parseMirrorBindingMapText(weightMirrorBindingText),
+    [weightMirrorBindingText],
+  )
+  const weightDisabledReason = weightAuthoringDisabledReason({
+    target: weightTarget,
+    playing: animation.playing,
+    isEditing: session.isEditing,
+    lockedPartIds,
+  })
+  const handleWeightApplyEdit = (edit: Parameters<typeof commitWeightEdit>[1], label: string): void => {
+    applyAction(() => {
+      const result = commitWeightEdit(session, edit, label)
+      if (result.error !== null) throw new Error(result.error)
+      setStatus(result.status)
+    }, label)
+  }
+  const handleWeightCancel = (): void => {
+    setStatus(weightCancelStatus())
+  }
+
+  // A2: bounded review of the active clip; generation guard discards stale runs.
+  const handleRunAnimatedClearance = (): void => {
+    const runId = clearanceRunRef.current + 1
+    clearanceRunRef.current = runId
+    const generation = `${projectGeneration}:${session.revision}:${activeClip?.id ?? 'none'}:${runId}`
+    const result: ClearanceRunResult = runClearanceReviewForApp(
+      document, activeClip, generation,
+      () => clearanceRunRef.current === runId,
+    )
+    if (clearanceRunRef.current !== runId) {
+      setAnimatedClearanceStatus('Animated clearance result discarded (stale generation)')
+      return
+    }
+    if (result.kind === 'review') setAnimatedClearanceReview(result.review)
+    else if (result.kind !== 'stale') setAnimatedClearanceReview(null)
+    setAnimatedClearanceStatus(clearanceRunStatus(result))
+  }
+  const handleClearanceJumpToFrame = (
+    frame: number, partIds: readonly string[], faceIds: readonly string[],
+  ): void => {
+    const plan = planClearanceJump(document, activeClip, frame, partIds, faceIds)
+    animationWorkspace.pause()
+    animationWorkspace.setFrame(plan.frame)
+    setSelectedPartIds([...plan.selectedPartIds])
+    setSelectedGroupId(null)
+    setSelectedFaceIds([...plan.selectedFaceIds])
+    setSelectedCornerIds([])
+    setStatus(
+      `Clearance jump · frame ${plan.frame}: ${plan.selectedPartIds.join(' + ') || 'no affected parts'}`,
+    )
+  }
+  useEffect(() => {
+    clearanceRunRef.current += 1
+    setAnimatedClearanceReview(null)
+    setAnimatedClearanceStatus(null)
+  }, [projectGeneration, activeClip?.id, session.revision]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // R4 follow-up: one undoable edit removing rig reference geometry;
+  // no-op (project unchanged) when none present.
+  const handleRemoveRigReferenceGeometry = (): void => {
+    const count = document.parts.filter(isRigReferencePart).length
+    if (count === 0) {
+      setStatus('No rig reference geometry to remove · project unchanged')
+      return
+    }
+    applyAction(() => {
+      const applied = session.apply((current) => removeRigReferenceGeometry(current))
+      setStatus(
+        applied
+          ? `Removed ${count} rig reference geometry part(s) · Cmd/Ctrl+Z to undo`
+          : 'Rig reference geometry unchanged',
+      )
+    }, 'Remove rig reference geometry')
+  }
+
+  const handleCancelRigProject = (): void => {
+    setRigProjectSourceDocument(null)
+    setRigProjectClipIds([])
+    setRigProjectLibraryClipIds([])
+    setRigProjectIncludeReferenceGeometry(false)
+    setStatus('Rig project creation cancelled · current project unchanged')
+  }
+
+  // R4: build the candidate first (validation failures preserve the live
+  // project), then go through the guarded replacement lifecycle so a dirty
+  // project still gets the Save / Discard / Cancel confirmation.
+  const handleCreateRigProject = (
+    source: ProjectDocument,
+    options: CreateRigProjectOptions,
+  ): void => {
+    setFileError(null)
+    let prepared: PreparedProjectReplacement
+    try {
+      const next = createProjectFromRig(source, options)
+      prepared = projectLifecycle.prepareReplacement({ filename: '', document: next })
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Could not create project from rig')
+      setStatus('Rig project failed · current project preserved')
+      return
+    }
+    setStatus(`Creating project from rig "${source.sharedRig?.exportNamespace ?? source.name}"…`)
+    offerReplacement(prepared, 'new')
+  }
+
+  // Clear the picked source + choices once a replacement actually commits
+  // (generation advances); a cancelled dirty gate keeps them for retry.
+  const rigSourceGenerationRef = useRef(projectLifecycle.generation)
+  useEffect(() => {
+    if (rigSourceGenerationRef.current === projectLifecycle.generation) return
+    rigSourceGenerationRef.current = projectLifecycle.generation
+    setRigProjectSourceDocument(null)
+    setRigProjectClipIds([])
+    setRigProjectLibraryClipIds([])
+    setRigProjectIncludeReferenceGeometry(false)
+  }, [projectLifecycle.generation])
+
+  const handleDeclareRigSlot = (slot: SharedRigSlot): void => {
+    applyAction(() => {
+      const applied = session.apply(declareRigSlotEdit(slot))
+      setStatus(
+        applied
+          ? `Rig slot "${slot.id}" declared on "${slot.anchorBinding}" · Cmd/Ctrl+Z to undo`
+          : `Rig slot "${slot.id}" unchanged`,
+      )
+    }, 'Declare rig slot')
+  }
+
+  // R5: decode My Props into swap sources once Animate is shown. Keyed by
+  // entry id+revision signature so a refresh with unchanged entries (or a
+  // cancelled load) never loops; per-entry failures surface, never mutate.
+  useEffect(() => {
+    if (editorMode !== 'animate') return
+    const signature = myProps.entries
+      .map((entry) => `${entry.id}:${entry.revision ?? 0}`)
+      .join('|')
+    if (rigReplacementSourcesSignatureRef.current === signature) return
+    rigReplacementSourcesSignatureRef.current = signature
+    let cancelled = false
+    void Promise.allSettled(
+      myProps.entries.map((entry) => myProps.load(entry.id)),
+    ).then((results) => {
+      if (cancelled) return
+      const loaded: RigComponentReplacementSource[] = []
+      let firstError: string | null = null
+      results.forEach((result, index) => {
+        const entry = myProps.entries[index]
+        if (result.status === 'fulfilled') {
+          loaded.push({
+            id: entry.id,
+            name: entry.name,
+            kind: 'prop',
+            ...(entry.revision !== undefined ? { revision: entry.revision } : {}),
+            document: result.value,
+          })
+        } else if (firstError === null) {
+          firstError =
+            result.reason instanceof Error
+              ? result.reason.message
+              : 'A My Props source could not be loaded'
+        }
+      })
+      setRigReplacementPropSources(loaded)
+      setRigReplacementSourceError(firstError)
+    })
+    return () => {
+      cancelled = true
+      if (rigReplacementSourcesSignatureRef.current === signature) {
+        rigReplacementSourcesSignatureRef.current = null
+      }
+    }
+  }, [editorMode, myProps.entries, myProps.load])
+
+  const rigReplacementPreferredSlotId = useMemo(
+    () => preferredRigSlotIdForSelection(document, selectedNodeId),
+    [document, selectedNodeId],
+  )
+  const rigReplacementSources = useMemo(
+    () =>
+      buildRigComponentReplacementSources({
+        hostDocument: document,
+        propSources: rigReplacementPropSources,
+        projectSource:
+          rigProjectSourceDocument === null
+            ? null
+            : {
+                id: rigProjectSourceDocument.id,
+                name: rigProjectSourceDocument.name,
+                kind: 'project' as const,
+                document: rigProjectSourceDocument,
+              },
+      }),
+    [document, rigReplacementPropSources, rigProjectSourceDocument],
+  )
+
+  // R5: one session.apply of the planner edit (one undo step). The edit is
+  // rebuilt here from the LIVE session/source pins (never the panel's
+  // possibly-stale snapshot): stale host revision/generation, source
+  // identity/revision or host/source content fingerprints reject atomically
+  // inside applyComponentReplacement. applyAction surfaces errors with no
+  // mutation.
+  const handleApplyRigComponentReplacement = (
+    _panelEdit: ReturnType<typeof componentReplacementEdit>,
+    plan: ComponentReplacementPlan,
+  ): void => {
+    const liveCtx = rigComponentReplacementLiveContext({
+      plan,
+      revision: session.revision,
+      generation: session.generation,
+      sources: rigReplacementSources,
+    })
+    if (liveCtx === null) {
+      setStatus(
+        `Rigid component replacement in slot "${plan.slotId}" blocked: stale source — source "${plan.sourceIdentity.sourceId}" is no longer available · current project unchanged`,
+      )
+      return
+    }
+    applyAction(() => {
+      const applied = session.apply(componentReplacementEdit(plan, liveCtx))
+      if (applied) {
+        setRigReplacementApplyCount((count) => count + 1)
+        setStatus(
+          `Rigid component replaced in slot "${plan.slotId}" · ${plan.coverage.hostKeyCount} host key(s) preserved · Cmd/Ctrl+Z to undo`,
+        )
+      } else {
+        setStatus(`Rigid component replacement in slot "${plan.slotId}" unchanged`)
+      }
+    }, 'Replace rigid component')
+  }
+
+  // R5 cancel: the panel owns/clears its preview; the document is untouched.
+  const handleCancelRigComponentReplacement = (): void => {
+    setStatus('Component replacement preview cancelled · current project unchanged')
+  }
+
+  // S1: apply the dry-run skeletal plan as one undoable edit; the edit
+  // rechecks root/mapped groups against the live document at apply time.
+  const handleApplySkeletalPlan = (plan: SkeletalConversionPlan): void => {
+    if (!plan.ok || plan.definition === null) {
+      const first = plan.diagnostics.find((d) => d.severity === 'error')
+      setStatus(
+        `Skeletal conversion blocked: ${first?.message ?? 'plan has blocking diagnostics'} · current project unchanged`,
+      )
+      return
+    }
+    applyAction(() => {
+      const applied = session.apply(skeletalPlanSessionEdit(plan))
+      setStatus(
+        applied
+          ? `Skeletal profile applied (${plan.mapping.length} joint(s)) · Cmd/Ctrl+Z to undo`
+          : 'Skeletal profile unchanged',
+      )
+    }, 'Apply skeletal profile')
+  }
+
+  // R6: resolve a delivery-check target (node id, clip id, or rig binding
+  // name) to the live selection without closing the export dialog.
+  const handleFocusDeliveryTarget = (targetId: string, issueId: string): void => {
+    const clip = document.clips.find((candidate) => candidate.id === targetId)
+    const bindingGroupId = document.sharedRig?.controls.find(
+      (control) => control.bindingName === targetId,
+    )?.groupId
+    const nodeId =
+      bindingGroupId ??
+      (clip !== undefined
+        ? (clip.tracks.find((track) =>
+            document.groups.some((group) => group.id === track.nodeId) ||
+            document.parts.some((part) => part.id === track.nodeId),
+          )?.nodeId ?? null)
+        : targetId)
+    if (clip !== undefined) {
+      animationWorkspace.setActiveClip(clip.id)
+    }
+    if (nodeId !== null && document.groups.some((group) => group.id === nodeId)) {
+      selectGroupOnly(nodeId)
+      revealNodeInPartsTree('group', nodeId)
+    } else if (nodeId !== null && document.parts.some((part) => part.id === nodeId)) {
+      selectOnly(nodeId)
+      revealNodeInPartsTree('part', nodeId)
+    }
+    const node = nodeId === null ? null
+      : document.groups.find((group) => group.id === nodeId) ??
+        document.parts.find((part) => part.id === nodeId) ?? null
+    setStatus(
+      node !== null
+        ? `Delivery issue ${issueId}: selected ${node.name}${clip !== undefined ? ` · clip ${clip.name} active` : ''}`
+        : clip !== undefined
+          ? `Delivery issue ${issueId}: clip ${clip.name} active · no track target to select`
+          : `Delivery issue ${issueId}: "${targetId}" is not in this project`,
+    )
+  }
+
+  // A1: one undoable bake through the session; status echoes the outcome.
+  const poseMotionDisabledReason =
+    (session.isEditing ? 'Finish the current edit before baking pose motion.' : null) ??
+    (animation.playing ? 'Pause playback before baking pose motion.' : null) ??
+    selectedNodeRigReason ??
+    (animation.activeClipId === null ? 'Select or create a clip before pose-motion authoring.' : null) ??
+    undefined
+  const handlePoseMotionBake = (edit: (document: ProjectDocument) => ProjectDocument, label: string): void => {
+    applyAction(() => {
+      const applied = session.apply(edit)
+      setStatus(applied ? `${label} · Cmd/Ctrl+Z to undo` : 'Pose motion bake unchanged · no keys written')
+    }, label)
+  }
+
   const handleProjectFileChange = (
     event: ChangeEvent<HTMLInputElement>,
   ): void => {
@@ -10979,6 +11575,12 @@ export default function App() {
         }
       }
 
+      const dropSkinReason = skinNodeBlockReason(document, nodeIds, 'rest-move')
+      if (dropSkinReason !== null) {
+        setStatus(dropSkinReason)
+        return
+      }
+
       const applied = session.apply((current) =>
         dropNodesToGround(current, nodeIds),
       )
@@ -11016,6 +11618,12 @@ export default function App() {
           editableBlockReason(blocked, partViewState) ??
             'Part cannot be aligned while protected',
         )
+        return
+      }
+
+      const alignSkinReason = skinNodeBlockReason(document, nodeIds, 'rest-move')
+      if (alignSkinReason !== null) {
+        setStatus(alignSkinReason)
         return
       }
 
@@ -16593,9 +17201,56 @@ export default function App() {
                 }}
               />
             )}
+            {desktopRuntime && (
+              <button
+                type="button"
+                data-pick-rig-project-source-native=""
+                onClick={() => void handlePickRigProjectSourceNative()}
+              >
+                Pick rig source project…
+              </button>
+            )}
+            <RigComponentReplacementPanel
+              key={[
+                session.generation,
+                session.revision,
+                rigReplacementPreferredSlotId ?? '',
+                rigReplacementSources.map((s) => `${s.id}@${s.revision ?? ''}:${s.document.id}`).join('|'),
+                rigReplacementApplyCount,
+              ].join(':')}
+              document={document}
+              revision={session.revision}
+              generation={session.generation}
+              slots={orderSlotsForRigReplacement(
+                document.sharedRig?.slots ?? [],
+                rigReplacementPreferredSlotId,
+              )}
+              sources={rigReplacementSources}
+              onApply={handleApplyRigComponentReplacement}
+              onCancel={handleCancelRigComponentReplacement}
+            />
+            {rigReplacementSourceError !== null && (
+              <p role="status" data-r5-source-load-error="">
+                {rigReplacementSourceError}
+              </p>
+            )}
             <AnimationRigPanel
               document={document}
               selectedNodeId={selectedNodeId}
+              rigProjectSourceDocument={rigProjectSourceDocument}
+              onPickRigProjectSource={handlePickRigProjectSource}
+              onCreateRigProject={handleCreateRigProject}
+              onCancelRigProject={handleCancelRigProject}
+              rigProjectClipIds={rigProjectClipIds}
+              onRigProjectClipIdsChange={setRigProjectClipIds}
+              onRemoveRigReferenceGeometry={handleRemoveRigReferenceGeometry}
+              rigProjectLibraryClipIds={rigProjectLibraryClipIds}
+              onRigProjectLibraryClipIdsChange={setRigProjectLibraryClipIds}
+              rigProjectIncludeReferenceGeometry={rigProjectIncludeReferenceGeometry}
+              onRigProjectIncludeReferenceGeometryChange={setRigProjectIncludeReferenceGeometry}
+              decodeRigProjectArchive={decodeProjectArchive}
+              onDeclareRigSlot={handleDeclareRigSlot}
+              onApplySkeletalPlan={handleApplySkeletalPlan}
               setPivotEnabled={setPivotEnabled}
               attachPending={attachPending}
               preserveMotionOnReparent={preserveMotionOnReparent}
@@ -16672,6 +17327,163 @@ export default function App() {
                   )
                 }, 'Bake pose keys')}
               />}
+            />
+            <section data-skin-deformation-preview-host="" aria-label="Skin deformation preview">
+              {skinPreviewVisible ? (
+                skinPreviewTarget.partId !== null && skinPreviewTarget.rows !== null ? (
+                  <>
+                    <p role="status">
+                      {skinPreviewTarget.source === 'persistent'
+                        ? 'Skin preview · persistent skin weights for selected part (read-only)'
+                        : 'Skin preview · transient two-joint preview, not saved (read-only)'}
+                    </p>
+                    <SkinDeformationPreview
+                      document={document}
+                      partId={skinPreviewTarget.partId}
+                      rows={skinPreviewTarget.rows}
+                      clipId={activeClip?.id}
+                      projectGeneration={projectGeneration}
+                      revision={session.revision}
+                      cache={skinFrameCache}
+                      frame={skinPreviewFrame}
+                      onFrameChange={setSkinPreviewFrame}
+                      onCancel={handleCancelSkinPreview}
+                    />
+                  </>
+                ) : (
+                  <p role="status" data-skin-preview-unavailable="">
+                    {skinPreviewTarget.reason ?? 'Skin preview unavailable for the current selection.'}
+                  </p>
+                )
+              ) : (
+                <button type="button" data-show-skin-preview="" onClick={() => setSkinPreviewVisible(true)}>
+                  Show skin preview
+                </button>
+              )}
+            </section>
+            <section data-bind-space-edit-host="" aria-label="Bind-space editing host">
+              <BindSpaceEditPanel
+                partId={bindSpaceTarget.partId ?? '(no skinned part)'}
+                mode={editSpaceMode}
+                onModeChange={handleBindSpaceModeChange}
+                plan={bindSpacePlan}
+                onApplyPlan={handleApplyBindSpacePlan}
+                onCancelPlan={handleCancelBindSpacePlan}
+                vertices={bindSpaceTarget.vertices}
+                onAuthorEdit={handleAuthorBindSpaceEdit}
+                disabledReason={bindSpaceTarget.reason}
+                previewSummary={bindSpacePreviewSummary(document, bindSpacePlan)}
+              />
+            </section>
+            <section data-weight-authoring-host="" aria-label="Weight authoring host">
+              <p data-weight-vertex-selection-count="">
+                {`${weightTarget.selectedVertexIds.length} vertex(es) selected for weight authoring`}
+              </p>
+              <div>
+                <button type="button" data-weight-select-all-vertices=""
+                  disabled={weightTarget.partId === null || weightTarget.allVertexIds.length === 0}
+                  onClick={handleWeightSelectAllVertices}>
+                  Select all vertices
+                </button>
+                <button type="button" data-weight-clear-vertex-selection=""
+                  disabled={weightTarget.transientVertexIds.length === 0}
+                  onClick={() => setWeightTransientVertexIds([])}>
+                  Clear vertex selection
+                </button>
+              </div>
+              <label>
+                Vertex range (1-based, e.g. 2-3)
+                <input type="text" aria-label="Weight vertex range" data-weight-vertex-range=""
+                  value={weightVertexRangeText} onChange={(event) => setWeightVertexRangeText(event.target.value)}
+                  placeholder="1-2" />
+              </label>
+              <button type="button" data-weight-select-range=""
+                disabled={weightTarget.partId === null || weightVertexRangeText.trim() === '' || weightVertexRange.error !== null}
+                onClick={handleWeightSelectRange}>
+                Select vertex range
+              </button>
+              {weightVertexRange.error !== null
+                ? <p role="alert">{weightVertexRange.error}</p> : null}
+              <label>
+                Vertex ids to select (comma-separated)
+                <input type="text" aria-label="Weight vertex ids" data-weight-vertex-ids=""
+                  value={weightVertexIdsText} onChange={(event) => setWeightVertexIdsText(event.target.value)}
+                  placeholder="v-elbow, v-tip" />
+              </label>
+              <button type="button" data-weight-select-vertex-ids=""
+                disabled={weightTarget.partId === null || weightVertexIdsText.trim() === ''}
+                onClick={handleWeightSelectIdsFromText}>
+                Select listed vertices
+              </button>
+              {/* Lock controls live in WeightAuthoringPanel's Weight locks
+                  fieldset (data-weight-panel-locked-*); callbacks below
+                  mirror them into weightLockedText/weightLockedChannelsText
+                  host state, reset on target/project change above. */}
+              <label>
+                Mirror pairs (source&gt;target, …)
+                <input type="text" aria-label="Mirror pairs" data-weight-mirror-pairs=""
+                  value={weightMirrorPairsText} onChange={(event) => setWeightMirrorPairsText(event.target.value)}
+                  placeholder="v-left>v-right" />
+              </label>
+              <label>
+                Mirror binding map (from:to, …)
+                <input type="text" aria-label="Mirror binding map" data-weight-mirror-binding-map=""
+                  value={weightMirrorBindingText} onChange={(event) => setWeightMirrorBindingText(event.target.value)}
+                  placeholder="shoulder:shoulder" />
+              </label>
+              {weightMirrorPairs.error !== null
+                ? <p role="alert">{weightMirrorPairs.error}</p> : null}
+              {weightMirrorBindingMap.error !== null
+                ? <p role="alert">{weightMirrorBindingMap.error}</p> : null}
+              <WeightAuthoringPanel
+                key={`${projectGeneration}:${weightTarget.partId ?? 'none'}`}
+                document={document}
+                revision={session.revision}
+                partId={weightTarget.partId}
+                selectedVertexIds={weightTarget.selectedVertexIds}
+                availableVertexIds={weightTarget.allVertexIds}
+                onSelectedVertexIdsChange={(vertexIds) => setWeightTransientVertexIds([...vertexIds])}
+                lockedVertexIds={parseLockedVertexIds(weightLockedText)}
+                onLockedVertexIdsChange={(vertexIds) => setWeightLockedText(vertexIds.join(', '))}
+                {...(weightLockedChannels.error === null && weightLockedChannels.channels.length > 0
+                  ? { lockedChannels: weightLockedChannels.channels } : {})}
+                onLockedChannelsChange={(channels) => setWeightLockedChannelsText(
+                  channels.map((c) => `${c.vertexId}:${c.joint}:${c.weight}`).join(', '),
+                )}
+                segments={weightTarget.segments}
+                {...(weightMirrorPairs.error === null && weightMirrorPairs.pairs.length > 0
+                  ? { mirrorPairs: weightMirrorPairs.pairs } : {})}
+                {...(weightMirrorBindingMap.error === null && Object.keys(weightMirrorBindingMap.map).length > 0
+                  ? { mirrorBindingMap: weightMirrorBindingMap.map } : {})}
+                posedPreview={activeClip !== null
+                  ? { clipId: activeClip.id, frame: animation.frame } : null}
+                disabledReason={weightDisabledReason}
+                onApplyEdit={handleWeightApplyEdit}
+                onCancel={handleWeightCancel}
+              />
+            </section>
+            <section data-animated-clearance-host="" aria-label="Animated clearance review host">
+              <h2>Animated clearance review</h2>
+              <button type="button" data-run-animated-clearance=""
+                onClick={handleRunAnimatedClearance}>
+                Run animated clearance review
+              </button>
+              {animatedClearanceStatus !== null ? (
+                <p role="status" data-clearance-app-status="">{animatedClearanceStatus}</p>
+              ) : null}
+              <AnimatedClearanceReviewPanel
+                review={animatedClearanceReview}
+                onJumpToFrame={handleClearanceJumpToFrame}
+              />
+            </section>
+            <PoseMotionAuthoringPanel
+              document={document}
+              revision={session.revision}
+              activeClipId={animation.activeClipId}
+              selectedNodeId={selectedNodeId}
+              lockedNodeIds={[...lockedPartIds, ...rigControlsMask.lockedIds, ...rigMeshMask.lockedIds]}
+              {...(poseMotionDisabledReason !== undefined ? { disabledReason: poseMotionDisabledReason } : {})}
+              onBake={handlePoseMotionBake}
             />
             <div
               className="animation-inspector-panel"
@@ -16940,6 +17752,22 @@ export default function App() {
         />
       )}
 
+      <button
+        type="button"
+        aria-label="Open mixed family delivery"
+        onClick={() => setFamilyDeliveryOpen((v) => !v)}
+        style={{ position: 'fixed', right: 12, bottom: 12, zIndex: 40 }}
+      >
+        Mixed family…
+      </button>
+      {familyDeliveryOpen && (
+        <FamilyDeliveryPanel
+          document={document}
+          onClose={() => setFamilyDeliveryOpen(false)}
+          onStatus={(message) => setStatus(message)}
+        />
+      )}
+
       {glbExportSnapshot !== null && (
         <GlbExportDialog
           snapshot={glbExportSnapshot}
@@ -16949,6 +17777,7 @@ export default function App() {
               setStatus(message)
             }
           }}
+          onFocusNode={handleFocusDeliveryTarget}
           onExport={(options) => runGlbExport(glbExportSnapshot, options)}
         />
       )}

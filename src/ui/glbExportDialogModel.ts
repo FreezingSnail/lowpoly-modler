@@ -21,9 +21,22 @@ import {
   evaluateSharedRigClipEligibilities,
   type ExportProjectGlbOptions,
   type GlbExportMode,
+  type GlbExportProfile,
   type SharedRigClipEligibility,
 } from '../export/sharedRigExport'
+import { isSkeletalSharedRig } from '../editor/sharedRig'
+import {
+  SKELETAL_LIBRARY_GATE,
+  skeletalExportProfileInfo,
+} from '../editor/skeletalRig'
 import { assetProfileOf, type AssetCheckResult } from '../scripting/assetCheck'
+import {
+  planGameDeliveryCheck,
+  summarizeGameDelivery,
+  type GameDeliveryCheckResult,
+  type GameDeliveryIssue,
+  type GameDeliveryLimits,
+} from '../scripting/gameDeliveryCheck'
 
 /** One radio choice in the export dialog, in display order. */
 export interface GlbExportChoice {
@@ -84,6 +97,96 @@ export interface GlbExportPlan {
   rigProblems: string[]
   /** Structured rig diagnostics behind {@link GlbExportPlan.rigProblems}. */
   rigDiagnostics: readonly SharedRigDiagnostic[]
+  /** R6 game-delivery check (legacy profile) for the default asset root. */
+  delivery: GameDeliveryCheckResult
+  /**
+   * Serializer profile for this document: `skeletal` for a skin-v1 rig
+   * (bundled/model-only tested in S5; mesh-free skin-declared library
+   * gated on the verified Godot importer profile in S6), else `rigid`.
+   */
+  profile: GlbExportProfile
+  /** Honest library-gate note for skeletal documents; null for rigid. */
+  libraryGateNote: string | null
+}
+
+export type { GameDeliveryCheckResult, GameDeliveryIssue, GameDeliveryLimits }
+
+/**
+ * Parse the dialog's raw limit strings. Invalid numerics are reported in
+ * `invalidFields` and omitted from `limits` — never silently treated as
+ * unlimited by the dialog; the planner independently re-validates.
+ */
+export function parseGlbDeliveryLimits(raw: {
+  maxSpan?: string
+  maxMeshes?: string
+  maxSurfaces?: string
+  maxTriangles?: string
+  maxMaterials?: string
+  maxTextures?: string
+}): { limits: GameDeliveryLimits; invalidFields: string[] } {
+  const limits: GameDeliveryLimits = {}
+  const invalidFields: string[] = []
+  const span = (raw.maxSpan ?? '').trim()
+  if (span !== '') {
+    const v = Number(span)
+    if (Number.isFinite(v) && v > 0) limits.maxSpanM = v
+    else invalidFields.push('maxSpanM')
+  }
+  const count = (key: 'maxMeshes' | 'maxSurfaces' | 'maxTriangles' | 'maxMaterials' | 'maxTextures', value: string | undefined) => {
+    const s = (value ?? '').trim()
+    if (s === '') return
+    const v = Number(s)
+    if (Number.isSafeInteger(v) && v >= 0) limits[key] = v
+    else invalidFields.push(key)
+  }
+  count('maxMeshes', raw.maxMeshes)
+  count('maxSurfaces', raw.maxSurfaces)
+  count('maxTriangles', raw.maxTriangles)
+  count('maxMaterials', raw.maxMaterials)
+  count('maxTextures', raw.maxTextures)
+  return { limits, invalidFields }
+}
+
+/** R6 delivery check for the dialog: same planner the live API exposes. */
+export function buildGlbDeliveryCheck(
+  document: ProjectDocument,
+  options: {
+    rootGroupId?: string | null
+    mode?: GlbExportMode
+    limits?: GameDeliveryLimits
+    rawLimits?: Parameters<typeof parseGlbDeliveryLimits>[0]
+    checkedContextHash?: string
+    profile?: 'legacy' | 'game'
+    selectedClipIds?: readonly string[]
+  } = {},
+): GameDeliveryCheckResult {
+  const roots = assetCheckRootOptions(document)
+  const rootGroupId = options.rootGroupId ?? roots[0] ?? null
+  const parsed = options.rawLimits ? parseGlbDeliveryLimits(options.rawLimits) : null
+  // Only valid parsed values reach the planner; invalid raw fields are named
+  // via invalidLimitFields so valid siblings (e.g. maxMeshes) are preserved
+  // and the issue names the real offending input(s).
+  const limits = parsed ? { ...options.limits, ...parsed.limits } : options.limits ?? {}
+  return planGameDeliveryCheck({
+    document,
+    profile: options.profile ?? 'game',
+    mode: options.mode ?? 'model-with-animations',
+    rootGroupId,
+    limits,
+    invalidLimitFields: parsed?.invalidFields ?? [],
+    checkedContextHash: options.checkedContextHash,
+    selectedClipIds: options.selectedClipIds,
+  })
+}
+
+/** Stable selection target for a finding: first node, else its clip, else root. */
+export function gameDeliveryIssueTarget(issue: GameDeliveryIssue): string | null {
+  return issue.nodeIds[0] ?? issue.clipId ?? issue.trackNodeId ?? null
+}
+
+/** One-line-per-finding summary for the dialog (non-pass checks + issues). */
+export function summarizeGlbDelivery(result: GameDeliveryCheckResult): string[] {
+  return summarizeGameDelivery(result)
 }
 
 function nodeDisplayName(document: ProjectDocument, nodeId: string): string {
@@ -163,6 +266,9 @@ export function buildGlbExportPlan(document: ProjectDocument): GlbExportPlan {
       reason: glbClipIneligibilityMessage(document, eligibility),
     }),
   )
+  const profile: GlbExportProfile = isSkeletalSharedRig(document.sharedRig)
+    ? 'skeletal'
+    : 'rigid'
   return {
     clipRows,
     eligibleClipIds: clipRows
@@ -170,6 +276,13 @@ export function buildGlbExportPlan(document: ProjectDocument): GlbExportPlan {
       .map((row) => row.clipId),
     rigProblems: glbRigProblemMessages(document, diagnostics),
     rigDiagnostics: diagnostics,
+    delivery: buildGlbDeliveryCheck(document, { profile: 'legacy' }),
+    profile,
+    libraryGateNote:
+      profile === 'skeletal'
+        ? skeletalExportProfileInfo(document.sharedRig).reason ??
+          `Skeletal library: ${SKELETAL_LIBRARY_GATE}`
+        : null,
   }
 }
 
@@ -229,12 +342,17 @@ export function glbExportRequest(
   plan: GlbExportPlan,
   mode: GlbExportMode,
   selectedClipIds: readonly string[],
+  profileOverride?: GlbExportProfile,
 ): ExportProjectGlbOptions {
+  const profile = profileOverride ?? plan.profile
+  const base: ExportProjectGlbOptions =
+    profile === 'skeletal' ? { profile } : {}
   if (mode !== 'animation-library') {
-    return { mode }
+    return { ...base, mode }
   }
   const selected = new Set(selectedClipIds)
   return {
+    ...base,
     mode,
     clipIds: plan.clipRows
       .map((row) => row.clipId)
@@ -257,6 +375,32 @@ export function assetCheckRootOptions(document: ProjectDocument): string[] {
   return (profiled.length > 0 ? profiled : topLevel).map(
     (group) => group.id,
   )
+}
+
+/**
+ * One coverage line for the export dialog, naming what the export-limits
+ * measurement actually covered: the whole delivered document, or only
+ * the selected root (with delivered counts and any partial rig cut).
+ */
+export function summarizeAssetCheckCoverage(result: AssetCheckResult): string {
+  const { measurement } = result
+  const counts =
+    measurement.state === 'measured'
+      ? `measured ${measurement.meshes} meshes, ${measurement.surfaces} surfaces`
+      : `export geometry ${measurement.state}`
+  if (result.coverage === 'full') {
+    return `Coverage: full — ${counts} for the delivered document under root "${result.rootGroupId}".`
+  }
+  const delivered =
+    measurement.deliveredMeshes !== null
+      ? `; delivered document has ${measurement.deliveredMeshes} meshes, ${measurement.deliveredSurfaces} surfaces`
+      : ''
+  const rigCut = result.diagnostics.some(
+    (diagnostic) => diagnostic.code === 'partial-shared-rig',
+  )
+    ? '; selected root cuts the Shared Rig — a static subgroup export of it is rejected'
+    : ''
+  return `Coverage: partial — ${counts} for selected root "${result.rootGroupId}" only${delivered}${rigCut}.`
 }
 
 /** One concise report line per check, for the export dialog. */

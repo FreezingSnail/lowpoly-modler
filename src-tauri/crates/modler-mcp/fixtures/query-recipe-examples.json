@@ -754,6 +754,44 @@
         "diagnostics": []
       }
     },
+    "skin-authoring": {
+      "query": { "kind": "skin-authoring", "profile": "full" },
+      "result": {
+        "kind": "skin-authoring",
+        "revision": 3,
+        "profile": "full",
+        "totals": { "partCount": 1, "skinnedPartCount": 1, "hasSharedRig": true, "clipCount": 1 },
+        "operations": [
+          { "id": "rig-create", "via": "edit-batch:capture-shared-rig", "available": true, "unavailableReason": null },
+          { "id": "rig-adopt", "via": "edit-batch:bind-skin", "available": true, "unavailableReason": null },
+          { "id": "scoped-weights", "via": "edit-batch:set-skin-weights", "available": true, "unavailableReason": null },
+          { "id": "envelope-bind", "via": "edit-batch:set-skin-weights", "available": true, "unavailableReason": null },
+          { "id": "chain-bind", "via": "edit-batch:bind-procedural-chain", "available": true, "unavailableReason": null },
+          { "id": "weight-transfer", "via": "edit-batch:transfer-weights", "available": true, "unavailableReason": null },
+          { "id": "rigid-swap", "via": "edit-batch:replace-component", "available": true, "unavailableReason": null },
+          { "id": "weighted-swap", "via": "edit-batch:exchange-weighted-module", "available": true, "unavailableReason": null },
+          { "id": "module-exchange", "via": "edit-batch:exchange-weighted-module", "available": true, "unavailableReason": null },
+          { "id": "clip-sample", "via": "inspection:skin-authoring", "available": true, "unavailableReason": null },
+          { "id": "coverage", "via": "inspection:motion-analysis", "available": true, "unavailableReason": null },
+          { "id": "delivery-check", "via": "inspection:asset-check", "available": true, "unavailableReason": null }
+        ],
+        "items": [
+          {
+            "partId": "part-arm",
+            "skinned": true,
+            "family": { "namespace": "rig", "profile": "skin-v1", "revision": 1 },
+            "rowCount": 4,
+            "joints": ["elbow", "shoulder"],
+            "vertexCount": 4,
+            "faceCount": 2,
+            "procedural": false,
+            "diagnostics": []
+          }
+        ],
+        "clipSample": null,
+        "nextCursor": null
+      }
+    },
     "materials": {
       "query": { "kind": "materials" },
       "result": {

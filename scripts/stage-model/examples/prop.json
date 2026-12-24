@@ -1,0 +1,7 @@
+{
+  "familyId": "prop-crate",
+  "sources": { "crate": "crate.lowpoly" },
+  "models": [{ "id": "crate", "profile": "rigid", "sourceId": "crate" }],
+  "libraries": [],
+  "modules": []
+}

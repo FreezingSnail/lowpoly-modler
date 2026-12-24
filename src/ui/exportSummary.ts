@@ -43,10 +43,13 @@ import {
 } from '../export/gifPlan'
 import type { ShotCameraPose } from '../export/shotResolution'
 import {
+  buildGlbDeliveryCheck,
   buildGlbExportPlan,
   canExportGlb,
   defaultGlbLibrarySelection,
   glbExportRequest,
+  type GameDeliveryCheckResult,
+  type GameDeliveryLimits,
 } from './glbExportDialogModel'
 import {
   initialGifSourceValue,
@@ -85,6 +88,10 @@ export interface ExportSummaryInput {
   }
   /** Library clip selection override (defaults to every eligible clip). */
   readonly glbLibraryClipIds?: readonly string[]
+  /** R6 delivery limits (incl. maxTriangles/maxMaterials/maxTextures). */
+  readonly deliveryLimits?: GameDeliveryLimits
+  /** Raw dialog-style delivery limit strings; invalid fields are named, not dropped. */
+  readonly deliveryRawLimits?: { maxSpan?: string; maxMeshes?: string; maxSurfaces?: string; maxTriangles?: string; maxMaterials?: string; maxTextures?: string }
   /**
    * Explicit return destination label from `renderReturnDestinationLabel`
    * (WorkspaceBar) — e.g. "Animate" when Render was entered from Animate.
@@ -107,6 +114,12 @@ export interface ExportSummary {
   readonly gifPlan: GifExportPlan | null
   /** Resolved GLB clip ids for animation-bearing GLB modes, else null. */
   readonly glbClipIds: readonly string[] | null
+  /** Resolved GLB serializer profile (S6); null/omitted for GIF. */
+  readonly glbProfile?: 'rigid' | 'skeletal' | null
+  /** Skeletal library gate note (S6); null for rigid/GIF summaries. */
+  readonly glbLibraryGateNote?: string | null
+  /** R6 shared delivery-check result for GLB formats, else null (GIF). */
+  readonly gameDelivery?: GameDeliveryCheckResult | null
 }
 
 /** Dialog's initial clip rule (GifExportDialog `initialClipId`). */
@@ -188,6 +201,7 @@ export function resolveExportSummary(
         cameraLabel,
         gifPlan: null,
         glbClipIds: null,
+        gameDelivery: null,
       })
     }
     try {
@@ -247,6 +261,7 @@ export function resolveExportSummary(
         cameraLabel,
         gifPlan: plan,
         glbClipIds: null,
+        gameDelivery: null,
       })
     } catch (error) {
       const clipName =
@@ -263,6 +278,7 @@ export function resolveExportSummary(
         cameraLabel,
         gifPlan: null,
         glbClipIds: null,
+        gameDelivery: null,
       })
     }
   }
@@ -273,6 +289,7 @@ export function resolveExportSummary(
   if (format === 'glb-model-only') {
     return summarize('glb-model-only', 'GLB · Model Only', [
       { id: 'mode', label: 'Model', value: 'rest pose, no clips' },
+      { id: 'profile', label: 'Profile', value: plan.profile },
     ], {
       disabledReason: canExportGlb(plan, 'model-only', [])
         ? null
@@ -281,6 +298,9 @@ export function resolveExportSummary(
       cameraLabel: null,
       gifPlan: null,
       glbClipIds: null,
+      glbProfile: plan.profile,
+      glbLibraryGateNote: plan.libraryGateNote,
+      gameDelivery: buildGlbDeliveryCheck(document, { mode: 'model-only', limits: input.deliveryLimits, rawLimits: input.deliveryRawLimits }),
     })
   }
   if (format === 'glb-model-with-animations') {
@@ -292,6 +312,7 @@ export function resolveExportSummary(
       'GLB · Model + Animations',
       [
         { id: 'mode', label: 'Model', value: 'rest pose + every nonempty clip' },
+        { id: 'profile', label: 'Profile', value: plan.profile },
         {
           id: 'clips',
           label: 'Clips',
@@ -306,6 +327,9 @@ export function resolveExportSummary(
         cameraLabel: null,
         gifPlan: null,
         glbClipIds: clipNames.length > 0 ? plan.clipRows.filter((r) => r.runtimeName !== null).map((r) => r.clipId) : [],
+        glbProfile: plan.profile,
+        glbLibraryGateNote: plan.libraryGateNote,
+        gameDelivery: buildGlbDeliveryCheck(document, { mode: 'model-with-animations', limits: input.deliveryLimits, rawLimits: input.deliveryRawLimits }),
       },
     )
   }
@@ -316,7 +340,8 @@ export function resolveExportSummary(
     .filter((row) => request.clipIds?.includes(row.clipId))
     .map((row) => row.clipName)
   return summarize('glb-animation-library', 'GLB · Animation Library', [
-    { id: 'mode', label: 'Rig only', value: 'no meshes or materials' },
+    { id: 'mode', label: 'Rig only', value: plan.profile === 'skeletal' ? 'mesh-free skin-declared joints + clips (no geometry)' : 'no meshes or materials' },
+    { id: 'profile', label: 'Profile', value: plan.profile },
     {
       id: 'clips',
       label: 'Clips',
@@ -332,5 +357,8 @@ export function resolveExportSummary(
     cameraLabel: null,
     gifPlan: null,
     glbClipIds: request.clipIds ?? [],
+    glbProfile: plan.profile,
+    glbLibraryGateNote: plan.libraryGateNote,
+      gameDelivery: buildGlbDeliveryCheck(document, { mode: 'animation-library', limits: input.deliveryLimits, rawLimits: input.deliveryRawLimits, selectedClipIds: selected }),
   })
 }

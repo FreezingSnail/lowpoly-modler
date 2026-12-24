@@ -23,11 +23,14 @@ import { glbFileName } from './exportFile'
 import {
   GLB_EXPORT_CHOICES,
   assetCheckRootOptions,
+  buildGlbDeliveryCheck,
   buildGlbExportPlan,
+  gameDeliveryIssueTarget,
   canExportGlb,
   defaultGlbLibrarySelection,
   glbExportRequest,
   summarizeAssetCheck,
+  summarizeAssetCheckCoverage,
   toggleGlbLibraryClip,
   type GlbExportPlan,
 } from './glbExportDialogModel'
@@ -55,6 +58,8 @@ export interface GlbExportDialogProps {
   initialMode?: GlbExportMode
   onClose: () => void
   onStatus: (message: string) => void
+  /** R6: focus/select a node (or clip) named by a delivery-check finding. */
+  onFocusNode?: (nodeId: string, issueId: string) => void
   /**
    * Export the frozen snapshot with these options. Resolves with the saved
    * filename, or `cancelled` when the desktop save dialog was dismissed;
@@ -68,6 +73,7 @@ export default function GlbExportDialog({
   initialMode = 'model-with-animations',
   onClose,
   onStatus,
+  onFocusNode,
   onExport,
 }: GlbExportDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -98,7 +104,36 @@ export default function GlbExportDialog({
   const [assetMaxSpan, setAssetMaxSpan] = useState('')
   const [assetMaxMeshes, setAssetMaxMeshes] = useState('')
   const [assetMaxSurfaces, setAssetMaxSurfaces] = useState('')
+  const [assetMaxTriangles, setAssetMaxTriangles] = useState('')
+  const [assetMaxMaterials, setAssetMaxMaterials] = useState('')
+  const [assetMaxTextures, setAssetMaxTextures] = useState('')
   const [assetRefreshTick, setAssetRefreshTick] = useState(0)
+  const deliveryInputKey = [assetRootId ?? '', assetMaxSpan, assetMaxMeshes, assetMaxSurfaces, assetMaxTriangles, assetMaxMaterials, assetMaxTextures, mode, mode === 'animation-library' ? selectedClipIds.join(',') : ''].join('|')
+  const [checkedDeliveryKey, setCheckedDeliveryKey] = useState(deliveryInputKey)
+  const deliveryStale = checkedDeliveryKey !== deliveryInputKey
+  const delivery = useMemo(
+    () =>
+      buildGlbDeliveryCheck(snapshot.document, {
+        rootGroupId: assetRootId,
+        mode,
+        profile: 'game',
+        rawLimits: {
+          maxSpan: assetMaxSpan,
+          maxMeshes: assetMaxMeshes,
+          maxSurfaces: assetMaxSurfaces,
+          maxTriangles: assetMaxTriangles,
+          maxMaterials: assetMaxMaterials,
+          maxTextures: assetMaxTextures,
+        },
+        selectedClipIds: mode === 'animation-library' ? selectedClipIds : undefined,
+        checkedContextHash: deliveryStale ? 'stale-inputs' : undefined,
+      }),
+    // checkedDeliveryKey/deliveryStale MUST be deps: Refresh clears the
+    // stale banner by setting checkedDeliveryKey, and the memo then has to
+    // recompute a fresh (non-stale) verdict instead of returning the cached
+    // stale one.
+    [snapshot.document, assetRootId, assetMaxSpan, assetMaxMeshes, assetMaxSurfaces, assetMaxTriangles, assetMaxMaterials, assetMaxTextures, mode, selectedClipIds, checkedDeliveryKey, deliveryStale, assetRefreshTick],
+  )
   const assetReport = useMemo(() => {
     void assetRefreshTick
     if (assetRootId === null) {
@@ -286,6 +321,12 @@ export default function GlbExportDialog({
           </div>
         )}
 
+        {plan.libraryGateNote !== null && (
+          <p className="glb-export-text" data-glb-export-profile-note="">
+            Export profile: <strong>{plan.profile}</strong> — {plan.libraryGateNote}
+          </p>
+        )}
+
         {mode === 'animation-library' && (
           <fieldset className="glb-export-clips">
             <legend>Clips for the animation library</legend>
@@ -337,14 +378,20 @@ export default function GlbExportDialog({
           </fieldset>
         )}
 
-        {assetRoots.length > 0 && (
           <fieldset className="glb-export-asset-check" data-asset-check="">
             <legend>Asset check</legend>
+            {assetRoots.length === 0 && (
+              <p className="glb-export-text" data-asset-check-no-root="" role="status">
+                No top-level root group — delivery check below covers the
+                delivered document (an empty project fails it).
+              </p>
+            )}
             <label>
               Root
               <select
                 data-asset-check-root=""
                 value={assetRootId ?? ''}
+                disabled={assetRoots.length === 0}
                 onChange={(event) => setAssetRootId(event.target.value)}
               >
                 {assetRoots.map((rootId) => (
@@ -381,13 +428,99 @@ export default function GlbExportDialog({
                 onChange={(event) => setAssetMaxSurfaces(event.target.value)}
               />
             </label>
+            <label>
+              Max triangles
+              <input
+                data-asset-check-max-triangles=""
+                inputMode="numeric"
+                value={assetMaxTriangles}
+                onChange={(event) => setAssetMaxTriangles(event.target.value)}
+              />
+            </label>
+            <label>
+              Max materials
+              <input
+                data-asset-check-max-materials=""
+                inputMode="numeric"
+                value={assetMaxMaterials}
+                onChange={(event) => setAssetMaxMaterials(event.target.value)}
+              />
+            </label>
+            <label>
+              Max textures
+              <input
+                data-asset-check-max-textures=""
+                inputMode="numeric"
+                value={assetMaxTextures}
+                onChange={(event) => setAssetMaxTextures(event.target.value)}
+              />
+            </label>
             <button
               type="button"
               data-asset-check-refresh=""
-              onClick={() => setAssetRefreshTick((tick) => tick + 1)}
+              onClick={() => {
+                setAssetRefreshTick((tick) => tick + 1)
+                setCheckedDeliveryKey(deliveryInputKey)
+              }}
             >
               Refresh check
             </button>
+            {deliveryStale && (
+              <p
+                className="glb-export-message"
+                data-game-delivery-stale=""
+                role="status"
+                aria-live="polite"
+              >
+                Delivery check is stale — root, limits or mode changed since it ran. Refresh to re-check.
+              </p>
+            )}
+            <div data-game-delivery="" data-game-delivery-verdict={delivery.verdict}>
+              <p className="glb-export-text" data-game-delivery-summary="">
+                Game delivery: <strong>{delivery.verdict}</strong> ({delivery.profile}) —{' '}
+                scope {delivery.scope}, coverage {delivery.coverage}
+                {delivery.legacyPass !== null ? `, legacy asset-check ${delivery.legacyPass ? 'pass' : 'fail'}` : ''}
+              </p>
+              <p className="glb-export-text" data-game-delivery-counts="">
+                {delivery.counts.meshes ?? '?'} meshes · {delivery.counts.surfaces ?? '?'} surfaces ·{' '}
+                {delivery.counts.triangles ?? '?'} triangles · {delivery.counts.materials ?? '?'} materials ·{' '}
+                {delivery.counts.textures ?? '?'} textures · {delivery.counts.joints} joints ·{' '}
+                {delivery.counts.tracks} tracks
+              </p>
+              <ul className="glb-export-asset-check-items" data-game-delivery-issues="">
+                {delivery.issues.map((issue) => {
+                  const target = gameDeliveryIssueTarget(issue)
+                  return (
+                    <li key={issue.id} data-game-delivery-issue={issue.code} data-game-delivery-severity={issue.severity}>
+                      {target !== null ? (
+                        <button
+                          type="button"
+                          data-game-delivery-issue-button={issue.id}
+                          aria-label={`Select ${target}: ${issue.message}`}
+                          onClick={() => onFocusNode?.(target, issue.id)}
+                        >
+                          {issue.severity}: {issue.message} [{target}]
+                        </button>
+                      ) : (
+                        <span>{issue.severity}: {issue.message}</span>
+                      )}
+                    </li>
+                  )
+                })}
+                {delivery.issues.length === 0 && (
+                  <li data-game-delivery-issue="none">No delivery issues.</li>
+                )}
+              </ul>
+              <ul className="glb-export-asset-check-items" data-game-delivery-checks="">
+                {delivery.checks
+                  .filter((check) => check.status !== 'pass')
+                  .map((check) => (
+                    <li key={check.id} data-game-delivery-check={check.id} data-game-delivery-check-state={check.status}>
+                      {check.id} {check.status.toUpperCase()} — {check.message}
+                    </li>
+                  ))}
+              </ul>
+            </div>
             {assetReport !== null && 'error' in assetReport && (
               <p
                 className="glb-export-message glb-export-message--error"
@@ -398,16 +531,25 @@ export default function GlbExportDialog({
               </p>
             )}
             {assetReport !== null && !('error' in assetReport) && (
-              <ul className="glb-export-asset-check-items" data-asset-check-items="">
-                {summarizeAssetCheck(assetReport).map((line) => (
-                  <li key={line} data-asset-check-item="">
-                    {line}
-                  </li>
-                ))}
-              </ul>
+              <>
+                <p
+                  className="glb-export-text"
+                  data-asset-check-coverage=""
+                  data-asset-check-coverage-state={assetReport.coverage}
+                  data-asset-check-measurement-state={assetReport.measurement.state}
+                >
+                  {summarizeAssetCheckCoverage(assetReport)}
+                </p>
+                <ul className="glb-export-asset-check-items" data-asset-check-items="">
+                  {summarizeAssetCheck(assetReport).map((line) => (
+                    <li key={line} data-asset-check-item="">
+                      {line}
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </fieldset>
-        )}
 
         <p className="glb-export-text" data-glb-export-filename="">
           File: <strong>{filename}</strong>

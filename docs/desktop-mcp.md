@@ -2790,6 +2790,45 @@ apply is one undo step. See
 ```
 
 ```json
+{ "query": { "kind": "skin-authoring", "profile": "full" } }
+```
+
+A skin-authoring result (A3) reports the caller profile, totals
+(parts, skinned parts, shared-rig presence, clips), the 12-row
+operation catalog (`rig-create`, `rig-adopt`, `scoped-weights`,
+`envelope-bind`, `chain-bind`, `weight-transfer`, `rigid-swap`,
+`weighted-swap`, `module-exchange`, `clip-sample`, `coverage`,
+`delivery-check`) with per-operation availability against the
+document state and profile — `legacy` (old host) exposes only
+discovery/clip sampling and `limited` adds diagnostics, coverage and
+delivery-check; mutations require `full` — plus one bounded page
+(at most 64) of per-part skin summaries carrying row counts and joint
+names only, never per-vertex weights, and an optional clip sample of
+track/key counts. Page with the returned revision-pinned `nextCursor`;
+stale cursors reject `stale-revision`, and a cancelled read surfaces
+the distinct `cancelled` code. The query is read-only and has
+no path fields (unknown fields such as `path` reject); authoring rides
+real revision-pinned `apply_edits` commands — `bind-skin`,
+`set-skin-weights`, `bind-procedural-chain`, `transfer-weights`,
+`replace-component`, `exchange-weighted-module` — each landing exactly
+one committed revision, preflightable via `edit-batch-preflight`, with
+duplicate applies rejected rather than repeated. A viewState-locked
+target (or a locked slot occupant / locked source root, and the locked
+`transfer-weights` target) rejects `part-locked`; unknown ids emit
+their exact codes (`unknown-part`, `unknown-group` for an absent
+`sourceRootId`, `stale-source` for mismatched source pins,
+`unknown-slot`), and every other planner refusal surfaces under the
+command's `invalid-*` code. In specialist (role-configured) catalogs
+these six commands route to the Animation role only — the compact
+`apply_edits` enum, capability matrix and batch validation deny them
+to every other role — so a role without them never advertises the
+skin mutations the catalog would otherwise report available. The catalog `via`
+fields name these commands (coverage/delivery ride the
+`motion-analysis`/`asset-check` inspection queries). Compact hosts
+advertise the same six command types in their inline `apply_edits`
+enum; hosts that do not advertise a command or query kind reject it.
+
+```json
 { "query": { "kind": "socket-fit", "movingRootId": "group-shuttle", "movingSocketId": "socket-shuttle-hitch", "targetSocketId": "socket-dock-mount", "rollDegrees": 90, "offset": { "x": 0, "y": 0.05, "z": 0 } } }
 ```
 
@@ -2805,11 +2844,19 @@ that normal (0 aligns +X) and `offset` clears in target-socket axes. Echo
 the returned revision as `fitRevision` on `snap-sockets`.
 
 An asset-check result reports `pass` (true unless any check fails),
-the root profile's `assetId` (or null), bounded `checks`
+the root profile's `assetId` (or null), `coverage`
+(full/partial for the selected root vs the delivered document) and a
+`measurement` block (state measured/skipped/unavailable, scope,
+mesh/surface counts, delivered counts when partial, and
+`exceededFields` naming any over-limit field), bounded `checks`
 (`ground-contacts`, `named-descendants`, `unique-sockets`,
 `span-range`, `footprint`, `export-limits`, each with status
-pass/fail/skipped, a message, capped offending `nodeIds` and a
-`totalCount`) and bounded `diagnostics`. Ground contacts must sit
+pass/fail/skipped/incomplete/unavailable, a message, capped
+offending `nodeIds` and a `totalCount`) and bounded `diagnostics`
+(including `partial-coverage` and `partial-shared-rig`).
+Export geometry is measured on a read-only view, so a Shared Rig
+root measures its model-only delivery while static subgroup export
+of a rig scope stays rejected. Ground contacts must sit
 within 1mm of the horizontal world plane through the root profile's
 origin; without a valid profile that check is `skipped` with an
 `absent-metadata` diagnostic, not a failure. Span/mesh/surface

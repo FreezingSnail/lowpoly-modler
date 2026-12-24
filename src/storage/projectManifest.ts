@@ -52,6 +52,11 @@ import {
   type SharedRigDefinition,
 } from '../editor/sharedRig'
 import { isDefaultTextureSize } from '../paint/textureSize'
+import {
+  clonePartSkins,
+  validatePartSkinRecords,
+  type PartSkinRecord,
+} from '../editor/partSkin'
 
 export const PROJECT_FORMAT = 'lowpoly-project'
 
@@ -131,14 +136,23 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * adds optional hard camera cuts (`cameraCuts` inside animation clips, FL8.19);
  * older versions omit and reject that field explicitly, so projects without
  * cuts stay byte-identical below it. Version 31 adds optional timeline markers.
- * Version 32 adds stepped texture keys.
+ * Version 32 adds stepped texture keys. Version 33 adds optional reusable
+ * rig family/slot/library-clip metadata inside `sharedRig` (R4); older
+ * versions reject those fields explicitly, legacy docs stay byte-identical.
+ * Version 34 adds the opt-in skeletal rig profile (`profile: 'skin-v1'` +
+ * `skeletal` joint guides inside `sharedRig`, S1); older versions reject
+ * those fields explicitly, legacy docs stay byte-identical below it.
+ * Version 35 adds native persistent skin records (`skins`, S3: per-part
+ * weight rows + family stamp + rest snapshot); older versions reject the
+ * field explicitly rather than stripping weights, legacy docs stay
+ * byte-identical below it.
  */
-export const PROJECT_FORMAT_VERSION = 32
+export const PROJECT_FORMAT_VERSION = 35
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35
 
 /** Manifest surface layer; source bytes live in the surfaces/ payload. */
 export interface ManifestNormalMapRecord {
@@ -197,6 +211,11 @@ export interface ProjectManifest {
    * this codec carry it; older versions reject the field explicitly.
    */
   sharedRig?: SharedRigDefinition
+  /**
+   * Native persistent skin records (S3). Only version 35 manifests written
+   * by this codec carry it; older versions reject the field explicitly.
+   */
+  skins?: PartSkinRecord[]
   /**
    * Named reusable materials. Only version 6 manifests written by this
    * codec carry it (and per-face `materialId` assignments); older versions
@@ -1036,6 +1055,9 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 29 ||
     formatVersion === 30 ||
     formatVersion === 31 ||
+    formatVersion === 32 ||
+    formatVersion === 33 ||
+    formatVersion === 34 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1200,6 +1222,9 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 29 ||
     formatVersion === 30 ||
     formatVersion === 31 ||
+    formatVersion === 32 ||
+    formatVersion === 33 ||
+    formatVersion === 34 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1272,6 +1297,42 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
       )
     }
     issues.push(...validateSharedRigDefinition(value.sharedRig))
+    if (knownFormatVersion && formatVersion < 33 && isRecord(value.sharedRig)) {
+      const sr = value.sharedRig as Record<string, unknown>
+      for (const field of ['family', 'slots', 'libraryClips'] as const) {
+        const v = sr[field]
+        if (v !== undefined && !(Array.isArray(v) && v.length === 0)) {
+          pushIssue(issues, `sharedRig.${field}`, `reusable rig ${field} requires formatVersion 33, received ${formatVersion}`)
+        }
+      }
+    }
+    if (knownFormatVersion && formatVersion < 34 && isRecord(value.sharedRig)) {
+      const sr = value.sharedRig as Record<string, unknown>
+      if (sr.skeletal !== undefined) {
+        pushIssue(issues, 'sharedRig.skeletal', `skeletal rig profile requires formatVersion 34, received ${formatVersion}`)
+      }
+      if (sr.profile !== undefined && sr.profile !== 'rigid-v1') {
+        pushIssue(issues, 'sharedRig.profile', `skeletal rig profile requires formatVersion 34, received ${formatVersion}`)
+      } else if (sr.profile !== undefined && formatVersion < 34) {
+        pushIssue(issues, 'sharedRig.profile', `rig profile requires formatVersion 34, received ${formatVersion}`)
+      }
+    }
+  }
+
+  if (value.skins !== undefined) {
+    if (knownFormatVersion && formatVersion < 35) {
+      pushIssue(
+        issues,
+        'skins',
+        `native skin records require formatVersion 35, received ${formatVersion} (older readers reject skin data rather than stripping weights)`,
+      )
+    }
+    issues.push(...validatePartSkinRecords({
+      parts: Array.isArray(value.parts) ? (value.parts as PartRecord[]) : [],
+      groups: Array.isArray(value.groups) ? (value.groups as GroupRecord[]) : [],
+      sharedRig: value.sharedRig as SharedRigDefinition | undefined,
+      skins: value.skins as PartSkinRecord[],
+    }))
   }
 
   if (value.materials !== undefined) {
@@ -2324,7 +2385,24 @@ export function serializeProjectManifest(
     (clip) => (clip.cameraCuts?.length ?? 0) > 0,
   )
 
-  const formatVersion: ProjectFormatVersion = document.clips.some((clip) => clip.textureKeys?.length)
+  const rig = document.sharedRig
+  const hasRigProjectExtensions =
+    rig?.family !== undefined ||
+    (rig?.slots?.length ?? 0) > 0 ||
+    (rig?.libraryClips?.length ?? 0) > 0
+
+  const hasSkeletalProfile =
+    rig?.profile !== undefined || rig?.skeletal !== undefined
+
+  const hasSkins = (document.skins?.length ?? 0) > 0
+
+  const formatVersion: ProjectFormatVersion = hasSkins
+    ? 35
+    : hasSkeletalProfile
+    ? 34
+    : hasRigProjectExtensions
+    ? 33
+    : document.clips.some((clip) => clip.textureKeys?.length)
     ? 32
     : document.clips.some((clip) => clip.markers?.length)
     ? 31
@@ -2511,6 +2589,9 @@ export function serializeProjectManifest(
     ...(formatVersion >= 24 && document.recipes !== undefined
       ? { recipes: cloneProceduralRecipes(document.recipes) }
       : {}),
+    ...(formatVersion >= 35 && (document.skins?.length ?? 0) > 0
+      ? { skins: clonePartSkins(document.skins!) }
+      : {}),
   }
 }
 
@@ -2683,6 +2764,9 @@ export function parseProjectManifest(
     ...(manifest.recipes === undefined
       ? {}
       : { recipes: cloneProceduralRecipes(manifest.recipes) }),
+    ...(manifest.formatVersion >= 35 && (manifest.skins?.length ?? 0) > 0
+      ? { skins: clonePartSkins(manifest.skins!) }
+      : {}),
   }
 
   const documentIssues = validateProjectDocument(document)

@@ -83,6 +83,16 @@ export function remapComponentDocument(
   prefix: string,
   parentGroupId: string | null = null,
 ): RemappedComponent {
+  // S3: the remapped fragment carries no skin records, so inserting weighted
+  // geometry would silently drop every weight row. Refuse atomically; an
+  // unskinned source (or an unskinned target receiving plain geometry) is
+  // unchanged.
+  if ((source.skins?.length ?? 0) > 0) {
+    const names = source.skins!.map((s) => `"${s.partId}" (${s.rows.length} weight rows)`).join(', ')
+    throw new Error(
+      `inserting a component carrying native skin data (${names}) is refused: component insertion cannot rekey weight rows onto remapped vertices and would drop them; unbind the source component explicitly first`,
+    )
+  }
   const nodeIds = new Set<string>([
     ...target.groups.map((g) => g.id),
     ...target.parts.map((p) => p.id),

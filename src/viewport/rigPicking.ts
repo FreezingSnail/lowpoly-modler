@@ -52,7 +52,7 @@ export interface RigPickResult {
   readonly id: string
   readonly kind: RigHitTargetKind
   readonly jointId: string
-  /** Stable segment id for segment hits; null for joint hits. */
+  /** Stable segment/end-guide id for segment & end-guide hits; null for joint hits. */
   readonly segmentId: string | null
   readonly parentJointId: string | null
   readonly name: string
@@ -236,7 +236,7 @@ function toPickResult(target: RigHitTarget, distancePx: number): RigPickResult {
     id: target.id,
     kind: target.kind,
     jointId: target.jointId,
-    segmentId: target.kind === 'segment' ? target.id : null,
+    segmentId: target.kind === 'joint' ? null : target.id,
     parentJointId: target.parentJointId,
     name: target.name,
     distancePx,
@@ -295,14 +295,15 @@ export function pickRigTarget(
 
   let bestJoint: Candidate | null = null
   let bestSegment: Candidate | null = null
+  let bestEndGuide: Candidate | null = null
 
   for (const target of targets) {
     if (target.locked) {
       continue
     }
-    if (target.kind === 'joint') {
+    if (target.kind === 'joint' || target.kind === 'end-guide') {
       const projected = projectWorldPoint(
-        target.from,
+        target.kind === 'end-guide' ? target.to : target.from,
         view,
         projection,
         near,
@@ -320,7 +321,11 @@ export function pickRigTarget(
       if (distance > jointRadius + 1e-9) {
         continue
       }
-      if (
+      if (target.kind === 'end-guide') {
+        if (isBetterCandidate(distance, projected.depth, target.id, bestEndGuide)) {
+          bestEndGuide = { target, distance, depth: projected.depth }
+        }
+      } else if (
         isBetterCandidate(
           distance,
           projected.depth,
@@ -427,6 +432,9 @@ export function pickRigTarget(
 
   if (bestJoint !== null) {
     return toPickResult(bestJoint.target, bestJoint.distance)
+  }
+  if (bestEndGuide !== null) {
+    return toPickResult(bestEndGuide.target, bestEndGuide.distance)
   }
   if (bestSegment !== null) {
     return toPickResult(bestSegment.target, bestSegment.distance)

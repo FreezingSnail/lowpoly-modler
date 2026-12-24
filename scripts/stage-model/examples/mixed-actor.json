@@ -1,0 +1,10 @@
+{
+  "familyId": "mixed-actor",
+  "sources": { "hero": "hero.lowpoly", "sleeve": "sleeve.lowpoly", "tool": "tool.lowpoly" },
+  "models": [{ "id": "hero", "profile": "skeletal", "sourceId": "hero" }],
+  "libraries": [{ "id": "act", "profile": "skeletal", "sourceId": "hero" }],
+  "modules": [
+    { "id": "sleeve", "kind": "weighted", "sourceId": "sleeve", "anchorBinding": "elbow" },
+    { "id": "tool", "kind": "rigid", "sourceId": "tool", "anchorBinding": "hand" }
+  ]
+}

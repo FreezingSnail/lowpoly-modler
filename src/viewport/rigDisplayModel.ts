@@ -81,6 +81,27 @@ export type RigDisplayDiagnosticKind =
   | 'parent-cycle'
   | 'coincident-pivots'
   | 'ambiguous-node-id'
+  | 'zero-length-end-guide'
+  | 'skeletal-disconnected'
+
+/** Stable id prefix for skeletal end-guide hit targets. */
+export const RIG_END_GUIDE_ID_PREFIX = 'end:'
+export function rigEndGuideIdForJoint(jointId: string): string {
+  return `${RIG_END_GUIDE_ID_PREFIX}${jointId}`
+}
+
+/** Bone-tip end guide for one skeletal joint (authoring guide, not a target node). */
+export interface RigEndGuide {
+  readonly id: string
+  readonly jointId: string
+  readonly bindingName: string | null
+  /** Display label (renames do not affect bindingName). */
+  readonly displayName: string
+  readonly from: Vec3
+  readonly to: Vec3
+  readonly length: number
+  readonly zeroLength: boolean
+}
 
 export interface RigDisplayDiagnostic {
   readonly kind: RigDisplayDiagnosticKind
@@ -129,6 +150,10 @@ export interface RigJoint {
   readonly sources: readonly RigJointSource[]
   /** Clips whose tracks explicitly target this node. */
   readonly clipIds: readonly string[]
+  /** True when this joint is a skeletal (skin-v1) control; absent for rigid/legacy. */
+  readonly isSkeletalJoint?: boolean
+  /** World bone-end guide tip for skeletal joints; null/absent otherwise. */
+  readonly endWorldPosition?: Vec3 | null
 }
 
 /** One parent-child display link; always owned by its child joint. */
@@ -154,6 +179,10 @@ export interface RigDisplayModel {
   readonly diagnostics: readonly RigDisplayDiagnostic[]
   /** Parts not attached to any joint, including unrigged models. */
   readonly unassociatedGeometryIds: readonly string[]
+  /** Skeletal end guides when the declaration is skin-v1; absent otherwise. */
+  readonly endGuides?: readonly RigEndGuide[]
+  /** Active shared-rig profile; absent defs report 'rigid-v1'. */
+  readonly profile?: 'rigid-v1' | 'skin-v1'
 }
 
 export interface RigDisplayOptions {
@@ -584,6 +613,43 @@ export function buildRigDisplay(
     })
   }
 
+  // Skeletal (skin-v1) end guides: end world = J * endLocal, J = joint worldMatrix.
+  const skeletalDef = definition?.profile === 'skin-v1' ? definition.skeletal : undefined
+  const guideByGroupId = new Map<string, { bindingName: string; endLocal: Vec3 }>()
+  if (skeletalDef !== undefined && definition !== undefined) {
+    const groupByBinding = new Map(definition.controls.map((c) => [c.bindingName, c.groupId]))
+    for (const jointGuide of skeletalDef.joints) {
+      const gid = groupByBinding.get(jointGuide.bindingName)
+      if (gid !== undefined) guideByGroupId.set(gid, { bindingName: jointGuide.bindingName, endLocal: jointGuide.endLocal })
+    }
+  }
+  const endWorldById = new Map<string, Vec3>()
+  if (guideByGroupId.size > 0) {
+    for (const [gid, guide] of guideByGroupId) {
+      const wt = worldTransformById.get(gid)
+      if (wt === undefined) {
+        addDiagnostic({ kind: 'skeletal-disconnected', severity: 'error', message: `Skeletal joint "${guide.bindingName}" (${gid}) has no evaluated joint frame`, nodeId: gid, bindingName: guide.bindingName })
+        continue
+      }
+      const e = wt.worldMatrix
+      const v = guide.endLocal
+      endWorldById.set(gid, {
+        x: e[0]! * v.x + e[4]! * v.y + e[8]! * v.z + e[12]!,
+        y: e[1]! * v.x + e[5]! * v.y + e[9]! * v.z + e[13]!,
+        z: e[2]! * v.x + e[6]! * v.y + e[10]! * v.z + e[14]!,
+      })
+      if (Math.hypot(v.x, v.y, v.z) <= RIG_COINCIDENT_EPSILON) {
+        addDiagnostic({ kind: 'zero-length-end-guide', severity: 'warning', message: `Skeletal joint "${guide.bindingName}" has a zero-length end guide`, nodeId: gid, bindingName: guide.bindingName })
+      }
+    }
+    for (const id of coincidentIds) {
+      const guide = guideByGroupId.get(id)
+      if (guide !== undefined) {
+        addDiagnostic({ kind: 'skeletal-disconnected', severity: 'error', message: `Skeletal joint "${guide.bindingName}" is disconnected from its parent (zero-length bone)`, nodeId: id, bindingName: guide.bindingName })
+      }
+    }
+  }
+
   const joints: RigJoint[] = []
   for (const id of orderedIds) {
     const selected = nodesById.get(id)
@@ -620,7 +686,30 @@ export function buildRigDisplay(
       sources:
         sources === undefined ? [] : sortedSources(sources),
       clipIds: clipIds === undefined ? [] : [...clipIds],
+      ...(guideByGroupId.has(id)
+        ? { isSkeletalJoint: true, endWorldPosition: endWorldById.get(id) ?? null }
+        : {}),
     })
+  }
+
+  const endGuides: RigEndGuide[] = []
+  if (skeletalDef !== undefined) {
+    for (const joint of joints) {
+      if (!joint.isSkeletalJoint) continue
+      const to = endWorldById.get(joint.id)
+      if (to === undefined) continue
+      const length = distance(joint.worldPosition, to)
+      endGuides.push({
+        id: rigEndGuideIdForJoint(joint.id),
+        jointId: joint.id,
+        bindingName: joint.bindingName,
+        displayName: joint.name,
+        from: cloneVec3(joint.worldPosition),
+        to: cloneVec3(to),
+        length,
+        zeroLength: !(length > RIG_COINCIDENT_EPSILON),
+      })
+    }
   }
 
   return {
@@ -640,6 +729,7 @@ export function buildRigDisplay(
     segments,
     diagnostics,
     unassociatedGeometryIds,
+    ...(skeletalDef !== undefined ? { endGuides, profile: 'skin-v1' as const } : {}),
   }
 }
 
