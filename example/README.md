@@ -8,6 +8,7 @@ Sample Lowpoly Modler scenes and standalone demos.
 | [`the-last-pulse/`](the-last-pulse) | The Last Pulse derelict relic: blockout, hull refinement and normal-mapped surface-detail `.lowpoly` saves with renders |
 | [`resolute-808/`](resolute-808) | Large Resolute-808 project and its recovery snapshot |
 | [`heliograph/`](heliograph) | Procedural orbital mass-driver viewer sources and bundled HTML |
+| [`first-contact-the-wreck.gif`](first-contact-the-wreck.gif) | First Contact • The Wreck animated GIF export (512×512) of [`firstcontact.lowpoly`](firstcontact.lowpoly) |
 
 Build the standalone Heliograph viewer and GLB from the repository root:
 

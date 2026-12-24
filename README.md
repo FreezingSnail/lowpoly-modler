@@ -23,6 +23,10 @@ verification and [conditional reads](docs/desktop-mcp.md#conditional-scene-reads
 
 ![Lowpoly Modler space station scene with lighting](docs/images/station-retro-lighting.gif)
 
+**First Contact • The Wreck** — animated scene exported as a GIF; open the editable project at [`example/firstcontact.lowpoly`](example/firstcontact.lowpoly):
+
+![First Contact • The Wreck animated GIF](example/first-contact-the-wreck.gif)
+
 ## Features
 
 - **Modeling** — Box, chamfered box, plane, cylinder, tube, sphere, wedge, pyramid and car-body primitives; editable corners and faces; inset, bevel, cut, join, weld and simplify operations; groups, pivots, duplication, mirroring and linked copies.
@@ -33,7 +37,7 @@ verification and [conditional reads](docs/desktop-mcp.md#conditional-scene-reads
 - **Import/export** — Self-contained `.lowpoly` ZIP archives, glTF/GLB import, bundled/model-only/animation-library GLB export, animated GIF recording and turntable sprite sheets.
 - **Desktop extras** — Native file dialogs and in-place saves, bundled stdio MCP helper with 14 full-profile tools (22 in compact), an in-app agent panel, and a live Aseprite texture link.
 
-Examples live in [`example/`](example): the [Meridian](example/meridian) station scene, [The Last Pulse](example/the-last-pulse), [Resolute-808](example/resolute-808) and the standalone [Heliograph](example/heliograph) viewer.
+Examples live in [`example/`](example): [First Contact • The Wreck](example/first-contact-the-wreck.gif) (animated GIF plus editable [`firstcontact.lowpoly`](example/firstcontact.lowpoly)), the [Meridian](example/meridian) station scene, [The Last Pulse](example/the-last-pulse), [Resolute-808](example/resolute-808) and the standalone [Heliograph](example/heliograph) viewer.
 
 ## Web vs desktop
 
