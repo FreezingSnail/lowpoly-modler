@@ -21,8 +21,8 @@ import type {
   Vec3,
 } from '../editor/document'
 import {
+  clipPoseOverrides,
   resolveClipTracks,
-  sampleClipPose,
 } from '../editor/animationPose'
 import { faceNormal, triangulateFace } from '../editor/faceGeometry'
 import {
@@ -1127,7 +1127,9 @@ export function planShotSeamReport(input: ShotSeamReportInput): ShotSeamReport {
     if (resolved === null) {
       throw new Error('Shot seam report requires a resolved shot camera.')
     }
-    const poses = sampleClipPose(tracks, frame)
+    // R4 (1.17 repair): composed sampling (nested → base → layers →
+    // constraints); `tracks` above still validates + counts authored keys.
+    const poses = clipPoseOverrides(document, clip, frame)
     const targetWorld = targetWorldPoint(
       document,
       hiddenPartIds,

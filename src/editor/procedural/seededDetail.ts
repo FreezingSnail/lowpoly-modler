@@ -134,6 +134,14 @@ export interface SeededDetailPlanInput {
   /** Uniform preset scale multiplier (> 0). */
   scale: number
   keepOuts: readonly SeededDetailBox[]
+  /**
+   * G6: uniform expansion (meters, world units) applied to every
+   * keep-out box before anchor rejection — hatch-style clearance around
+   * excluded regions. Absent/0 keeps the legacy point-in-box behaviour
+   * byte-identically; non-finite or negative values clamp to 0 (the DSL
+   * layer is responsible for rejecting malformed values).
+   */
+  keepOutClearance?: number
   hiddenPartIds: ReadonlySet<string>
   /** Parent group the new output group lives under (null = scene root). */
   parentGroupId: string | null
@@ -163,6 +171,12 @@ export interface SeededDetailPlanSuccess {
   skippedFaces: SeededDetailSkippedFace[]
   parts: SeededDetailPartSpec[]
   totals: SeededDetailPlanTotals
+  /**
+   * G6: placement attempts rejected by a (possibly clearance-expanded)
+   * keep-out box. Diagnostic only; absent clearance still counts the
+   * legacy box rejections so callers can confirm hatch clearance.
+   */
+  excludedByKeepOuts: number
 }
 
 export interface SeededDetailPlanFailure {
@@ -248,6 +262,40 @@ function distancePointToSegment(
     1,
   )
   return point.distanceTo(start.clone().addScaledVector(segment, t))
+}
+
+/**
+ * G6: expand a world-space keep-out box by `clearance` meters on every
+ * side (hatch clearance). A non-positive/non-finite clearance returns
+ * the box unchanged (cloned). Throws on a malformed box (non-finite
+ * corners or min beyond max) so callers never silently lose a mask.
+ */
+export function expandSeededDetailBox(
+  box: SeededDetailBox,
+  clearance: number,
+): SeededDetailBox {
+  for (const corner of [box.min, box.max]) {
+    if (!finiteVec3(corner)) {
+      throw new Error('seeded-detail keep-out box corners must be finite')
+    }
+  }
+  if (box.min.x > box.max.x || box.min.y > box.max.y || box.min.z > box.max.z) {
+    throw new Error('seeded-detail keep-out box min must not exceed max')
+  }
+  const grow =
+    Number.isFinite(clearance) && clearance > 0 ? clearance : 0
+  return {
+    min: {
+      x: box.min.x - grow,
+      y: box.min.y - grow,
+      z: box.min.z - grow,
+    },
+    max: {
+      x: box.max.x + grow,
+      y: box.max.y + grow,
+      z: box.max.z + grow,
+    },
+  }
 }
 
 function insideBox(point: THREE.Vector3, box: SeededDetailBox): boolean {
@@ -429,6 +477,13 @@ export function planSeededDetail(
   const nextUint32 = createSeededDetailUint32Stream(input.seed)
   const nextUnit = (): number => nextUint32() / 4294967295
 
+  // G6: clearance-expanded keep-outs (identity when clearance absent/0,
+  // so legacy plans are byte-identical apart from the new counter).
+  const effectiveKeepOuts: SeededDetailBox[] = input.keepOuts.map((box) =>
+    expandSeededDetailBox(box, input.keepOutClearance ?? 0),
+  )
+  let excludedByKeepOuts = 0
+
   const placements: SeededDetailPlacement[] = []
   const anchorWorlds: THREE.Vector3[] = []
   let totalAttempts = 0
@@ -474,7 +529,10 @@ export function planSeededDetail(
         }
         if (nearest < boundaryMargin) continue
       }
-      if (input.keepOuts.some((box) => insideBox(anchor, box))) continue
+      if (effectiveKeepOuts.some((box) => insideBox(anchor, box))) {
+        excludedByKeepOuts += 1
+        continue
+      }
       if (
         anchorSeparation > 0 &&
         anchorWorlds.some(
@@ -777,6 +835,7 @@ export function planSeededDetail(
     skippedFaces,
     parts,
     totals: { parts: parts.length, faces: faceCount, vertices: vertexCount },
+    excludedByKeepOuts,
   }
 }
 

@@ -1406,3 +1406,28 @@ function matrixClose(actual: number[], expected: ArrayLike<number>): boolean {
     (value, index) => Math.abs(value - expected[index]) < 1e-5,
   )
 }
+
+describe('rigid animation-library property lane reporting (M03 repair B2)', () => {
+  it('carries animationPropertyLimitations extras in rigid library bytes', async () => {
+    const master = masterDocument()
+    master.materials = [{ id: 'mat-lamp', name: 'Lamp', color: [255, 200, 100, 255] }]
+    const drive = master.clips.find((c) => c.id === 'clip-drive')!
+    drive.propertyTracks = [
+      { targetKind: 'material', targetId: 'mat-lamp', property: 'emissive', keys: [{ frame: 0, value: [1, 0.5, 0.1] }] },
+    ]
+    const library = await exportProjectGlbAnimationLibrary(master, ['clip-drive'])
+    const { json } = parseGlb(library)
+    const lines = json.asset?.extras?.animationPropertyLimitations
+    expect(Array.isArray(lines)).toBe(true)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('"clip-drive"')
+    expect(lines[0]).toContain('material.emissive on "mat-lamp"')
+    expect(lines[0]).toContain('not represented in glTF animation export')
+  })
+
+  it('lane-less rigid libraries carry no property extras', async () => {
+    const library = await exportProjectGlbAnimationLibrary(masterDocument(), ['clip-drive'])
+    const { json } = parseGlb(library)
+    expect(json.asset?.extras?.animationPropertyLimitations).toBeUndefined()
+  })
+})

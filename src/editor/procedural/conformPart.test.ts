@@ -4,9 +4,12 @@ import {
   ConformPartError,
   countConformWork,
   planConform,
+  triangleNormal,
+  validateConformAnchorTriangleIndex,
   validateConformAxis,
   validateConformDirection,
   validateConformMaxDistance,
+  validateConformNormalOffset,
   MAX_CONFORM_WORK_PER_BATCH,
   type ConformTriangle,
   type ConformVec3,
@@ -214,6 +217,95 @@ describe('M07 conform plan', () => {
     expect(plan.movedIndices).toEqual([])
     expect(plan.hits).toEqual([])
     expect(plan.work).toBe(0)
+  })
+})
+
+describe('G4 conform normal offset, front-facing and anchor gates', () => {
+  /** Flat quad at z = 0 with reversed winding (normal -z, back-facing to a -z ray). */
+  function flatTargetReversed(z: number): ConformTriangle[] {
+    const a = v(-2, -2, z)
+    const b = v(2, -2, z)
+    const c = v(2, 2, z)
+    const d = v(-2, 2, z)
+    return [tri(a, c, b), tri(a, d, c)]
+  }
+
+  it('reports hit point and unit normal, and applies a signed normal offset', () => {
+    const source = [v(0, 0, 2)]
+    const spec = { axis: 'z' as const, direction: -1, maxDistance: 10 }
+    const plain = planConform(source, flatTarget(0), spec)
+    expect(plain.hits[0].point).toEqual(v(0, 0, 0))
+    expect(plain.hits[0].normal).toEqual(v(0, 0, 1))
+    expect(plain.positions[0]).toEqual(v(0, 0, 0))
+
+    const outward = planConform(source, flatTarget(0), { ...spec, normalOffset: 0.25 })
+    expect(outward.positions[0]).toEqual(v(0, 0, 0.25))
+    const inward = planConform(source, flatTarget(0), { ...spec, normalOffset: -0.5 })
+    expect(inward.positions[0]).toEqual(v(0, 0, -0.5))
+
+    expect(validateConformNormalOffset(0.25)).toBeNull()
+    expect(validateConformNormalOffset(Number.NaN)?.path).toBe('normalOffset')
+    expect(
+      codeOf(() => planConform(source, flatTarget(0), { ...spec, normalOffset: Number.NaN })),
+    ).toBe('invalid-normal-offset')
+    expect(triangleNormal(v(0, 0, 0), v(1, 0, 0), v(0, 1, 0))).toEqual(v(0, 0, 1))
+    expect(triangleNormal(v(0, 0, 0), v(1, 0, 0), v(2, 0, 0))).toBeNull()
+  })
+
+  it('rejects back-facing nearest hits only when frontFacingOnly is set', () => {
+    const source = [v(0, 0, 2)]
+    const spec = { axis: 'z' as const, direction: -1, maxDistance: 10 }
+    const target = flatTargetReversed(0)
+    const unguarded = planConform(source, target, spec)
+    expect(unguarded.positions[0]).toEqual(v(0, 0, 0))
+    expect(unguarded.hits[0].normal).toEqual(v(0, 0, -1))
+    expect(
+      codeOf(() => planConform(source, target, { ...spec, frontFacingOnly: true })),
+    ).toBe('back-facing-hit')
+    // The correctly wound target passes the same gate.
+    const front = planConform(source, flatTarget(0), { ...spec, frontFacingOnly: true })
+    expect(front.positions[0]).toEqual(v(0, 0, 0))
+  })
+
+  it('rejects through a nearer back-facing layer even when a farther front hit exists', () => {
+    const source = [v(0, 0, 2)]
+    const spec = { axis: 'z' as const, direction: -1, maxDistance: 10 }
+    // Near layer at z=0 is back-facing (reversed winding, distance 2);
+    // far layer at z=-3 is front-facing (distance 5). The gate must
+    // reject on the nearer back-facing hit, not tunnel to the far one.
+    const mixed = [...flatTargetReversed(0), ...flatTarget(-3)]
+    expect(
+      codeOf(() => planConform(source, mixed, { ...spec, frontFacingOnly: true })),
+    ).toBe('back-facing-hit')
+    // Without the gate the nearer layer wins as before.
+    const unguarded = planConform(source, mixed, spec)
+    expect(unguarded.positions[0]).toEqual(v(0, 0, 0))
+    expect(unguarded.hits[0].triangleIndex).toBe(0)
+    // Front layer nearer than the back layer: the front hit wins.
+    const frontNear = [...flatTarget(0), ...flatTargetReversed(-3)]
+    const accepted = planConform(source, frontNear, { ...spec, frontFacingOnly: true })
+    expect(accepted.positions[0]).toEqual(v(0, 0, 0))
+    expect(accepted.hits[0].triangleIndex).toBe(0)
+    // Back-facing layer beyond maxDistance does not block a nearer front hit.
+    const limited = planConform(source, frontNear, { ...spec, frontFacingOnly: true, maxDistance: 5 })
+    expect(limited.positions[0]).toEqual(v(0, 0, 0))
+  })
+
+  it('requires the winning hit to be the saved anchor triangle', () => {
+    const source = [v(0, 0, 2)]
+    const spec = { axis: 'z' as const, direction: -1, maxDistance: 10 }
+    // Far plane first (indices 0-1), near plane second (indices 2-3).
+    const targets = [...flatTarget(-3), ...flatTarget(0)]
+    const anchored = planConform(source, targets, { ...spec, anchorTriangleIndex: 2 })
+    expect(anchored.positions[0]).toEqual(v(0, 0, 0))
+    expect(
+      codeOf(() => planConform(source, targets, { ...spec, anchorTriangleIndex: 0 })),
+    ).toBe('anchor-changed')
+    expect(validateConformAnchorTriangleIndex(2)).toBeNull()
+    expect(validateConformAnchorTriangleIndex(-1)?.path).toBe('anchorTriangleIndex')
+    expect(
+      codeOf(() => planConform(source, targets, { ...spec, anchorTriangleIndex: -1 })),
+    ).toBe('invalid-anchor-triangle')
   })
 })
 

@@ -17,10 +17,31 @@ import type {
 } from '../editor/document'
 import { namedCameras } from '../editor/document'
 import {
-  sampleClipCamera,
+  documentClipCameraOptions,
   sampleSavedCamera,
   type SampledClipCamera,
 } from '../editor/animationPose'
+import { sampleClipCameraWithRigs } from '../editor/cameraRigs'
+import type { CameraRigRecord } from '../editor/cameraRigs'
+import type { BezierPathRecord } from '../editor/bezierRoutes'
+import type {
+  DampedCheckpoint,
+  PathConstraintRecord,
+} from '../editor/pathConstraints'
+
+/**
+ * Trailing rig/constraint options for shot camera resolution (1.17
+ * repair R2). Omitted options derive from the document collections via
+ * `documentClipCameraOptions`, so every caller samples rigs identically
+ * to the live evaluator; explicit values win.
+ */
+export interface ShotCameraRigOptions {
+  readonly rigs?: readonly CameraRigRecord[]
+  readonly routes?: readonly BezierPathRecord[]
+  readonly pathConstraints?: readonly PathConstraintRecord[]
+  readonly revision?: string
+  readonly checkpoints?: readonly DampedCheckpoint[]
+}
 import {
   encodeBoundCameraKey,
 } from '../editor/cameraBindingEdits'
@@ -247,6 +268,8 @@ export interface ShotCameraResolutionContext {
   readonly clip?: AnimationClip
   /** Source frame sampled for an animated camera source (finite). */
   readonly frame?: number
+  /** Rig/route/constraint options for animated sources (R2); document-derived when omitted. */
+  readonly cameraRigOptions?: ShotCameraRigOptions
 }
 
 /**
@@ -1052,6 +1075,8 @@ export interface ResolvedSequenceCamera {
   readonly cameraId: string
   readonly record: NamedCameraRecord
   readonly animated: boolean
+  /** Rig driving this sample when a camera rig owns the pose (R2). */
+  readonly rigId?: string
   /** World-space authored pose before projection/optics resolution. */
   readonly pose: ShotCameraPose
 }
@@ -1066,6 +1091,7 @@ export function resolveSequenceCamera(
   document: ProjectDocument,
   clip: AnimationClip,
   frame: number,
+  rigOptions?: ShotCameraRigOptions,
 ): ResolvedSequenceCamera {
   const cuts = validateClipCameraCuts(document, clip)
   if (cuts.length === 0) {
@@ -1085,15 +1111,19 @@ export function resolveSequenceCamera(
   const hasTrack = (clip.cameraTracks ?? []).some(
     (track) => track.cameraId === record.id,
   )
+  // R2: rigs/routes/constraints thread through the shared rig sampler;
+  // omitted options derive from the document collections.
+  const rigSampleOptions = rigOptions ?? documentClipCameraOptions(document, clip)
+  const riggedSample = sampleClipCameraWithRigs(document, clip, record.id, frame, rigSampleOptions)
+  const rigId = riggedSample !== null && 'rigId' in riggedSample ? riggedSample.rigId : undefined
   let pose: ShotCameraPose
-  if (hasTrack) {
-    const sample = sampleClipCamera(document, clip, record.id, frame)
-    if (sample === null) {
+  if (hasTrack || rigId !== undefined) {
+    if (riggedSample === null) {
       throw new Error(
         `Cannot export from camera "${record.id}": clip "${clip.id}" has no camera animation track for it.`,
       )
     }
-    pose = shotCameraPoseFromSample(record, sample)
+    pose = shotCameraPoseFromSample(record, riggedSample)
   } else if (record.binding !== undefined) {
     const sample = sampleSavedCamera(document, record, { clip, frame })
     pose = shotCameraPoseFromSample(record, sample)
@@ -1104,7 +1134,8 @@ export function resolveSequenceCamera(
     cutFrame: cut.frame,
     cameraId: record.id,
     record,
-    animated: hasTrack,
+    animated: hasTrack || rigId !== undefined,
+    ...(rigId === undefined ? {} : { rigId }),
     pose,
   }
 }
@@ -1117,6 +1148,7 @@ function resolveSavedCameraForSource(
     readonly frame?: number
   },
   context: ShotCameraResolutionContext,
+  rigOptions?: ShotCameraRigOptions,
 ): ResolvedShotCamera {
   let pose: ShotCameraPose
   if (options.animated) {
@@ -1129,11 +1161,14 @@ function resolveSavedCameraForSource(
         `Animated camera "${record.id}" requires a clip and finite frame.`,
       )
     }
-    const sample = sampleClipCamera(
+    // R2: rigs thread through the shared rig sampler (document-derived
+    // options when the caller supplies none).
+    const sample = sampleClipCameraWithRigs(
       context.document,
       options.clip,
       record.id,
       options.frame,
+      rigOptions ?? documentClipCameraOptions(context.document, options.clip),
     )
     if (sample === null) {
       throw new Error(
@@ -1203,6 +1238,7 @@ export function resolveShotSourceCamera(
       context.document,
       context.clip,
       context.frame,
+      context.cameraRigOptions,
     )
     return resolveSavedCameraForSource(
       resolved.record,
@@ -1212,6 +1248,7 @@ export function resolveShotSourceCamera(
         frame: context.frame,
       },
       context,
+      context.cameraRigOptions,
     )
   }
   const record = namedCameras(context.document).find(
@@ -1230,5 +1267,6 @@ export function resolveShotSourceCamera(
       ...(context.frame === undefined ? {} : { frame: context.frame }),
     },
     context,
+    context.cameraRigOptions,
   )
 }

@@ -39,6 +39,7 @@ import { createNodeWorldMatrix, createParentWorldMatrix } from '../../scene/scen
 import { planFitPartBetween } from '../../scene/fitBetween'
 import { annularMeshSignature, fnv1a64Hex } from './annularRecipe'
 import { planRadialGroupPlacements } from '../../scripting/radialGroupArray'
+import { cylinderSeamTheta } from './curvedArmorBinding'
 
 export { RADIAL_ASSEMBLY_RECIPE_VERSION }
 /** Kind discriminator stored on radial-assembly records. */
@@ -1219,6 +1220,139 @@ export function planRadialAssemblyBake(
     },
     affected: { groupIds: [], partIds: [], faceIds: [] },
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* G6: pure radial fitting ring (bolt circles / seam fittings).        */
+/* ------------------------------------------------------------------ */
+
+/** Most slots one G6 radial fitting ring may plan. */
+export const MAX_RADIAL_FITTING_SLOTS = 256
+
+/** Unwrapped angular exclusion window (radians); clearance widens both sides. */
+export interface RadialFittingThetaWindow {
+  startTheta: number
+  endTheta: number
+  clearanceTheta?: number
+}
+
+export interface RadialFittingRingInput {
+  /** Stable id base; slot ids are `${idPrefix}-step-${step}`. */
+  idPrefix: string
+  /** Total ring slots (including excluded), 1..MAX_RADIAL_FITTING_SLOTS. */
+  count: number
+  /** Leading-edge angle of slot 0 (unwrapped radians). */
+  startTheta: number
+  /** Angular width of one fitting (radians, > 0) — seam pitch component. */
+  panelAngularWidthRadians: number
+  /** Arc-length gap between fittings at `radius` (>= 0). */
+  gapArc: number
+  /** Effective radius the gap is measured at (> 0). */
+  radius: number
+  /** Whole-step angular phase added to every slot (degrees, default 0). */
+  phaseDegrees?: number
+  /** Angular exclusion windows (e.g. hatch sectors); slots inside are marked excluded. */
+  excludedThetaWindows?: readonly RadialFittingThetaWindow[]
+}
+
+export interface RadialFittingSlot {
+  step: number
+  /** Stable child id `${idPrefix}-step-${step}`; excluded slots keep their step id reserved. */
+  childId: string
+  /** Unwrapped centre angle (radians), G4 seam convention. */
+  theta: number
+  excluded: boolean
+}
+
+export interface RadialFittingRingPlan {
+  slots: RadialFittingSlot[]
+  /** Steps that generate a fitting (not excluded), in ascending order. */
+  activeSteps: number[]
+}
+
+/**
+ * True when `theta` falls inside the unwrapped window widened by its
+ * clearance. Comparison is modulo 2π against the window start, so a
+ * window straddling ±π (or thetas past ±π) resolves continuously.
+ */
+export function thetaInRadialWindow(theta: number, window: RadialFittingThetaWindow): boolean {
+  const twoPi = Math.PI * 2
+  const clearance = window.clearanceTheta ?? 0
+  const start = window.startTheta - clearance
+  const width = window.endTheta - window.startTheta + clearance * 2
+  if (!(width >= 0) || !Number.isFinite(width)) return false
+  if (width >= twoPi) return true
+  const relative = ((theta - start) % twoPi + twoPi) % twoPi
+  return relative <= width
+}
+
+/**
+ * Plan one deterministic radial fitting ring (G6): slot thetas come from
+ * the G4 seam layout (`cylinderSeamTheta`, pitch = panel width +
+ * gapArc/radius, unwrapped past ±π), ids are step-stable, and angular
+ * exclusion windows mark hatch-clearance slots without renumbering the
+ * survivors. Same inputs always reproduce the same plan. Throws plain
+ * `Error` with an actionable message on malformed input (module style).
+ */
+export function planRadialFittingRing(input: RadialFittingRingInput): RadialFittingRingPlan {
+  if (typeof input.idPrefix !== 'string' || input.idPrefix.length === 0) {
+    throw new Error('radial fitting ring idPrefix must be a non-empty string')
+  }
+  if (
+    !Number.isSafeInteger(input.count) ||
+    input.count < 1 ||
+    input.count > MAX_RADIAL_FITTING_SLOTS
+  ) {
+    throw new Error(`radial fitting ring count must be a safe integer in 1..${MAX_RADIAL_FITTING_SLOTS}`)
+  }
+  if (!Number.isFinite(input.startTheta)) {
+    throw new Error('radial fitting ring startTheta must be finite')
+  }
+  if (!Number.isFinite(input.panelAngularWidthRadians) || !(input.panelAngularWidthRadians > 0)) {
+    throw new Error('radial fitting ring panelAngularWidthRadians must be finite and > 0')
+  }
+  if (!Number.isFinite(input.gapArc) || input.gapArc < 0) {
+    throw new Error('radial fitting ring gapArc must be finite and >= 0')
+  }
+  if (!Number.isFinite(input.radius) || !(input.radius > 0)) {
+    throw new Error('radial fitting ring radius must be finite and > 0')
+  }
+  const phaseDegrees = input.phaseDegrees ?? 0
+  if (!Number.isFinite(phaseDegrees)) {
+    throw new Error('radial fitting ring phaseDegrees must be finite')
+  }
+  const windows = input.excludedThetaWindows ?? []
+  for (const window of windows) {
+    if (!Number.isFinite(window.startTheta) || !Number.isFinite(window.endTheta)) {
+      throw new Error('radial fitting exclusion window bounds must be finite')
+    }
+    if (window.endTheta < window.startTheta) {
+      throw new Error('radial fitting exclusion window endTheta must be >= startTheta (inverted window)')
+    }
+    if (
+      window.clearanceTheta !== undefined &&
+      (!Number.isFinite(window.clearanceTheta) || window.clearanceTheta < 0)
+    ) {
+      throw new Error('radial fitting exclusion window clearanceTheta must be finite and >= 0')
+    }
+  }
+  const startTheta = input.startTheta + (phaseDegrees * Math.PI) / 180
+  const slots: RadialFittingSlot[] = []
+  const activeSteps: number[] = []
+  for (let step = 0; step < input.count; step += 1) {
+    const theta = cylinderSeamTheta({
+      seamIndex: step,
+      seamCount: input.count,
+      startTheta,
+      panelAngularWidthRadians: input.panelAngularWidthRadians,
+      gapArc: input.gapArc,
+      radius: input.radius,
+    })
+    const excluded = windows.some((window) => thetaInRadialWindow(theta, window))
+    slots.push({ step, childId: `${input.idPrefix}-step-${step}`, theta, excluded })
+    if (!excluded) activeSteps.push(step)
+  }
+  return { slots, activeSteps }
 }
 
 

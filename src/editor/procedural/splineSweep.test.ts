@@ -1,3 +1,4 @@
+import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import type { Vec3 } from '../document'
 import { createSweepMesh, countSweepGeometry, validateSweepPathPoints } from '../primitives'
@@ -5,6 +6,11 @@ import {
   MAX_SPLINE_SWEEP_STEPS,
   MIN_SPLINE_SWEEP_STEPS,
   SplineSweepError,
+  SplineBendLimitError,
+  assertSplineBendLimits,
+  bundledFrameQuaternion,
+  measureSplineBends,
+  sampleBundledSplinePaths,
   sampleSplineSweepPath,
 } from './splineSweep'
 import {
@@ -130,5 +136,113 @@ describe('sampleSplineSweepPath (S04)', () => {
       expect.objectContaining({ code: 'invalid-sweep-path', field: 'path' }),
     )
     expect(() => sampleSplineSweepPath([{ x: 0, y: 0, z: 0 }], 4, 'catmull-rom')).toThrow(SplineSweepError)
+  })
+})
+
+describe('bend limits and bundled runs (G6)', () => {
+  const CORNER: Vec3[] = [
+    { x: 0, y: 0, z: 0 },
+    { x: 1, y: 0, z: 0 },
+    { x: 1, y: 0, z: 1 },
+    { x: 1, y: 1, z: 1 },
+  ]
+
+  it('measures turn angles and circumradius per station', () => {
+    const report = measureSplineBends(CORNER)
+    expect(report.ok).toBe(true)
+    expect(report.stations).toHaveLength(2)
+    expect(report.worstTurnDegrees).toBeCloseTo(90, 9)
+    expect(report.worstStationIndex).toBe(1)
+    // Right-isosceles triple (legs 1, 1, hyp √2): R = abc/(4A) = √2/2.
+    expect(report.minBendRadius).toBeCloseTo(Math.SQRT1_2, 9)
+  })
+
+  it('straight paths report zero turn and no finite radius', () => {
+    const straight: Vec3[] = [
+      { x: 0, y: 0, z: 0 },
+      { x: 1, y: 0, z: 0 },
+      { x: 3, y: 0, z: 0 },
+      { x: 6, y: 0, z: 0 },
+    ]
+    const report = measureSplineBends(straight, { maxTurnDegrees: 1, minBendRadius: 0.001 })
+    expect(report.ok).toBe(true)
+    expect(report.worstTurnDegrees).toBeCloseTo(0, 9)
+    expect(report.minBendRadius).toBeNull()
+    expect(report.violations).toEqual([])
+  })
+
+  it('assertSplineBendLimits throws bend-limit-exceeded naming the worst station', () => {
+    expect(() => assertSplineBendLimits(CORNER, { maxTurnDegrees: 45 })).toThrowError(SplineBendLimitError)
+    expect(() => assertSplineBendLimits(CORNER, { maxTurnDegrees: 45 })).toThrow(
+      expect.objectContaining({ code: 'bend-limit-exceeded', field: 'path' }),
+    )
+    expect(() => assertSplineBendLimits(CORNER, { minBendRadius: 1 })).toThrow(
+      expect.objectContaining({ code: 'bend-limit-exceeded', field: 'path' }),
+    )
+    expect(assertSplineBendLimits(CORNER, { maxTurnDegrees: 120, minBendRadius: 0.5 }).ok).toBe(true)
+    const flagged = measureSplineBends(CORNER, { maxTurnDegrees: 45, minBendRadius: 1 })
+    expect(flagged.ok).toBe(false)
+    // Both stations violate both limits (one entry per reason per station).
+    expect(flagged.violations.map((v) => v.reason).sort()).toEqual([
+      'radius', 'radius', 'turn', 'turn',
+    ])
+  })
+
+  it('sampleBundledSplinePaths offsets runs in transported frames deterministically', () => {
+    const offsets = [
+      { normal: 0, bitangent: 0 },
+      { normal: 0.3, bitangent: 0.2 },
+    ]
+    const first = sampleBundledSplinePaths(FIXTURE, { steps: 8, offsets })
+    const again = sampleBundledSplinePaths(FIXTURE, { steps: 8, offsets })
+    expect(again).toEqual(first)
+    expect(first.centre).toHaveLength(9)
+    expect(first.runs).toHaveLength(2)
+    expect(first.runs[0]).toEqual(first.centre)
+    const expected = Math.hypot(0.3, 0.2)
+    for (let i = 0; i < 9; i += 1) {
+      const d = first.runs[1][i]
+      const c = first.centre[i]
+      expect(Math.hypot(d.x - c.x, d.y - c.y, d.z - c.z), `station ${i}`).toBeCloseTo(expected, 6)
+      expect(validateSweepPathPoints(first.runs[1], false)).toBeNull()
+    }
+    // Frames are orthonormal at every station.
+    for (const frame of first.frames) {
+      const t = new THREE.Vector3(frame.tangent.x, frame.tangent.y, frame.tangent.z)
+      const n = new THREE.Vector3(frame.normal.x, frame.normal.y, frame.normal.z)
+      const b = new THREE.Vector3(frame.bitangent.x, frame.bitangent.y, frame.bitangent.z)
+      expect(t.length()).toBeCloseTo(1, 9)
+      expect(n.length()).toBeCloseTo(1, 9)
+      expect(b.length()).toBeCloseTo(1, 9)
+      expect(Math.abs(t.dot(n))).toBeLessThan(1e-9)
+      expect(Math.abs(t.dot(b))).toBeLessThan(1e-9)
+      expect(Math.abs(n.dot(b))).toBeLessThan(1e-9)
+    }
+  })
+
+  it('bundledFrameQuaternion rotates local X onto the frame tangent', () => {
+    const { frames } = sampleBundledSplinePaths(FIXTURE, {
+      steps: 8,
+      offsets: [{ normal: 0, bitangent: 0 }],
+      upHint: { x: 0, y: 1, z: 0 },
+    })
+    const q = bundledFrameQuaternion(frames[3])
+    const quaternion = new THREE.Quaternion(q.x, q.y, q.z, q.w)
+    const xAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(quaternion)
+    const frame = frames[3]
+    expect(xAxis.x).toBeCloseTo(frame.tangent.x, 9)
+    expect(xAxis.y).toBeCloseTo(frame.tangent.y, 9)
+    expect(xAxis.z).toBeCloseTo(frame.tangent.z, 9)
+    // The hinted up direction seeds the initial normal orthogonally.
+    expect(Math.abs(frames[0].normal.y)).toBeGreaterThan(0.5)
+  })
+
+  it('rejects malformed bundle offsets', () => {
+    expect(() => sampleBundledSplinePaths(FIXTURE, { steps: 4, offsets: [] })).toThrow(
+      expect.objectContaining({ code: 'invalid-bundle-offset' }),
+    )
+    expect(() =>
+      sampleBundledSplinePaths(FIXTURE, { steps: 4, offsets: [{ normal: Number.NaN, bitangent: 0 }] }),
+    ).toThrow(expect.objectContaining({ code: 'invalid-bundle-offset' }))
   })
 })

@@ -1228,6 +1228,7 @@ export async function exportProjectGlb(
       const built = createSkeletalLibraryScene(document, clips, plan)
       const buffer = await serializeBuiltScene(built, built.animations, {
         trs: true,
+        assetExtras: propertyLaneLibraryExtras(document),
         skeletalLibrarySkin: {
           joints: plan.joints.map((j) => built.bonesByBinding.get(j.bindingName)!),
           inverseBindMatrices: familyInverseBindMatrices(plan.joints),
@@ -1414,7 +1415,27 @@ export async function exportProjectGlbAnimationLibrary(
   const built = createSharedRigExportScene(document, clips, {
     includeMeshes: false,
   })
-  return serializeBuiltScene(built, built.animations, { trs: true })
+  return serializeBuiltScene(built, built.animations, {
+    trs: true,
+    assetExtras: propertyLaneLibraryExtras(document),
+  })
+}
+
+/**
+ * Animation-library extras (M03 repair): libraries serialize pose tracks
+ * only, so authored property lanes would drop silently. Inject only the
+ * computed `animationPropertyLimitations` lines (never authored/lighting
+ * extras, preserving lane-less library bytes exactly) so exported library
+ * bytes state the loss like the primary paths do.
+ */
+function propertyLaneLibraryExtras(
+  document: ProjectDocument,
+): { animationPropertyLimitations: JsonRecord['animationPropertyLimitations'] } | undefined {
+  const extras = glbAssetExtrasForDocument(document)
+  if (extras === undefined || !('animationPropertyLimitations' in extras)) {
+    return undefined
+  }
+  return { animationPropertyLimitations: extras.animationPropertyLimitations }
 }
 
 function normalizeQuaternion(value: Quaternion): THREE.Quaternion {

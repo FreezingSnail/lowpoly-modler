@@ -131,6 +131,66 @@ export function validateConformMaxDistance(maxDistance: number): ProfileIssue | 
 }
 
 /**
+ * Validate the signed normal offset (G4) without throwing; null means
+ * usable. Requires a finite number in source-local units; the sign is
+ * along the winning triangle's winding normal (positive = outward).
+ * Omitting it (the legacy default 0) keeps positions on the surface.
+ */
+export function validateConformNormalOffset(normalOffset: number): ProfileIssue | null {
+  if (!isFiniteNumber(normalOffset)) {
+    return issue(
+      'invalid-normal-offset',
+      'normalOffset',
+      'normalOffset must be a finite number (signed, along the hit triangle normal)',
+    )
+  }
+  return null
+}
+
+/**
+ * Validate a saved anchor triangle index (G4) without throwing; null
+ * means usable. Requires a non-negative safe integer index into the
+ * supplied target order; out-of-range indices reject when planned
+ * (`anchor-changed`), never silently re-anchor to another triangle.
+ */
+export function validateConformAnchorTriangleIndex(
+  anchorTriangleIndex: number,
+): ProfileIssue | null {
+  if (!Number.isSafeInteger(anchorTriangleIndex) || anchorTriangleIndex < 0) {
+    return issue(
+      'invalid-anchor-triangle',
+      'anchorTriangleIndex',
+      'anchorTriangleIndex must be a non-negative safe integer',
+    )
+  }
+  return null
+}
+
+/**
+ * Unit winding normal of one triangle, or null when the triangle is
+ * degenerate (zero/nonfinite cross product). Shared with the G4
+ * curved-armor binding planner so both passes agree on facet normals.
+ */
+export function triangleNormal(
+  a: ConformVec3,
+  b: ConformVec3,
+  c: ConformVec3,
+): ConformVec3 | null {
+  const ux = b.x - a.x
+  const uy = b.y - a.y
+  const uz = b.z - a.z
+  const vx = c.x - a.x
+  const vy = c.y - a.y
+  const vz = c.z - a.z
+  const nx = uy * vz - uz * vy
+  const ny = uz * vx - ux * vz
+  const nz = ux * vy - uy * vx
+  const length = Math.hypot(nx, ny, nz)
+  if (!Number.isFinite(length) || !(length > 0)) return null
+  return { x: nx / length, y: ny / length, z: nz / length }
+}
+
+/**
  * Arithmetic search work for one conform: source vertices times
  * target triangles. Returns 0 when any input is not a non-negative
  * safe integer (the planner's counts always are; {@link planConform}
@@ -151,6 +211,10 @@ export interface ConformHit {
   distance: number
   /** Index of the winning triangle in the supplied target order. */
   triangleIndex: number
+  /** Surface point on the winning triangle (before any normal offset). */
+  point: ConformVec3
+  /** Unit winding normal of the winning triangle. */
+  normal: ConformVec3
 }
 
 export interface ConformPlan {
@@ -171,6 +235,28 @@ export interface ConformSpec {
   direction: number
   /** Maximum hit distance in source-local units; finite and > 0. */
   maxDistance: number
+  /**
+   * Signed clearance added along the winning triangle's winding normal
+   * after the axis hit (G4 normal offset, source-local units). Positive
+   * moves outward along the winding normal; omitted means exactly on
+   * the surface (legacy behaviour, byte-identical positions).
+   */
+  normalOffset?: number
+  /**
+   * G4 saved-anchor gate: when set, the winning triangle must be this
+   * index in the supplied target order, otherwise the plan rejects
+   * with `anchor-changed` before anything moves.
+   */
+  anchorTriangleIndex?: number
+  /**
+   * G4 front-facing gate: when true, only triangles whose winding
+   * normal faces against the ray (normal . rayDirection < 0) qualify
+   * as targets, and a nearer (or tied) back-facing hit within
+   * `maxDistance` rejects with `back-facing-hit` even when a farther
+   * front-facing hit exists — the ray must not tunnel through the
+   * back-facing layer to reach it.
+   */
+  frontFacingOnly?: boolean
 }
 
 interface Vec3f {
@@ -247,7 +333,9 @@ function requireFinitePosition(position: ConformVec3, label: string): void {
  * Plan a conform over stored positions without mutating them. Each
  * vertex moves along the signed `axis` to its nearest target hit
  * (ties keep the earliest triangle); transverse coordinates are
- * verbatim. The work preflight (`sourceCount x triangleCount`
+ * verbatim unless the G4 `normalOffset` is set, which then shifts the
+ * hit point along the winning triangle's winding normal by that signed
+ * clearance. The work preflight (`sourceCount x triangleCount`
  * against {@link MAX_CONFORM_WORK_PER_BATCH}) runs before any
  * search loop. Empty source input is an exact no-op (the input
  * array is returned with work 0). Throws {@link ConformPartError}
@@ -266,6 +354,16 @@ export function planConform(
   if (foundDirection) fail(foundDirection)
   const foundMax = validateConformMaxDistance(spec.maxDistance)
   if (foundMax) fail(foundMax)
+  const normalOffset = spec.normalOffset ?? 0
+  const foundOffset = validateConformNormalOffset(normalOffset)
+  if (foundOffset) fail(foundOffset)
+  if (spec.anchorTriangleIndex !== undefined) {
+    const foundAnchor = validateConformAnchorTriangleIndex(spec.anchorTriangleIndex)
+    if (foundAnchor) fail(foundAnchor)
+  }
+  if (spec.frontFacingOnly !== undefined && typeof spec.frontFacingOnly !== 'boolean') {
+    fail(issue('invalid-front-facing', 'frontFacingOnly', 'frontFacingOnly must be a boolean when set'))
+  }
 
   // Budget preflight before any geometric loop (design B: candidate
   // pairs are counted before the search runs).
@@ -302,12 +400,47 @@ export function planConform(
   for (let index = 0; index < positions.length; index += 1) {
     const origin = positions[index]
     let best: ConformHit | null = null
+    let bestBackFacing: ConformHit | null = null
     for (let triangleIndex = 0; triangleIndex < targetTriangles.length; triangleIndex += 1) {
-      const distance = rayTriangleDistance(origin, direction, targetTriangles[triangleIndex])
+      const triangle = targetTriangles[triangleIndex]
+      const distance = rayTriangleDistance(origin, direction, triangle)
       if (distance === null) continue
-      if (best === null || distance < best.distance - TIE_EPSILON) {
-        best = { distance, triangleIndex }
+      const normal = triangleNormal(triangle.a, triangle.b, triangle.c)
+      if (normal === null) continue
+      const point: ConformVec3 = { ...origin }
+      point[spec.axis] = origin[spec.axis] + spec.direction * distance
+      const hit: ConformHit = { distance, triangleIndex, point, normal }
+      const facing =
+        normal.x * direction.x + normal.y * direction.y + normal.z * direction.z
+      if (spec.frontFacingOnly === true && facing >= 0) {
+        // Back-facing candidate: eligible only as rejection evidence,
+        // never as the conform target (geometry.md: reject back-facing hits).
+        if (bestBackFacing === null || distance < bestBackFacing.distance - TIE_EPSILON) {
+          bestBackFacing = hit
+        }
+        continue
       }
+      if (best === null || distance < best.distance - TIE_EPSILON) {
+        best = hit
+      }
+    }
+    // Front-facing gate (G4 repair): a nearer (or tied) back-facing hit
+    // within range rejects even when a farther front-facing hit exists —
+    // conforming "through" the back-facing layer would tunnel past it.
+    // A strictly nearer front-facing hit still wins.
+    if (
+      spec.frontFacingOnly === true &&
+      bestBackFacing !== null &&
+      bestBackFacing.distance <= spec.maxDistance &&
+      (best === null || bestBackFacing.distance <= best.distance + TIE_EPSILON)
+    ) {
+      fail(
+        issue(
+          'back-facing-hit',
+          'targetPartId',
+          `source vertex ${index} nearest target hit on triangle ${bestBackFacing.triangleIndex} is back-facing along the signed ${spec.axis} axis`,
+        ),
+      )
     }
     if (best === null) {
       fail(
@@ -327,9 +460,28 @@ export function planConform(
         ),
       )
     }
+    if (spec.anchorTriangleIndex !== undefined && best.triangleIndex !== spec.anchorTriangleIndex) {
+      fail(
+        issue(
+          'anchor-changed',
+          'anchorTriangleIndex',
+          `source vertex ${index} nearest hit is triangle ${best.triangleIndex}, not the saved anchor triangle ${spec.anchorTriangleIndex}`,
+        ),
+      )
+    }
     hits.push(best)
-    const moved: ConformVec3 = { ...origin }
-    moved[spec.axis] = origin[spec.axis] + spec.direction * best.distance
+    const moved: ConformVec3 = normalOffset === 0
+      ? { ...best.point }
+      : {
+          x: best.point.x + best.normal.x * normalOffset,
+          y: best.point.y + best.normal.y * normalOffset,
+          z: best.point.z + best.normal.z * normalOffset,
+        }
+    if (
+      !isFiniteNumber(moved.x) || !isFiniteNumber(moved.y) || !isFiniteNumber(moved.z)
+    ) {
+      fail(issue('nonfinite-position', 'position', `conform would move vertex ${index} to a non-finite position`))
+    }
     staged.push(moved)
   }
 

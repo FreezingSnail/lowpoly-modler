@@ -479,3 +479,32 @@ describe('skeletal library shared across variants (S6)', () => {
     expect(cross.issues.join(' ')).toMatch(/elbow/)
   })
 })
+
+describe('skeletal library property lane reporting (M03 repair B2)', () => {
+  it('carries animationPropertyLimitations extras in library bytes and still passes the byte gate', async () => {
+    const arm = boundArmDocument()
+    arm.materials = [{ id: 'mat-lamp', name: 'Lamp', color: [255, 200, 100, 255] }]
+    arm.clips[0].propertyTracks = [
+      { targetKind: 'material', targetId: 'mat-lamp', property: 'emissiveStrength', keys: [{ frame: 0, value: 2 }] },
+      { targetKind: 'node', targetId: 'g-elbow', property: 'visible', keys: [{ frame: 12, value: false }] },
+    ]
+    const library = await exportProjectGlb(arm, { profile: 'skeletal', mode: 'animation-library', clipIds: ['bend'] })
+    const { json } = parseGlb(library)
+    const lines = json.asset?.extras?.animationPropertyLimitations
+    expect(Array.isArray(lines)).toBe(true)
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('"bend"')
+    expect(lines[0]).toContain('material.emissiveStrength on "mat-lamp"')
+    expect(lines[0]).toContain('node.visible on "g-elbow"')
+    expect(lines[0]).toContain('not represented in glTF animation export')
+    // Final-byte gate accepts the extras-carrying bytes.
+    expect(validateSkeletalLibraryBytes(library).ok).toBe(true)
+    expect(describeGlbProfile(library).profile).toBe('skeletal-library')
+  })
+
+  it('lane-less skeletal libraries carry no property extras (bytes unchanged)', async () => {
+    const library = await exportProjectGlb(boundArmDocument(), { profile: 'skeletal', mode: 'animation-library', clipIds: ['bend'] })
+    const { json } = parseGlb(library)
+    expect(json.asset?.extras?.animationPropertyLimitations).toBeUndefined()
+  })
+})

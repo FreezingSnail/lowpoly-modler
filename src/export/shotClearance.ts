@@ -1,5 +1,5 @@
 import { Matrix4, Vector4 } from 'three'
-import { resolveClipTracks, sampleClipPose } from '../editor/animationPose'
+import { clipPoseOverrides, resolveClipTracks } from '../editor/animationPose'
 import { collectGroupPartIds, findNode } from '../editor/groupNodes'
 import { createPartWorldMatrix } from '../scene/sceneMath'
 import { resolveShotSourceCamera } from './shotResolution'
@@ -57,7 +57,7 @@ export function* scanShotClearance(input: ShotClearanceInput): Generator<void, S
   if (!report.scheduled) report.incompleteReasons.push('No displayed samples.')
   if (input.signal?.aborted) report.incompleteReasons.push('Cancelled.')
   if (report.incompleteReasons.length) return report
-  const tracks = resolveClipTracks(document,clip)
+  resolveClipTracks(document,clip) // validation: unknown nodes reject up front
   const bounds = source.kind === 'camera' || source.kind === 'sequence'
     ? visiblePosedBounds(document) : null
   const point = new Vector4()
@@ -76,7 +76,7 @@ export function* scanShotClearance(input: ShotClearanceInput): Generator<void, S
     }
     const view = new Matrix4().fromArray(camera.viewMatrix)
     const projection = new Matrix4().fromArray(camera.projectionMatrix)
-    const pose = sampleClipPose(tracks, sourceFrame)
+    const pose = clipPoseOverrides(document, clip, sourceFrame)
     for (const part of parts) {
       const sample = { nodeId: part.id, outputIndex, sourceFrame }
       const modelView = new Matrix4().multiplyMatrices(view, createPartWorldMatrix(part,document,pose))

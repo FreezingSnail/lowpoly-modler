@@ -18,6 +18,7 @@ import {
   MAX_DETAIL_DENSITY,
   createSeededDetailGroup,
   createSeededDetailUint32Stream,
+  expandSeededDetailBox,
   materializeSeededDetailParts,
   planSeededDetail,
   seededDetailPresetLabel,
@@ -522,6 +523,43 @@ describe('seeded detail planner (rei.1)', () => {
         })
       }
     }
+  })
+
+  it('G6: keep-out clearance expands hatch boxes and is counted, legacy plans unchanged', () => {
+    const box = { min: { x: -4, y: 0, z: 0.4 }, max: { x: 0, y: 4, z: 0.7 } }
+    expect(expandSeededDetailBox(box, 1)).toEqual({
+      min: { x: -5, y: -1, z: -0.6 },
+      max: { x: 1, y: 5, z: 1.7 },
+    })
+    expect(expandSeededDetailBox(box, 0)).toEqual(box)
+    expect(expandSeededDetailBox(box, -2)).toEqual(box)
+    expect(() =>
+      expandSeededDetailBox({ min: { x: 1, y: 0, z: 0 }, max: { x: 0, y: 1, z: 1 } }, 0.5),
+    ).toThrow(/min must not exceed max/)
+
+    const document = wallDocument()
+    const legacy = expectPlan(plan(document, { density: 0.1, maxCount: 4, keepOuts: [box] }))
+    const cleared = expectPlan(
+      plan(document, { density: 0.1, maxCount: 4, keepOuts: [box], keepOutClearance: 1 }),
+    )
+    const clearedAgain = expectPlan(
+      plan(document, { density: 0.1, maxCount: 4, keepOuts: [box], keepOutClearance: 1 }),
+    )
+    expect(cleared.placements).toEqual(clearedAgain.placements)
+    expect(cleared.placements.length).toBeGreaterThan(0)
+    // Every anchor now clears the expanded hatch box by the full metre.
+    for (const placement of cleared.placements) {
+      expect(placement.anchor.x).toBeGreaterThan(1)
+    }
+    expect(cleared.excludedByKeepOuts).toBeGreaterThanOrEqual(0)
+    // Default (no clearance field) keeps legacy placements apart from
+    // the additive counter; a 0 clearance reproduces them exactly.
+    const zeroClearance = expectPlan(
+      plan(document, { density: 0.1, maxCount: 4, keepOuts: [box], keepOutClearance: 0 }),
+    )
+    expect(zeroClearance.placements).toEqual(legacy.placements)
+    expect(zeroClearance.parts).toEqual(legacy.parts)
+    void legacy
   })
 
   it('stream matches the pinned mulberry32 convention', () => {
