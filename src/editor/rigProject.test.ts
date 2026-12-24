@@ -412,3 +412,100 @@ describe('R4 repair findings', () => {
     expect(() => createProjectFromRig(withPose, { projectId: 'x', poseIds: ['nope'] })).toThrow(/unknown saved pose id/)
   })
 })
+
+describe('rig project property lanes + fps (M03 carry-or-refuse)', () => {
+  it('carries node visibility lanes remapped to fresh ids and the authored fps', () => {
+    const source = carSource()
+    source.clips[0].fps = 60
+    source.clips[0].propertyTracks = [
+      { targetKind: 'node', targetId: 'g-wheel', property: 'visible', keys: [{ frame: 0, value: true }, { frame: 12, value: false }] },
+    ]
+    const created = createProjectFromRig(source, { projectId: 'car-prop', clipIds: ['drive'] })
+    const wheelFresh = created.groups.find((g) => g.name === 'Wheel')!.id
+    expect(created.clips[0].fps).toBe(60)
+    expect(created.clips[0].propertyTracks).toEqual([
+      { targetKind: 'node', targetId: wheelFresh, property: 'visible', keys: [{ frame: 0, value: true }, { frame: 12, value: false }] },
+    ])
+    expect(validateProjectDocument(created)).toEqual([])
+  })
+
+  it('refuses material lanes instead of silently dropping them, and preview explains exclusion', () => {
+    const source = carSource()
+    source.materials = [{ id: 'mat-lamp', name: 'Lamp', color: [255, 200, 100, 255] }]
+    source.clips[0].propertyTracks = [
+      { targetKind: 'material', targetId: 'mat-lamp', property: 'emissiveStrength', keys: [{ frame: 0, value: 2 }] },
+    ]
+    const preview = previewRigProject(source, { projectId: 'x', clipIds: ['drive'] })
+    const row = preview.clips.find((c) => c.id === 'drive')!
+    expect(row.included).toBe(false)
+    expect(row.reason).toMatch(/cannot be carried/)
+    expect(() => createProjectFromRig(source, { projectId: 'x', clipIds: ['drive'] })).toThrow(/cannot be carried into a rig project/)
+  })
+})
+
+describe('rig project animation layers (M06 repair B4)', () => {
+  function withLayers(layerOverrides: Record<string, unknown> = {}): ProjectDocument {
+    const source = carSource()
+    source.clips[0].layers = [
+      {
+        id: 'layer-spin',
+        name: 'Spin',
+        mode: 'override',
+        weight: 0.75,
+        tracks: [
+          {
+            nodeId: 'g-wheel',
+            keys: [
+              { frame: 0, position: { x: 0.8, y: -0.4, z: 0.9 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+            ],
+          },
+        ],
+        propertyTracks: [
+          {
+            targetKind: 'node',
+            targetId: 'g-wheel',
+            property: 'visible',
+            keys: [{ frame: 0, value: true }],
+          },
+        ],
+        ...layerOverrides,
+      },
+    ]
+    return source
+  }
+
+  it('carries layers remapped to fresh control ids; never silently omits', () => {
+    const source = withLayers()
+    const created = createProjectFromRig(source, { projectId: 'car-b', clipIds: ['drive'] })
+    const wheelFresh = created.groups.find((g) => g.name === 'Wheel')!.id
+    const layers = created.clips[0].layers!
+    expect(layers).toHaveLength(1)
+    expect(layers[0].id).toBe('layer-spin')
+    expect(layers[0].weight).toBe(0.75)
+    expect(layers[0].tracks?.[0].nodeId).toBe(wheelFresh)
+    expect(layers[0].propertyTracks?.[0].targetId).toBe(wheelFresh)
+    expect(validateProjectDocument(created)).toEqual([])
+    // Source untouched.
+    expect(source.clips[0].layers?.[0].tracks?.[0].nodeId).toBe('g-wheel')
+  })
+
+  it('refuses (and preview-excludes) layer lanes that cannot be carried', () => {
+    const source = withLayers({
+      propertyTracks: [
+        {
+          targetKind: 'material',
+          targetId: 'mat-eye',
+          property: 'emissiveStrength',
+          keys: [{ frame: 0, value: 2 }],
+        },
+      ],
+    })
+    expect(() =>
+      createProjectFromRig(source, { projectId: 'x', clipIds: ['drive'] }),
+    ).toThrow(/cannot be carried into a rig project/)
+    const preview = previewRigProject(source, { projectId: 'p', clipIds: ['drive'] })
+    const entry = preview.clips.find((c) => c.id === 'drive')!
+    expect(entry.included).toBe(false)
+    expect(entry.reason).toContain('animation layer')
+  })
+})

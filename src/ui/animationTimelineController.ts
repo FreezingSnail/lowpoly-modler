@@ -8,13 +8,33 @@
  * never drops in-progress drafts or selection.
  */
 
-import type {
-  AnimationClip,
-  CameraCut,
-  CameraKeyEasing,
-  PoseKey,
+import {
+  SUPPORTED_CLIP_FPS,
+  type AnimationClip,
+  type CameraCut,
+  type CameraKeyEasing,
+  type ClipFps,
+  type PoseKey,
 } from '../editor/animationTypes'
 import type { ProjectDocument, Vec3 } from '../editor/document'
+import { seekPlaybackFrame } from '../editor/clipClock'
+import type { DocumentEdit } from '../editor/session'
+import {
+  deriveShotRegions,
+  ensureShotCutIds,
+  planClipRateConversion,
+  planShotReorder,
+  planShotStretch,
+  resolveShotRegion,
+  setShotGroup,
+  shotRegionAtFrame,
+  splitShotRegion,
+  renameShotRegion,
+  type ClipRateConversionPlan,
+  type ShotRegion,
+  type ShotReorderPlan,
+  type ShotStretchPlan,
+} from '../editor/shotRegions'
 import {
   evaluateLoopClosure,
   type LoopClosureMismatch,
@@ -38,8 +58,12 @@ import {
   buildTimelineRows,
   frameAtPointer,
   keyMoveError,
+  planGroupedKeyMove,
+  rowLockKey,
   rulerTicks,
   snapFrame,
+  snapFrameToMarkers,
+  visibleTimelineRows,
   type TimelineRow,
 } from './animationTimelineRows'
 import {
@@ -177,6 +201,33 @@ export function rowTargetKey(targetKind: 'node' | 'camera', id: string): string 
   return `${targetKind}:${id}`
 }
 
+/**
+ * Session-only playback speed ladder (M05 keyboard transport). Speeds are
+ * multipliers on elapsed wall-clock time, independent of the authored
+ * clip fps: stepping speed never derives from, or changes, the clip rate.
+ */
+export const PLAYBACK_SPEED_LADDER = [0.25, 0.5, 1, 2, 4] as const
+
+/** Marker-snap reach in frames when marker snapping is enabled (M05). */
+export const MARKER_SNAP_TOLERANCE_FRAMES = 3
+
+/**
+ * Minimal keyboard-event shape for transport handling (M05). The React
+ * layer adapts real events, flagging form fields (inputs/selects/range)
+ * and key buttons, which own their arrow-key behavior already.
+ */
+export interface TimelineKeyboardEventLike {
+  readonly key: string
+  readonly shiftKey?: boolean
+  readonly ctrlKey?: boolean
+  readonly metaKey?: boolean
+  readonly altKey?: boolean
+  /** Event originated in an input/select/textarea/contentEditable. */
+  readonly formField?: boolean
+  /** Event originated on a key button (arrows nudge that key there). */
+  readonly keyTarget?: boolean
+}
+
 export function cameraAxisLabel(axis: CameraMotionAxis): string {
   switch (axis) {
     case 'x':
@@ -261,6 +312,11 @@ export type StringDraftField =
   | 'cutFrameDraft'
   | 'cutCameraDraft'
   | 'cutRetimeDraft'
+  | 'shotNameDraft'
+  | 'shotGroupDraft'
+  | 'groupMoveDelta'
+  | 'stretchDurationDraft'
+  | 'rateTargetFps'
   | 'moveTarget'
   | 'rangeLoopStart'
   | 'rangeLoopEnd'
@@ -320,6 +376,33 @@ export class AnimationTimelineController {
   cutCameraDraft = ''
   cutRetimeDraft = '0'
   cutError: string | null = null
+
+  // M05 grouped editing session state. Collapse, locks, key-set selection,
+  // marker snapping and playback speed are session-local UI state: they
+  // survive frame changes and playback ticks (syncProps never resets them
+  // on frame-only updates) and are never written into the document.
+  collapsedGroupIds: ReadonlySet<string> = new Set()
+  lockedRowKeys: ReadonlySet<string> = new Set()
+  selectedKeys: SelectedKey[] = []
+  markerSnapEnabled = false
+  playbackSpeed = 1
+  groupMoveDelta = '1'
+  // M05 shot-region drafts and selection. Shots derive from cameraCuts;
+  // `selectedShotId` holds a persisted shot id or a derived id.
+  selectedShotId: string | null = null
+  shotNameDraft = ''
+  shotGroupDraft = ''
+  shotError: string | null = null
+  shotReorderPreview: ShotReorderPlan | null = null
+  stretchDurationDraft = ''
+  rateTargetFps = '60'
+  timelineEditStatus: string | null = null
+  private remapPreviewCache: {
+    clip: AnimationClip
+    key: string
+    stretch: ShotStretchPlan | null
+    rate: ClipRateConversionPlan | null
+  } | null = null
 
   // X15 trial: generation-scoped pose clipboard (local UI state only, never
   // in the document), its staged paste preview, and range-loop drafts.
@@ -401,6 +484,9 @@ export class AnimationTimelineController {
     this.rangeLoopStart = String(defaultRangeLoopStart(props.frame, endFrame))
     this.rangeLoopEnd = String(endFrame)
     this.lastDocument = props.document
+    // M05: adopt the workspace speed when the shell wired one (the
+    // workspace is the playback-loop owner; the controller mirrors it).
+    this.playbackSpeed = props.animationWorkspace?.getPlaybackSpeed() ?? 1
   }
 
   get timelineProps(): AnimationTimelineProps {
@@ -505,6 +591,12 @@ export class AnimationTimelineController {
 
     if (clipChanged) {
       this.selectedKey = null
+      this.selectedKeys = []
+      this.selectedShotId = null
+      this.shotNameDraft = ''
+      this.shotGroupDraft = ''
+      this.shotError = null
+      this.shotReorderPreview = null
       this.keyError = null
       this.dragState = null
       this.dragFrame = null
@@ -569,6 +661,27 @@ export class AnimationTimelineController {
       const row = this.rowForKey(this.selectedKey, rows)
       if (row === undefined || !row.frames.includes(this.selectedKey.frame)) {
         this.selectedKey = null
+      }
+    }
+    // M05: prune the key set and shot selection against the new clip, but
+    // never on frame-only changes — playback/scrub keeps every selection,
+    // folder disclosure and lock exactly as the user left them.
+    if (this.selectedKeys.length > 0) {
+      const rows = this.rows
+      this.selectedKeys = this.selectedKeys.filter((selected) => {
+        const row = this.rowForKey(selected, rows)
+        return row !== undefined && row.frames.includes(selected.frame)
+      })
+    }
+    if (this.selectedShotId !== null) {
+      const clip = next.activeClip
+      const regions = clip === null ? [] : deriveShotRegions(clip)
+      if (!regions.some(
+        (region) =>
+          region.shotId === this.selectedShotId ||
+          region.derivedId === this.selectedShotId,
+      )) {
+        this.selectedShotId = null
       }
     }
   }
@@ -651,6 +764,245 @@ export class AnimationTimelineController {
 
   get ticks(): readonly number[] {
     return rulerTicks(this.endFrame)
+  }
+
+  // ------------------------------------------------- M05 grouped editing state
+
+  /** Rows after folder disclosure: descendants of collapsed groups hide. */
+  get visibleRows(): TimelineRow[] {
+    return visibleTimelineRows(this.rows, this.collapsedGroupIds)
+  }
+
+  /** Shot regions derived from the active clip's cut lane (M05). */
+  get shotRegions(): ShotRegion[] {
+    const clip = this.props.activeClip
+    return clip === null ? [] : deriveShotRegions(clip)
+  }
+
+  get selectedShot(): ShotRegion | undefined {
+    return this.selectedShotId === null
+      ? undefined
+      : resolveShotRegion(this.shotRegions, this.selectedShotId)
+  }
+
+  isGroupCollapsed(groupId: string): boolean {
+    return this.collapsedGroupIds.has(groupId)
+  }
+
+  toggleGroupCollapsed(groupId: string): void {
+    const next = new Set(this.collapsedGroupIds)
+    if (next.has(groupId)) {
+      next.delete(groupId)
+    } else {
+      next.add(groupId)
+    }
+    this.collapsedGroupIds = next
+    this.notify()
+  }
+
+  isRowLocked(row: TimelineRow): boolean {
+    return this.lockedRowKeys.has(rowLockKey(row))
+  }
+
+  setMarkerSnapEnabled(enabled: boolean): void {
+    this.markerSnapEnabled = enabled
+    this.timelineEditStatus = enabled
+      ? `Marker snapping on (within ${MARKER_SNAP_TOLERANCE_FRAMES} frames).`
+      : 'Marker snapping off.'
+    this.notify()
+  }
+
+  toggleRowLock(row: TimelineRow): void {
+    const key = rowLockKey(row)
+    const next = new Set(this.lockedRowKeys)
+    if (next.has(key)) {
+      next.delete(key)
+    } else {
+      next.add(key)
+    }
+    this.lockedRowKeys = next
+    this.notify()
+  }
+
+  isKeyInSet(targetKind: 'node' | 'camera', nodeId: string, frame: number): boolean {
+    return this.selectedKeys.some(
+      (selected) =>
+        selected.targetKind === targetKind &&
+        selected.nodeId === nodeId &&
+        selected.frame === frame,
+    )
+  }
+
+  /** Time-remap lane ids locked for previews: session lane locks that exist on this clip, plus document-locked cameras (M04 document-planner parity). */
+  get remapLockedLaneIds(): string[] {
+    const clip = this.props.activeClip
+    if (clip === null) return []
+    const laneExists = (laneId: string): boolean => {
+      if (laneId.startsWith('pose:')) {
+        const nodeId = laneId.slice('pose:'.length)
+        return (clip.tracks ?? []).some((track) => track.nodeId === nodeId)
+      }
+      if (laneId.startsWith('camera:')) {
+        const cameraId = laneId.slice('camera:'.length)
+        return (clip.cameraTracks ?? []).some((track) => track.cameraId === cameraId)
+      }
+      if (laneId.startsWith('property:')) {
+        const parts = laneId.split(':')
+        return (clip.propertyTracks ?? []).some(
+          (track) =>
+            track.targetKind === parts[1] &&
+            track.targetId === parts[2] &&
+            track.property === parts[3],
+        )
+      }
+      return false
+    }
+    const ids = new Set<string>()
+    for (const key of this.lockedRowKeys) {
+      const laneId = key.startsWith('node:')
+        ? `pose:${key.slice('node:'.length)}`
+        : key
+      if (laneExists(laneId)) ids.add(laneId)
+    }
+    for (const camera of this.props.document.cameras ?? []) {
+      if (camera.locked === true) {
+        const laneId = `camera:${camera.id}`
+        if (laneExists(laneId)) ids.add(laneId)
+      }
+    }
+    return [...ids]
+  }
+
+  /** Explicit selected-lane scope from the key set, or undefined for all lanes. */
+  get remapScopeLaneIds(): string[] | undefined {
+    if (this.selectedKeys.length === 0) return undefined
+    const laneIds = new Set<string>()
+    for (const selected of this.selectedKeys) {
+      laneIds.add(
+        selected.targetKind === 'camera'
+          ? `camera:${selected.nodeId}`
+          : `pose:${selected.nodeId}`,
+      )
+    }
+    return [...laneIds]
+  }
+
+  private planRemapPreviews(): {
+    stretch: ShotStretchPlan | null
+    rate: ClipRateConversionPlan | null
+  } {
+    const clip = this.props.activeClip
+    if (clip === null) return { stretch: null, rate: null }
+    const region = this.selectedShot
+    const duration = parseIntegerDraft(this.stretchDurationDraft)
+    const targetFpsRaw = Number(this.rateTargetFps)
+    const targetFps = (SUPPORTED_CLIP_FPS as readonly number[]).includes(targetFpsRaw)
+      ? (targetFpsRaw as ClipFps)
+      : null
+    const scopeKey = this.remapScopeLaneIds?.join(',') ?? 'all'
+    const lockKey = this.remapLockedLaneIds.join(',')
+    const key = [
+      region?.shotId ?? region?.derivedId ?? '',
+      this.stretchDurationDraft,
+      this.rateTargetFps,
+      scopeKey,
+      lockKey,
+    ].join('|')
+    const cached = this.remapPreviewCache
+    if (cached !== null && cached.clip === clip && cached.key === key) {
+      return cached
+    }
+    const scope = this.remapScopeLaneIds
+    const options = {
+      lockedLaneIds: this.remapLockedLaneIds,
+      ...(scope === undefined ? {} : { scope: { kind: 'selected' as const, laneIds: scope } }),
+    }
+    const stretch =
+      region !== undefined && duration !== null
+        ? planShotStretch(clip, region.shotId ?? region.derivedId, duration, options)
+        : null
+    const rate =
+      targetFps === null
+        ? null
+        : planClipRateConversion(clip, targetFps, { lockedLaneIds: options.lockedLaneIds })
+    this.remapPreviewCache = { clip, key, stretch, rate }
+    return { stretch, rate }
+  }
+
+  /** Dry-run stretch preview for the selected shot (M04 planner math). */
+  get stretchPreview(): ShotStretchPlan | null {
+    return this.planRemapPreviews().stretch
+  }
+
+  /** Dry-run rate-conversion preview for the whole clip (M04 planner math). */
+  get ratePreview(): ClipRateConversionPlan | null {
+    return this.planRemapPreviews().rate
+  }
+
+  get stretchPreviewSummary(): string | null {
+    const preview = this.stretchPreview
+    if (preview === null) return null
+    if (!preview.ok || preview.plan === null) {
+      return `Stretch preview refused: ${preview.errors.join(' ')}`
+    }
+    const plan = preview.plan
+    return [
+      `Stretch shot frames ${preview.startFrame}-${preview.endFrameExclusive} to ${preview.durationFrames} frames`,
+      `${plan.counts.movedKeys} key(s) move across ${plan.counts.inScopeLanes} lane(s)`,
+      plan.before === null || plan.after === null
+        ? null
+        : `clip ${plan.before.endFrame}@${plan.before.fps ?? '?'} -> ${plan.after.endFrame}@${plan.after.fps ?? '?'}`,
+      plan.collisions.length > 0 ? `${plan.collisions.length} collision(s)` : null,
+      plan.warnings.length > 0 ? `${plan.warnings.length} warning(s)` : null,
+    ]
+      .filter((part): part is string => part !== null)
+      .join(' · ')
+  }
+
+  get ratePreviewSummary(): string | null {
+    const preview = this.ratePreview
+    if (preview === null) return null
+    if (!preview.ok || preview.plan === null) {
+      return `Rate preview refused: ${preview.errors.join(' ')}`
+    }
+    const plan = preview.plan
+    if (plan.before === null || plan.after === null) return null
+    return [
+      `Convert ${plan.before.endFrame}@${plan.before.fps ?? '?'} -> ${plan.after.endFrame}@${plan.after.fps ?? '?'}`,
+      'duration preserved',
+      `${plan.counts.movedKeys} key(s) move`,
+      plan.collisions.length > 0 ? `${plan.collisions.length} collision(s)` : null,
+      plan.warnings.length > 0 ? `${plan.warnings.length} warning(s)` : null,
+    ]
+      .filter((part): part is string => part !== null)
+      .join(' · ')
+  }
+
+  /** Why the grouped move cannot run right now, or null when it can. */
+  get groupedMoveReason(): string | null {
+    if (this.props.activeClip === null) return 'Choose a clip first.'
+    if (this.props.playing) return 'Pause playback to move keys.'
+    if (this.selectedKeys.length === 0) return 'Select at least one key first (Shift-click adds keys to the set).'
+    const delta = parseIntegerDraft(this.groupMoveDelta)
+    if (delta === null) return 'Move-by delta must be a whole number of frames (e.g. 2 or -3).'
+    if (delta === 0) return 'Move-by delta is zero — nothing to move.'
+    for (const selected of this.selectedKeys) {
+      const row = this.rowForKey(selected)
+      if (row !== undefined && this.isRowLocked(row)) {
+        return `Lane "${row.name}" is locked; unlock it before moving its keys.`
+      }
+    }
+    return null
+  }
+
+  get splitShotReason(): string | null {
+    if (this.props.activeClip === null) return 'Choose a clip first.'
+    if (this.props.playing) return 'Pause playback to split a shot.'
+    const frame = clampFrame(Math.round(this.props.frame), this.endFrame)
+    if ((this.props.activeClip.cameraCuts ?? []).some((cut) => cut.frame === frame)) {
+      return `Frame ${frame} already has a camera cut.`
+    }
+    return null
   }
 
   get presetCamera() {
@@ -1168,6 +1520,262 @@ export class AnimationTimelineController {
 
   scrubFromInput(raw: string): void {
     this.props.onScrub(clampFrame(Number(raw), this.endFrame))
+  }
+
+  // ------------------------------------------------------- M05 keyboard transport
+
+  /**
+   * Step the playhead by whole source frames (M05). Stepping is in clip
+   * frames on the authored clock — never in output samples — so it means
+   * the same ±1 frame at 24 fps and at 60 fps; loop wrap vs terminal hold
+   * follows the shared `seekPlaybackFrame` policy.
+   */
+  stepFrameBy(delta: number): void {
+    const clip = this.props.activeClip
+    if (clip === null || !Number.isSafeInteger(delta) || delta === 0) {
+      return
+    }
+    const current = clampFrame(Math.round(this.props.frame), this.endFrame)
+    this.props.onScrub(seekPlaybackFrame(current + delta, clip.endFrame, clip.loop))
+  }
+
+  /** Set the session playback speed multiplier (finite, positive). */
+  setPlaybackSpeed(speed: number): void {
+    if (!Number.isFinite(speed) || speed <= 0) {
+      this.timelineEditStatus = `Playback speed must be a finite positive multiplier; received ${String(speed)}.`
+      this.notify()
+      return
+    }
+    this.playbackSpeed = speed
+    const workspace = this.props.animationWorkspace
+    if (workspace !== undefined && workspace !== null) {
+      workspace.setPlaybackSpeed(speed)
+    }
+    this.timelineEditStatus = `Playback speed ${speed}× (authored clip rate unchanged).`
+    this.notify()
+  }
+
+  /** Step along {@link PLAYBACK_SPEED_LADDER} by one rung. */
+  stepPlaybackSpeed(direction: 1 | -1): void {
+    const ladder = PLAYBACK_SPEED_LADDER as readonly number[]
+    let index = ladder.indexOf(this.playbackSpeed)
+    if (index < 0) {
+      index = ladder.findIndex((value) => value >= this.playbackSpeed)
+      if (index < 0) index = ladder.length - 1
+      else if (direction === 1) index -= 1
+    }
+    const next = Math.min(Math.max(index + direction, 0), ladder.length - 1)
+    this.setPlaybackSpeed(ladder[next])
+  }
+
+  /**
+   * Keyboard transport (M05): arrows / `,` / `.` step one source frame
+   * (Shift: ten), Home/End jump to the ends, `+`/`-` step playback speed.
+   * Returns true when the event was consumed. Form fields and key buttons
+   * keep their own arrow behavior; modified shortcuts are left alone.
+   * Focus and selections live on this controller, so playback-time steps
+   * never disturb them.
+   */
+  handleTransportKeyDown(event: TimelineKeyboardEventLike): boolean {
+    if (
+      event.formField === true ||
+      event.keyTarget === true ||
+      event.ctrlKey === true ||
+      event.metaKey === true ||
+      event.altKey === true
+    ) {
+      return false
+    }
+    const step = event.shiftKey === true ? 10 : 1
+    switch (event.key) {
+      case 'ArrowLeft':
+      case ',':
+        this.stepFrameBy(-step)
+        return true
+      case 'ArrowRight':
+      case '.':
+        this.stepFrameBy(step)
+        return true
+      case 'Home':
+        if (this.props.activeClip !== null) this.props.onScrub(0)
+        return true
+      case 'End': {
+        const clip = this.props.activeClip
+        if (clip !== null) {
+          this.props.onScrub(seekPlaybackFrame(clip.endFrame, clip.endFrame, clip.loop))
+        }
+        return true
+      }
+      case '+':
+      case '=':
+        this.stepPlaybackSpeed(1)
+        return true
+      case '-':
+      case '_':
+        this.stepPlaybackSpeed(-1)
+        return true
+      default:
+        return false
+    }
+  }
+
+  // ---------------------------------------------------------- M05 grouped moves
+
+  /**
+   * Toggle one key in the selected key set (Shift/Ctrl/Cmd-click). Adding
+   * makes it the primary selection (scrub + node/camera select, like
+   * `selectKey`); removing it falls the primary back to the last remaining
+   * set key so the existing single-key surfaces keep working.
+   */
+  toggleKeySelection(
+    targetKind: 'node' | 'camera',
+    targetId: string,
+    keyFrame: number,
+  ): void {
+    const existing = this.selectedKeys.findIndex(
+      (selected) =>
+        selected.targetKind === targetKind &&
+        selected.nodeId === targetId &&
+        selected.frame === keyFrame,
+    )
+    if (existing >= 0) {
+      this.selectedKeys = this.selectedKeys.filter((_, index) => index !== existing)
+      if (
+        this.selectedKey?.targetKind === targetKind &&
+        this.selectedKey.nodeId === targetId &&
+        this.selectedKey.frame === keyFrame
+      ) {
+        const fallback = this.selectedKeys[this.selectedKeys.length - 1] ?? null
+        this.selectedKey = fallback
+        this.moveTarget = fallback === null ? '0' : String(fallback.frame)
+      }
+      this.notify()
+      return
+    }
+    const entry: SelectedKey = { targetKind, nodeId: targetId, frame: keyFrame }
+    this.selectedKeys = [...this.selectedKeys, entry]
+    this.selectedKey = entry
+    this.moveTarget = String(keyFrame)
+    this.keyError = null
+    if (targetKind === 'camera') {
+      this.props.onSelectCamera?.(targetId)
+    } else {
+      this.props.onSelectNode(targetId)
+    }
+    this.props.onScrub(keyFrame)
+    this.notify()
+  }
+
+  clearKeySelection(): void {
+    this.selectedKeys = []
+    this.selectedKey = null
+    this.notify()
+  }
+
+  /**
+   * Commit one whole-clip replacement as a single session edit (preferred
+   * `applyClipEdit`, falling back to the shell's generic `applyTextureEdit`
+   * DocumentEdit applier). One edit = one undo step that restores the
+   * original keys and clock together.
+   */
+  private applyNextClip(nextClip: AnimationClip, label: string): boolean {
+    const apply =
+      this.props.applyClipEdit ?? this.props.applyTextureEdit
+    if (apply === undefined) {
+      this.timelineEditStatus =
+        `${label} is planned but this shell cannot commit clip edits yet (no clip-edit applier wired).`
+      this.notify()
+      return false
+    }
+    const edit: DocumentEdit = (document) => ({
+      ...document,
+      clips: document.clips.map((clip) =>
+        clip.id === nextClip.id ? nextClip : clip,
+      ),
+    })
+    try {
+      apply(edit)
+    } catch (error) {
+      this.timelineEditStatus =
+        error instanceof Error ? error.message : `${label} could not be applied.`
+      this.notify()
+      return false
+    }
+    return true
+  }
+
+  /**
+   * Move every key in the selected set by the move-by delta as one
+   * transaction (M05). Marker snapping (when enabled) snaps each
+   * destination to the nearest marker in reach before planning; the pure
+   * grouped-move planner then refuses collisions, locked lanes and
+   * out-of-range targets without writing anything.
+   */
+  moveSelectedKeysByDelta(): void {
+    const clip = this.props.activeClip
+    const reason = this.groupedMoveReason
+    if (reason !== null || clip === null) {
+      this.keyError = reason
+      this.notify()
+      return
+    }
+    const delta = parseIntegerDraft(this.groupMoveDelta) as number
+    const markerFrames = (clip.markers ?? []).map((marker) => marker.frame)
+    const moves = this.selectedKeys.map((selected) => {
+      const raw = selected.frame + delta
+      const toFrame = this.markerSnapEnabled
+        ? snapFrameToMarkers(raw, markerFrames, MARKER_SNAP_TOLERANCE_FRAMES)
+        : raw
+      return {
+        targetKind: selected.targetKind,
+        nodeId: selected.nodeId,
+        fromFrame: selected.frame,
+        toFrame,
+      }
+    })
+    const plan = planGroupedKeyMove(clip, moves, {
+      lockedRowKeys: this.lockedRowKeys,
+    })
+    if (!plan.ok || plan.nextClip === null) {
+      this.keyError = plan.errors.join(' ')
+      this.notify()
+      return
+    }
+    if (plan.moves.length === 0) {
+      this.keyError = null
+      this.timelineEditStatus = 'Grouped move unchanged — every selected key already sits at its destination.'
+      this.notify()
+      return
+    }
+    if (!this.applyNextClip(plan.nextClip, 'Grouped move')) {
+      return
+    }
+    const remap = new Map(
+      plan.moves.map((move) => [
+        `${move.targetKind}:${move.nodeId}@${move.fromFrame}`,
+        move.toFrame,
+      ]),
+    )
+    this.selectedKeys = this.selectedKeys.map((selected) => {
+      const mapped = remap.get(
+        `${selected.targetKind}:${selected.nodeId}@${selected.frame}`,
+      )
+      return mapped === undefined ? selected : { ...selected, frame: mapped }
+    })
+    if (this.selectedKey !== null) {
+      const mapped = remap.get(
+        `${this.selectedKey.targetKind}:${this.selectedKey.nodeId}@${this.selectedKey.frame}`,
+      )
+      if (mapped !== undefined) {
+        this.selectedKey = { ...this.selectedKey, frame: mapped }
+        this.moveTarget = String(mapped)
+      }
+    }
+    this.keyError = null
+    const snappedNote = this.markerSnapEnabled ? ' (marker-snapped)' : ''
+    this.timelineEditStatus =
+      `Moved ${plan.moves.length} selected key(s) by ${delta > 0 ? '+' : ''}${delta} frame(s)${snappedNote} · Cmd/Ctrl+Z to undo.`
+    this.notify()
   }
 
   closeLoop(): void {
@@ -1707,11 +2315,43 @@ export class AnimationTimelineController {
     this.notify()
   }
 
+  /**
+   * Session lane locks refuse every key write on the lane — add, move,
+   * drag and delete (M05 repair) — with an explanatory `keyError` and no
+   * document change. Unlocking the lane restores all four. (The document
+   * camera `locked` flag remains the shell's separate camera-key gate.)
+   */
+  private lockedRowForTarget(
+    targetKind: 'node' | 'camera',
+    targetId: string,
+  ): TimelineRow | undefined {
+    const row = this.rowForKey({ targetKind, nodeId: targetId, frame: 0 })
+    return row !== undefined && this.isRowLocked(row) ? row : undefined
+  }
+
   addKey(): void {
+    const nodeId = this.props.selectedNodeId
+    if (nodeId !== null) {
+      const locked = this.lockedRowForTarget('node', nodeId)
+      if (locked !== undefined) {
+        this.keyError = `Lane "${locked.name}" is locked; unlock it before adding keys.`
+        this.notify()
+        return
+      }
+    }
     this.props.onSetKey()
   }
 
   addCameraKey(): void {
+    const cameraId = this.props.selectedCameraId ?? null
+    if (cameraId !== null) {
+      const locked = this.lockedRowForTarget('camera', cameraId)
+      if (locked !== undefined) {
+        this.keyError = `Lane "${locked.name}" is locked; unlock it before adding keys.`
+        this.notify()
+        return
+      }
+    }
     this.props.onSetCameraKey?.()
   }
 
@@ -1731,6 +2371,9 @@ export class AnimationTimelineController {
     keyFrame: number,
   ): void {
     this.selectedKey = { targetKind, nodeId: targetId, frame: keyFrame }
+    // Plain selection resets the M05 key set; Shift/Ctrl-click extends it
+    // via toggleKeySelection instead.
+    this.selectedKeys = [{ targetKind, nodeId: targetId, frame: keyFrame }]
     this.moveTarget = String(keyFrame)
     this.keyError = null
     if (targetKind === 'camera') {
@@ -1783,6 +2426,13 @@ export class AnimationTimelineController {
     if (toFrame === fromFrame) {
       return true
     }
+    if (this.isRowLocked(row)) {
+      this.keyError = `Lane "${row.name}" is locked; unlock it before moving its keys.`
+      this.selectedKey = { targetKind, nodeId: targetId, frame: fromFrame }
+      this.moveTarget = String(fromFrame)
+      this.notify()
+      return false
+    }
     const error = keyMoveError(
       row.frames,
       fromFrame,
@@ -1799,6 +2449,14 @@ export class AnimationTimelineController {
     }
     this.moveKeyForTarget(targetKind, targetId, fromFrame, toFrame)
     this.selectedKey = { targetKind, nodeId: targetId, frame: toFrame }
+    // Keep the M05 key set tracking the moved key at its new frame.
+    this.selectedKeys = this.selectedKeys.map((selected) =>
+      selected.targetKind === targetKind &&
+      selected.nodeId === targetId &&
+      selected.frame === fromFrame
+        ? { ...selected, frame: toFrame }
+        : selected,
+    )
     this.moveTarget = String(toFrame)
     this.keyError = null
     this.notify()
@@ -1829,7 +2487,22 @@ export class AnimationTimelineController {
     targetId: string,
     keyFrame: number,
   ): void {
+    const locked = this.lockedRowForTarget(targetKind, targetId)
+    if (locked !== undefined) {
+      this.keyError = `Lane "${locked.name}" is locked; unlock it before deleting keys.`
+      this.selectedKey = { targetKind, nodeId: targetId, frame: keyFrame }
+      this.notify()
+      return
+    }
     this.deleteKeyForTarget(targetKind, targetId, keyFrame)
+    this.selectedKeys = this.selectedKeys.filter(
+      (selected) =>
+        !(
+          selected.targetKind === targetKind &&
+          selected.nodeId === targetId &&
+          selected.frame === keyFrame
+        ),
+    )
     this.selectedKey = null
     this.keyError = null
     this.notify()
@@ -1854,9 +2527,27 @@ export class AnimationTimelineController {
     if (this.props.playing || this.props.activeClip === null) {
       return
     }
+    const row = this.rows.find((candidate) =>
+      candidate.kind === 'camera'
+        ? targetKind === 'camera' && candidate.cameraId === targetId
+        : targetKind === 'node' && candidate.nodeId === targetId,
+    )
+    if (row !== undefined && this.isRowLocked(row)) {
+      this.keyError = `Lane "${row.name}" is locked; unlock it before moving its keys.`
+      this.notify()
+      return
+    }
     this.dragState = { targetKind, nodeId: targetId, fromFrame: keyFrame }
     this.dragFrame = keyFrame
     this.selectedKey = { targetKind, nodeId: targetId, frame: keyFrame }
+    if (!this.selectedKeys.some(
+      (selected) =>
+        selected.targetKind === targetKind &&
+        selected.nodeId === targetId &&
+        selected.frame === keyFrame,
+    )) {
+      this.selectedKeys = [{ targetKind, nodeId: targetId, frame: keyFrame }]
+    }
     this.moveTarget = String(keyFrame)
     this.notify()
   }
@@ -1892,10 +2583,13 @@ export class AnimationTimelineController {
     targetId: string,
     keyFrame: number,
   ): boolean {
+    // Primary selection or M05 key-set membership (the primary is always
+    // in the set, so single-key behavior is unchanged).
     return (
-      this.selectedKey?.targetKind === targetKind &&
-      this.selectedKey?.nodeId === targetId &&
-      this.selectedKey?.frame === keyFrame
+      (this.selectedKey?.targetKind === targetKind &&
+        this.selectedKey?.nodeId === targetId &&
+        this.selectedKey?.frame === keyFrame) ||
+      this.isKeyInSet(targetKind, targetId, keyFrame)
     )
   }
 
@@ -2019,6 +2713,232 @@ export class AnimationTimelineController {
     if (result.frame !== null) {
       this.selectedCutFrame = null
     }
+    this.notify()
+  }
+
+  // ---------------------------------------------------------- M05 shot editing
+
+  /** Select a shot region by persisted or derived id and scrub to its start. */
+  selectShotRegion(shotIdOrDerivedId: string): void {
+    const region = resolveShotRegion(this.shotRegions, shotIdOrDerivedId)
+    if (region === undefined) {
+      return
+    }
+    this.selectedShotId = region.shotId ?? region.derivedId
+    this.shotNameDraft = region.name ?? ''
+    this.shotGroupDraft = region.groupId ?? ''
+    this.shotError = null
+    this.props.onScrub(region.startFrame)
+    this.notify()
+  }
+
+  /**
+   * Split the selected shot (or the shot containing the playhead) at the
+   * current frame. The pure split planner inserts the cut with its own
+   * deterministic shot id; committing the replacement clip is one edit.
+   */
+  splitSelectedShot(): void {
+    const clip = this.props.activeClip
+    const reason = this.splitShotReason
+    if (reason !== null || clip === null) {
+      this.shotError = reason
+      this.notify()
+      return
+    }
+    const atFrame = clampFrame(Math.round(this.props.frame), this.endFrame)
+    // The new cut inherits the CONTAINING region's camera (the shot the
+    // playhead is in), never the merely-selected shot's camera. The
+    // selected/effective camera is only the fallback for the implicit
+    // no-cuts shot, whose region has no camera of its own.
+    const containing = shotRegionAtFrame(this.shotRegions, atFrame, this.endFrame)
+    const selected = this.selectedShot
+    const cameraId =
+      containing.cameraId ??
+      (selected !== undefined && selected.index === containing.index
+        ? (selected.cameraId ?? this.effectiveCutCameraId)
+        : this.effectiveCutCameraId)
+    const result = splitShotRegion(clip, {
+      atFrame,
+      ...(cameraId.length === 0 ? {} : { cameraId }),
+    })
+    if (!result.ok || result.nextClip === null) {
+      this.shotError = result.errors.join(' ')
+      this.notify()
+      return
+    }
+    if (!this.applyNextClip(result.nextClip, 'Shot split')) {
+      return
+    }
+    this.shotError = null
+    if (result.shotId !== undefined) {
+      this.selectedShotId = result.shotId
+    }
+    this.timelineEditStatus =
+      `Split shot at frame ${atFrame} · Cmd/Ctrl+Z to undo.`
+    this.notify()
+  }
+
+  /**
+   * Save the selected shot's name/group drafts as one edit. Legacy shots
+   * without persisted ids gain deterministic ids in the same replacement
+   * clip (ensure-then-edit client-side), so rename never needs a second
+   * transaction. Blank drafts clear the fields.
+   */
+  commitSelectedShotMetadata(): void {
+    const clip = this.props.activeClip
+    if (clip === null || this.props.playing) {
+      this.shotError = this.props.playing
+        ? 'Pause playback to edit shot metadata.'
+        : 'Choose a clip first.'
+      this.notify()
+      return
+    }
+    const region = this.selectedShot
+    if (region === undefined) {
+      this.shotError = 'Select a shot region first.'
+      this.notify()
+      return
+    }
+    let base = clip
+    let targetId = region.shotId
+    if (targetId === null) {
+      base = ensureShotCutIds(clip)
+      const ensured = resolveShotRegion(deriveShotRegions(base), region.derivedId)
+      targetId = ensured?.shotId ?? null
+      if (targetId === null) {
+        this.shotError = 'Could not assign a persistent shot id.'
+        this.notify()
+        return
+      }
+    }
+    const renamed = renameShotRegion(base, targetId, this.shotNameDraft)
+    if (!renamed.ok || renamed.nextClip === null) {
+      this.shotError = renamed.errors.join(' ')
+      this.notify()
+      return
+    }
+    const grouped = setShotGroup(renamed.nextClip, targetId, this.shotGroupDraft)
+    if (!grouped.ok || grouped.nextClip === null) {
+      this.shotError = grouped.errors.join(' ')
+      this.notify()
+      return
+    }
+    if (!this.applyNextClip(grouped.nextClip, 'Shot metadata')) {
+      return
+    }
+    this.selectedShotId = targetId
+    this.shotError = null
+    this.timelineEditStatus = 'Saved shot name/group · Cmd/Ctrl+Z to undo.'
+    this.notify()
+  }
+
+  /**
+   * Move the selected shot one position earlier/later (M05 reorder). The
+   * pure reorder plan (with its boundary preview) is computed first; a
+   * refused plan writes nothing and explains why.
+   */
+  moveSelectedShot(direction: -1 | 1): void {
+    const clip = this.props.activeClip
+    if (clip === null || this.props.playing) {
+      this.shotError = this.props.playing
+        ? 'Pause playback to reorder shots.'
+        : 'Choose a clip first.'
+      this.notify()
+      return
+    }
+    const region = this.selectedShot
+    if (region === undefined) {
+      this.shotError = 'Select a shot region first.'
+      this.notify()
+      return
+    }
+    let base = clip
+    let targetId = region.shotId
+    if (targetId === null) {
+      base = ensureShotCutIds(clip)
+      const ensured = resolveShotRegion(deriveShotRegions(base), region.derivedId)
+      targetId = ensured?.shotId ?? null
+      if (targetId === null) {
+        this.shotError = 'Could not assign a persistent shot id.'
+        this.notify()
+        return
+      }
+    }
+    const regions = deriveShotRegions(base)
+    const ids = regions.flatMap((entry) =>
+      entry.shotId === null ? [] : [entry.shotId],
+    )
+    const index = ids.indexOf(targetId)
+    if (index < 0) {
+      this.shotError = `Shot "${targetId}" is not in the derived shot order.`
+      this.notify()
+      return
+    }
+    const swapWith = index + direction
+    if (swapWith < 0 || swapWith >= ids.length) {
+      this.shotError = direction < 0
+        ? 'This shot is already first.'
+        : 'This shot is already last.'
+      this.notify()
+      return
+    }
+    const order = [...ids]
+    const held = order[index]
+    order[index] = order[swapWith]
+    order[swapWith] = held
+    const plan = planShotReorder(base, order)
+    this.shotReorderPreview = plan
+    if (!plan.ok || plan.nextClip === null) {
+      this.shotError = plan.errors.map((issue) => issue.message).join(' ')
+      this.notify()
+      return
+    }
+    if (!this.applyNextClip(plan.nextClip, 'Shot reorder')) {
+      return
+    }
+    const change = plan.boundaryChanges.find((entry) => entry.shotId === targetId)
+    this.selectedShotId = targetId
+    this.shotError = null
+    this.timelineEditStatus = change === undefined
+      ? 'Reordered shots · Cmd/Ctrl+Z to undo.'
+      : `Moved shot "${targetId}" from frames ${change.fromStartFrame}-${change.fromEndFrameExclusive} to ${change.toStartFrame}-${change.toEndFrameExclusive} · Cmd/Ctrl+Z to undo.`
+    this.notify()
+  }
+
+  /** Apply the stretch dry-run (M04 planner replacement clip) as one edit. */
+  applyStretchPreview(): void {
+    const preview = this.stretchPreview
+    if (preview === null || !preview.ok || preview.plan?.nextClip == null) {
+      this.timelineEditStatus = preview === null
+        ? 'Enter a stretch duration for the selected shot first.'
+        : `Stretch refused: ${preview.errors.join(' ')}`
+      this.notify()
+      return
+    }
+    if (!this.applyNextClip(preview.plan.nextClip, 'Stretch')) {
+      return
+    }
+    this.timelineEditStatus =
+      `Stretched shot frames ${preview.startFrame}-${preview.endFrameExclusive} to ${preview.durationFrames} frames (${preview.plan.counts.movedKeys} key(s) moved) · Cmd/Ctrl+Z to undo.`
+    this.notify()
+  }
+
+  /** Apply the rate-conversion dry-run (M04 planner replacement clip) as one edit. */
+  applyRatePreview(): void {
+    const preview = this.ratePreview
+    if (preview === null || !preview.ok || preview.plan?.nextClip == null) {
+      this.timelineEditStatus = preview === null
+        ? 'Choose a supported target rate first.'
+        : `Rate conversion refused: ${preview.errors.join(' ')}`
+      this.notify()
+      return
+    }
+    if (!this.applyNextClip(preview.plan.nextClip, 'Rate conversion')) {
+      return
+    }
+    const after = preview.plan.after
+    this.timelineEditStatus =
+      `Converted clip clock to ${preview.targetFps} fps${after === null ? '' : ` (ends frame ${after.endFrame})`} · Cmd/Ctrl+Z to undo.`
     this.notify()
   }
 

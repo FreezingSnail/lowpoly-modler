@@ -24,13 +24,19 @@ import { clearGeneratedComponentMarker } from './generatedComponent'
 import {
   cloneJsonRecord,
   createGroup,
+  type BezierPathRecord,
   type GroupRecord,
   type JsonRecord,
   type MaterialRecord,
   type PartRecord,
+  type PathConstraintRecord,
   type ProjectDocument,
   type TextureRecord,
 } from './document'
+import {
+  remapPathConstraintNodeIds,
+  type TriangleAnchorRef,
+} from './pathConstraints'
 import { PROP_PALETTE_ROLE_KEY } from './propPalette'
 
 export interface ComponentInsertWarning {
@@ -52,6 +58,10 @@ export interface RemappedComponent {
   parts: PartRecord[]
   textures: TextureRecord[]
   materials: MaterialRecord[]
+  /** Remapped routes (1.17 repair R3); present only when the source carried routes. */
+  bezierRoutes?: BezierPathRecord[]
+  /** Remapped constraints (1.17 repair R3); present only when the source carried constraints. */
+  pathConstraints?: PathConstraintRecord[]
   assetExtras?: JsonRecord
   warnings: ComponentInsertWarning[]
   counts: {
@@ -92,6 +102,13 @@ export function remapComponentDocument(
     throw new Error(
       `inserting a component carrying native skin data (${names}) is refused: component insertion cannot rekey weight rows onto remapped vertices and would drop them; unbind the source component explicitly first`,
     )
+  }
+  // R3 (1.17 repair): camera rigs drive saved cameras, which components
+  // do not carry (component clips already refuse camera tracks above);
+  // refuse instead of silently dropping them. Routes and constraints
+  // rekey onto the remapped fragment below.
+  if ((source.cameraRigs?.length ?? 0) > 0) {
+    throw new Error('Component camera rigs are unsupported')
   }
   const nodeIds = new Set<string>([
     ...target.groups.map((g) => g.id),
@@ -138,16 +155,70 @@ export function remapComponentDocument(
     return mapped
   }
   const clipIds = new Set(target.clips.map((clip) => clip.id))
+  const clipIdBySource = new Map<string, string>()
   const clips = cloneAnimationClips(source.clips).map((clip) => {
     if (clip.cameraTracks?.length || clip.cameraCuts?.length) throw new Error('Component cameras are unsupported')
+    const claimedClipId = claimId(`${prefix}-${clip.id}`, clipIds)
+    clipIdBySource.set(clip.id, claimedClipId)
     return {
       ...clip,
-      id: claimId(`${prefix}-${clip.id}`, clipIds),
+      id: claimedClipId,
       ...(clip.textureKeys && { textureKeys: clip.textureKeys.map((key) => ({
         ...key, textureId: textureIdBySource.get(key.textureId)!,
         variantId: key.variantId === null ? null : textureIdBySource.get(key.variantId)!,
       })) }),
       tracks: clip.tracks.map((track) => ({ ...track, nodeId: remapNode(track.nodeId) })),
+      // M06: layer targets remap with their owners exactly like base
+      // tracks/lanes (external references refuse via remapNode/material
+      // map instead of dangling or silently dropping layers).
+      ...(clip.layers === undefined
+        ? {}
+        : {
+            layers: clip.layers.map((layer) => ({
+              ...layer,
+              ...(layer.tracks === undefined
+                ? {}
+                : {
+                    tracks: layer.tracks.map((track) => ({
+                      ...track,
+                      nodeId: remapNode(track.nodeId),
+                    })),
+                  }),
+              ...(layer.propertyTracks === undefined
+                ? {}
+                : {
+                    propertyTracks: layer.propertyTracks.map((lane) => {
+                      if (lane.targetKind === 'node') {
+                        return { ...lane, targetId: remapNode(lane.targetId) }
+                      }
+                      if (lane.targetKind === 'material') {
+                        const mapped = materialIdBySource.get(lane.targetId)
+                        if (mapped === undefined) throw new Error('External component reference')
+                        return { ...lane, targetId: mapped }
+                      }
+                      throw new Error(`Component layer property lane target kind "${lane.targetKind}" is unsupported`)
+                    }),
+                  }),
+            })),
+          }),
+      // M03: property lane targets remap with their owners (node lanes via
+      // the node map, material lanes via the material map); a lane pointing
+      // outside the fragment rejects instead of dangling or dropping.
+      ...(clip.propertyTracks === undefined
+        ? {}
+        : {
+            propertyTracks: clip.propertyTracks.map((lane) => {
+              if (lane.targetKind === 'node') {
+                return { ...lane, targetId: remapNode(lane.targetId), keys: lane.keys.map((k) => ({ ...k, value: Array.isArray(k.value) ? ([...k.value] as [number, number, number]) : k.value })) }
+              }
+              if (lane.targetKind === 'material') {
+                const mapped = materialIdBySource.get(lane.targetId)
+                if (mapped === undefined) throw new Error('External component reference')
+                return { ...lane, targetId: mapped, keys: lane.keys.map((k) => ({ ...k, value: Array.isArray(k.value) ? ([...k.value] as [number, number, number]) : k.value })) }
+              }
+              throw new Error(`Component property lane target kind "${lane.targetKind}" is unsupported`)
+            }),
+          }),
     }
   })
   const rootId = claimId(`${prefix}-root`, nodeIds)
@@ -216,18 +287,23 @@ export function remapComponentDocument(
   })
 
   let faceCount = 0
+  // R3: fragment-global face/vertex remaps for constraint anchors.
+  const faceIdByPartFace = new Map<string, string>()
+  const vertexIdByPartVertex = new Map<string, string>()
   const parts: PartRecord[] = source.parts.map((part) => {
     const newPartId = partIdBySource.get(part.id)!
     const vertexIdBySource = new Map<string, string>()
     const vertices = part.mesh.vertices.map((vertex, index) => {
       const id = claimId(`${newPartId}-vertex-${index}`, vertexIds)
       vertexIdBySource.set(vertex.id, id)
+      vertexIdByPartVertex.set(`${part.id}\0${vertex.id}`, id)
       return { ...structuredClone(vertex), id }
     })
     const faceIdBySource = new Map<string, string>()
     const faces = part.mesh.faces.map((face, index) => {
       const id = claimId(`${newPartId}-face-${index}`, faceIds)
       faceIdBySource.set(face.id, id)
+      faceIdByPartFace.set(`${part.id}\0${face.id}`, id)
       faceCount += 1
       const cloned = structuredClone(face)
       cloned.id = id
@@ -287,6 +363,75 @@ export function remapComponentDocument(
     id: materialIdBySource.get(material.id)!,
   }))
 
+  // R3 (1.17 repair): rekey M08 routes and M09 constraints onto the
+  // remapped fragment (nodes, faces, vertices, clips, routes all follow
+  // their owners; external references refuse like clip tracks do).
+  const nodeIdBySource = new Map<string, string>([
+    ...groupIdBySource,
+    ...partIdBySource,
+  ])
+  const routeIds = new Set((target.bezierRoutes ?? []).map((route) => route.id))
+  const routeIdBySource = new Map<string, string>()
+  const bezierRoutes: BezierPathRecord[] = (source.bezierRoutes ?? []).map((route) => {
+    const claimedId = claimId(`${prefix}-${route.id}`, routeIds)
+    routeIdBySource.set(route.id, claimedId)
+    return {
+      ...structuredClone(route),
+      id: claimedId,
+      ...(route.parentId === undefined ? {} : { parentId: remapNode(route.parentId) }),
+    }
+  })
+  const remapAnchor = (anchor: TriangleAnchorRef): TriangleAnchorRef => {
+    // Face/vertex ids rekey here; the part id and topology digest are
+    // rekeyed by remapPathConstraintNodeIds below (it re-witnesses the
+    // digest over the new part/face/vertex ids).
+    remapNode(anchor.partId)
+    const faceId = faceIdByPartFace.get(`${anchor.partId}\0${anchor.faceId}`)
+    if (faceId === undefined) throw new Error('External component reference')
+    const vertexIds = anchor.vertexIds.map((vertexId) => {
+      const mapped = vertexIdByPartVertex.get(`${anchor.partId}\0${vertexId}`)
+      if (mapped === undefined) throw new Error('External component reference')
+      return mapped
+    }) as unknown as TriangleAnchorRef['vertexIds']
+    return { ...anchor, faceId, vertexIds }
+  }
+  const constraintIds = new Set((target.pathConstraints ?? []).map((record) => record.id))
+  const pathConstraints: PathConstraintRecord[] = (source.pathConstraints ?? []).map((record) => {
+    // External node references refuse (component tracks precedent)
+    // instead of remapDocumentCinematicNodeIds' identity fallback.
+    const referenced = new Set<string>([record.subjectId])
+    if (record.anchor !== undefined) referenced.add(record.anchor.partId)
+    if (record.lookAt?.kind === 'anchor') referenced.add(record.lookAt.anchor.partId)
+    if (record.lookAt?.kind === 'node') referenced.add(record.lookAt.nodeId)
+    for (const id of referenced) remapNode(id)
+    const preRemapped: PathConstraintRecord = {
+      ...structuredClone(record),
+      ...(record.anchor === undefined ? {} : { anchor: remapAnchor(record.anchor) }),
+      ...(record.lookAt?.kind === 'anchor'
+        ? { lookAt: { kind: 'anchor' as const, anchor: remapAnchor(record.lookAt.anchor)! } }
+        : {}),
+    }
+    const remapped = remapPathConstraintNodeIds(preRemapped, nodeIdBySource)
+    const routeId = record.pathRouteId === undefined
+      ? undefined
+      : routeIdBySource.get(record.pathRouteId)
+    if (record.pathRouteId !== undefined && routeId === undefined) {
+      throw new Error('External component reference')
+    }
+    const clipId = record.clipId === undefined
+      ? undefined
+      : clipIdBySource.get(record.clipId)
+    if (record.clipId !== undefined && clipId === undefined) {
+      throw new Error('External component reference')
+    }
+    return {
+      ...remapped,
+      id: claimId(`${prefix}-${record.id}`, constraintIds),
+      ...(routeId === undefined ? {} : { pathRouteId: routeId }),
+      ...(clipId === undefined ? {} : { clipId }),
+    }
+  })
+
   return {
     rootId,
     clips,
@@ -294,6 +439,8 @@ export function remapComponentDocument(
     parts,
     textures,
     materials,
+    ...(bezierRoutes.length > 0 ? { bezierRoutes } : {}),
+    ...(pathConstraints.length > 0 ? { pathConstraints } : {}),
     ...(assetExtras && Object.keys(assetExtras).length ? { assetExtras } : {}),
     warnings,
     counts: {

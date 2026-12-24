@@ -21,6 +21,7 @@ import {
   gifDelaySchedule,
   gifEffectiveFps,
   gifExportFileName,
+  gifFpsPresetsForSourceRate,
   gifFrameStepForFps,
   gifFpsForFrameStep,
   gifSampleDelays,
@@ -874,5 +875,130 @@ describe('palette budget, ordered dither and alpha policy plan settings', () => 
         alphaPolicy: 'other' as 'binary',
       }),
     ).toThrow(/alpha policy/)
+  })
+})
+
+describe('authored clip rate in GIF planning (M01)', () => {
+  it('keeps legacy clips at authoredFps 24 with the legacy fps presets', () => {
+    expect(gifFpsPresetsForSourceRate(24)).toEqual(GIF_FPS_PRESETS)
+    const document = documentWith([clip()])
+    const plan = planGifExport(document, 'clip-walk')
+    expect(plan.authoredFps).toBe(24)
+    expect(plan.requestedOutputFps).toBe(24)
+    expect(plan.schedule.clock.sourceTicksPerSecond).toBe(24)
+    expect(plan.schedule.authoredFps).toBe(24)
+    expect(plan.quantization.uniformRateGuaranteed).toBe(false)
+    expect(plan.quantization.exactTotalSeconds).toBe(1)
+    expect(plan.quantization.quantizedTotalSeconds).toBe(1)
+    expect(plan.quantization.totalErrorSeconds).toBe(0)
+    expect(plan.quantization.maxBoundaryErrorSeconds).toBeLessThanOrEqual(0.005 + 1e-12)
+    expect(new Set(plan.delaysCs)).toEqual(new Set([4, 5]))
+  })
+
+  it('plans a 60 fps authored clip on its own rate with source-aware presets', () => {
+    expect(gifFpsPresetsForSourceRate(60)).toEqual([
+      60, 30, 20, 15, 12, 10, 6, 5, 4, 3, 2, 1,
+    ])
+    expect(gifFrameStepForFps(30, 60)).toBe(2)
+    expect(gifFpsForFrameStep(5, 60)).toBe(12)
+    expect(gifEffectiveFps(2, 1, 60)).toBe(30)
+    expect(normalizeGifCadence({ fps: 30, sourceRate: 60 })).toEqual({
+      frameStep: 2,
+      fps: 30,
+    })
+    expect(() => gifFrameStepForFps(24, 60)).toThrow(/divisors of 60 fps/)
+
+    const document = documentWith([
+      clip({ endFrame: 60, loop: true, fps: 60, tracks: [] }),
+    ])
+    const plan = planGifExport(document, 'clip-walk')
+    expect(plan.authoredFps).toBe(60)
+    expect(plan.requestedOutputFps).toBe(60)
+    expect(plan.frameStep).toBe(1)
+    expect(plan.frameCount).toBe(60)
+    expect(plan.schedule.clock.sourceTicksPerSecond).toBe(60)
+    expect(plan.schedule.clock.durationSeconds).toBeCloseTo(1, 12)
+    expect(plan.schedule.authoredFps).toBe(60)
+    expect(plan.schedule.requestedOutputFps).toBe(60)
+    expect(plan.totalDelayCs).toBe(100)
+    expect(plan.durationSeconds).toBe(1)
+    // 60 fps into centiseconds alternates 1/2 cs: reported, not uniform.
+    expect(new Set(plan.delaysCs)).toEqual(new Set([1, 2]))
+    expect(plan.quantization.exactTotalSeconds).toBe(1)
+    expect(plan.quantization.quantizedTotalSeconds).toBe(1)
+    expect(plan.quantization.uniformRateGuaranteed).toBe(false)
+    expect(plan.quantization.maxBoundaryErrorSeconds).toBeLessThanOrEqual(0.005 + 1e-12)
+
+    const byFps = planGifExport(document, 'clip-walk', { fps: 30 })
+    expect(byFps.fps).toBe(30)
+    expect(byFps.frameStep).toBe(2)
+    expect(byFps.requestedOutputFps).toBe(30)
+    expect(byFps.frameCount).toBe(30)
+    expect(byFps.totalDelayCs).toBe(100)
+
+    // A divisor of 24 that does not divide 60 is rejected honestly.
+    expect(() => planGifExport(document, 'clip-walk', { fps: 24 })).toThrow(
+      /divisors of 60 fps/,
+    )
+    expect(() => planGifExport(document, 'clip-walk', { fps: 8 })).toThrow(
+      /divisors of 60 fps/,
+    )
+  })
+
+  it('gives 648 frames at 24 fps and 1620 at 60 fps the same 27 s plan duration', () => {
+    const at24 = planGifExport(
+      documentWith([clip({ endFrame: 648, loop: true, tracks: [] })]),
+      'clip-walk',
+    )
+    const at60 = planGifExport(
+      documentWith([clip({ endFrame: 1620, loop: true, fps: 60, tracks: [] })]),
+      'clip-walk',
+    )
+    expect(at24.frameCount).toBe(648)
+    expect(at60.frameCount).toBe(1620)
+    expect(at24.totalDelayCs).toBe(2700)
+    expect(at60.totalDelayCs).toBe(2700)
+    expect(at24.durationSeconds).toBe(27)
+    expect(at60.durationSeconds).toBe(27)
+    expect(at24.quantization.exactTotalSeconds).toBeCloseTo(27, 12)
+    expect(at60.quantization.exactTotalSeconds).toBeCloseTo(27, 12)
+    expect(at60.quantization.totalErrorSeconds).toBeCloseTo(0, 12)
+  })
+
+  it('keeps half-open looping and terminal hold distinct at 60 fps', () => {
+    const document = documentWith([
+      clip({ endFrame: 60, loop: true, fps: 60, tracks: [] }),
+    ])
+    const looping = planGifExport(document, 'clip-walk')
+    expect(looping.repeat).toBe(true)
+    expect(looping.frameCount).toBe(60)
+    expect(looping.sampleFrames).not.toContain(60)
+
+    const once = planGifExport(document, 'clip-walk', { repeat: false })
+    expect(once.repeat).toBe(false)
+    expect(once.frameCount).toBe(61)
+    expect(once.sampleFrames[60]).toBe(60)
+    // Terminal sample holds one source tick (1/60 s -> 2 cs quantized total).
+    expect(once.holdsTicks[60]).toBe(1)
+    expect(once.quantization.exactTotalSeconds).toBeCloseTo(61 / 60, 12)
+  })
+
+  it('rejects an invalid authored clip fps instead of planning at 24', () => {
+    const document = documentWith([
+      clip({ endFrame: 60, loop: true, fps: 25 as never, tracks: [] }),
+    ])
+    expect(() => planGifExport(document, 'clip-walk')).toThrow(/clip fps must be one of/)
+    expect(() => gifSampleSchedule(document.clips[0])).toThrow(/clip fps must be one of/)
+  })
+
+  it('reports a non-zero quantization total error for a non-centisecond duration', () => {
+    const document = documentWith([clip({ endFrame: 25, loop: true, tracks: [] })])
+    const plan = planGifExport(document, 'clip-walk')
+    // Exact 25/24 s quantizes to a 104 cs total.
+    expect(plan.totalDelayCs).toBe(104)
+    expect(plan.durationSeconds).toBe(1.04)
+    expect(plan.quantization.exactTotalSeconds).toBeCloseTo(25 / 24, 12)
+    expect(plan.quantization.quantizedTotalSeconds).toBe(1.04)
+    expect(plan.quantization.totalErrorSeconds).toBeCloseTo(1.04 - 25 / 24, 12)
   })
 })

@@ -22,14 +22,34 @@ import {
   type CameraCut,
   type CameraPoseKey,
   type PoseKey,
+  type PropertyLane,
+  type PropertyLaneKey,
+  type PropertyLaneValue,
+  type PropertyTargetKind,
 } from './animationTypes'
+import {
+  PROJECT_PROPERTY_TARGET_ID,
+  PROPERTY_LANE_REGISTRY,
+  clonePropertyTracks,
+  clonePropertyValue,
+  materialConsumerPartIds,
+  propertyDescriptorFor,
+  propertyValueProblem,
+  restPropertyValue,
+  resolvePropertyTracks,
+  samplePropertyLaneValue,
+  type PropertyRegistry,
+  type SampledPropertyEntry,
+  type SampledPropertyOverlay,
+} from './propertyLanes'
 import { ANIMATION_FPS } from './animationTypes'
-import type {
-  GroupRecord,
-  NamedCameraRecord,
-  PartRecord,
-  ProjectDocument,
-  Vec3,
+import {
+  pruneDocumentCinematicRecordsForDeletedClip,
+  type GroupRecord,
+  type NamedCameraRecord,
+  type PartRecord,
+  type ProjectDocument,
+  type Vec3,
 } from './document'
 import {
   evaluateLoopClosure,
@@ -38,6 +58,7 @@ import {
   resolveClipTracks,
   sampleClipPose,
 } from './animationPose'
+import { assertNestedSourceDeletable } from './nestedClips'
 import type { DocumentEdit } from './session'
 
 export interface CreateClipOptions {
@@ -154,16 +175,30 @@ export function renameClip(
   return replaceClip(document, clipId, (clip) => ({ ...clip, name }))
 }
 
-/** Remove a clip and all of its tracks. */
+/**
+ * Remove a clip and all of its tracks.
+ *
+ * C3 (1.7 recheck / 1.17 wiring): deleting a clip that other clips nest
+ * as a source refuses coded (`nested-source-in-use`, naming the
+ * referring instances) instead of leaving unresolved nested references
+ * that refuse scrub at evaluation. Remove the instances or bake the
+ * parent clips first.
+ */
 export function deleteClip(
   document: ProjectDocument,
   clipId: string,
 ): ProjectDocument {
   findClip(document, clipId)
-  return {
-    ...document,
-    clips: document.clips.filter((clip) => clip.id !== clipId),
-  }
+  assertNestedSourceDeletable(document.clips, clipId)
+  // R3 (1.17 repair): clip-scoped constraints/rigs scrub in the same
+  // edit (prune-consistent with node delete), so the result validates.
+  return pruneDocumentCinematicRecordsForDeletedClip(
+    {
+      ...document,
+      clips: document.clips.filter((clip) => clip.id !== clipId),
+    },
+    clipId,
+  )
 }
 
 /**
@@ -204,6 +239,14 @@ export function setClipLength(
       if (cut.frame > endFrame) {
         throw new Error(
           `Cannot shorten clip "${clipId}" to frame ${endFrame}: camera cuts include frame ${cut.frame}`,
+        )
+      }
+    }
+    for (const lane of clip.propertyTracks ?? []) {
+      const blocking = lane.keys.find((key) => key.frame > endFrame)
+      if (blocking !== undefined) {
+        throw new Error(
+          `Cannot shorten clip "${clipId}" to frame ${endFrame}: ${lane.targetKind} target "${lane.targetId}" property "${lane.property}" has a key at frame ${blocking.frame}`,
         )
       }
     }
@@ -911,7 +954,14 @@ function readCameraCuts(
   const cuts = clip.cameraCuts ?? []
   let previousFrame: number | null = null
   return cuts.map((cut, index) => {
-    const copy: CameraCut = { frame: cut.frame, cameraId: cut.cameraId }
+    // M05: preserve optional shot metadata (id/name/groupId) on copies.
+    const copy: CameraCut = {
+      frame: cut.frame,
+      cameraId: cut.cameraId,
+      ...(cut.id === undefined ? {} : { id: cut.id }),
+      ...(cut.name === undefined ? {} : { name: cut.name }),
+      ...(cut.groupId === undefined ? {} : { groupId: cut.groupId }),
+    }
     requireFrame(copy.frame, 'camera cut frame')
     if (copy.frame > clip.endFrame) {
       throw new Error(
@@ -955,6 +1005,9 @@ function withCameraCuts(
         cameraCuts: cameraCuts.map((cut) => ({
           frame: cut.frame,
           cameraId: cut.cameraId,
+          ...(cut.id === undefined ? {} : { id: cut.id }),
+          ...(cut.name === undefined ? {} : { name: cut.name }),
+          ...(cut.groupId === undefined ? {} : { groupId: cut.groupId }),
         })),
       }
 }
@@ -990,7 +1043,21 @@ export function insertCameraCut(
       `Cannot insert camera cut at frame ${cut.frame}: a cut already exists there`,
     )
   }
-  const next = [...cuts, { frame: cut.frame, cameraId: cut.cameraId }].sort(
+  if (cut.id !== undefined) {
+    requireNonEmpty(cut.id, 'camera cut shot id')
+    if (cuts.some((candidate) => candidate.id === cut.id)) {
+      throw new Error(
+        `Cannot insert camera cut at frame ${cut.frame}: shot id "${cut.id}" already exists in clip "${clipId}"`,
+      )
+    }
+  }
+  const next = [...cuts, {
+    frame: cut.frame,
+    cameraId: cut.cameraId,
+    ...(cut.id === undefined ? {} : { id: cut.id }),
+    ...(cut.name === undefined ? {} : { name: cut.name }),
+    ...(cut.groupId === undefined ? {} : { groupId: cut.groupId }),
+  }].sort(
     (left, right) => left.frame - right.frame,
   )
   return replaceClip(document, clipId, (current) =>
@@ -1222,6 +1289,633 @@ export function deleteCameraKeyEdit(
     deleteCameraKey(document, clipId, cameraId, frame)
 }
 
+// ---------------------------------------------------------------------------
+// Typed property lanes (M03): bounded list/set/replace/delete authoring,
+// effective-value readback, overlay application and export loss reporting.
+// Lane identity is (targetKind, targetId, property) resolved through the
+// M02 registry allowlist; arbitrary object paths are never accepted.
+// ---------------------------------------------------------------------------
+
+/** Maximum keys on one property lane authored through these edits. */
+export const MAX_PROPERTY_KEYS_PER_LANE = 1024
+
+/** Stable selector for one typed property lane. */
+export interface PropertyLaneSelector {
+  readonly targetKind: PropertyTargetKind
+  readonly targetId: string
+  readonly property: string
+}
+
+function propertyIdentity(selector: PropertyLaneSelector): string {
+  return JSON.stringify([selector.targetKind, selector.targetId, selector.property])
+}
+
+function requirePropertyTarget(
+  document: ProjectDocument,
+  selector: PropertyLaneSelector,
+  registry: PropertyRegistry = PROPERTY_LANE_REGISTRY,
+  targetExists?: (targetKind: PropertyTargetKind, targetId: string) => boolean,
+): void {
+  const descriptor = propertyDescriptorFor(selector.targetKind, selector.property, registry)
+  if (descriptor === undefined) {
+    throw new Error(
+      `Cannot author unregistered property "${selector.property}" on ${selector.targetKind} target "${selector.targetId}": only allowlisted registry properties are accepted (node.visible, material.emissiveStrength, material.emissive, material.opacity, material.tint)`,
+    )
+  }
+  requireNonEmpty(selector.targetId, 'property target id')
+  if (selector.targetKind === 'node') {
+    requireNode(document, selector.targetId)
+  } else if (selector.targetKind === 'material') {
+    const material = (document.materials ?? []).find((c) => c.id === selector.targetId)
+    if (material === undefined) {
+      throw new Error(`Cannot author property key for unknown material target "${selector.targetId}"`)
+    }
+    if (selector.property === 'opacity' && material.alphaMode === 'OPAQUE') {
+      throw new Error(
+        `Cannot author opacity key on material "${selector.targetId}" with alphaMode OPAQUE: opaque materials ignore opacity fades; author the lane on a BLEND (or unspecified/MASK) material, or duplicate the material with an explicit blend mode first`,
+      )
+    }
+  } else if (selector.targetKind === 'light') {
+    // Extension-kind readback (authoring callers keep the builtin
+    // default above, so light lanes still reject there as unregistered).
+    // Existence comes from the caller's check when supplied, else from
+    // the document's typed-light records.
+    const exists =
+      targetExists?.(selector.targetKind, selector.targetId) ??
+      (document.lights ?? []).some((light) => light.id === selector.targetId)
+    if (!exists) {
+      throw new Error(`Cannot author property key for unknown light target "${selector.targetId}"`)
+    }
+  } else if (descriptor.singleton) {
+    if (selector.targetId !== PROJECT_PROPERTY_TARGET_ID) {
+      throw new Error(`Cannot author property key for unknown ${selector.targetKind} target "${selector.targetId}"`)
+    }
+  } else if (targetExists?.(selector.targetKind, selector.targetId) === true) {
+    // Extension target verified by the caller's existence check.
+  } else {
+    throw new Error(
+      `Cannot author property key for target kind "${selector.targetKind}": no built-in descriptor is registered for it in this editor`,
+    )
+  }
+}
+
+function normalizePropertyKey(
+  clip: AnimationClip,
+  selector: PropertyLaneSelector,
+  key: PropertyLaneKey,
+): PropertyLaneKey {
+  const descriptor = propertyDescriptorFor(selector.targetKind, selector.property)!
+  requireFrame(key.frame, 'property key frame')
+  if (key.frame > clip.endFrame) {
+    throw new Error(
+      `Cannot set property key at frame ${key.frame} for ${selector.targetKind} target "${selector.targetId}" property "${selector.property}": clip "${clip.id}" ends at ${clip.endFrame}`,
+    )
+  }
+  const problem = propertyValueProblem(descriptor, key.value)
+  if (problem !== null) {
+    throw new Error(
+      `Invalid property key at frame ${key.frame} for ${selector.targetKind} target "${selector.targetId}" property "${selector.property}": ${problem}`,
+    )
+  }
+  if (key.easing !== undefined) {
+    if (key.easing !== 'linear' && key.easing !== 'eased') {
+      throw new Error(`Property key easing for "${selector.property}" must be 'linear' or 'eased'`)
+    }
+    if (descriptor.interpolation === 'stepped') {
+      throw new Error(
+        `Property key easing is incompatible with stepped property "${selector.property}" on ${selector.targetKind} target "${selector.targetId}"`,
+      )
+    }
+  }
+  return {
+    frame: key.frame,
+    value: clonePropertyValue(key.value),
+    ...(key.easing === undefined ? {} : { easing: key.easing }),
+  }
+}
+
+function propertyValuesEqual(left: PropertyLaneValue, right: PropertyLaneValue): boolean {
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === 3 &&
+      right.length === 3 &&
+      left[0] === right[0] &&
+      left[1] === right[1] &&
+      left[2] === right[2]
+    )
+  }
+  return left === right
+}
+
+function propertyKeysEqual(
+  left: readonly PropertyLaneKey[],
+  right: readonly PropertyLaneKey[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every(
+      (key, i) =>
+        key.frame === right[i].frame &&
+        (key.easing ?? undefined) === (right[i].easing ?? undefined) &&
+        propertyValuesEqual(key.value, right[i].value),
+    )
+  )
+}
+
+function withPropertyTracks(
+  clip: AnimationClip,
+  propertyTracks: PropertyLane[],
+): AnimationClip {
+  const { propertyTracks: _ignored, ...rest } = clip
+  void _ignored
+  return propertyTracks.length === 0 ? rest : { ...rest, propertyTracks }
+}
+
+function findPropertyLane(
+  clip: AnimationClip,
+  selector: PropertyLaneSelector,
+): PropertyLane | undefined {
+  return (clip.propertyTracks ?? []).find(
+    (lane) => propertyIdentity(lane) === propertyIdentity(selector),
+  )
+}
+
+/**
+ * Upsert one typed property key. A missing lane is created; an existing key
+ * at the same frame is replaced. Rewriting the identical key returns the
+ * input document unchanged (no history entry). One call is one undo step
+ * when routed through `EditorSession.apply`.
+ */
+export function setPropertyKey(
+  document: ProjectDocument,
+  clipId: string,
+  selector: PropertyLaneSelector,
+  key: PropertyLaneKey,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  requirePropertyTarget(document, selector)
+  const stored = normalizePropertyKey(clip, selector, key)
+  const existing = findPropertyLane(clip, selector)
+  if (existing !== undefined) {
+    const current = existing.keys.find((c) => c.frame === stored.frame)
+    if (
+      current !== undefined &&
+      propertyValuesEqual(current.value, stored.value) &&
+      (current.easing ?? undefined) === (stored.easing ?? undefined)
+    ) {
+      return document
+    }
+  }
+  const keys = [
+    ...(existing?.keys.filter((c) => c.frame !== stored.frame) ?? []),
+    stored,
+  ].sort((a, b) => a.frame - b.frame)
+  if (keys.length > MAX_PROPERTY_KEYS_PER_LANE) {
+    throw new Error(
+      `Property lane for ${selector.targetKind} target "${selector.targetId}" property "${selector.property}" exceeds ${MAX_PROPERTY_KEYS_PER_LANE} keys`,
+    )
+  }
+  const lane: PropertyLane = { ...selector, keys: keys.map((k) => ({ ...k, value: clonePropertyValue(k.value) })) }
+  const tracks = existing === undefined
+    ? [...clonePropertyTracks(clip.propertyTracks ?? []), lane]
+    : clonePropertyTracks(clip.propertyTracks ?? []).map((c) =>
+        propertyIdentity(c) === propertyIdentity(selector) ? lane : c,
+      )
+  return replaceClip(document, clipId, (current) => withPropertyTracks(current, tracks))
+}
+
+/**
+ * Replace every key of one property lane with a bounded key set (1..1024
+ * distinct in-range frames). Keys outside the lane are untouched; an
+ * equivalent replacement returns the document unchanged.
+ */
+export function replacePropertyKeys(
+  document: ProjectDocument,
+  clipId: string,
+  selector: PropertyLaneSelector,
+  keys: readonly PropertyLaneKey[],
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  requirePropertyTarget(document, selector)
+  if (keys.length === 0 || keys.length > MAX_PROPERTY_KEYS_PER_LANE) {
+    throw new Error(
+      `Cannot replace property keys for ${selector.targetKind} target "${selector.targetId}" property "${selector.property}" with ${keys.length} keys: expected 1-${MAX_PROPERTY_KEYS_PER_LANE}`,
+    )
+  }
+  const stored = keys.map((k) => normalizePropertyKey(clip, selector, k)).sort((a, b) => a.frame - b.frame)
+  for (let i = 1; i < stored.length; i += 1) {
+    if (stored[i].frame === stored[i - 1].frame) {
+      throw new Error(
+        `Replacement property keys for ${selector.targetKind} target "${selector.targetId}" property "${selector.property}" repeat frame ${stored[i].frame}`,
+      )
+    }
+  }
+  const existing = findPropertyLane(clip, selector)
+  if (existing !== undefined && propertyKeysEqual(existing.keys, stored)) {
+    return document
+  }
+  const lane: PropertyLane = { ...selector, keys: stored }
+  const tracks = existing === undefined
+    ? [...clonePropertyTracks(clip.propertyTracks ?? []), lane]
+    : clonePropertyTracks(clip.propertyTracks ?? []).map((c) =>
+        propertyIdentity(c) === propertyIdentity(selector) ? lane : c,
+      )
+  return replaceClip(document, clipId, (current) => withPropertyTracks(current, tracks))
+}
+
+/** Delete one property key; deleting the final key removes the lane. */
+export function deletePropertyKey(
+  document: ProjectDocument,
+  clipId: string,
+  selector: PropertyLaneSelector,
+  frame: number,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  requirePropertyTarget(document, selector)
+  requireFrame(frame, 'property key frame')
+  const existing = findPropertyLane(clip, selector)
+  if (existing === undefined) {
+    throw new Error(
+      `Cannot find a property lane for ${selector.targetKind} target "${selector.targetId}" property "${selector.property}" in clip "${clipId}"`,
+    )
+  }
+  const keys = existing.keys.filter((c) => c.frame !== frame)
+  if (keys.length === existing.keys.length) {
+    throw new Error(
+      `Cannot find a property key for ${selector.targetKind} target "${selector.targetId}" property "${selector.property}" at frame ${frame}`,
+    )
+  }
+  const all = clonePropertyTracks(clip.propertyTracks ?? [])
+  const tracks =
+    keys.length === 0
+      ? all.filter((c) => propertyIdentity(c) !== propertyIdentity(selector))
+      : all.map((c) =>
+          propertyIdentity(c) === propertyIdentity(selector)
+            ? { ...c, keys: keys.map((k) => ({ ...k, value: clonePropertyValue(k.value) })) }
+            : c,
+        )
+  return replaceClip(document, clipId, (current) => withPropertyTracks(current, tracks))
+}
+
+/** Delete a whole property lane. */
+export function deletePropertyTrack(
+  document: ProjectDocument,
+  clipId: string,
+  selector: PropertyLaneSelector,
+): ProjectDocument {
+  const clip = findClip(document, clipId)
+  requirePropertyTarget(document, selector)
+  if (findPropertyLane(clip, selector) === undefined) {
+    throw new Error(
+      `Cannot find a property lane for ${selector.targetKind} target "${selector.targetId}" property "${selector.property}" in clip "${clipId}"`,
+    )
+  }
+  const tracks = clonePropertyTracks(clip.propertyTracks ?? []).filter(
+    (c) => propertyIdentity(c) !== propertyIdentity(selector),
+  )
+  return replaceClip(document, clipId, (current) => withPropertyTracks(current, tracks))
+}
+
+/** Cloned property lanes of a clip in stable (kind, target, property) order. */
+export function listPropertyTracks(
+  document: ProjectDocument,
+  clipId: string,
+): PropertyLane[] {
+  const clip = findClip(document, clipId)
+  const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+  return clonePropertyTracks(clip.propertyTracks ?? []).sort(
+    (a, b) =>
+      byCodeUnit(a.targetKind, b.targetKind) ||
+      byCodeUnit(a.targetId, b.targetId) ||
+      byCodeUnit(a.property, b.property),
+  )
+}
+
+/** Effective-value readback for one lane at one frame. */
+export interface PropertyValueReadback {
+  readonly targetKind: PropertyTargetKind
+  readonly targetId: string
+  readonly property: string
+  readonly frame: number
+  /** Sampled lane value, or the rest value when no lane is authored. */
+  readonly effectiveValue: PropertyLaneValue | null
+  /** `'key'` = derived from authored keys (endpoint-clamped outside the keyed interval); `'rest'` = authored document value. */
+  readonly source: 'key' | 'rest'
+  /** True when the frame lies outside the keyed interval and the endpoint key clamps. */
+  readonly clamped: boolean
+  readonly restValue: PropertyLaneValue | null
+  readonly valueKind: string
+  readonly interpolation: string
+  readonly overlayDestination: string
+  /** Parts sharing this material (material lanes only; empty for node lanes). */
+  readonly consumerPartIds: readonly string[]
+}
+
+/** Options for {@link readPropertyValue}. */
+export interface ReadPropertyValueOptions {
+  /**
+   * Registry to resolve the requested descriptor/lane against; defaults
+   * to the built-in registry (backward compatible). Pass a merged
+   * registry (e.g. `LIGHT_PROPERTY_REGISTRY`, builtins included) to read
+   * extension lanes such as light `intensity`.
+   */
+  readonly registry?: PropertyRegistry
+  /**
+   * Existence check for extension target kinds (light/environment/VFX…)
+   * forwarded to the shared resolver. For `light` targets it falls back
+   * to the document's typed-light records when not supplied.
+   */
+  readonly targetExists?: (targetKind: PropertyTargetKind, targetId: string) => boolean
+}
+
+/**
+ * Resolve the effective value and provenance of one property at `frame`.
+ * Lane values are absolute — a key at zero rest intensity still sets the
+ * property (dormant-eye case). Unknown targets/properties reject.
+ *
+ * Only the requested lane is resolved (against `registry`, the built-in
+ * registry by default; a bare registry may be passed positionally). A
+ * mixed clip carrying extension lanes — e.g. a light `intensity` lane
+ * alongside material lanes, the canonical cinematic clip — therefore
+ * does not fail an unrelated material/node readback with
+ * `unregistered property "intensity"`; pass the merged registry (and
+ * `targetExists` where needed) to read those extension lanes
+ * themselves. The fifth argument accepts either an options object or a
+ * bare `PropertyRegistry`.
+ */
+export function readPropertyValue(
+  document: ProjectDocument,
+  clipId: string,
+  selector: PropertyLaneSelector,
+  frame: number,
+  optionsOrRegistry: ReadPropertyValueOptions | PropertyRegistry = {},
+): PropertyValueReadback {
+  const clip = findClip(document, clipId)
+  const options: ReadPropertyValueOptions = optionsOrRegistry instanceof Map
+    ? { registry: optionsOrRegistry as PropertyRegistry }
+    : (optionsOrRegistry as ReadPropertyValueOptions)
+  const registry = options.registry ?? PROPERTY_LANE_REGISTRY
+  const targetExists: NonNullable<ReadPropertyValueOptions['targetExists']> = (targetKind, targetId) =>
+    options.targetExists?.(targetKind, targetId) ??
+    (targetKind === 'light' &&
+      (document.lights ?? []).some((light) => light.id === targetId))
+  requirePropertyTarget(document, selector, registry, targetExists)
+  requireFrame(frame, 'property readback frame')
+  if (frame > clip.endFrame) {
+    throw new Error(
+      `Cannot read property value at frame ${frame}: clip "${clipId}" ends at ${clip.endFrame}`,
+    )
+  }
+  const descriptor = propertyDescriptorFor(selector.targetKind, selector.property, registry)!
+  const rest = restPropertyValue(document, selector.targetKind, selector.targetId, selector.property, registry)
+  const lane = findPropertyLane(clip, selector)
+  let effectiveValue: PropertyLaneValue | null
+  let source: PropertyValueReadback['source']
+  let clamped = false
+  if (lane === undefined || lane.keys.length === 0) {
+    effectiveValue = rest === null ? null : clonePropertyValue(rest)
+    source = 'rest'
+  } else {
+    // Resolve only the requested lane(s): unrelated lanes in a mixed
+    // clip (registered only in an extension registry, or targeting
+    // extension kinds) must not fail this readback. Duplicates of the
+    // requested identity are kept so the resolver still rejects them.
+    const requestedLanes = (clip.propertyTracks ?? []).filter(
+      (candidate) => propertyIdentity(candidate) === propertyIdentity(selector),
+    )
+    const resolved = resolvePropertyTracks(
+      document,
+      { ...clip, propertyTracks: requestedLanes },
+      { registry, targetExists },
+    ).find((t) => propertyIdentity(t) === propertyIdentity(selector))
+    if (resolved === undefined) throw new Error('Resolved property lane disappeared during readback')
+    effectiveValue = samplePropertyLaneValue(descriptor, resolved.keys, frame)
+    source = 'key'
+    const first = resolved.keys[0].frame
+    const last = resolved.keys[resolved.keys.length - 1].frame
+    clamped = frame < first || frame > last
+  }
+  return {
+    ...selector,
+    frame,
+    effectiveValue,
+    source,
+    clamped,
+    restValue: rest === null ? null : clonePropertyValue(rest),
+    valueKind: descriptor.valueKind,
+    interpolation: descriptor.interpolation,
+    overlayDestination: descriptor.overlayDestination,
+    consumerPartIds:
+      selector.targetKind === 'material'
+        ? materialConsumerPartIds(document, selector.targetId)
+        : [],
+  }
+}
+
+/** One overlay entry a consumer could not apply, with the reason named. */
+export interface PropertyOverlayUnsupported {
+  readonly targetKind: PropertyTargetKind
+  readonly targetId: string
+  readonly property: string
+  readonly overlayDestination: string
+  readonly reason: string
+}
+
+/** Result of applying a sampled overlay to a document for rendering. */
+export interface PropertyOverlayApplication {
+  /** New document with material overlays applied; identity-equal to the input when no material lane applied. */
+  readonly document: ProjectDocument
+  /** Node ids whose sampled `visible` is false (consumers expand group descendants before hiding parts). */
+  readonly hiddenNodeIds: readonly string[]
+  readonly applied: readonly SampledPropertyEntry[]
+  readonly unsupported: readonly PropertyOverlayUnsupported[]
+}
+
+/**
+ * Apply a sampled property overlay onto a cloned document for a renderer.
+ * Material destinations write absolute values onto fresh material records
+ * (emissive / emissiveStrength / opacity-as-alpha / tint-as-mapTint), so the
+ * existing appearance resolvers and render-key caches see ordinary record
+ * edits. Opacity on an explicit OPAQUE material and unknown destinations
+ * are reported unsupported instead of being silently applied or dropped.
+ * Node visibility is returned as hidden ids — visibility is view state,
+ * not a document field, so the base document is never rewritten for it.
+ * The input document is never mutated.
+ */
+export function applyPropertyOverlay(
+  document: ProjectDocument,
+  overlay: SampledPropertyOverlay,
+): PropertyOverlayApplication {
+  const applied: SampledPropertyEntry[] = []
+  const unsupported: PropertyOverlayUnsupported[] = []
+  const hiddenNodeIds: string[] = []
+  const materialPatches = new Map<string, { emissive?: [number, number, number]; emissiveStrength?: number; alpha?: number; mapTint?: [number, number, number] }>()
+  const patchFor = (materialId: string) => {
+    let patch = materialPatches.get(materialId)
+    if (patch === undefined) {
+      patch = {}
+      materialPatches.set(materialId, patch)
+    }
+    return patch
+  }
+  for (const entry of overlay.values) {
+    switch (entry.overlayDestination) {
+      case 'nodeVisibility': {
+        if (entry.targetKind !== 'node' || typeof entry.value !== 'boolean') {
+          unsupported.push({ targetKind: entry.targetKind, targetId: entry.targetId, property: entry.property, overlayDestination: entry.overlayDestination, reason: `nodeVisibility expects a boolean node value, received ${JSON.stringify(entry.value)}` })
+          break
+        }
+        if (entry.value === false) hiddenNodeIds.push(entry.targetId)
+        applied.push(entry)
+        break
+      }
+      case 'materialEmissiveStrength': {
+        const material = (document.materials ?? []).find((m) => m.id === entry.targetId)
+        if (material === undefined || typeof entry.value !== 'number') {
+          unsupported.push({ targetKind: entry.targetKind, targetId: entry.targetId, property: entry.property, overlayDestination: entry.overlayDestination, reason: material === undefined ? `unknown material target "${entry.targetId}"` : 'materialEmissiveStrength expects a numeric value' })
+          break
+        }
+        patchFor(entry.targetId).emissiveStrength = entry.value
+        applied.push(entry)
+        break
+      }
+      case 'materialEmissive': {
+        const material = (document.materials ?? []).find((m) => m.id === entry.targetId)
+        if (material === undefined || !Array.isArray(entry.value)) {
+          unsupported.push({ targetKind: entry.targetKind, targetId: entry.targetId, property: entry.property, overlayDestination: entry.overlayDestination, reason: material === undefined ? `unknown material target "${entry.targetId}"` : 'materialEmissive expects an [r,g,b] value' })
+          break
+        }
+        patchFor(entry.targetId).emissive = [entry.value[0], entry.value[1], entry.value[2]]
+        applied.push(entry)
+        break
+      }
+      case 'materialOpacity': {
+        const material = (document.materials ?? []).find((m) => m.id === entry.targetId)
+        if (material === undefined || typeof entry.value !== 'number') {
+          unsupported.push({ targetKind: entry.targetKind, targetId: entry.targetId, property: entry.property, overlayDestination: entry.overlayDestination, reason: material === undefined ? `unknown material target "${entry.targetId}"` : 'materialOpacity expects a numeric value' })
+          break
+        }
+        if (material.alphaMode === 'OPAQUE') {
+          unsupported.push({ targetKind: entry.targetKind, targetId: entry.targetId, property: entry.property, overlayDestination: entry.overlayDestination, reason: `material "${entry.targetId}" declares alphaMode OPAQUE; opacity overrides are not applied to opaque materials (author a BLEND material or remove the explicit mode)` })
+          break
+        }
+        patchFor(entry.targetId).alpha = Math.round(Math.min(Math.max(entry.value, 0), 1) * 255)
+        applied.push(entry)
+        break
+      }
+      case 'materialTint': {
+        const material = (document.materials ?? []).find((m) => m.id === entry.targetId)
+        if (material === undefined || !Array.isArray(entry.value)) {
+          unsupported.push({ targetKind: entry.targetKind, targetId: entry.targetId, property: entry.property, overlayDestination: entry.overlayDestination, reason: material === undefined ? `unknown material target "${entry.targetId}"` : 'materialTint expects an [r,g,b] value' })
+          break
+        }
+        patchFor(entry.targetId).mapTint = [entry.value[0], entry.value[1], entry.value[2]]
+        applied.push(entry)
+        break
+      }
+      default:
+        unsupported.push({ targetKind: entry.targetKind, targetId: entry.targetId, property: entry.property, overlayDestination: entry.overlayDestination, reason: `overlay destination "${entry.overlayDestination}" is not consumed by this renderer` })
+        break
+    }
+  }
+  let nextDocument = document
+  if (materialPatches.size > 0) {
+    nextDocument = {
+      ...document,
+      materials: (document.materials ?? []).map((material) => {
+        const patch = materialPatches.get(material.id)
+        if (patch === undefined) return material
+        return {
+          ...material,
+          ...(patch.emissive === undefined ? {} : { emissive: patch.emissive }),
+          ...(patch.emissiveStrength === undefined ? {} : { emissiveStrength: patch.emissiveStrength }),
+          ...(patch.mapTint === undefined ? {} : { mapTint: patch.mapTint }),
+          ...(patch.alpha === undefined
+            ? {}
+            : { color: [material.color[0], material.color[1], material.color[2], patch.alpha] as typeof material.color }),
+        }
+      }),
+    }
+  }
+  return { document: nextDocument, hiddenNodeIds, applied, unsupported }
+}
+
+/** One property lane the seconds-based GLB bridge cannot represent. */
+export interface PropertyExportLoss {
+  readonly clipId: string
+  readonly targetKind: PropertyTargetKind
+  readonly targetId: string
+  readonly property: string
+  readonly overlayDestination: string
+  readonly reason: string
+}
+
+/**
+ * Explicit loss report for exporters: the GLB/animation-library bridge
+ * writes pose (and camera) tracks only, so every authored property lane is
+ * reported here instead of being silently dropped. Raster/shot delivery
+ * through the scene renderer consumes the same lanes via
+ * {@link applyPropertyOverlay}.
+ */
+export function propertyExportLossReport(
+  document: { readonly clips?: AnimationClip[] | readonly AnimationClip[] },
+  clipIds?: ReadonlySet<string>,
+): PropertyExportLoss[] {
+  const losses: PropertyExportLoss[] = []
+  for (const clip of document.clips ?? []) {
+    if (clipIds !== undefined && !clipIds.has(clip.id)) continue
+    for (const lane of clip.propertyTracks ?? []) {
+      const descriptor = propertyDescriptorFor(lane.targetKind, lane.property)
+      losses.push({
+        clipId: clip.id,
+        targetKind: lane.targetKind,
+        targetId: lane.targetId,
+        property: lane.property,
+        overlayDestination: descriptor?.overlayDestination ?? 'unknown',
+        reason: `glTF export writes pose tracks only; property lane "${lane.property}" on ${lane.targetKind} target "${lane.targetId}" in clip "${clip.id}" is not represented and will not animate in the exported file (rendered delivery via the scene renderer does consume it)`,
+      })
+    }
+  }
+  return losses
+}
+
+/** Session-compatible edit for {@link setPropertyKey}. */
+export function setPropertyKeyEdit(
+  clipId: string,
+  selector: PropertyLaneSelector,
+  key: PropertyLaneKey,
+): DocumentEdit {
+  return (document) => setPropertyKey(document, clipId, selector, key)
+}
+
+/** Session-compatible edit for {@link replacePropertyKeys}. */
+export function replacePropertyKeysEdit(
+  clipId: string,
+  selector: PropertyLaneSelector,
+  keys: readonly PropertyLaneKey[],
+): DocumentEdit {
+  return (document) => replacePropertyKeys(document, clipId, selector, keys)
+}
+
+/** Session-compatible edit for {@link deletePropertyKey}. */
+export function deletePropertyKeyEdit(
+  clipId: string,
+  selector: PropertyLaneSelector,
+  frame: number,
+): DocumentEdit {
+  return (document) => deletePropertyKey(document, clipId, selector, frame)
+}
+
+/** Session-compatible edit for {@link deletePropertyTrack}. */
+export function deletePropertyTrackEdit(
+  clipId: string,
+  selector: PropertyLaneSelector,
+): DocumentEdit {
+  return (document) => deletePropertyTrack(document, clipId, selector)
+}
+
 /** Edits use clip-local identifiers so renaming and moving preserve identity. */
 export function editMarker(clipId: string, id: string, value: Omit<TimelineMarker, 'id'> | null): DocumentEdit {
   return (document) => replaceClip(document, clipId, (clip) => {
@@ -1240,3 +1934,43 @@ export function editMarker(clipId: string, id: string, value: Omit<TimelineMarke
     return next.length ? { ...rest, markers: next } : rest
   })
 }
+
+// ---------------------------------------------------------------------------
+// Duration-preserving FPS conversion and ripple remaps (M04 phase 1). The
+// pure planner lives in `timeRemap.ts`; these re-exports keep one import
+// site for clip editing alongside the edits above.
+// ---------------------------------------------------------------------------
+
+export {
+  applyTimeRemap,
+  applyTimeRemapPlan,
+  applyTimeRemapToClip,
+  BUILT_IN_TIME_OWNERS,
+  createTimeOwnerRegistry,
+  enumerateTimeLanes,
+  MAX_TIME_REMAP_MOVED_KEYS,
+  MAX_TIME_REMAP_MOVED_KEYS_PER_LANE,
+  MAX_TIME_REMAP_WARNINGS,
+  planDocumentTimeRemap,
+  planTimeRemap,
+  TIME_OWNER_REGISTRY,
+  timeRemapEdit,
+  type EnumeratedTimeLanes,
+  type TimeLaneEasedSegment,
+  type TimeLaneHoldSpec,
+  type TimeLaneSpec,
+  type TimeOwnerRemapper,
+  type TimeRemapContext,
+  type TimeRemapCounts,
+  type TimeRemapEndpoint,
+  type TimeRemapEntry,
+  type TimeRemapHoldPlan,
+  type TimeRemapIssue,
+  type TimeRemapIssueCode,
+  type TimeRemapLanePlan,
+  type TimeRemapOperation,
+  type TimeRemapOptions,
+  type TimeRemapPlan,
+  type TimeRemapScope,
+  type UnregisteredTimeOwner,
+} from './timeRemap'

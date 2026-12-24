@@ -1009,3 +1009,93 @@ export function applyCameraMotionPresetEdit(
   return (document) =>
     applyCameraMotionPreset(document, clipId, cameraId, request, options)
 }
+
+/* ------------------------------------------------------------------------
+ * Cinematic rig adapters (M10, additive)
+ *
+ * The preset kinds map onto rig profiles declared in `cameraRigs.ts`;
+ * the names are re-declared here (rather than imported) so this module
+ * stays acyclic while `cameraRigs.ts` imports the planner above.
+ * ---------------------------------------------------------------------- */
+
+/** Rig profile kinds reachable from a motion preset. */
+export type CameraMotionPresetRigProfile = 'dolly' | 'orbit' | 'crane' | 'rail' | 'handheld'
+
+/**
+ * Map a motion preset kind to the rig profile whose primary controls
+ * match it: dolly→dolly, orbit→orbit, crane→crane. Truck (lateral
+ * travel at fixed heading) is the rail profile's independent-distance
+ * case, and drift (periodic bob around a pivot) is handheld's seeded
+ * bounded-offset case.
+ */
+export function cameraMotionPresetRigProfile(
+  kind: CameraMotionPresetKind,
+): CameraMotionPresetRigProfile {
+  switch (kind) {
+    case 'dolly':
+      return 'dolly'
+    case 'truck':
+      return 'rail'
+    case 'orbit':
+      return 'orbit'
+    case 'crane':
+      return 'crane'
+    case 'drift':
+      return 'handheld'
+  }
+}
+
+export interface CameraRigProfilePresetInput {
+  readonly rigProfile: string
+  readonly startFrame: number
+  readonly endFrame: number
+  /** Linear distance (dolly/crane) or orbit radius in meters. */
+  readonly amplitude: number
+  readonly axis?: CameraMotionAxis
+  readonly pivot?: Vec3
+  readonly sweepDegrees?: number
+  readonly easing?: CameraKeyEasing
+  readonly loop?: boolean
+  readonly maxRotationStepDegrees?: number
+  readonly maxFrameStep?: number
+}
+
+/**
+ * Translate a dolly/orbit/crane rig profile into the equivalent legacy
+ * preset request (same saved-camera base pose and lens). Returns null
+ * for profiles with no preset equivalent (chase, shoulder, look-at,
+ * rail, handheld), which only the rig evaluator can sample. A dolly
+ * rig whose travel displacement is purely forward and an orbit rig
+ * around a world pivot reproduce their preset endpoints exactly.
+ */
+export function cameraRigProfileMotionPresetRequest(
+  input: CameraRigProfilePresetInput,
+): CameraMotionPresetRequest | null {
+  const shared = {
+    startFrame: input.startFrame,
+    endFrame: input.endFrame,
+    amplitude: input.amplitude,
+    ...(input.axis === undefined ? {} : { axis: input.axis }),
+    ...(input.easing === undefined ? {} : { easing: input.easing }),
+    ...(input.loop === undefined ? {} : { loop: input.loop }),
+    ...(input.maxRotationStepDegrees === undefined
+      ? {}
+      : { maxRotationStepDegrees: input.maxRotationStepDegrees }),
+    ...(input.maxFrameStep === undefined ? {} : { maxFrameStep: input.maxFrameStep }),
+  }
+  switch (input.rigProfile) {
+    case 'dolly':
+      return { kind: 'dolly', ...shared }
+    case 'crane':
+      return { kind: 'crane', ...shared }
+    case 'orbit':
+      return {
+        kind: 'orbit',
+        ...shared,
+        ...(input.pivot === undefined ? {} : { pivot: { ...input.pivot } }),
+        ...(input.sweepDegrees === undefined ? {} : { sweepDegrees: input.sweepDegrees }),
+      }
+    default:
+      return null
+  }
+}

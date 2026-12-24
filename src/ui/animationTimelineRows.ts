@@ -9,8 +9,16 @@
  * without a browser harness.
  */
 
-import type { AnimationClip } from '../editor/animationTypes'
+import type { AnimationClip, PropertyLane } from '../editor/animationTypes'
 import type { ProjectDocument } from '../editor/document'
+import {
+  propertyDescriptorFor,
+  samplePropertyLaneValue,
+} from '../editor/propertyLanes'
+import {
+  scalarCurveDisplayPoints,
+  type ScalarCurveKeyInput,
+} from '../editor/animationLayers'
 import type { RigDisplayModel } from '../viewport/rigDisplayModel'
 import { indexPartsTree } from './partsTree'
 import {
@@ -35,13 +43,54 @@ export interface TimelineRow {
   readonly cameraId?: string
   /** Parts-tree display name, camera name, or raw id for an orphaned track. */
   readonly name: string
-  readonly kind: 'part' | 'group' | 'unknown' | 'camera'
+  readonly kind: 'part' | 'group' | 'unknown' | 'camera' | 'property'
   /** Tree depth; root-level rows are 0. Camera rows are always depth 0. */
   readonly depth: number
   /** True when the active clip already has a nonempty track for this target. */
   readonly keyed: boolean
   /** Sorted key frames for this row in the active clip. */
   readonly frames: readonly number[]
+  /** Typed-lane target kind for property rows (M03). */
+  readonly propertyTargetKind?: 'node' | 'material'
+  /** Allowlisted property name for property rows (M03). */
+  readonly property?: string
+  /** Normalized scalar curve points (0..1) for scalar property rows; empty for stepped/RGB lanes. */
+  readonly curve?: readonly { readonly frame: number; readonly value01: number }[]
+  /** M06: animation layer id when this row belongs to a clip layer. */
+  readonly layerId?: string
+}
+
+/**
+ * Normalized curve samples for one scalar property lane (M03): each key
+ * frame plus the clip end (endpoint-clamped), scaled into the descriptor
+ * domain. Stepped and RGB lanes return no polyline (diamonds only).
+ */
+export function propertyCurvePoints(
+  lane: PropertyLane,
+  endFrame: number,
+): readonly { readonly frame: number; readonly value01: number }[] {
+  const descriptor = propertyDescriptorFor(lane.targetKind, lane.property)
+  if (
+    descriptor === undefined ||
+    descriptor.valueKind !== 'scalar' ||
+    descriptor.min === undefined ||
+    descriptor.max === undefined ||
+    descriptor.max <= descriptor.min ||
+    lane.keys.length === 0
+  ) {
+    return []
+  }
+  const span = descriptor.max - descriptor.min
+  const frames = [...lane.keys.map((k) => k.frame)]
+  if (!frames.includes(endFrame)) frames.push(endFrame)
+  return frames.map((frame) => {
+    const value = samplePropertyLaneValue(descriptor, lane.keys, frame)
+    const numeric = typeof value === 'number' ? value : descriptor.min!
+    return {
+      frame,
+      value01: Math.min(Math.max((numeric - descriptor.min!) / span, 0), 1),
+    }
+  })
 }
 
 /** Clamp a frame to a whole frame inside `0..endFrame`. */
@@ -97,6 +146,264 @@ export function keyMoveError(
     return `Frame ${toFrame} already has a key for ${nodeName} — key kept at frame ${fromFrame}`
   }
   return null
+}
+
+/**
+ * Stable lock identity for one timeline row (M05 grouped editing). Pose and
+ * camera rows share `rowTargetKey`; property rows lock by their full lane
+ * identity. Locks are session-local UI state, never persisted.
+ */
+export function rowLockKey(row: TimelineRow): string {
+  if (row.kind === 'property') {
+    return `property:${row.propertyTargetKind ?? ''}:${row.nodeId}:${row.property ?? ''}`
+  }
+  return rowTargetLockKey(row.kind === 'camera' ? 'camera' : 'node', row.nodeId)
+}
+
+/** Lock identity for a key-move target (`node:<id>` / `camera:<id>`). */
+export function rowTargetLockKey(targetKind: 'node' | 'camera', id: string): string {
+  return `${targetKind}:${id}`
+}
+
+/**
+ * Rows remaining visible after collapsing scene-group folders (M05). Rows
+ * arrive in depth-first tree order, so an ancestor stack by depth decides
+ * visibility without a document walk: a row is hidden when any enclosing
+ * group row (smaller depth, still on the stack) is collapsed. Camera and
+ * property rows sit at depth 0 and are never hidden by folders.
+ */
+export function visibleTimelineRows(
+  rows: readonly TimelineRow[],
+  collapsedGroupIds: ReadonlySet<string>,
+): TimelineRow[] {
+  if (collapsedGroupIds.size === 0) {
+    return rows as TimelineRow[]
+  }
+  const visible: TimelineRow[] = []
+  const ancestors: Array<{ readonly id: string; readonly depth: number }> = []
+  for (const row of rows) {
+    while (
+      ancestors.length > 0 &&
+      ancestors[ancestors.length - 1].depth >= row.depth
+    ) {
+      ancestors.pop()
+    }
+    const hidden = ancestors.some((ancestor) => collapsedGroupIds.has(ancestor.id))
+    if (!hidden) {
+      visible.push(row)
+    }
+    if (row.kind === 'group') {
+      ancestors.push({ id: row.nodeId, depth: row.depth })
+    }
+  }
+  return visible
+}
+
+/**
+ * Snap a frame to the nearest marker frame within `tolerance` frames
+ * (M05 marker snapping); ties resolve to the earlier marker. Returns the
+ * frame unchanged when no marker is in reach.
+ */
+export function snapFrameToMarkers(
+  frame: number,
+  markerFrames: readonly number[],
+  tolerance: number,
+): number {
+  if (!Number.isFinite(tolerance) || tolerance <= 0 || markerFrames.length === 0) {
+    return frame
+  }
+  let best: number | null = null
+  let bestDistance = Infinity
+  for (const markerFrame of markerFrames) {
+    const distance = Math.abs(markerFrame - frame)
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && best !== null && markerFrame < best)
+    ) {
+      best = markerFrame
+      bestDistance = distance
+    }
+  }
+  return best !== null && bestDistance <= tolerance ? best : frame
+}
+
+/** One key relocation in a grouped move (M05). */
+export interface GroupedKeyMove {
+  readonly targetKind: 'node' | 'camera'
+  readonly nodeId: string
+  readonly fromFrame: number
+  readonly toFrame: number
+}
+
+/** Pure plan for one grouped key move over selected lanes. */
+export interface GroupedKeyMovePlan {
+  readonly ok: boolean
+  readonly errors: readonly string[]
+  /** Moves that actually change a frame (identity moves dropped). */
+  readonly moves: readonly GroupedKeyMove[]
+  /** Replacement clip when `ok`; null whenever `errors` is non-empty. */
+  readonly nextClip: AnimationClip | null
+}
+
+/**
+ * Plan moving a selected key set as one transaction (M05 grouped editing).
+ * Every target must be an existing key on an existing pose/camera lane;
+ * destinations must stay inside the clip, avoid locked lanes, avoid keys
+ * that stay put, and avoid landing two set keys on one frame. The returned
+ * clip rewrites only affected lanes (keys re-sorted per lane), so applying
+ * it is a single undo-shaped edit. Marker snapping is the caller's job
+ * (see {@link snapFrameToMarkers}) — this planner checks exact frames.
+ */
+export function planGroupedKeyMove(
+  clip: AnimationClip,
+  moves: readonly GroupedKeyMove[],
+  options: { readonly lockedRowKeys?: ReadonlySet<string> | readonly string[] } = {},
+): GroupedKeyMovePlan {
+  const errors: string[] = []
+  const locked = new Set(options.lockedRowKeys ?? [])
+  const laneKey = (move: GroupedKeyMove): string =>
+    `${move.targetKind}:${move.nodeId}`
+  const laneFrames = (move: GroupedKeyMove): readonly number[] | null => {
+    if (move.targetKind === 'camera') {
+      return (
+        clip.cameraTracks?.find((track) => track.cameraId === move.nodeId)?.keys.map(
+          (key) => key.frame,
+        ) ?? null
+      )
+    }
+    return (
+      clip.tracks.find((track) => track.nodeId === move.nodeId)?.keys.map(
+        (key) => key.frame,
+      ) ?? null
+    )
+  }
+
+  const applied: GroupedKeyMove[] = []
+  const seenSources = new Set<string>()
+  for (const move of moves) {
+    if (!Number.isSafeInteger(move.fromFrame) || !Number.isSafeInteger(move.toFrame)) {
+      errors.push(`grouped move frames must be integers; received ${String(move.fromFrame)} -> ${String(move.toFrame)}`)
+      continue
+    }
+    if (move.toFrame === move.fromFrame) continue
+    const sourceKey = `${laneKey(move)}@${move.fromFrame}`
+    if (seenSources.has(sourceKey)) {
+      errors.push(`key ${move.nodeId}@${move.fromFrame} appears twice in the grouped move`)
+      continue
+    }
+    seenSources.add(sourceKey)
+    if (locked.has(rowTargetLockKey(move.targetKind, move.nodeId))) {
+      errors.push(`lane "${move.nodeId}" is locked; its key at frame ${move.fromFrame} cannot move`)
+      continue
+    }
+    if (move.toFrame < 0 || move.toFrame > clip.endFrame) {
+      errors.push(`frame ${move.toFrame} is outside the clip (0-${clip.endFrame}) for "${move.nodeId}"`)
+      continue
+    }
+    const frames = laneFrames(move)
+    if (frames === null) {
+      errors.push(`"${move.nodeId}" has no ${move.targetKind} lane in clip "${clip.id}"`)
+      continue
+    }
+    if (!frames.includes(move.fromFrame)) {
+      errors.push(`"${move.nodeId}" has no key at frame ${move.fromFrame} to move`)
+      continue
+    }
+    applied.push(move)
+  }
+
+  // Final per-lane frame sets: destinations may reuse a frame vacated by
+  // another set key on the same lane, but never a stationary key or a
+  // sibling destination.
+  const byLane = new Map<string, GroupedKeyMove[]>()
+  for (const move of applied) {
+    const key = laneKey(move)
+    const laneMoves = byLane.get(key) ?? []
+    laneMoves.push(move)
+    byLane.set(key, laneMoves)
+  }
+  for (const [key, laneMoves] of byLane) {
+    const first = laneMoves[0]
+    const stationary = new Set(
+      (laneFrames(first) ?? []).filter(
+        (frame) => !laneMoves.some((move) => move.fromFrame === frame),
+      ),
+    )
+    const destinations = new Set<number>()
+    for (const move of laneMoves) {
+      if (stationary.has(move.toFrame)) {
+        errors.push(
+          `frame ${move.toFrame} already has a stationary key for "${move.nodeId}" (lane ${key})`,
+        )
+      }
+      if (destinations.has(move.toFrame)) {
+        errors.push(
+          `two selected keys for "${move.nodeId}" would land on frame ${move.toFrame}`,
+        )
+      }
+      destinations.add(move.toFrame)
+    }
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors, moves: applied, nextClip: null }
+  }
+
+  const targetByLane = new Map<string, Map<number, number>>()
+  for (const move of applied) {
+    const key = laneKey(move)
+    const map = targetByLane.get(key) ?? new Map<number, number>()
+    map.set(move.fromFrame, move.toFrame)
+    targetByLane.set(key, map as Map<number, number>)
+  }
+  const nextClip: AnimationClip = {
+    ...clip,
+    tracks: clip.tracks.map((track) => {
+      const map = targetByLane.get(`node:${track.nodeId}`)
+      if (map === undefined) return track
+      return {
+        ...track,
+        keys: track.keys
+          .map((key) =>
+            map.has(key.frame)
+              ? {
+                  ...key,
+                  frame: map.get(key.frame) as number,
+                  position: { ...key.position },
+                  rotation: { ...key.rotation },
+                  ...(key.scale === undefined ? {} : { scale: { ...key.scale } }),
+                }
+              : key,
+          )
+          .sort((a, b) => a.frame - b.frame),
+      }
+    }),
+    ...(clip.cameraTracks === undefined
+      ? {}
+      : {
+          cameraTracks: clip.cameraTracks.map((track) => {
+            const map = targetByLane.get(`camera:${track.cameraId}`)
+            if (map === undefined) return track
+            return {
+              ...track,
+              keys: track.keys
+                .map((key) =>
+                  map.has(key.frame)
+                    ? {
+                        ...key,
+                        frame: map.get(key.frame) as number,
+                        eye: { ...key.eye },
+                        rotation: { ...key.rotation },
+                        ...(key.shift === undefined ? {} : { shift: { ...key.shift } }),
+                      }
+                    : key,
+                )
+                .sort((a, b) => a.frame - b.frame),
+            }
+          }),
+        }),
+  }
+  return { ok: true, errors, moves: applied, nextClip }
 }
 
 /**
@@ -274,6 +581,96 @@ export function buildTimelineRows(
       keyed: false,
       frames: [],
     })
+  }
+
+  // Typed property lanes (M03): one row per lane after pose/camera rows, in
+  // stable (targetKind, targetId, property) order. Deleted targets keep
+  // their row (labelled by raw id) so keys stay visible/inspectable.
+  const nodeNameById = new Map<string, string>()
+  for (const group of document.groups) nodeNameById.set(group.id, group.name)
+  for (const part of document.parts) nodeNameById.set(part.id, part.name)
+  const materialNameById = new Map(
+    (document.materials ?? []).map((m) => [m.id, m.name] as const),
+  )
+  const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
+  const propertyLanes = [...(clip.propertyTracks ?? [])].sort(
+    (a, b) =>
+      byCodeUnit(a.targetKind, b.targetKind) ||
+      byCodeUnit(a.targetId, b.targetId) ||
+      byCodeUnit(a.property, b.property),
+  )
+  for (const lane of propertyLanes) {
+    if (lane.keys.length === 0) continue
+    const targetName =
+      lane.targetKind === 'material'
+        ? (materialNameById.get(lane.targetId) ?? lane.targetId)
+        : (nodeNameById.get(lane.targetId) ?? lane.targetId)
+    rows.push({
+      nodeId: lane.targetId,
+      name: `${targetName} · ${lane.property}`,
+      kind: 'property',
+      depth: 0,
+      keyed: true,
+      frames: lane.keys.map((k) => k.frame),
+      propertyTargetKind: lane.targetKind as 'node' | 'material',
+      property: lane.property,
+      curve: propertyCurvePoints(lane, clip.endFrame),
+    })
+  }
+
+  // M06 layer property lanes: one row per layer lane after base lanes, in
+  // document order, carrying the layer identity. Scalar curves consume the
+  // shared display points (cubic/hold-aware) so the inspector polyline
+  // matches sampled values; stepped/RGB lanes carry diamonds only.
+  for (const layer of clip.layers ?? []) {
+    for (const lane of layer.propertyTracks ?? []) {
+      if (lane.keys.length === 0) continue
+      const targetName =
+        lane.targetKind === 'material'
+          ? (materialNameById.get(lane.targetId) ?? lane.targetId)
+          : (nodeNameById.get(lane.targetId) ?? lane.targetId)
+      const descriptor = propertyDescriptorFor(lane.targetKind, lane.property)
+      let curve: readonly { readonly frame: number; readonly value01: number }[] = []
+      if (
+        descriptor?.valueKind === 'scalar' &&
+        descriptor.min !== undefined &&
+        descriptor.max !== undefined &&
+        descriptor.max > descriptor.min
+      ) {
+        const numericKeys: ScalarCurveKeyInput[] = lane.keys.flatMap((key) =>
+          typeof key.value === 'number'
+            ? [
+                {
+                  frame: key.frame,
+                  value: key.value,
+                  ...(key.easing === undefined ? {} : { easing: key.easing }),
+                  ...(key.inHandle === undefined ? {} : { inHandle: key.inHandle }),
+                  ...(key.outHandle === undefined ? {} : { outHandle: key.outHandle }),
+                },
+              ]
+            : [],
+        )
+        if (numericKeys.length > 0) {
+          curve = scalarCurveDisplayPoints(
+            numericKeys,
+            { min: descriptor.min, max: descriptor.max },
+            clip.endFrame,
+          ).map((point) => ({ frame: point.frame, value01: point.value01 }))
+        }
+      }
+      rows.push({
+        nodeId: lane.targetId,
+        name: `${targetName} · ${lane.property}`,
+        kind: 'property',
+        depth: 0,
+        keyed: true,
+        frames: lane.keys.map((k) => k.frame),
+        propertyTargetKind: lane.targetKind as 'node' | 'material',
+        property: lane.property,
+        curve,
+        layerId: layer.id,
+      })
+    }
   }
 
   return rows

@@ -21,6 +21,7 @@ import {
   type CameraKeyEasing,
   type CameraProjectionKind,
   type PoseKey,
+  type PropertyTargetKind,
 } from './animationTypes'
 import type {
   CameraFramingShift,
@@ -36,6 +37,67 @@ import {
   resolveSavedCameraBindingPose,
 } from './cameraBindings'
 import type { NodePoseOverride, PoseOverrideMap } from '../scene/sceneMath'
+import { resolveClipFps } from './clipClock'
+import type { BezierPathRecord } from './bezierRoutes'
+import {
+  pathConstraintsForClip,
+  resolvePathConstraints,
+  type DampedCheckpoint,
+  type PathConstraintDiagnostic,
+  type PathConstraintRecord,
+  type PathConstraintResolutionDetail,
+} from './pathConstraints'
+import type { CameraRigRecord } from './cameraRigs'
+import { sampleClipProperties } from './propertyLanes'
+import type { SampledPropertyOverlay } from './propertyLanes'
+import type {
+  PropertyRegistry,
+  ResolvePropertyTracksOptions,
+} from './propertyLanes'
+import {
+  bakeFlattenedNestedClip,
+  evaluateNestedClip,
+  type BakeNestedOptions,
+  type BakeNestedResult,
+  type NestedEvaluationContext,
+  type NestedExpansionBudgets,
+} from './nestedClips'
+
+export {
+  countNestedMarkerCues,
+  planNestedExpansion,
+  nestedMarkerCues,
+  nestedCuesAtParentFrame,
+  nestedInstanceSpans,
+  readbackNestedInstance,
+} from './nestedClips'
+export type {
+  BakeNestedOptions,
+  BakeNestedResult,
+  NestedEvaluationContext,
+  NestedExpansionBudgets,
+  NestedInstanceSpan,
+  NestedMarkerCue,
+} from './nestedClips'
+import {
+  applyAnimationLayersToPoses,
+  applyAnimationLayersToProperties,
+  bakeComposedAnimationLayers,
+  type BakeComposedLayersOptions,
+} from './animationLayers'
+
+export {
+  resolvePropertyTracks,
+  sampleClipProperties,
+  samplePropertyTracks,
+} from './propertyLanes'
+export type {
+  PropertyDescriptor,
+  PropertyRegistry,
+  ResolvedPropertyTrack,
+  SampledPropertyEntry,
+  SampledPropertyOverlay,
+} from './propertyLanes'
 
 /** Absolute local pose for one node, ready for preview or export. */
 export interface LocalPose {
@@ -404,6 +466,336 @@ export function sampleClipPose(
   }
 
   return poses
+}
+
+/**
+ * Optional M09 constraint stage for clip sampling. When `pathConstraints`
+ * is absent or empty, every consumer below keeps its exact legacy behaviour;
+ * when present, constraints resolve after the base/layered tracks (the
+ * shared evaluation order in the cinematics motion plan) and before camera
+ * bindings consume the pose overrides.
+ */
+export interface ClipPathConstraintOptions {
+  readonly pathConstraints?: readonly PathConstraintRecord[]
+  readonly routes?: readonly BezierPathRecord[]
+  /** Document revision fencing damped checkpoints. */
+  readonly revision?: string
+  readonly checkpoints?: readonly DampedCheckpoint[]
+  /**
+   * Session-only M06 layer solo preview (layer ids); never persisted.
+   * Omitted/empty evaluates every unmuted layer in document order.
+   */
+  readonly soloLayerIds?: readonly string[]
+  /** Session preview escape: evaluate the base tracks without any layers. */
+  readonly disableAnimationLayers?: boolean
+  /**
+   * All clips available for nested-instance resolution (M07). Omitted
+   * means the document's own clip list; the sampled clip itself always
+   * wins over a same-id document clip (staged drafts evaluate as authored).
+   */
+  readonly clips?: readonly AnimationClip[]
+  /** Session preview escape: evaluate base+layers without nested instances. */
+  readonly disableNestedClips?: boolean
+  /** Nested expansion budgets (depth / instances / channels, M07). */
+  readonly nestedBudgets?: NestedExpansionBudgets
+  /** Property registry for nested property evaluation (defaults built-in). */
+  readonly registry?: PropertyRegistry
+  /** Existence check for extension property targets in nested evaluation. */
+  readonly targetExists?: (targetKind: PropertyTargetKind, targetId: string) => boolean
+}
+
+/* ------------------------------------------------------------------------
+ * Document-default consumer threading + checkpoint retention (1.17).
+ * Production consumers call `clipPoseOverrides` / `sampleClipCamera`
+ * without options; the document's persisted routes/constraints then
+ * apply by default so viewport, review, inspection and delivery all
+ * sample the same constrained poses. An explicit caller-supplied
+ * `pathConstraints`/`routes` array (even empty) always wins.
+ * ---------------------------------------------------------------------- */
+
+/** Bounded retained damped checkpoints, keyed (revision, clipId, constraintId). */
+const MAX_RETAINED_DAMPED_CHECKPOINTS = 1024
+const retainedDampedCheckpoints = new Map<string, DampedCheckpoint>()
+
+function dampedCheckpointKey(
+  revision: string,
+  clipId: string,
+  constraintId: string,
+): string {
+  return `${revision}\0${clipId}\0${constraintId}`
+}
+
+/** Retain produced checkpoints under a document revision (bounded FIFO). */
+export function retainDampedCheckpoints(
+  revision: string,
+  clipId: string,
+  checkpoints: readonly DampedCheckpoint[],
+): void {
+  if (revision === '') return
+  for (const checkpoint of checkpoints) {
+    const key = dampedCheckpointKey(revision, clipId, checkpoint.constraintId)
+    retainedDampedCheckpoints.delete(key)
+    retainedDampedCheckpoints.set(key, {
+      ...checkpoint,
+      revision,
+      rotation: { ...checkpoint.rotation },
+    })
+    while (retainedDampedCheckpoints.size > MAX_RETAINED_DAMPED_CHECKPOINTS) {
+      const oldest = retainedDampedCheckpoints.keys().next().value as string
+      retainedDampedCheckpoints.delete(oldest)
+    }
+  }
+}
+
+/** Retained checkpoints for one (revision, clip) pair. */
+export function retainedDampedCheckpointsFor(
+  revision: string,
+  clipId: string,
+): DampedCheckpoint[] {
+  if (revision === '') return []
+  const prefix = `${revision}\0${clipId}\0`
+  const out: DampedCheckpoint[] = []
+  for (const [key, checkpoint] of retainedDampedCheckpoints) {
+    if (key.startsWith(prefix)) out.push(checkpoint)
+  }
+  return out
+}
+
+/** Drop all retained checkpoints (project replacement / session reset). */
+export function clearRetainedDampedCheckpoints(): void {
+  retainedDampedCheckpoints.clear()
+}
+
+/**
+ * Merge sampling options with the document's persisted collections:
+ * constraints filtered to this clip's scope, routes by default, and
+ * retained checkpoints when a revision fences them. Explicit arrays win.
+ */
+export function documentClipConstraintOptions(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  options: ClipPathConstraintOptions = {},
+): ClipPathConstraintOptions {
+  const pathConstraints = options.pathConstraints
+    ?? pathConstraintsForClip(document.pathConstraints ?? [], clip.id)
+  const routes = options.routes ?? document.bezierRoutes
+  const revision = options.revision
+  const checkpoints = options.checkpoints
+    ?? (revision !== undefined && revision !== ''
+      ? retainedDampedCheckpointsFor(revision, clip.id)
+      : undefined)
+  return {
+    ...options,
+    ...(pathConstraints.length > 0 ? { pathConstraints } : {}),
+    ...(options.pathConstraints !== undefined && pathConstraints.length === 0
+      ? { pathConstraints }
+      : {}),
+    ...(routes === undefined ? {} : { routes }),
+    ...(revision === undefined ? {} : { revision }),
+    ...(checkpoints === undefined || checkpoints.length === 0
+      ? {}
+      : { checkpoints }),
+  }
+}
+
+/**
+ * Options bag for `sampleClipCameraWithRigs` sourced from the persisted
+ * document collections (rigs + routes + clip-scoped constraints), with
+ * retained checkpoints when `revision` fences them (1.17 threading).
+ */
+export function documentClipCameraOptions(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  revision?: string,
+): {
+  readonly rigs?: readonly CameraRigRecord[]
+  readonly routes?: readonly BezierPathRecord[]
+  readonly pathConstraints?: readonly PathConstraintRecord[]
+  readonly revision?: string
+  readonly checkpoints?: readonly DampedCheckpoint[]
+} {
+  const merged = documentClipConstraintOptions(document, clip, {
+    ...(revision === undefined ? {} : { revision }),
+  })
+  return {
+    ...(document.cameraRigs === undefined ? {} : { rigs: document.cameraRigs }),
+    ...(merged.routes === undefined ? {} : { routes: merged.routes }),
+    ...(merged.pathConstraints === undefined
+      ? {}
+      : { pathConstraints: merged.pathConstraints }),
+    ...(merged.revision === undefined ? {} : { revision: merged.revision }),
+    ...(merged.checkpoints === undefined ? {} : { checkpoints: merged.checkpoints }),
+  }
+}
+
+/**
+ * M06 layer stage between base sampling and M09 constraints (shared
+ * evaluation order). With no layers (or layers disabled) the base map is
+ * returned untouched, keeping every legacy consumer byte-identical.
+ */
+function applyLayersToSampledPoses(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  frame: number,
+  basePoses: ReadonlyMap<string, LocalPose>,
+  options: ClipPathConstraintOptions = {},
+): ReadonlyMap<string, LocalPose> {
+  if (options.disableAnimationLayers === true || (clip.layers?.length ?? 0) === 0) {
+    return basePoses
+  }
+  return applyAnimationLayersToPoses(document, clip, frame, basePoses, {
+    ...(options.soloLayerIds === undefined
+      ? {}
+      : { soloLayerIds: options.soloLayerIds }),
+  }).poses
+}
+
+/**
+ * M07 nested stage (shared evaluation order: nested FIRST, then base,
+ * then layers, then constraints). With no instances (or nested evaluation
+ * disabled by session preview) every consumer keeps its exact legacy
+ * base+layers behaviour. Source clips resolve from `options.clips`, else
+ * the document's clip list, with the sampled clip winning its own id so
+ * staged drafts nest against the live document.
+ */
+function nestedEnabled(
+  clip: AnimationClip,
+  options: ClipPathConstraintOptions,
+): boolean {
+  return options.disableNestedClips !== true && (clip.instances?.length ?? 0) > 0
+}
+
+function makeNestedContext(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  options: ClipPathConstraintOptions,
+): NestedEvaluationContext {
+  const clipsById = new Map<string, AnimationClip>()
+  for (const candidate of document.clips ?? []) clipsById.set(candidate.id, candidate)
+  for (const candidate of options.clips ?? []) clipsById.set(candidate.id, candidate)
+  clipsById.set(clip.id, clip)
+  return {
+    document,
+    clipsById,
+    sampleBasePoses: (candidate, frame) =>
+      sampleClipPose(resolveClipTracks(document, candidate), frame),
+    sampleBaseProperties: (candidate, frame) =>
+      sampleClipProperties(document, candidate, frame, {
+        ...(options.registry === undefined ? {} : { registry: options.registry }),
+        ...(options.targetExists === undefined
+          ? {}
+          : { targetExists: options.targetExists }),
+      }),
+    restPoseForNode: (nodeId) => restPoseForNode(document, nodeId),
+    ...(options.registry === undefined ? {} : { registry: options.registry }),
+    ...(options.targetExists === undefined
+      ? {}
+      : { targetExists: options.targetExists }),
+    ...(options.soloLayerIds === undefined
+      ? {}
+      : { soloLayerIds: options.soloLayerIds }),
+    ...(options.disableAnimationLayers === undefined
+      ? {}
+      : { disableAnimationLayers: options.disableAnimationLayers }),
+    ...(options.nestedBudgets === undefined
+      ? {}
+      : { budgets: options.nestedBudgets }),
+  }
+}
+
+/**
+ * Composed poses at `frame`: nested (when enabled) resolves the full
+ * nested+base+layered pipeline; otherwise the legacy base+layers path.
+ * `rootTracks` reuses a caller's pre-resolved root tracks on the legacy
+ * path (the nested path resolves per source clip by construction).
+ * Exported for consumer parity checks (1.17): workspace/GIF/GLB/light
+ * paths must equal this map (plus the constraint stage) frame-for-frame.
+ */
+export function composedPosesAt(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  frame: number,
+  options: ClipPathConstraintOptions,
+  rootTracks?: readonly ResolvedClipTrack[],
+): ReadonlyMap<string, LocalPose> {
+  if (nestedEnabled(clip, options)) {
+    return evaluateNestedClip(makeNestedContext(document, clip, options), clip, frame, {
+      mode: 'poses',
+    }).poses
+  }
+  const tracks = rootTracks ?? resolveClipTracks(document, clip)
+  return applyLayersToSampledPoses(
+    document,
+    clip,
+    frame,
+    sampleClipPose(tracks, frame),
+    options,
+  )
+}
+
+/** Constrained clip sample with ordered M09 diagnostics and checkpoints. */
+export interface SampledConstrainedClipPose {
+  readonly poses: ReadonlyMap<string, LocalPose>
+  readonly diagnostics: readonly PathConstraintDiagnostic[]
+  readonly checkpoints: readonly DampedCheckpoint[]
+  readonly order: readonly string[]
+  readonly details: readonly PathConstraintResolutionDetail[]
+}
+
+/**
+ * Sample a clip's base tracks at `frame`, then resolve the optional M09
+ * path/look-at/socket constraints in dependency order. Negative frames
+ * clamp to frame zero for the constraint stage (base sampling already
+ * clamps identically). Camera cuts bound damped segments. Pure: the
+ * document and clip are never mutated.
+ */
+export function sampleClipPoseWithConstraints(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  frame: number,
+  options: ClipPathConstraintOptions = {},
+): SampledConstrainedClipPose {
+  // 1.17: persisted document constraints/routes apply by default;
+  // explicit caller arrays win (see documentClipConstraintOptions).
+  options = documentClipConstraintOptions(document, clip, options)
+  const tracks = resolveClipTracks(document, clip)
+  // M07 nested first, then M06 base + layered transforms, before constraints.
+  const basePoses = composedPosesAt(document, clip, frame, options, tracks)
+  if (options.pathConstraints === undefined || options.pathConstraints.length === 0) {
+    return { poses: basePoses, diagnostics: [], checkpoints: [], order: [], details: [] }
+  }
+  const resolved = resolvePathConstraints({
+    document,
+    constraints: options.pathConstraints,
+    routes: options.routes,
+    basePoses,
+    frame: Math.max(0, frame),
+    fps: resolveClipFps(clip),
+    endFrame: clip.endFrame,
+    cutFrames: clip.cameraCuts?.map((cut) => cut.frame),
+    revision: options.revision,
+    checkpoints: options.checkpoints,
+    sampleBasePoses: (sampleFrame) =>
+      composedPosesAt(document, clip, sampleFrame, options, tracks),
+  })
+  const poses = new Map<string, LocalPose>()
+  for (const [nodeId, pose] of resolved.poses) {
+    poses.set(nodeId, {
+      position: cloneVec3(pose.position),
+      rotation: { ...pose.rotation },
+      ...(pose.scale === undefined ? {} : { scale: cloneVec3(pose.scale) }),
+    })
+  }
+  if (options.revision !== undefined && options.revision !== '') {
+    retainDampedCheckpoints(options.revision, clip.id, resolved.checkpoints)
+  }
+  return {
+    poses,
+    diagnostics: resolved.diagnostics,
+    checkpoints: resolved.checkpoints,
+    order: resolved.order,
+    details: resolved.details,
+  }
 }
 
 function vec3Within(
@@ -854,13 +1246,24 @@ export function sampleCameraPose(
   return track === undefined ? null : sampleCameraTrack(track, cameraId, frame)
 }
 
-/** Build scene pose overrides from sampled clip node poses (FL8.11). */
+/**
+ * Build scene pose overrides from sampled clip node poses (FL8.11). With
+ * `options.pathConstraints` present the M09 constraint stage resolves after
+ * the base tracks; omitted/empty options keep the legacy poses unchanged.
+ */
 export function clipPoseOverrides(
   document: ProjectDocument,
   clip: AnimationClip,
   frame: number,
+  options?: ClipPathConstraintOptions,
 ): PoseOverrideMap {
-  const poses = sampleClipPose(resolveClipTracks(document, clip), frame)
+  // 1.17: document-persisted constraints apply by default (explicit
+  // caller arrays win); nested+layered composition is unchanged.
+  const merged = documentClipConstraintOptions(document, clip, options ?? {})
+  const poses =
+    merged.pathConstraints !== undefined && merged.pathConstraints.length > 0
+      ? sampleClipPoseWithConstraints(document, clip, frame, merged).poses
+      : composedPosesAt(document, clip, frame, merged)
   const overrides = new Map<string, NodePoseOverride>()
   for (const [nodeId, pose] of poses) {
     overrides.set(nodeId, {
@@ -883,12 +1286,22 @@ export function sampleSavedCamera(
   options: {
     readonly clip?: AnimationClip
     readonly frame?: number
+    /** Optional M09 constraints resolved over the clip poses (additive). */
+    readonly pathConstraints?: readonly PathConstraintRecord[]
+    readonly routes?: readonly BezierPathRecord[]
+    readonly revision?: string
+    readonly checkpoints?: readonly DampedCheckpoint[]
   } = {},
 ): SampledClipCamera {
   const projection = cameraProjectionFor(record)
   const poseOverrides =
     options.clip !== undefined && options.frame !== undefined
-      ? clipPoseOverrides(document, options.clip, options.frame)
+      ? clipPoseOverrides(document, options.clip, options.frame, {
+          pathConstraints: options.pathConstraints,
+          routes: options.routes,
+          revision: options.revision,
+          checkpoints: options.checkpoints,
+        })
       : undefined
   const resolved = resolveSavedCameraBindingPose(document, record, {
     ...(poseOverrides === undefined ? {} : { poseOverrides }),
@@ -939,6 +1352,7 @@ export function sampleClipCamera(
   clip: AnimationClip,
   cameraId: string,
   frame: number,
+  options?: ClipPathConstraintOptions,
 ): SampledClipCamera | null {
   const tracks = resolveCameraTracks(document, clip)
   const raw = sampleCameraPose(tracks, cameraId, frame)
@@ -947,7 +1361,7 @@ export function sampleClipCamera(
   if (record === undefined || record.binding === undefined) {
     return raw
   }
-  const poseOverrides = clipPoseOverrides(document, clip, frame)
+  const poseOverrides = clipPoseOverrides(document, clip, frame, options)
   const resolved = resolveCameraBindingPose(
     document,
     record,
@@ -971,4 +1385,106 @@ export function sampleClipCamera(
     rotation: { ...resolved.rotation },
     focus: resolved.focus,
   }
+}
+
+/**
+ * Sample a clip's typed property lanes (M02) against the document and
+ * return the overlay for `frame`. Pure like the pose sampler: the base
+ * document is never mutated and repeated seeks are deterministic.
+ */
+export function clipPropertyOverlay(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  frame: number,
+  // R10 wiring (trivial wrapper options, lowpoly-modler-5pss.3.22):
+  // forward an optional composed registry + `vfx` targetExists so
+  // live-editor callers can sample seeded-particle / local-fog lanes
+  // through the merged registry exactly like `sceneRender` captures.
+  // Omitted options keep the exact default-registry behaviour.
+  // M06 additive: `soloLayerIds` / `disableAnimationLayers` are session
+  // preview state forwarded to the layer stage below the base sample.
+  options: ResolvePropertyTracksOptions & {
+    readonly soloLayerIds?: readonly string[]
+    readonly disableAnimationLayers?: boolean
+    /** M07: clips available for nested resolution (defaults to document). */
+    readonly clips?: readonly AnimationClip[]
+    /** M07 session preview escape: skip nested instances. */
+    readonly disableNestedClips?: boolean
+    /** M07 nested expansion budgets. */
+    readonly nestedBudgets?: NestedExpansionBudgets
+  } = {},
+): SampledPropertyOverlay {
+  // M07: nested property values resolve first, then base, then layers —
+  // the same order as poses, through the same evaluator.
+  if (nestedEnabled(clip, options)) {
+    return evaluateNestedClip(makeNestedContext(document, clip, options), clip, frame, {
+      mode: 'properties',
+    }).properties
+  }
+  const base = sampleClipProperties(document, clip, frame, options)
+  if (options.disableAnimationLayers === true || (clip.layers?.length ?? 0) === 0) {
+    return base
+  }
+  return applyAnimationLayersToProperties(document, clip, frame, base, {
+    ...(options.soloLayerIds === undefined
+      ? {}
+      : { soloLayerIds: options.soloLayerIds }),
+    ...(options.registry === undefined ? {} : { registry: options.registry }),
+    ...(options.targetExists === undefined
+      ? {}
+      : { targetExists: options.targetExists }),
+  }).overlay
+}
+
+/**
+ * Bake a clip's composed base + layered output into a new layer-free clip
+ * (M06), sampling the base tracks through this module's own resolver.
+ * Refuses with the bake key-budget error before producing any clip; the
+ * result carries residuals against the composed evaluation.
+ */
+export function bakeClipAnimationLayers(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  options: Omit<BakeComposedLayersOptions, 'sampleBasePoses'>,
+): ReturnType<typeof bakeComposedAnimationLayers> {
+  const tracks = resolveClipTracks(document, clip)
+  return bakeComposedAnimationLayers(document, clip, {
+    ...options,
+    sampleBasePoses: (frame) => sampleClipPose(tracks, frame),
+  })
+}
+
+/** Options for {@link bakeClipNestedClips} (M07 bake + clip resolution). */
+export interface BakeClipNestedOptions extends BakeNestedOptions {
+  /** Clips available for nested resolution (defaults to the document's). */
+  readonly clips?: readonly AnimationClip[]
+}
+
+/**
+ * Bake a clip's composed nested + base + layered output into a new
+ * flattened clip (M07), sampling through this module's own resolvers so
+ * the bake equals nested sampling by construction. Refuses codedly on
+ * invalid expansions and on the bake key budget; the result carries
+ * residuals against the composed evaluation.
+ */
+export function bakeClipNestedClips(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  options: BakeClipNestedOptions,
+): BakeNestedResult {
+  const contextOptions: ClipPathConstraintOptions = {
+    ...(options.clips === undefined ? {} : { clips: options.clips }),
+    ...(options.registry === undefined ? {} : { registry: options.registry }),
+    ...(options.targetExists === undefined
+      ? {}
+      : { targetExists: options.targetExists }),
+    ...(options.soloLayerIds === undefined
+      ? {}
+      : { soloLayerIds: options.soloLayerIds }),
+    ...(options.disableAnimationLayers === undefined
+      ? {}
+      : { disableAnimationLayers: options.disableAnimationLayers }),
+    ...(options.budgets === undefined ? {} : { nestedBudgets: options.budgets }),
+  }
+  return bakeFlattenedNestedClip(makeNestedContext(document, clip, contextOptions), clip, options)
 }

@@ -98,6 +98,45 @@ function panelStateAttributes(
       .join(','),
     'data-animation-selected-cut-frame': selectedCut?.frame ?? '',
     'data-animation-selected-cut-camera-id': selectedCut?.cameraId ?? '',
+    // M05 grouped-editing session state (never persisted).
+    'data-animation-shot-count': controller.shotRegions.length,
+    'data-animation-selected-shot-id':
+      controller.selectedShot?.derivedId ?? controller.selectedShotId ?? '',
+    'data-animation-playback-speed': controller.playbackSpeed,
+    'data-animation-selected-key-set-count': controller.selectedKeys.length,
+    'data-animation-collapsed-folder-count': controller.collapsedGroupIds.size,
+    'data-animation-locked-row-count': controller.lockedRowKeys.size,
+  }
+}
+
+/**
+ * M05 keyboard transport at the timeline root: frame stepping and speed
+ * keys delegate to the shared controller. Events from form fields (the
+ * scrub range, drafts) and from key buttons (whose arrows nudge that key)
+ * keep their existing behavior — the controller refuses those targets.
+ */
+function timelineTransportKeyDown(
+  controller: AnimationTimelineController,
+  event: KeyboardEvent<HTMLElement>,
+): void {
+  const target = event.target
+  const formField =
+    target instanceof Element &&
+    target.closest('input, select, textarea, [contenteditable="true"]') !== null
+  const keyTarget =
+    target instanceof Element &&
+    target.closest('[data-animation-key-frame]') !== null
+  const handled = controller.handleTransportKeyDown({
+    key: event.key,
+    shiftKey: event.shiftKey,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    altKey: event.altKey,
+    formField,
+    keyTarget,
+  })
+  if (handled) {
+    event.preventDefault()
   }
 }
 
@@ -549,6 +588,7 @@ export function AnimationTimelineDock({
       data-animation-timeline=""
       {...panelStateAttributes(controller)}
       style={style}
+      onKeyDown={(event) => timelineTransportKeyDown(controller, event)}
     >
       <LiveTimelinePanelAttributes controller={controller} sectionRef={sectionRef} />
       <div
@@ -576,6 +616,7 @@ export default function AnimationTimeline(
       aria-label="Animation timeline"
       data-animation-timeline=""
       {...panelStateAttributes(controller)}
+      onKeyDown={(event) => timelineTransportKeyDown(controller, event)}
     >
       <LiveTimelinePanelAttributes controller={controller} sectionRef={sectionRef} />
       <AnimationTimelineTransport controller={controller} />

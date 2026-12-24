@@ -16,8 +16,10 @@ import {
 import { createBoxMesh, createCylinderMesh } from './primitives'
 import { EditorSession } from './session'
 import {
+  duplicateGroup,
   duplicatePart,
   duplicatePartEdit,
+  mirrorGroup,
   mirrorPart,
   mirrorPartEdit,
   type MirrorAxis,
@@ -803,5 +805,155 @@ describe('copyPart with imported images owned outside the part', () => {
       if (copiedFace === undefined) continue
       expect(copiedFace.uvs).toEqual([...sourceFace.uvs].reverse())
     }
+  })
+})
+
+describe('copyPart modlerCinematic routing (A1 phase 1)', () => {
+  const cinematicAnnotation = {
+    version: 1,
+    role: 'fin',
+    ownerId: GROUP_ID,
+    targetIds: [SOURCE_ID, 'outside-part'],
+    cueId: 'cue-1',
+    fixture: 'cinematic-i0',
+    semanticId: 'fin',
+  }
+
+  function cinematicDocument() {
+    const document = sourceDocument()
+    const part = document.parts[0]
+    return {
+      ...document,
+      parts: [{ ...part, extras: { keep: 1, modlerCinematic: cinematicAnnotation } }],
+    }
+  }
+
+  it('duplicatePart remaps self-references to the copy by default; other refs stay verbatim', () => {
+    const start = cinematicDocument()
+    const result = duplicatePart(start, SOURCE_ID)
+
+    assertValidProjectDocument(result.document)
+    expect(result.partId).toBe(`${SOURCE_ID}-copy`)
+    expect(findPart(result.document, result.partId).extras).toEqual({
+      keep: 1,
+      modlerCinematic: {
+        ...cinematicAnnotation,
+        targetIds: [`${SOURCE_ID}-copy`, 'outside-part'],
+      },
+    })
+    // Source record untouched.
+    expect(findPart(start, SOURCE_ID).extras).toEqual({
+      keep: 1,
+      modlerCinematic: cinematicAnnotation,
+    })
+  })
+
+  it('duplicatePart applies a caller idMap, with the self-mapping winning conflicts', () => {
+    const start = cinematicDocument()
+    const result = duplicatePart(start, SOURCE_ID, {
+      id: 'part-fin-copy2',
+      idMap: {
+        [GROUP_ID]: 'group-copy',
+        'outside-part': 'outside-copy',
+        [SOURCE_ID]: 'wrong-id',
+      },
+    })
+
+    expect(findPart(result.document, 'part-fin-copy2').extras).toEqual({
+      keep: 1,
+      modlerCinematic: {
+        ...cinematicAnnotation,
+        ownerId: 'group-copy',
+        targetIds: ['part-fin-copy2', 'outside-copy'],
+      },
+    })
+  })
+
+  it('mirrorPart remaps self-references the same way', () => {
+    const start = cinematicDocument()
+    const result = mirrorPart(start, SOURCE_ID, 'x', { id: 'part-fin-mirror' })
+
+    expect(findPart(result.document, 'part-fin-mirror').extras).toEqual({
+      keep: 1,
+      modlerCinematic: {
+        ...cinematicAnnotation,
+        targetIds: ['part-fin-mirror', 'outside-part'],
+      },
+    })
+  })
+
+  it('duplicateGroup/mirrorGroup remap subtree-internal references on groups and parts', () => {
+    const start = {
+      ...cinematicDocument(),
+      groups: [{
+        ...sourceDocument().groups[0],
+        extras: {
+          modlerCinematic: {
+            version: 1, role: 'body', targetIds: [SOURCE_ID, 'outside-part'],
+          },
+        },
+      }],
+    }
+    const idBySourceId = new Map<string, string>([
+      [GROUP_ID, 'group-copy'],
+      [SOURCE_ID, 'part-copy'],
+    ])
+
+    const duplicated = duplicateGroup(start, GROUP_ID, { idBySourceId })
+    assertValidProjectDocument(duplicated.document)
+    expect(duplicated.document.groups.find((g) => g.id === 'group-copy')!.extras).toEqual({
+      modlerCinematic: {
+        version: 1, role: 'body', targetIds: ['part-copy', 'outside-part'],
+      },
+    })
+    expect(findPart(duplicated.document, 'part-copy').extras).toEqual({
+      keep: 1,
+      modlerCinematic: {
+        ...cinematicAnnotation,
+        ownerId: 'group-copy',
+        targetIds: ['part-copy', 'outside-part'],
+      },
+    })
+
+    const mirrored = mirrorGroup(start, GROUP_ID, 'y', {
+      idBySourceId: new Map<string, string>([
+        [GROUP_ID, 'group-mirror'],
+        [SOURCE_ID, 'part-mirror'],
+      ]),
+    })
+    expect(findPart(mirrored.document, 'part-mirror').extras).toEqual({
+      keep: 1,
+      modlerCinematic: {
+        ...cinematicAnnotation,
+        ownerId: 'group-mirror',
+        targetIds: ['part-mirror', 'outside-part'],
+      },
+    })
+    // Sources untouched by either copy.
+    expect(findPart(start, SOURCE_ID).extras).toEqual({
+      keep: 1,
+      modlerCinematic: cinematicAnnotation,
+    })
+  })
+
+  it('invalid annotations and annotation-free copies keep the previous verbatim behaviour', () => {
+    const invalid = {
+      ...cinematicDocument(),
+      parts: [{
+        ...sourceDocument().parts[0],
+        extras: {
+          keep: 2,
+          modlerCinematic: { version: 2, role: 'fin', targetIds: SOURCE_ID },
+        },
+      }],
+    }
+    const invalidCopy = duplicatePart(invalid, SOURCE_ID, { id: 'part-invalid-copy' })
+    expect(findPart(invalidCopy.document, 'part-invalid-copy').extras).toEqual({
+      keep: 2,
+      modlerCinematic: { version: 2, role: 'fin', targetIds: SOURCE_ID },
+    })
+
+    const plain = duplicatePart(sourceDocument(), SOURCE_ID)
+    expect(findPart(plain.document, plain.partId).extras).toBeUndefined()
   })
 })

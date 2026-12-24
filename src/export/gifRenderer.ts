@@ -23,9 +23,12 @@
 import * as THREE from 'three'
 import type { AnimationClip } from '../editor/animationTypes'
 import {
+  clipPoseOverrides,
+  documentClipCameraOptions,
   resolveClipTracks,
   sampleClipPose,
 } from '../editor/animationPose'
+import { pathConstraintsForClip } from '../editor/pathConstraints'
 import type { ProjectDocument } from '../editor/document'
 import { evaluateTextureKeys } from '../editor/textureKeys'
 import { DocumentScene } from '../viewport/sceneObjects'
@@ -631,7 +634,19 @@ export async function openGifCaptureSession(
     }
   }
 
+  // 1.17 (C1): GIF frames sample the same composed pipeline as
+  // workspace/render/export paths — nested instances → base → ordered
+  // layers → path constraints (document defaults inside
+  // clipPoseOverrides), incl. layer/instance-only nodes. Plain clips
+  // keep the cached-track fast path (identical poses).
   const tracks = resolveClipTracks(snapshot.document, snapshot.clip)
+  const needsComposed = (snapshot.clip.layers?.length ?? 0) > 0
+    || (snapshot.clip.instances?.length ?? 0) > 0
+    || pathConstraintsForClip(snapshot.document.pathConstraints ?? [], snapshot.clip.id).length > 0
+  const sampleLayeredPoses = (frame: number) =>
+    needsComposed
+      ? clipPoseOverrides(snapshot.document, snapshot.clip, frame)
+      : sampleClipPose(tracks, frame)
   const hiddenPartIds = new Set(snapshot.hiddenPartIds)
 
   if (source.kind === 'fit') {
@@ -648,7 +663,7 @@ export async function openGifCaptureSession(
       union = new THREE.Box3()
       for (const sample of plan.schedule.samples) {
         throwIfAborted(options.signal)
-        const poses: PoseOverrideMap = sampleClipPose(tracks, sample.sourceFrame)
+        const poses: PoseOverrideMap = sampleLayeredPoses(sample.sourceFrame)
         const bounds = boundsAt(poses)
         if (bounds === null) {
           throw new Error('Cannot export a GIF without visible parts.')
@@ -686,6 +701,9 @@ export async function openGifCaptureSession(
         ...(restBounds === null ? {} : { clipBounds: restBounds }),
         clip: snapshot.clip,
         frame: firstSourceFrame,
+        // R2: rigged sequence/animated cameras resolve through the
+        // shared rig evaluator, exactly like live sampling.
+        cameraRigOptions: documentClipCameraOptions(snapshot.document, snapshot.clip),
       })
     } else {
       explicitShot = resolveShotSourceCamera(source, {
@@ -767,7 +785,11 @@ export async function openGifCaptureSession(
       snapshot.clip,
       plan.schedule.samples[0].sourceFrame,
     )
-    documentScene.sync(activeRenderDocument, sampleClipPose(tracks, plan.schedule.samples[0].sourceFrame))
+    // R04: keyed light lanes sample at the same frame as poses in captures.
+    documentScene.sync(activeRenderDocument, sampleLayeredPoses(plan.schedule.samples[0].sourceFrame), {
+      clip: snapshot.clip,
+      frame: plan.schedule.samples[0].sourceFrame,
+    })
 
     let pivotGroup: THREE.Group | null = null
     let camera: THREE.OrthographicCamera | THREE.PerspectiveCamera
@@ -832,6 +854,7 @@ export async function openGifCaptureSession(
           : { clipBounds: explicitClipBounds }),
         clip: snapshot.clip,
         frame,
+        cameraRigOptions: documentClipCameraOptions(snapshot.document, snapshot.clip),
       })
       if (resolved === null) {
         throw new Error('Cannot resolve the selected GIF camera.')
@@ -847,12 +870,18 @@ export async function openGifCaptureSession(
       const captureStarted = nowMs()
       const frameCamera = resolveFrameCamera(frame)
       const keyedDocument = evaluateTextureKeys(snapshot.document, snapshot.clip, frame)
-      const framePose = sampleClipPose(tracks, frame)
+      const framePose = sampleLayeredPoses(frame)
       if (keyedDocument !== activeRenderDocument) {
         activeRenderDocument = keyedDocument
-        activeDocumentScene.sync(keyedDocument, framePose)
+        activeDocumentScene.sync(keyedDocument, framePose, {
+          clip: snapshot.clip,
+          frame,
+        })
       } else {
-        activeDocumentScene.applyPose(snapshot.document, framePose)
+        activeDocumentScene.applyPose(snapshot.document, framePose, {
+          clip: snapshot.clip,
+          frame,
+        })
       }
       if (activePivotGroup !== null) {
         activePivotGroup.updateMatrixWorld(true)

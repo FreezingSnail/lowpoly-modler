@@ -2,7 +2,8 @@
  * Pure planner for animated-GIF clip export.
  *
  * The planner freezes every decision that does not need pixels: which clip is
- * eligible, which authored integer frames are sampled at `ANIMATION_FPS`,
+ * eligible, which authored integer frames are sampled at the clip's authored
+ * rate (M01: 24 fps for legacy clips, otherwise the clip's validated `fps`),
  * holds per source interval, the GIF centisecond delay schedule after speed
  * scaling, repeat metadata, the download filename and per-frame sanity
  * limits. The capture renderer and the encoder consume only a validated plan,
@@ -21,13 +22,26 @@
  * repeat the duplicate return start is omitted. Holds are built from traveled
  * source intervals before cumulative presentation boundaries are quantized to
  * GIF centiseconds after rational speed scaling. Each per-frame delay is
- * derived by subtraction, so 24 fps distributes 4/5 cs delays with no
- * cumulative drift (24 frames total exactly 100 cs = 1.00 s). Keys are never
- * rewritten and an open loop seam is never repaired.
+ * derived by subtraction, so delays distribute with no cumulative drift (24
+ * frames at 24 fps total exactly 100 cs = 1.00 s; 60 frames at 60 fps also
+ * total exactly 100 cs, with 1/2 cs delays alternating). Keys are never
+ * rewritten and an open loop seam is never repaired. Sampling stays on the
+ * integer frame-step model: a requested fps must divide the authored rate
+ * exactly (see `gifFpsPresetsForSourceRate`); fractional output resampling
+ * lives in `editor/clipClock` and is not silently approximated here. The
+ * plan reports the resulting centisecond quantization explicitly and never
+ * promises a uniform output frame rate.
  */
 
 import type { AnimationClip } from '../editor/animationTypes'
 import { ANIMATION_FPS } from '../editor/animationTypes'
+import {
+  buildTimestampQuantizationReport,
+  resolveClipFps,
+  roundRatioHalfUp,
+  type ClipFps,
+  type TimestampQuantizationReport,
+} from '../editor/clipClock'
 import { resolveClipTracks } from '../editor/animationPose'
 import type { ProjectDocument } from '../editor/document'
 import {
@@ -37,6 +51,7 @@ import {
 import type { GifAlphaPolicy } from './gifEncoder'
 
 export type { GifAlphaPolicy } from './gifEncoder'
+export type { TimestampQuantizationReport } from '../editor/clipClock'
 
 /** Global GIF palette budget presets: low and high color counts. */
 export const GIF_PALETTE_BUDGETS = [
@@ -110,11 +125,34 @@ export const GIF_FRAME_STEPS = [1, 2, 3, 4, 6, 8, 12, 24] as const
 export type GifFrameStep = (typeof GIF_FRAME_STEPS)[number]
 
 /**
- * Supported sampling FPS presets, expressed as divisors of the authored 24
- * fps source. Each maps to an equivalent frame step (`24 / fps`).
+ * Supported sampling FPS presets for a legacy 24 fps source, expressed as
+ * divisors of 24. Each maps to an equivalent frame step (`24 / fps`).
+ * Non-24 authored rates use {@link gifFpsPresetsForSourceRate} instead;
+ * this export stays the 24 fps list for legacy callers/tests.
  */
 export const GIF_FPS_PRESETS = [24, 12, 8, 6, 4, 3, 2, 1] as const
 export type GifFpsPreset = (typeof GIF_FPS_PRESETS)[number]
+
+/**
+ * Sampling fps presets that divide an authored source rate exactly,
+ * descending from the source rate itself to 1 (e.g. 60 ->
+ * 60, 30, 20, 15, 12, 10, 6, 5, 4, 3, 2, 1). Only these rates are
+ * representable on the integer frame-step model used here.
+ */
+export function gifFpsPresetsForSourceRate(sourceRate: number): number[] {
+  if (!Number.isSafeInteger(sourceRate) || sourceRate < 1) {
+    throw new Error(
+      `GIF source rate must be a positive integer; received ${sourceRate}.`,
+    )
+  }
+  const presets: number[] = []
+  for (let fps = sourceRate; fps >= 1; fps -= 1) {
+    if (sourceRate % fps === 0) {
+      presets.push(fps)
+    }
+  }
+  return presets
+}
 
 /** Default sampling step: capture every authored frame. */
 export const DEFAULT_GIF_FRAME_STEP = 1
@@ -173,7 +211,8 @@ export interface GifExportSettingsInput {
    */
   readonly frameStep?: number
   /**
-   * Supported sampling FPS preset (a divisor of 24). Maps to an equivalent
+   * Supported sampling FPS preset (a divisor of the clip's authored rate:
+   * 24 for legacy clips, otherwise the clip `fps`). Maps to an equivalent
    * frame step; supplying both `fps` and `frameStep` requires agreement.
    */
   readonly fps?: number
@@ -218,7 +257,7 @@ export interface GifScheduleSample {
 
 /** Rational presentation clock shared with future codecs. */
 export interface GifPresentationClock {
-  /** Authored source ticks per source second (24 at the clip frame rate). */
+  /** Authored source ticks per source second (the clip's validated fps). */
   readonly sourceTicksPerSecond: number
   /** Output speed as an exact reduced rational. */
   readonly speedNumerator: number
@@ -252,7 +291,15 @@ export interface GifSampleSchedule {
   readonly startFrame: number
   readonly endFrame: number
   readonly frameStep: number
-  /** Sampling cadence before speed scaling (`24 / frameStep`). */
+  /** Authored clip rate the schedule samples from (24 for legacy clips). */
+  readonly authoredFps: ClipFps
+  /**
+   * Requested sampling rate before speed scaling (`authoredFps / frameStep`):
+   * what the caller asked the encoder to sample at. Distinct from the
+   * authored rate and from any rate a player may actually present.
+   */
+  readonly requestedOutputFps: number
+  /** Sampling cadence before speed scaling (`authoredFps / frameStep`). */
   readonly sampledFps: number
   /** Effective output cadence after speed scaling (`sampledFps * speed`). */
   readonly effectiveFps: number
@@ -275,10 +322,21 @@ export interface GifExportPlan {
   readonly alphaPolicy: GifAlphaPolicy
   /** Sampling step; sampled frames are held for this many frame intervals. */
   readonly frameStep: number
-  /** Sampling cadence before speed scaling (`24 / frameStep`). */
+  /** Authored clip rate (24 for legacy clips). */
+  readonly authoredFps: ClipFps
+  /** Requested sampling rate before speed scaling (`authoredFps / frameStep`). */
+  readonly requestedOutputFps: number
+  /** Sampling cadence before speed scaling (`authoredFps / frameStep`). */
   readonly fps: number
   /** Effective output cadence after speed scaling (`fps * speed`). */
   readonly effectiveFps: number
+  /**
+   * Centisecond quantization report for `delaysCs` (M01): exact vs
+   * quantized total duration and worst boundary error.
+   * `uniformRateGuaranteed` is false — alternating delays are not a
+   * uniform frame rate and none is promised.
+   */
+  readonly quantization: TimestampQuantizationReport
   /** Trimmed source range start, inclusive. */
   readonly startFrame: number
   /** Trimmed source range end: exclusive loop endpoint, inclusive one-shot. */
@@ -470,46 +528,71 @@ export function normalizeGifDimensions(input: {
   return { width, height }
 }
 
-/**
- * Convert a supported sampling FPS preset to its equivalent frame step.
- * Presets are the positive divisors of the authored 24 fps base.
- */
-export function gifFrameStepForFps(fps: number): number {
-  if (!Number.isSafeInteger(fps) || fps < 1 || ANIMATION_FPS % fps !== 0) {
+function assertSourceRate(sourceRate: number): number {
+  if (!Number.isSafeInteger(sourceRate) || sourceRate < 1) {
     throw new Error(
-      `GIF frame rate must be one of the divisors of ${ANIMATION_FPS} fps (${GIF_FPS_PRESETS.join(', ')}); received ${fps}.`,
+      `GIF source rate must be a positive integer; received ${sourceRate}.`,
     )
   }
-  return ANIMATION_FPS / fps
+  return sourceRate
 }
 
 /**
- * Equivalent sampling cadence for a frame step (`24 / step`). Preset steps
- * map exactly onto `GIF_FPS_PRESETS`.
+ * Convert a supported sampling FPS preset to its equivalent frame step.
+ * Presets are the positive divisors of the authored source rate (24 by
+ * default, preserving legacy callers).
  */
-export function gifFpsForFrameStep(frameStep: number): number {
+export function gifFrameStepForFps(
+  fps: number,
+  sourceRate: number = ANIMATION_FPS,
+): number {
+  const source = assertSourceRate(sourceRate)
+  if (!Number.isSafeInteger(fps) || fps < 1 || source % fps !== 0) {
+    throw new Error(
+      `GIF frame rate must be one of the divisors of ${source} fps (${gifFpsPresetsForSourceRate(source).join(', ')}); received ${fps}.`,
+    )
+  }
+  return source / fps
+}
+
+/**
+ * Equivalent sampling cadence for a frame step (`sourceRate / step`).
+ * Preset steps map exactly onto the source rate's fps presets.
+ */
+export function gifFpsForFrameStep(
+  frameStep: number,
+  sourceRate: number = ANIMATION_FPS,
+): number {
+  const source = assertSourceRate(sourceRate)
   if (!Number.isSafeInteger(frameStep) || frameStep < 1) {
     throw new Error(
       `GIF frame step must be a positive integer; received ${frameStep}.`,
     )
   }
-  return ANIMATION_FPS / frameStep
+  return source / frameStep
 }
 
 /** Effective output cadence after rational speed scaling. */
-export function gifEffectiveFps(frameStep: number, speed: number): number {
-  return gifFpsForFrameStep(frameStep) * speed
+export function gifEffectiveFps(
+  frameStep: number,
+  speed: number,
+  sourceRate: number = ANIMATION_FPS,
+): number {
+  return gifFpsForFrameStep(frameStep, sourceRate) * speed
 }
 
 /**
- * Normalize the FPS preset / frame-step cadence. `frameStep` keeps legacy
- * callers; `fps` accepts supported divisors of 24. Supplying both requires
- * them to describe the same cadence.
+ * Normalize the FPS preset / frame-step cadence against an authored source
+ * rate (24 by default). `frameStep` keeps legacy callers; `fps` accepts
+ * supported divisors of the source rate. Supplying both requires them to
+ * describe the same cadence.
  */
 export function normalizeGifCadence(input: {
   readonly frameStep?: number
   readonly fps?: number
+  readonly sourceRate?: number
 }): { frameStep: number; fps: number } {
+  const sourceRate = assertSourceRate(input.sourceRate ?? ANIMATION_FPS)
   let frameStep: number | undefined
   if (input.frameStep !== undefined) {
     if (!Number.isSafeInteger(input.frameStep) || input.frameStep < 1) {
@@ -520,7 +603,7 @@ export function normalizeGifCadence(input: {
     frameStep = input.frameStep
   }
   if (input.fps !== undefined) {
-    const fpsStep = gifFrameStepForFps(input.fps)
+    const fpsStep = gifFrameStepForFps(input.fps, sourceRate)
     if (input.frameStep !== undefined && input.frameStep !== fpsStep) {
       throw new Error(
         `GIF settings conflict: ${input.fps} fps maps to frame step ${fpsStep}, which does not match frame step ${input.frameStep}.`,
@@ -534,7 +617,7 @@ export function normalizeGifCadence(input: {
     fps:
       input.fps !== undefined
         ? input.fps
-        : ANIMATION_FPS / resolvedStep,
+        : sourceRate / resolvedStep,
   }
 }
 
@@ -803,7 +886,10 @@ export function gifSampleSchedule(
   } = {},
 ): GifSampleSchedule {
   const { startFrame, endFrame } = normalizeGifRange(clip, options)
-  const cadence = normalizeGifCadence(options)
+  // Authored rate drives every tick/second conversion below (M01);
+  // legacy clips without `fps` resolve to exactly 24 here.
+  const authoredFps = resolveClipFps(clip)
+  const cadence = normalizeGifCadence({ ...options, sourceRate: authoredFps })
   const speed = normalizeGifSpeed(options.speed)
   const direction = options.direction ?? DEFAULT_GIF_DIRECTION
   if (
@@ -823,7 +909,7 @@ export function gifSampleSchedule(
     repeat,
     direction,
   )
-  const ticksPerSecond = (ANIMATION_FPS * speed.numerator) / speed.denominator
+  const ticksPerSecond = (authoredFps * speed.numerator) / speed.denominator
   let cursor = 0
   const samples: GifScheduleSample[] = held.map(({ sourceFrame, holdTicks }) => {
     if (!Number.isSafeInteger(holdTicks) || holdTicks < 1) {
@@ -848,7 +934,7 @@ export function gifSampleSchedule(
     sourceFrames: samples.map((sample) => sample.sourceFrame),
     holdsTicks: samples.map((sample) => sample.holdTicks),
     clock: {
-      sourceTicksPerSecond: ANIMATION_FPS,
+      sourceTicksPerSecond: authoredFps,
       speedNumerator: speed.numerator,
       speedDenominator: speed.denominator,
       speed: speed.value,
@@ -861,15 +947,15 @@ export function gifSampleSchedule(
     startFrame,
     endFrame,
     frameStep: cadence.frameStep,
+    authoredFps,
+    requestedOutputFps: sampledFps,
     sampledFps,
     effectiveFps,
   }
 }
 
 function roundPositiveRatio(numerator: bigint, denominator: bigint): number {
-  const quotient = numerator / denominator
-  const remainder = numerator % denominator
-  return Number(remainder * 2n >= denominator ? quotient + 1n : quotient)
+  return Number(roundRatioHalfUp(numerator, denominator))
 }
 
 /** GIF graphic-control delays are 16-bit centiseconds. */
@@ -878,7 +964,7 @@ export const MAX_GIF_DELAY_CS = 65535
 /**
  * Quantize cumulative source-tick boundaries to GIF centiseconds after
  * rational speed scaling, then subtract consecutive boundaries per sample.
- * Boundaries use exact rational arithmetic (`round(ticks * 100 / (24 * speed))`)
+ * Boundaries use exact rational arithmetic (`round(ticks * 100 / (authoredFps * speed))`)
  * so total duration never drifts. A zero/negative delay or one beyond the
  * 16-bit GIF field is rejected rather than clamped.
  */
@@ -974,14 +1060,29 @@ export function gifSampleFrames(
 }
 
 /**
+ * Cumulative centisecond boundary for a frame count at `fps`. Integer
+ * rates (every authored/output rate in practice) use exact BigInt
+ * half-up rounding; a fractional legacy `fps` falls back to `Math.round`.
+ */
+function boundaryCs(frameCount: number, fps: number): number {
+  if (Number.isSafeInteger(fps) && Number.isSafeInteger(frameCount)) {
+    return Number(
+      roundRatioHalfUp(BigInt(frameCount) * 100n, BigInt(fps)),
+    )
+  }
+  return Math.round((frameCount * 100) / fps)
+}
+
+/**
  * Per-frame GIF delays for stepped sampling, in centiseconds. Delay[i] holds
  * sample i until the next sampled authored frame; the last sample is held
  * until `durationFrames` (repeat: `endFrame`; play-once: `endFrame + 1`).
  * Boundaries are quantized cumulatively as `round(frame * 100 / fps)` and
  * each delay is the subtraction of consecutive boundaries, so the delays
  * always sum to the authored clip duration even when the sampled frames are
- * not spaced evenly against 24 fps (for example endFrame 25, step 8:
- * frames 0,8,16,24 total exactly 104 cs).
+ * not spaced evenly against the source rate (for example endFrame 25 at
+ * 24 fps, step 8: frames 0,8,16,24 total exactly 104 cs). `fps` defaults
+ * to the legacy 24; authored-clip callers pass the clip rate explicitly.
  */
 export function gifSampleDelays(
   sampleFrames: readonly number[],
@@ -1019,7 +1120,7 @@ export function gifSampleDelays(
       index + 1 < sampleFrames.length
         ? sampleFrames[index + 1]
         : durationFrames
-    const boundary = Math.round((boundaryFrame * 100) / fps)
+    const boundary = boundaryCs(boundaryFrame, fps)
     delays.push(Math.max(1, boundary - previousBoundary))
     previousBoundary = boundary
   }
@@ -1030,7 +1131,7 @@ export function gifSampleDelays(
  * Per-frame delays in centiseconds from cumulative boundary quantization:
  * delay[i] = round((i+1) * 100 / fps) - round(i * 100 / fps). The delays
  * always sum to round(frameCount * 100 / fps), so the total duration never
- * drifts from the authored time base.
+ * drifts from the authored time base. `fps` defaults to the legacy 24.
  */
 export function gifDelaySchedule(
   frameCount: number,
@@ -1047,7 +1148,7 @@ export function gifDelaySchedule(
   const delays: number[] = []
   let previousBoundary = 0
   for (let index = 0; index < frameCount; index += 1) {
-    const boundary = Math.round(((index + 1) * 100) / fps)
+    const boundary = boundaryCs(index + 1, fps)
     delays.push(Math.max(1, boundary - previousBoundary))
     previousBoundary = boundary
   }
@@ -1086,6 +1187,16 @@ export function planGifExport(
   const clip = document.clips.find((candidate) => candidate.id === clipId)
   if (clip === undefined) {
     throw new Error('That animation clip no longer exists in this project.')
+  }
+
+  // Authored rate validation (M01) rides the same wrapped error: an
+  // unsupported stored fps rejects here instead of planning delays at 24.
+  try {
+    resolveClipFps(clip)
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : 'The animation clip is invalid.'
+    throw new Error(`Cannot export clip "${clip.name}": ${message}`)
   }
 
   // Resolution validates every track (unknown nodes, duplicate/out-of-range
@@ -1141,6 +1252,25 @@ export function planGifExport(
   const delaysCs = gifScheduleDelays(schedule)
   const totalDelayCs = delaysCs.reduce((sum, delay) => sum + delay, 0)
 
+  // Quantization report (M01): exact cumulative boundaries vs the shipped
+  // centisecond boundaries. Reported, never smoothed away; no uniform
+  // output frame rate is implied by alternating delays.
+  const exactBoundariesSeconds: number[] = []
+  const quantizedBoundariesSeconds: number[] = []
+  let exactCursorTicks = 0
+  let quantizedCursorCs = 0
+  for (let index = 0; index < schedule.samples.length; index += 1) {
+    exactCursorTicks += schedule.samples[index].holdTicks
+    quantizedCursorCs += delaysCs[index]
+    exactBoundariesSeconds.push(exactCursorTicks / schedule.clock.ticksPerSecond)
+    quantizedBoundariesSeconds.push(quantizedCursorCs / 100)
+  }
+  const quantization = buildTimestampQuantizationReport(
+    exactBoundariesSeconds,
+    quantizedBoundariesSeconds,
+    0.01,
+  )
+
   return {
     clip,
     clipId: clip.id,
@@ -1153,8 +1283,11 @@ export function planGifExport(
     dither,
     alphaPolicy,
     frameStep: schedule.frameStep,
+    authoredFps: schedule.authoredFps,
+    requestedOutputFps: schedule.requestedOutputFps,
     fps: schedule.sampledFps,
     effectiveFps: schedule.effectiveFps,
+    quantization,
     startFrame: schedule.startFrame,
     endFrame: schedule.endFrame,
     direction: schedule.direction,

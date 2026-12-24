@@ -12,6 +12,7 @@ import {
 import type { AnimationClip } from '../editor/animationTypes'
 import { createBoxMesh } from '../editor/primitives'
 import {
+  clipPoseOverrides,
   resolveClipTracks,
   sampleClipPose,
 } from '../editor/animationPose'
@@ -397,6 +398,52 @@ describe('captureAnimationGifFrames', () => {
 
     expect(fake.disposed).toBe(true)
     expect(fake.contextLost).toBe(true)
+  })
+
+  it('samples layered poses per frame (M06 repair parity with clipPoseOverrides)', async () => {
+    stubCanvas()
+    const { document: base, clip: sourceClip } = animatedFixture()
+    const clip: AnimationClip = {
+      ...sourceClip,
+      layers: [
+        {
+          id: 'layer-shift',
+          name: 'Shift',
+          mode: 'additive',
+          weight: 1,
+          tracks: [
+            {
+              nodeId: 'part-door',
+              keys: [
+                { frame: 0, position: { x: 0, y: 2, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+                { frame: 8, position: { x: 0, y: 2, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+              ],
+              referencePose: {
+                position: { x: 0, y: 0, z: 0 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+            },
+          ],
+        },
+      ],
+    }
+    const document: ProjectDocument = { ...base, clips: [clip] }
+    const snapshot = snapshotFor(document, clip)
+    const fake = new FakeRenderer()
+    const result = await captureAnimationGifFrames(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    const door = document.parts.find((part) => part.id === 'part-door')!
+    result.frames.forEach((frame, index) => {
+      const expected = createPartWorldMatrix(
+        door,
+        document,
+        clipPoseOverrides(document, clip, frame.frame),
+      )
+      expect(fake.localMatricesByFrame[index].get('part-door')).toEqual([
+        ...expected.elements,
+      ])
+    })
   })
 
   it('releases resources on cancellation between frames and permits a rerun', async () => {

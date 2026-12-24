@@ -21,6 +21,7 @@ import AnimationTimeline, {
   type AnimationTimelineProps,
 } from './AnimationTimeline'
 import { AnimationWorkspaceController } from './animationWorkspace'
+import { EditorSession } from '../editor/session'
 
 const IDENTITY = { x: 0, y: 0, z: 0, w: 1 }
 
@@ -1545,5 +1546,395 @@ describe('AnimationTimeline long clips and many tracks', () => {
     expect(ticks).toBeLessThanOrEqual(41)
     expect(markup).toContain('data-animation-frame="5000"')
     expect(markup).not.toContain('NaN')
+  })
+})
+
+describe('M05 grouped timeline editing and shot regions', () => {
+  function m05Fixture(loop = false, fps?: AnimationClip['fps']) {
+    const group = createGroup({ id: 'group-rig', name: 'Rig' })
+    const door = createPart({ id: 'part-door', name: 'Door', parentGroupId: group.id })
+    const arm = createPart({ id: 'part-arm', name: 'Arm', parentGroupId: group.id })
+    const clip: AnimationClip = {
+      id: 'clip-m05',
+      name: 'M05',
+      endFrame: 72,
+      loop,
+      ...(fps === undefined ? {} : { fps }),
+      tracks: [
+        { nodeId: 'part-door', keys: [key(0, 0), key(12, 1), key(24, 2), key(48, 3)] },
+        { nodeId: 'part-arm', keys: [key(24, 4), key(60, 5)] },
+        // Keyed group row so the folder itself renders as a track folder.
+        { nodeId: 'group-rig', keys: [key(0, 6)] },
+      ],
+      cameraCuts: [
+        { frame: 0, cameraId: 'camera-wide', id: 'shot-open', name: 'Open' },
+        { frame: 24, cameraId: 'camera-hero', id: 'shot-push', name: 'Push' },
+        { frame: 48, cameraId: 'camera-wide', id: 'shot-return', name: 'Return' },
+      ],
+      markers: [{ id: 'm-snap', name: 'Snap target', frame: 26 }],
+    }
+    const document = createProject({
+      groups: [group],
+      parts: [door, arm],
+      cameras: [
+        { id: 'camera-wide', name: 'Wide', position: { x: 0, y: 1, z: 10 }, target: { x: 0, y: 0, z: 0 }, projection: 'perspective', fovDegrees: 50 },
+        { id: 'camera-hero', name: 'Hero', position: { x: 0, y: 1, z: 5 }, target: { x: 0, y: 0, z: 0 }, projection: 'perspective', fovDegrees: 50 },
+      ],
+      clips: [clip],
+    })
+    return { document, clip }
+  }
+
+  function sessionHarness(document: ProjectDocument, frame = 0) {
+    const session = new EditorSession(document)
+    const applyClipEdit = (edit: Parameters<NonNullable<AnimationTimelineProps['applyClipEdit']>>[0]) =>
+      session.apply(edit)
+    const propsFor = (overrides: Partial<AnimationTimelineProps> = {}) =>
+      timelineProps(session.document, session.document.clips[0], {
+        frame,
+        applyClipEdit,
+        ...overrides,
+      })
+    return { session, applyClipEdit, propsFor }
+  }
+
+  it('collapses track folders session-locally and keeps them through playback ticks', () => {
+    const { document, clip } = m05Fixture()
+    const controller = new AnimationTimelineController(timelineProps(document, clip))
+    expect(controller.visibleRows.map((r) => r.nodeId)).toEqual([
+      'group-rig', 'part-door', 'part-arm',
+    ])
+    controller.toggleGroupCollapsed('group-rig')
+    expect(controller.visibleRows.map((r) => r.nodeId)).toEqual(['group-rig'])
+    const markup = renderToStaticMarkup(
+      createElement(AnimationTimelineTracks, { controller }),
+    )
+    expect(markup).toContain('data-animation-folder-toggle=""')
+    expect(markup).toContain('data-animation-visible-row-count="1"')
+    expect(markup).toContain('data-animation-shot-count="3"')
+    expect(markup).toContain('data-animation-shot-persisted-id="shot-push"')
+    // Frame-only playback sync never resets disclosure.
+    controller.syncProps(timelineProps(document, clip, { frame: 30.5, playing: true }))
+    expect(controller.collapsedGroupIds.has('group-rig')).toBe(true)
+    expect(controller.visibleRows.map((r) => r.nodeId)).toEqual(['group-rig'])
+  })
+
+  it('moves a multi-lane key set as one undoable edit, with optional marker snapping', () => {
+    const { document } = m05Fixture()
+    const { session, propsFor } = sessionHarness(document)
+    const controller = new AnimationTimelineController(propsFor())
+
+    controller.selectKey('node', 'part-door', 12)
+    controller.toggleKeySelection('node', 'part-arm', 24)
+    expect(controller.selectedKeys).toHaveLength(2)
+    // Toggle back out and in again: set semantics stay stable.
+    controller.toggleKeySelection('node', 'part-arm', 24)
+    expect(controller.selectedKeys).toHaveLength(1)
+    controller.toggleKeySelection('node', 'part-arm', 24)
+
+    controller.setDraft('groupMoveDelta', '2')
+    controller.moveSelectedKeysByDelta()
+    expect(session.revision).toBe(1)
+    const moved = session.document.clips[0]
+    expect(moved.tracks[0].keys.map((k) => k.frame)).toEqual([0, 14, 24, 48])
+    expect(moved.tracks[1].keys.map((k) => k.frame)).toEqual([26, 60])
+    expect(controller.selectedKeys.map((s) => s.frame)).toEqual([14, 26])
+    expect(session.undo()).toBe(true)
+    expect(session.document.clips[0].tracks[0].keys.map((k) => k.frame)).toEqual([0, 12, 24, 48])
+
+    // Marker snapping: door 24 + 3 = 27 snaps back to the marker at 26.
+    const props2 = propsFor()
+    const controller2 = new AnimationTimelineController(props2)
+    controller2.selectKey('node', 'part-door', 24)
+    controller2.setMarkerSnapEnabled(true)
+    controller2.setDraft('groupMoveDelta', '3')
+    controller2.moveSelectedKeysByDelta()
+    expect(session.document.clips[0].tracks[0].keys.map((k) => k.frame)).toEqual([0, 12, 26, 48])
+  })
+
+  it('falls back to the generic DocumentEdit applier when applyClipEdit is unwired', () => {
+    const { document } = m05Fixture()
+    const session = new EditorSession(document)
+    const controller = new AnimationTimelineController(
+      timelineProps(document, document.clips[0], {
+        applyTextureEdit: (edit) => {
+          session.apply(edit as never)
+        },
+      }),
+    )
+    controller.selectKey('node', 'part-door', 12)
+    controller.setDraft('groupMoveDelta', '3')
+    controller.moveSelectedKeysByDelta()
+    expect(session.revision).toBe(1)
+    expect(session.document.clips[0].tracks[0].keys.map((k) => k.frame)).toEqual([0, 15, 24, 48])
+  })
+
+  it('locks refuse single and grouped moves until unlocked', () => {
+    const { document } = m05Fixture()
+    const { session, propsFor } = sessionHarness(document)
+    const controller = new AnimationTimelineController(propsFor())
+    const doorRow = controller.rows.find((row) => row.nodeId === 'part-door')!
+    controller.toggleRowLock(doorRow)
+    expect(controller.isRowLocked(doorRow)).toBe(true)
+
+    expect(controller.attemptMove(doorRow, 12, 14)).toBe(false)
+    expect(controller.keyError).toMatch(/locked/)
+
+    controller.selectKey('node', 'part-door', 12)
+    controller.setDraft('groupMoveDelta', '2')
+    expect(controller.groupedMoveReason).toMatch(/locked/)
+    controller.moveSelectedKeysByDelta()
+    expect(session.revision).toBe(0)
+
+    controller.toggleRowLock(doorRow)
+    expect(controller.groupedMoveReason).toBeNull()
+    controller.moveSelectedKeysByDelta()
+    expect(session.revision).toBe(1)
+    expect(session.document.clips[0].tracks[0].keys.map((k) => k.frame)).toContain(14)
+  })
+
+  it('keyboard transport steps source frames independent of authored fps and drives workspace speed', () => {
+    const { document, clip } = m05Fixture(true, 60)
+    const onScrub = vi.fn()
+    const controller = new AnimationTimelineController(
+      timelineProps(document, clip, { frame: 71, onScrub }),
+    )
+    // Loop wrap at the shared clock policy.
+    controller.stepFrameBy(1)
+    expect(onScrub).toHaveBeenLastCalledWith(0)
+    // One authored frame at 60 fps — stepping never uses output samples.
+    controller.syncProps(timelineProps(document, clip, { frame: 10, onScrub }))
+    controller.stepFrameBy(1)
+    expect(onScrub).toHaveBeenLastCalledWith(11)
+    // Shift = ten frames; form fields, key buttons and modified keys refuse.
+    expect(controller.handleTransportKeyDown({ key: 'ArrowRight', shiftKey: true })).toBe(true)
+    expect(onScrub).toHaveBeenLastCalledWith(20)
+    expect(controller.handleTransportKeyDown({ key: 'ArrowRight', formField: true })).toBe(false)
+    expect(controller.handleTransportKeyDown({ key: 'ArrowRight', keyTarget: true })).toBe(false)
+    expect(controller.handleTransportKeyDown({ key: 'ArrowRight', metaKey: true })).toBe(false)
+    expect(controller.handleTransportKeyDown({ key: 'x' })).toBe(false)
+
+    // Play-once terminal hold: frame 71 + 10 clamps to the terminal 72.
+    const once = m05Fixture(false)
+    const onceScrub = vi.fn()
+    const onceController = new AnimationTimelineController(
+      timelineProps(once.document, once.clip, { frame: 71, onScrub: onceScrub }),
+    )
+    onceController.stepFrameBy(10)
+    expect(onceScrub).toHaveBeenLastCalledWith(72)
+
+    // Speed ladder drives the live workspace multiplier.
+    expect(controller.handleTransportKeyDown({ key: '+' })).toBe(true)
+    expect(controller.playbackSpeed).toBe(2)
+    expect(controller.handleTransportKeyDown({ key: '-' })).toBe(true)
+    expect(controller.playbackSpeed).toBe(1)
+  })
+
+  it('workspace speed scales advancement without touching authored rate or cadence accounting', () => {
+    const { document, clip } = m05Fixture(true, 60)
+    const workspace = new AnimationWorkspaceController()
+    workspace.syncDocument(document, 1)
+    workspace.setActive(true)
+    workspace.setActiveClip(clip.id)
+    const controller = new AnimationTimelineController(
+      timelineProps(document, clip, { animationWorkspace: workspace }),
+    )
+    controller.setPlaybackSpeed(2)
+    expect(workspace.getPlaybackSpeed()).toBe(2)
+    expect(workspace.getSnapshot().playbackSpeed).toBe(2)
+    workspace.play()
+    workspace.advance(1 / 60)
+    // 1/60 s at 60 fps is one authored frame; speed 2 advances two.
+    expect(workspace.getSnapshot().frame).toBeCloseTo(2, 9)
+    expect(workspace.getSnapshot().authoredFps).toBe(60)
+    expect(() => workspace.setPlaybackSpeed(0)).toThrow(/positive/)
+  })
+
+  it('splits, renames and reorders shots as single undoable edits preserving keys and cues', () => {
+    const { document } = m05Fixture()
+    const { session, propsFor } = sessionHarness(document, 36)
+    const controller = new AnimationTimelineController(propsFor())
+
+    controller.selectShotRegion('shot-push')
+    expect(controller.selectedShot?.shotId).toBe('shot-push')
+    controller.splitSelectedShot()
+    expect(session.revision).toBe(1)
+    let current = session.document.clips[0]
+    expect(current.cameraCuts?.map((c) => c.frame)).toEqual([0, 24, 36, 48])
+    expect(current.cameraCuts?.[2].cameraId).toBe('camera-hero')
+    expect(current.markers).toEqual([{ id: 'm-snap', name: 'Snap target', frame: 26 }])
+
+    controller.syncProps(propsFor())
+    controller.setDraft('shotNameDraft', 'Push B2')
+    controller.commitSelectedShotMetadata()
+    expect(session.revision).toBe(2)
+    current = session.document.clips[0]
+    expect(current.cameraCuts?.find((c) => c.frame === 36)?.name).toBe('Push B2')
+
+    controller.syncProps(propsFor())
+    controller.selectShotRegion('shot-return')
+    controller.moveSelectedShot(-1)
+    expect(session.revision).toBe(3)
+    current = session.document.clips[0]
+    // shot-return swapped earlier past shot-push-b (36-48, length 12): it now
+    // owns frames 36-60 and shot-push-b owns the final 60-72.
+    expect(current.cameraCuts?.map((c) => c.id)).toEqual([
+      'shot-open', 'shot-push', 'shot-return', 'clip-m05-shot-36',
+    ])
+    expect(current.cameraCuts?.map((c) => c.frame)).toEqual([0, 24, 36, 60])
+    // Keys and the marker rode their shots.
+    expect(current.tracks[0].keys.map((k) => k.frame)).toEqual([0, 12, 24, 36])
+    expect(current.tracks[1].keys.map((k) => k.frame)).toEqual([24, 48])
+    expect(current.markers?.[0].frame).toBe(26)
+
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.undo()).toBe(true)
+    expect(session.document.clips[0]).toEqual(document.clips[0])
+  })
+
+  it('previews stretch and rate conversion through the M04 planner and applies them as one edit each', () => {
+    const { document } = m05Fixture()
+    const { session, propsFor } = sessionHarness(document)
+    const controller = new AnimationTimelineController(propsFor())
+
+    controller.selectShotRegion('shot-push')
+    controller.setDraft('stretchDurationDraft', '48')
+    const stretch = controller.stretchPreview
+    expect(stretch?.ok).toBe(true)
+    expect(stretch?.plan?.after?.endFrame).toBe(96)
+    expect(controller.stretchPreviewSummary).toMatch(/Stretch shot frames 24-48 to 48 frames/)
+    controller.applyStretchPreview()
+    expect(session.revision).toBe(1)
+    expect(session.document.clips[0].endFrame).toBe(96)
+    expect(session.undo()).toBe(true)
+
+    controller.syncProps(propsFor())
+    controller.setDraft('rateTargetFps', '60')
+    const rate = controller.ratePreview
+    expect(rate?.ok).toBe(true)
+    expect(rate?.plan?.after).toMatchObject({ fps: 60, endFrame: 180 })
+    controller.applyRatePreview()
+    // Monotonic revision: apply(1) + undo(2) + apply(3).
+    expect(session.revision).toBe(3)
+    expect(session.document.clips[0]).toMatchObject({ fps: 60, endFrame: 180 })
+    expect(session.undo()).toBe(true)
+    expect(session.document.clips[0].endFrame).toBe(72)
+  })
+
+  it('split inherits the containing (playhead) shot camera, not the selected shot camera', () => {
+    const { document } = m05Fixture()
+    const { session, propsFor } = sessionHarness(document, 36)
+    const controller = new AnimationTimelineController(propsFor())
+    // Select shot-open (camera-wide) but park the playhead in shot-push
+    // (camera-hero, frames 24-48). The split cut must take camera-hero.
+    controller.selectShotRegion('shot-open')
+    expect(controller.selectedShot?.cameraId).toBe('camera-wide')
+    controller.splitSelectedShot()
+    expect(session.revision).toBe(1)
+    const cuts = session.document.clips[0].cameraCuts!
+    const split = cuts.find((cut) => cut.frame === 36)!
+    expect(split.cameraId).toBe('camera-hero')
+  })
+
+  it('locks refuse delete (button, direct and keyboard paths) and add-key until unlocked', () => {
+    const { document } = m05Fixture()
+    const onDeleteKey = vi.fn()
+    const onSetKey = vi.fn()
+    const props = timelineProps(document, document.clips[0], {
+      frame: 12,
+      onDeleteKey,
+      onSetKey,
+    })
+    const controller = new AnimationTimelineController(props)
+    const doorRow = controller.rows.find((row) => row.nodeId === 'part-door')!
+    controller.toggleRowLock(doorRow)
+    controller.selectKey('node', 'part-door', 12)
+
+    // Direct delete, selected-key delete and keyboard Delete all refuse.
+    controller.deleteKey('node', 'part-door', 12)
+    expect(onDeleteKey).not.toHaveBeenCalled()
+    expect(controller.keyError).toMatch(/locked/)
+    controller.deleteSelectedKey()
+    expect(onDeleteKey).not.toHaveBeenCalled()
+    controller.handleKeyDown(doorRow, 12, 'Delete')
+    expect(onDeleteKey).not.toHaveBeenCalled()
+
+    // Add-key on the locked selected lane refuses too.
+    controller.addKey()
+    expect(onSetKey).not.toHaveBeenCalled()
+    expect(controller.keyError).toMatch(/locked/)
+
+    // Inspector reflects the lock on delete/add buttons.
+    const markup = renderToStaticMarkup(
+      createElement(AnimationTimelineInspector, { controller }),
+    )
+    expect(markup).toMatch(/data-animation-delete-key=""[^>]*disabled/)
+    expect(markup).toContain('unlock it before deleting keys')
+    expect(markup).toMatch(/data-animation-set-key=""[^>]*disabled/)
+
+    // Unlocking restores both paths.
+    controller.toggleRowLock(doorRow)
+    controller.deleteSelectedKey()
+    expect(onDeleteKey).toHaveBeenCalledWith('part-door', 12)
+    controller.addKey()
+    expect(onSetKey).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders a dense 4800-key timeline with bounded rows', () => {
+    const group = createGroup({ id: 'group-dense', name: 'Dense' })
+    const parts = Array.from({ length: 120 }, (_, index) =>
+      createPart({ id: `part-dense-${index}`, name: `Dense ${index}`, parentGroupId: group.id }),
+    )
+    const denseClip: AnimationClip = {
+      id: 'clip-dense',
+      name: 'Dense',
+      endFrame: 480,
+      loop: true,
+      tracks: [
+        { nodeId: 'group-dense', keys: [key(0, 0)] },
+        ...parts.map((part) => ({
+          nodeId: part.id,
+          keys: Array.from({ length: 40 }, (_, k) => key(k * 12, k)),
+        })),
+      ],
+    }
+    const document = createProject({ groups: [group], parts, clips: [denseClip] })
+    const markup = renderTimeline(document, denseClip)
+    expect(markup).toContain('data-animation-row-count="121"')
+    expect(markup.match(/data-animation-key-frame=/g)).toHaveLength(4801)
+    // Rows identity survives fractional playback ticks (no rebuild churn).
+    const controller = new AnimationTimelineController(timelineProps(document, denseClip))
+    const rows = controller.rows
+    controller.syncProps(timelineProps(document, denseClip, { frame: 100.5, playing: true }))
+    expect(controller.rows).toBe(rows)
+  })
+
+  it('keeps selection, locks and shot choice stable across playback-time syncs', () => {
+    const { document, clip } = m05Fixture()
+    const controller = new AnimationTimelineController(timelineProps(document, clip))
+    controller.selectKey('node', 'part-door', 12)
+    controller.toggleKeySelection('node', 'part-arm', 24)
+    const doorRow = controller.rows.find((row) => row.nodeId === 'part-door')!
+    controller.toggleRowLock(doorRow)
+    controller.toggleGroupCollapsed('group-rig')
+    controller.selectShotRegion('shot-push')
+
+    controller.syncProps(timelineProps(document, clip, { frame: 40.25, playing: true }))
+    expect(controller.selectedKeys).toHaveLength(2)
+    expect(controller.selectedKey).toEqual({ targetKind: 'node', nodeId: 'part-arm', frame: 24 })
+    expect(controller.isRowLocked(doorRow)).toBe(true)
+    expect(controller.collapsedGroupIds.has('group-rig')).toBe(true)
+    expect(controller.selectedShot?.shotId).toBe('shot-push')
+    expect(controller.playbackSpeed).toBe(1)
+
+    // A clip switch is the only sync that clears clip-scoped selection.
+    const other: AnimationClip = { ...clip, id: 'clip-other', cameraCuts: undefined }
+    controller.syncProps(timelineProps(document, other, { frame: 0 }))
+    expect(controller.selectedKeys).toEqual([])
+    expect(controller.selectedShotId).toBeNull()
+    // Session-local disclosure/locks/speed survive the switch by design.
+    expect(controller.collapsedGroupIds.has('group-rig')).toBe(true)
+    expect(controller.isRowLocked(doorRow)).toBe(true)
   })
 })

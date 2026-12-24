@@ -26,14 +26,21 @@
  * terminal one-shot stop) replaces it with the final current state.
  */
 
-import { ANIMATION_FPS, type AnimationClip } from '../editor/animationTypes'
 import {
+  advancePlaybackFrame,
+  clipTimingMetadata,
+  PreviewCadenceTracker,
+  resolveClipFps,
+  tryResolveClipFps,
+  type ClipFps,
+  type ClipTimingMetadata,
+} from '../editor/clipClock'
+import type { AnimationClip } from '../editor/animationTypes'
+import {
+  clipPoseOverrides,
   localPosesEqual,
-  resolveClipTracks,
   restPoseForNode,
-  sampleClipPose,
   type LocalPose,
-  type ResolvedClipTrack,
 } from '../editor/animationPose'
 import type { ProjectDocument } from '../editor/document'
 import type { NodeLocalTransform } from '../viewport/partTransform'
@@ -59,6 +66,32 @@ export interface AnimationWorkspaceSnapshot {
   /** Advances published so far; superseded advances are shown as coalesced by F1. */
   readonly advanceCount: number
   readonly publishKind: 'advance' | 'change'
+  /**
+   * Authored rate of the active clip (M01): the clip's validated `fps`,
+   * 24 for legacy clips with no `fps`, or null with no active clip / an
+   * invalid stored rate. Full-snapshot only: the structural snapshot
+   * keeps its F2 identity across fractional advances, so live cadence
+   * fields belong here, not there. Optional so fallback snapshot
+   * constructions outside this module stay valid; the controller always
+   * populates them on publish.
+   */
+  readonly authoredFps?: ClipFps | null
+  /** Measured presented advances per second (preview cadence, not fps). */
+  readonly measuredPreviewFps?: number | null
+  /** Nominal presentations skipped during suspension-sized advances. */
+  readonly droppedPresentationCount?: number
+  /** Presented advances recorded in the current playback epoch. */
+  readonly presentedCount?: number
+  /**
+   * Session-only playback speed multiplier (M05 keyboard transport). It
+   * scales elapsed wall-clock time before the shared clock advances the
+   * playhead; it is independent of the authored clip rate — a 60 fps clip
+   * at speed 2 advances two authored frames per real frame interval, just
+   * as a GIF preview cadence says nothing about authored fps. Default 1.
+   * Full-snapshot only (like the cadence fields): speed changes are rare
+   * user actions published as `change`, never per-tick.
+   */
+  readonly playbackSpeed?: number
 }
 
 /**
@@ -149,18 +182,19 @@ export class AnimationWorkspaceController {
   private frame = 0
   private playing = false
   private autoKey = false
+  /** Session-only speed multiplier for `advance` (M05); never persisted. */
+  private playbackSpeed = 1
   private activeGesture: AutoKeyGesture | null = null
   private gestureCounter = 0
   private readonly staging = new Map<string, LocalPose>()
-  private resolved: {
-    document: ProjectDocument
-    clipId: string
-    tracks: ResolvedClipTrack[]
-  } | null = null
   private readonly listeners = new Set<() => void>()
   private readonly structuralListeners = new Set<() => void>()
   private publishSequence = 0
   private advanceCount = 0
+  // Measured preview cadence for the current playback epoch (M01). Reset
+  // on play() and on an actual clip switch; retained across pause so a
+  // suspended (hidden-tab) interval still reports its dropped count.
+  private readonly previewCadence = new PreviewCadenceTracker()
   private diagnosticListener: ((info: AnimationPublishDiagnostic) => void) | null = null
   private snapshot: AnimationWorkspaceSnapshot = {
     active: false,
@@ -173,6 +207,11 @@ export class AnimationWorkspaceController {
     publishSequence: 0,
     advanceCount: 0,
     publishKind: 'change',
+    authoredFps: null,
+    measuredPreviewFps: null,
+    droppedPresentationCount: 0,
+    presentedCount: 0,
+    playbackSpeed: 1,
   }
   private structuralSnapshot: AnimationWorkspaceStructuralSnapshot = {
     active: false,
@@ -305,6 +344,7 @@ export class AnimationWorkspaceController {
     this.playing = false
     this.activeGesture = null
     this.staging.clear()
+    this.previewCadence.reset()
     this.publish()
   }
 
@@ -341,6 +381,8 @@ export class AnimationWorkspaceController {
     if (this.frame >= clip.endFrame) {
       this.frame = 0
     }
+    // New playback epoch: cadence/dropped counts measure this run only.
+    this.previewCadence.reset()
     this.playing = true
     this.publish()
   }
@@ -362,7 +404,39 @@ export class AnimationWorkspaceController {
     }
   }
 
-  /** Advance playback by elapsed wall-clock seconds. */
+  /** Current session-only playback speed multiplier (M05). */
+  getPlaybackSpeed(): number {
+    return this.playbackSpeed
+  }
+
+  /**
+   * Set the session-only playback speed multiplier (M05). Must be finite
+   * and positive; it scales elapsed time in `advance` only, leaving the
+   * authored clip rate (and measured preview cadence) untouched.
+   */
+  setPlaybackSpeed(speed: number): void {
+    if (!Number.isFinite(speed) || speed <= 0) {
+      throw new Error(
+        `playback speed must be finite and positive; received ${speed}.`,
+      )
+    }
+    if (speed === this.playbackSpeed) {
+      return
+    }
+    this.playbackSpeed = speed
+    this.publish()
+  }
+
+  /**
+   * Advance playback by elapsed wall-clock seconds at the active clip's
+   * authored rate (M01; legacy clips advance at 24 fps). The new frame is
+   * derived from the absolute elapsed amount, so a suspension-sized
+   * interval (hidden tab) resumes at the correct absolute position —
+   * wrapped half-open for loops, terminal hold for play-once — while
+   * the cadence tracker separately counts the skipped presentations.
+   * An invalid stored clip rate throws via the shared clock validation
+   * before any frame or counter moves.
+   */
   advance(elapsedSeconds: number): void {
     if (!this.playing || !Number.isFinite(elapsedSeconds) || elapsedSeconds <= 0) {
       return
@@ -374,17 +448,42 @@ export class AnimationWorkspaceController {
       return
     }
 
+    // M05: the session speed multiplier scales elapsed time only. The
+    // cadence tracker still records the real presentation interval, so
+    // measured preview cadence stays a wall-clock fact at any speed.
+    const result = advancePlaybackFrame({
+      frame: this.frame,
+      elapsedSeconds: elapsedSeconds * this.playbackSpeed,
+      fps: resolveClipFps(clip),
+      endFrame: clip.endFrame,
+      loop: clip.loop,
+    })
+    this.previewCadence.record(elapsedSeconds)
     this.advanceCount += 1
-    const next = this.frame + elapsedSeconds * ANIMATION_FPS
-    if (next < clip.endFrame) {
-      this.frame = next
-    } else if (clip.loop) {
-      this.frame = clip.endFrame > 0 ? next % clip.endFrame : 0
-    } else {
-      this.frame = clip.endFrame
-      this.playing = false
-    }
+    this.frame = result.frame
+    this.playing = result.playing
     this.publish('advance')
+  }
+
+  /**
+   * Read-only timing metadata for the active clip (M01), or null when no
+   * clip is active. Preview requests no output rate, so
+   * `requestedOutputFps` is null; authored rate, measured preview
+   * cadence and dropped presentation counts stay separate fields. A
+   * clip with an invalid stored rate throws rather than guessing a rate.
+   */
+  getTimingMetadata(): ClipTimingMetadata | null {
+    const clip = this.activeClip()
+    if (clip === null) {
+      return null
+    }
+    const cadence = this.previewCadence.snapshot()
+    return clipTimingMetadata(clip, {
+      requestedOutputFps: null,
+      measuredPreviewFps: cadence.measuredFps,
+      droppedPresentationCount: cadence.droppedPresentationCount,
+      presentedCount: cadence.presentedCount,
+    })
   }
 
   /**
@@ -623,32 +722,23 @@ export class AnimationWorkspaceController {
     )
   }
 
-  private resolvedTracks(): ResolvedClipTrack[] | null {
-    const document = this.document
-    const clip = this.activeClip()
-    if (document === null || clip === null) {
-      return null
-    }
-
-    if (
-      this.resolved !== null &&
-      this.resolved.document === document &&
-      this.resolved.clipId === clip.id
-    ) {
-      return this.resolved.tracks
-    }
-
-    const tracks = resolveClipTracks(document, clip)
-    this.resolved = { document, clipId: clip.id, tracks }
-    return tracks
-  }
-
   private sampledPoses(): ReadonlyMap<string, LocalPose> {
     if (!this.active) {
       return EMPTY_POSES
     }
-    const tracks = this.resolvedTracks()
-    return tracks === null ? EMPTY_POSES : sampleClipPose(tracks, this.frame)
+    const document = this.document
+    const clip = this.activeClip()
+    if (document === null || clip === null) {
+      return EMPTY_POSES
+    }
+    // 1.17 (C1): the live preview samples the same composed pipeline as
+    // renders/exports — nested instances → base → ordered layers →
+    // path constraints — with revision-fenced checkpoint retention, so
+    // workspace poses equal the evaluator at every frame. Staging still
+    // wins in poseOverrides() below.
+    return clipPoseOverrides(document, clip, this.frame, {
+      revision: this.revision >= 0 ? String(this.revision) : undefined,
+    })
   }
 
   private poseOverrides(): ReadonlyMap<string, LocalPose> {
@@ -679,6 +769,8 @@ export class AnimationWorkspaceController {
       stagedNow.every((id, index) => id === stagedPrev[index])
         ? stagedPrev
         : stagedNow
+    const activeClip = this.activeClip()
+    const cadence = this.previewCadence.snapshot()
     this.snapshot = {
       active: this.active,
       activeClipId: this.activeClipId,
@@ -690,6 +782,14 @@ export class AnimationWorkspaceController {
       publishSequence: this.publishSequence,
       advanceCount: this.advanceCount,
       publishKind: kind,
+      // Null (not a thrown error) on the publish path: an invalid stored
+      // rate must not break every publish; advance()/getTimingMetadata()
+      // surface it explicitly instead. Legacy clips resolve to 24.
+      authoredFps: activeClip === null ? null : tryResolveClipFps(activeClip),
+      measuredPreviewFps: cadence.measuredFps,
+      droppedPresentationCount: cadence.droppedPresentationCount,
+      presentedCount: cadence.presentedCount,
+      playbackSpeed: this.playbackSpeed,
     }
     // F2: structural identity changes on any `change` publish (paused
     // frame/pose edits, clip/active/auto-key/staging, document sync) and on

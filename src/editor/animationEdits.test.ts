@@ -44,7 +44,19 @@ import {
   setKeyEdit,
   toggleClipLoop,
   toggleClipLoopEdit,
+  applyPropertyOverlay,
+  deletePropertyKey,
+  deletePropertyKeyEdit,
+  deletePropertyTrack,
+  listPropertyTracks,
+  propertyExportLossReport,
+  readPropertyValue,
+  replacePropertyKeys,
+  setPropertyKey,
+  setPropertyKeyEdit,
 } from './animationEdits'
+import { clipPropertyOverlay } from './animationPose'
+import { NestedClipError } from './nestedClips'
 import { deleteNode, deleteNodeEdit, renameNodeEdit } from './partEdits'
 import { duplicatePart } from './copyPart'
 import { createBoxMesh } from './primitives'
@@ -52,6 +64,7 @@ import { EditorSession } from './session'
 import { createAnimationFixture } from './animationFixtures'
 import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
 import { sampleClipPose, resolveClipTracks } from './animationPose'
+import { LIGHT_PROPERTY_REGISTRY } from './lightEvaluation'
 
 const IDENTITY: Quaternion = { x: 0, y: 0, z: 0, w: 1 }
 
@@ -1104,5 +1117,346 @@ describe('camera cut edits (FL8.19)', () => {
     expect(cuts(session.document)).toEqual([{ frame: 0, cameraId: 'camera-wide' }])
     expect(session.undo()).toBe(true)
     expect(session.document.clips[0]).not.toHaveProperty('cameraCuts')
+  })
+})
+
+describe('property lane edits (M03)', () => {
+  const eyeMaterial = {
+    id: 'mat-eye',
+    name: 'Eye',
+    color: [40, 30, 20, 255] as const,
+    emissiveStrength: 0,
+  }
+  const opaqueMaterial = {
+    id: 'mat-opaque',
+    name: 'Opaque',
+    color: [10, 20, 30, 255] as const,
+    alphaMode: 'OPAQUE' as const,
+  }
+
+  function propertyDocument(): ProjectDocument {
+    const root = createGroup({ id: 'group-root', name: 'Root' })
+    const door = createPart({
+      id: 'part-door',
+      name: 'Door',
+      parentGroupId: root.id,
+      mesh: createBoxMesh({ idPrefix: 'door' }),
+    })
+    const bound = {
+      ...door,
+      mesh: {
+        ...door.mesh,
+        faces: door.mesh.faces.map((face, i) =>
+          i === 0 ? { ...face, materialId: 'mat-eye' } : face,
+        ),
+      },
+    }
+    return createClip(
+      createProject({
+        groups: [root],
+        parts: [bound],
+        materials: [eyeMaterial, opaqueMaterial],
+      }),
+      { id: 'clip-awaken', name: 'Awaken', endFrame: 24 },
+    )
+  }
+
+  const emissiveSel = { targetKind: 'material' as const, targetId: 'mat-eye', property: 'emissive' }
+  const strengthSel = { targetKind: 'material' as const, targetId: 'mat-eye', property: 'emissiveStrength' }
+  const visibleSel = { targetKind: 'node' as const, targetId: 'part-door', property: 'visible' }
+
+  it('drives black-to-lit emission on a nonblack zero-emission base, without mutating the base', () => {
+    let document = propertyDocument()
+    document = setPropertyKey(document, 'clip-awaken', emissiveSel, { frame: 0, value: [0, 0, 0] })
+    document = setPropertyKey(document, 'clip-awaken', emissiveSel, { frame: 24, value: [1, 0.6, 0.2] })
+    document = setPropertyKey(document, 'clip-awaken', strengthSel, { frame: 0, value: 0 })
+    document = setPropertyKey(document, 'clip-awaken', strengthSel, { frame: 24, value: 2 })
+    const clip = document.clips[0]
+    for (const frame of [0, 6, 12.5, 24]) {
+      const overlay = clipPropertyOverlay(document, clip, frame)
+      const applied = applyPropertyOverlay(document, overlay)
+      const record = applied.document.materials!.find((m) => m.id === 'mat-eye')!
+      // Zero-emission fixture base stays nonblack throughout.
+      expect(record.color).toEqual([40, 30, 20, 255])
+      expect(applied.unsupported).toEqual([])
+      const sampledEmissive = overlay.values.find((v) => v.property === 'emissive')!.value
+      expect(record.emissive).toEqual(sampledEmissive)
+      const sampledStrength = overlay.values.find((v) => v.property === 'emissiveStrength')!.value
+      expect(record.emissiveStrength).toBe(sampledStrength)
+      // Absolute values: at frame 0 the lane sets black/zero even though rest strength is 0.
+      if (frame === 0) expect(record.emissive).toEqual([0, 0, 0])
+      if (frame === 24) expect(record.emissive).toEqual([1, 0.6, 0.2])
+    }
+    // Base document unchanged by sampling/application.
+    expect(document.materials!.find((m) => m.id === 'mat-eye')!.emissive).toBeUndefined()
+    expect(document.materials!.find((m) => m.id === 'mat-eye')!.emissiveStrength).toBe(0)
+    // Readback reports source + rest + shared consumers.
+    const atEnd = readPropertyValue(document, 'clip-awaken', strengthSel, 24)
+    expect(atEnd).toMatchObject({ effectiveValue: 2, source: 'key', restValue: 0, clamped: false })
+    expect(atEnd.consumerPartIds).toContain('part-door')
+    const beforeFirst = readPropertyValue(document, 'clip-awaken', strengthSel, 0)
+    expect(beforeFirst.clamped).toBe(false)
+  })
+
+  // F2 (1.15): a mixed light+material clip (canonical cinematic clip) must
+  // not make material readback throw on the unrelated light lane.
+  function mixedLightPropertyDocument(): ProjectDocument {
+    let document = propertyDocument()
+    document = setPropertyKey(document, 'clip-awaken', strengthSel, { frame: 0, value: 0 })
+    document = setPropertyKey(document, 'clip-awaken', strengthSel, { frame: 24, value: 2 })
+    const clip = document.clips[0]!
+    return {
+      ...document,
+      lights: [
+        {
+          id: 'lamp-1',
+          kind: 'point',
+          parentNodeId: null,
+          position: { x: 0, y: 0, z: 0 },
+          rotation: IDENTITY,
+          enabled: true,
+          intensity: 1,
+          color: [255, 255, 255],
+          range: 10,
+        },
+      ],
+      clips: [
+        {
+          ...clip,
+          propertyTracks: [
+            ...(clip.propertyTracks ?? []),
+            {
+              targetKind: 'light' as const,
+              targetId: 'lamp-1',
+              property: 'intensity',
+              keys: [
+                { frame: 0, value: 0 },
+                { frame: 24, value: 3 },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+  }
+  const lightIntensitySel = { targetKind: 'light' as const, targetId: 'lamp-1', property: 'intensity' }
+
+  it('reads a material lane back on a mixed light+material clip with the default registry', () => {
+    const document = mixedLightPropertyDocument()
+    const readback = readPropertyValue(document, 'clip-awaken', strengthSel, 24)
+    expect(readback).toMatchObject({ effectiveValue: 2, source: 'key', restValue: 0, clamped: false })
+    expect(readback.consumerPartIds).toContain('part-door')
+    const mid = readPropertyValue(document, 'clip-awaken', strengthSel, 12)
+    expect(mid.effectiveValue).toBe(1)
+  })
+
+  it('reads mixed-clip lanes through the merged LIGHT registry and keeps builtin rejection for the requested light lane', () => {
+    const document = mixedLightPropertyDocument()
+    // Requested light lane without a registry still rejects (default is builtin).
+    expect(() => readPropertyValue(document, 'clip-awaken', lightIntensitySel, 12)).toThrow(
+      /unregistered property "intensity"/,
+    )
+    // Options-object form (registry + explicit targetExists, as liveEditorApi passes).
+    const viaOptions = readPropertyValue(document, 'clip-awaken', lightIntensitySel, 12, {
+      registry: LIGHT_PROPERTY_REGISTRY,
+      targetExists: (targetKind, targetId) => targetKind === 'light' && targetId === 'lamp-1',
+    })
+    expect(viaOptions).toMatchObject({
+      effectiveValue: 1.5,
+      source: 'key',
+      clamped: false,
+      valueKind: 'scalar',
+      interpolation: 'linear',
+      overlayDestination: 'lightIntensity',
+    })
+    expect(viaOptions.restValue).toBeNull()
+    // Bare-registry positional form resolves light via document.lights.
+    const viaRegistry = readPropertyValue(document, 'clip-awaken', lightIntensitySel, 24, LIGHT_PROPERTY_REGISTRY)
+    expect(viaRegistry.effectiveValue).toBe(3)
+    // Merged registry also reads the material lane on the same mixed clip.
+    const material = readPropertyValue(document, 'clip-awaken', strengthSel, 24, LIGHT_PROPERTY_REGISTRY)
+    expect(material).toMatchObject({ effectiveValue: 2, source: 'key', restValue: 0 })
+    // Unknown light targets still reject under the merged registry.
+    expect(() =>
+      readPropertyValue(
+        document,
+        'clip-awaken',
+        { targetKind: 'light', targetId: 'lamp-gone', property: 'intensity' },
+        12,
+        LIGHT_PROPERTY_REGISTRY,
+      ),
+    ).toThrow(/unknown light target "lamp-gone"/)
+  })
+
+  it('drives flicker-to-hold and stepped visibility at exact boundaries and subframes', () => {
+    let document = propertyDocument()
+    for (const [frame, value] of [[0, 0], [4, 3], [6, 0], [8, 3], [24, 3]] as const) {
+      document = setPropertyKey(document, 'clip-awaken', strengthSel, { frame, value })
+    }
+    document = setPropertyKey(document, 'clip-awaken', visibleSel, { frame: 0, value: true })
+    document = setPropertyKey(document, 'clip-awaken', visibleSel, { frame: 12, value: false })
+    document = setPropertyKey(document, 'clip-awaken', visibleSel, { frame: 18, value: true })
+    const clip = document.clips[0]
+    const strengthAt = (frame: number) =>
+      clipPropertyOverlay(document, clip, frame).values.find((v) => v.property === 'emissiveStrength')!.value
+    expect(strengthAt(0)).toBe(0)
+    expect(strengthAt(5)).toBe(1.5)
+    expect(strengthAt(6)).toBe(0)
+    expect(strengthAt(7)).toBe(1.5)
+    expect(strengthAt(8)).toBe(3)
+    expect(strengthAt(24)).toBe(3)
+    const hiddenAt = (frame: number) =>
+      applyPropertyOverlay(document, clipPropertyOverlay(document, clip, frame)).hiddenNodeIds
+    expect(hiddenAt(11)).toEqual([])
+    expect(hiddenAt(12)).toEqual(['part-door'])
+    expect(hiddenAt(17.5)).toEqual(['part-door'])
+    expect(hiddenAt(18)).toEqual([])
+  })
+
+  it('lists, replaces and deletes property keys/tracks; deleting the last key omits the lane field', () => {
+    let document = propertyDocument()
+    document = setPropertyKey(document, 'clip-awaken', strengthSel, { frame: 0, value: 0 })
+    document = replacePropertyKeys(document, 'clip-awaken', strengthSel, [
+      { frame: 24, value: 4 },
+      { frame: 12, value: 2 },
+    ])
+    expect(listPropertyTracks(document, 'clip-awaken')).toEqual([
+      {
+        targetKind: 'material',
+        targetId: 'mat-eye',
+        property: 'emissiveStrength',
+        keys: [
+          { frame: 12, value: 2 },
+          { frame: 24, value: 4 },
+        ],
+      },
+    ])
+    document = deletePropertyKey(document, 'clip-awaken', strengthSel, 12)
+    expect(document.clips[0].propertyTracks).toHaveLength(1)
+    document = deletePropertyKey(document, 'clip-awaken', strengthSel, 24)
+    expect(document.clips[0]).not.toHaveProperty('propertyTracks')
+    expect(() => deletePropertyKey(document, 'clip-awaken', strengthSel, 24)).toThrow(/Cannot find/)
+    // Track delete + no-op rewrite identity.
+    document = setPropertyKey(document, 'clip-awaken', visibleSel, { frame: 0, value: false })
+    expect(setPropertyKey(document, 'clip-awaken', visibleSel, { frame: 0, value: false })).toBe(document)
+    document = deletePropertyTrack(document, 'clip-awaken', visibleSel)
+    expect(document.clips[0]).not.toHaveProperty('propertyTracks')
+  })
+
+  it('rejects unknown/deleted targets, bad values, stepped easing and OPAQUE opacity with guidance', () => {
+    const document = propertyDocument()
+    expect(() =>
+      setPropertyKey(document, 'clip-awaken', { targetKind: 'material', targetId: 'mat-gone', property: 'emissive' }, { frame: 0, value: [1, 1, 1] }),
+    ).toThrow(/unknown material/)
+    expect(() =>
+      setPropertyKey(document, 'clip-awaken', { targetKind: 'node', targetId: 'part-gone', property: 'visible' }, { frame: 0, value: false }),
+    ).toThrow(/unknown node/)
+    expect(() =>
+      setPropertyKey(document, 'clip-awaken', { targetKind: 'material', targetId: 'mat-eye', property: 'bogusPath' }, { frame: 0, value: 1 }),
+    ).toThrow(/unregistered/)
+    expect(() =>
+      setPropertyKey(document, 'clip-awaken', strengthSel, { frame: 0, value: 99 }),
+    ).toThrow(/<= 32/)
+    expect(() =>
+      setPropertyKey(document, 'clip-awaken', visibleSel, { frame: 0, value: false, easing: 'eased' }),
+    ).toThrow(/stepped/)
+    expect(() =>
+      setPropertyKey(document, 'clip-awaken', { targetKind: 'material', targetId: 'mat-opaque', property: 'opacity' }, { frame: 0, value: 0.5 }),
+    ).toThrow(/OPAQUE.*opacity|opacity.*OPAQUE/)
+    expect(() =>
+      setPropertyKey(document, 'clip-awaken', strengthSel, { frame: 25, value: 1 }),
+    ).toThrow(/ends at 24/)
+    expect(document.clips[0]).not.toHaveProperty('propertyTracks')
+  })
+
+  it('reports OPAQUE opacity overlays unsupported at apply time instead of applying them', () => {
+    const document = propertyDocument()
+    const applied = applyPropertyOverlay(document, {
+      frame: 0,
+      values: [
+        { targetKind: 'material', targetId: 'mat-opaque', property: 'opacity', value: 0.25, overlayDestination: 'materialOpacity' },
+        { targetKind: 'material', targetId: 'mat-eye', property: 'opacity', value: 0.5, overlayDestination: 'materialOpacity' },
+        { targetKind: 'light', targetId: 'lamp-1', property: 'intensity', value: 2, overlayDestination: 'lightIntensity' },
+      ],
+    })
+    expect(applied.unsupported.map((u) => u.overlayDestination)).toEqual(['materialOpacity', 'lightIntensity'])
+    expect(applied.unsupported[0].reason).toMatch(/OPAQUE/)
+    expect(applied.document.materials!.find((m) => m.id === 'mat-opaque')!.color).toEqual([10, 20, 30, 255])
+    expect(applied.document.materials!.find((m) => m.id === 'mat-eye')!.color).toEqual([40, 30, 20, 128])
+  })
+
+  it('is one undoable session step with redo, and survives archive save/reload', () => {
+    const session = new EditorSession(propertyDocument())
+    const before = session.document
+    expect(session.apply(setPropertyKeyEdit('clip-awaken', strengthSel, { frame: 0, value: 1 }))).toBe(true)
+    expect(session.apply(setPropertyKeyEdit('clip-awaken', strengthSel, { frame: 24, value: 3 }))).toBe(true)
+    const after = session.document
+    expect(session.undo()).toBe(true)
+    expect(session.document.clips[0].propertyTracks).toHaveLength(1)
+    expect(session.redo()).toBe(true)
+    expect(session.document).toEqual(after)
+    const reopened = decodeProjectArchive(encodeProjectArchive(after))
+    expect(reopened.clips[0].propertyTracks).toEqual(after.clips[0].propertyTracks)
+    expect(before.clips[0]).not.toHaveProperty('propertyTracks')
+    void deletePropertyKeyEdit
+  })
+
+  it('explicitly reports every lane as unsupported by GLB property export', () => {
+    let document = propertyDocument()
+    document = setPropertyKey(document, 'clip-awaken', strengthSel, { frame: 0, value: 1 })
+    document = setPropertyKey(document, 'clip-awaken', visibleSel, { frame: 0, value: false })
+    const losses = propertyExportLossReport(document)
+    expect(losses.map((l) => [l.property, l.overlayDestination])).toEqual([
+      ['emissiveStrength', 'materialEmissiveStrength'],
+      ['visible', 'nodeVisibility'],
+    ])
+    expect(losses.every((l) => /not represented/.test(l.reason))).toBe(true)
+    expect(propertyExportLossReport(document, new Set(['other-clip']))).toEqual([])
+  })
+})
+
+describe('deleteClip nested-source guard (C3, 1.17)', () => {
+  function nestedDocument() {
+    return createProject({
+      groups: [createGroup({ id: 'grp', name: 'Grp' })],
+      parts: [],
+      clips: [
+        { id: 'clip-source', name: 'Source', endFrame: 24, loop: false, tracks: [] },
+        {
+          id: 'clip-parent',
+          name: 'Parent',
+          endFrame: 48,
+          loop: false,
+          tracks: [],
+          instances: [
+            { id: 'inst-1', sourceClipId: 'clip-source', startFrame: 0 },
+          ],
+        },
+      ],
+    })
+  }
+
+  it('refuses deleting a referenced source clip, naming the referrers', () => {
+    const document = nestedDocument()
+    let caught: unknown
+    try {
+      deleteClip(document, 'clip-source')
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(NestedClipError)
+    expect((caught as NestedClipError).code).toBe('nested-source-in-use')
+    expect((caught as Error).message).toContain('clip-parent')
+    expect((caught as Error).message).toContain('inst-1')
+    // Document untouched by the refused delete.
+    expect(document.clips.map((clip) => clip.id)).toEqual(['clip-source', 'clip-parent'])
+  })
+
+  it('allows deleting the parent, and the source once unreferenced', () => {
+    const document = nestedDocument()
+    const withoutParent = deleteClip(document, 'clip-parent')
+    expect(withoutParent.clips.map((clip) => clip.id)).toEqual(['clip-source'])
+    const withoutSource = deleteClip(withoutParent, 'clip-source')
+    expect(withoutSource.clips).toEqual([])
   })
 })

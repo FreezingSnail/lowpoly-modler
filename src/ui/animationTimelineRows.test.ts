@@ -10,9 +10,13 @@ import {
   buildTimelineRows,
   frameAtPointer,
   keyMoveError,
+  planGroupedKeyMove,
   revealTimelineRowForNode,
+  rowLockKey,
   rulerTicks,
   snapFrame,
+  snapFrameToMarkers,
+  visibleTimelineRows,
 } from './animationTimelineRows'
 
 const IDENTITY = { x: 0, y: 0, z: 0, w: 1 }
@@ -315,5 +319,276 @@ describe('timeline row reveal for shared selection (vxdf.8)', () => {
     expect(revealTimelineRowForNode(root, null)).toBe(false)
     expect(revealTimelineRowForNode(null, 'part-shin')).toBe(false)
     expect(selectedBucket).toEqual([{ block: 'nearest' }])
+  })
+})
+
+describe('property lane rows (M03)', () => {
+  it('appends sorted property rows with scalar curve points and stepped diamonds data', () => {
+    const document = robotDocument()
+    document.materials = [{ id: 'mat-eye', name: 'Eye', color: [40, 30, 20, 255] }]
+    const clip: AnimationClip = {
+      id: 'clip-wake',
+      name: 'Wake',
+      endFrame: 24,
+      loop: false,
+      tracks: [],
+      propertyTracks: [
+        {
+          targetKind: 'node',
+          targetId: 'part-torso',
+          property: 'visible',
+          keys: [{ frame: 0, value: true }, { frame: 12, value: false }],
+        },
+        {
+          targetKind: 'material',
+          targetId: 'mat-eye',
+          property: 'emissiveStrength',
+          keys: [{ frame: 0, value: 0 }, { frame: 24, value: 16 }],
+        },
+        {
+          targetKind: 'material',
+          targetId: 'mat-gone',
+          property: 'emissive',
+          keys: [{ frame: 6, value: [1, 0, 0] }],
+        },
+      ],
+    }
+    const rows = buildTimelineRows(document, clip, null)
+    const propertyRows = rows.filter((r) => r.kind === 'property')
+    expect(propertyRows.map((r) => [r.propertyTargetKind, r.nodeId, r.property])).toEqual([
+      ['material', 'mat-eye', 'emissiveStrength'],
+      ['material', 'mat-gone', 'emissive'],
+      ['node', 'part-torso', 'visible'],
+    ])
+    const strength = propertyRows[0]
+    expect(strength.name).toBe('Eye · emissiveStrength')
+    expect(strength.frames).toEqual([0, 24])
+    expect(strength.curve).toEqual([
+      { frame: 0, value01: 0 },
+      { frame: 24, value01: 0.5 },
+    ])
+    // Stepped/RGB lanes carry diamonds but no polyline.
+    expect(propertyRows[1].curve).toEqual([])
+    expect(propertyRows[1].name).toBe('mat-gone · emissive')
+    expect(propertyRows[2].curve).toEqual([])
+    expect(propertyRows[2].name).toBe('Torso mesh · visible')
+  })
+})
+
+describe('visibleTimelineRows (M05 track folders)', () => {
+  it('hides descendants of collapsed groups and keeps depth-0 lanes', () => {
+    const document = robotDocument()
+    const clip = walkClip(document)
+    clip.tracks.push({ nodeId: 'part-torso', keys: [key(6)] })
+    const rows = buildTimelineRows(document, clip, null)
+    expect(rows.map((r) => r.nodeId)).toEqual([
+      'group-body', 'group-thigh', 'group-shin', 'part-torso',
+    ])
+    expect(visibleTimelineRows(rows, new Set())).toBe(rows)
+    expect(
+      visibleTimelineRows(rows, new Set(['group-thigh'])).map((r) => r.nodeId),
+    ).toEqual(['group-body', 'group-thigh', 'part-torso'])
+    expect(
+      visibleTimelineRows(rows, new Set(['group-body'])).map((r) => r.nodeId),
+    ).toEqual(['group-body'])
+  })
+
+  it('derives stable lock keys per row kind', () => {
+    const document = robotDocument()
+    const rows = buildTimelineRows(document, walkClip(document), null)
+    expect(rowLockKey(rows[0])).toBe('node:group-body')
+  })
+})
+
+describe('snapFrameToMarkers (M05)', () => {
+  it('snaps within tolerance, ties to the earlier marker, else unchanged', () => {
+    expect(snapFrameToMarkers(13, [12, 24], 3)).toBe(12)
+    expect(snapFrameToMarkers(18, [12, 24], 6)).toBe(12)
+    expect(snapFrameToMarkers(18, [12, 24], 5)).toBe(18)
+    expect(snapFrameToMarkers(12, [12, 24], 0)).toBe(12)
+    expect(snapFrameToMarkers(5, [], 3)).toBe(5)
+  })
+})
+
+describe('planGroupedKeyMove (M05)', () => {
+  function moveClip(): AnimationClip {
+    return {
+      id: 'clip-move',
+      name: 'Move',
+      endFrame: 48,
+      loop: false,
+      tracks: [
+        { nodeId: 'part-a', keys: [key(0), key(12), key(24)] },
+        { nodeId: 'part-b', keys: [key(6), key(18)] },
+      ],
+      cameraTracks: [
+        {
+          cameraId: 'camera-wide',
+          keys: [
+            {
+              frame: 12,
+              eye: { x: 0, y: 1, z: 5 },
+              rotation: { ...IDENTITY },
+              focus: 5,
+              fovDegrees: 50,
+            },
+          ],
+        },
+      ],
+    }
+  }
+
+  it('moves a multi-lane key set as one clip replacement', () => {
+    const clip = moveClip()
+    const plan = planGroupedKeyMove(clip, [
+      { targetKind: 'node', nodeId: 'part-a', fromFrame: 12, toFrame: 14 },
+      { targetKind: 'node', nodeId: 'part-b', fromFrame: 6, toFrame: 8 },
+      { targetKind: 'camera', nodeId: 'camera-wide', fromFrame: 12, toFrame: 14 },
+    ])
+    expect(plan.ok).toBe(true)
+    expect(plan.nextClip?.tracks[0].keys.map((k) => k.frame)).toEqual([0, 14, 24])
+    expect(plan.nextClip?.tracks[1].keys.map((k) => k.frame)).toEqual([8, 18])
+    expect(plan.nextClip?.cameraTracks?.[0].keys.map((k) => k.frame)).toEqual([14])
+    // Input untouched.
+    expect(clip.tracks[0].keys.map((k) => k.frame)).toEqual([0, 12, 24])
+  })
+
+  it('allows destinations vacated by sibling set keys but rejects collisions', () => {
+    const clip = moveClip()
+    const swapish = planGroupedKeyMove(clip, [
+      { targetKind: 'node', nodeId: 'part-a', fromFrame: 12, toFrame: 0 },
+      { targetKind: 'node', nodeId: 'part-a', fromFrame: 0, toFrame: 12 },
+    ])
+    expect(swapish.ok).toBe(true)
+    const ontoStationary = planGroupedKeyMove(clip, [
+      { targetKind: 'node', nodeId: 'part-a', fromFrame: 12, toFrame: 24 },
+    ])
+    expect(ontoStationary.ok).toBe(false)
+    expect(ontoStationary.errors.join(' ')).toMatch(/stationary/)
+    const twoToSame = planGroupedKeyMove(clip, [
+      { targetKind: 'node', nodeId: 'part-a', fromFrame: 0, toFrame: 6 },
+      { targetKind: 'node', nodeId: 'part-a', fromFrame: 12, toFrame: 6 },
+    ])
+    expect(twoToSame.ok).toBe(false)
+    expect(twoToSame.errors.join(' ')).toMatch(/land on frame 6/)
+  })
+
+  it('rejects locked lanes, missing sources and out-of-range destinations', () => {
+    const clip = moveClip()
+    const locked = planGroupedKeyMove(
+      clip,
+      [{ targetKind: 'node', nodeId: 'part-a', fromFrame: 12, toFrame: 14 }],
+      { lockedRowKeys: ['node:part-a'] },
+    )
+    expect(locked.ok).toBe(false)
+    expect(locked.errors.join(' ')).toMatch(/locked/)
+    expect(planGroupedKeyMove(clip, [
+      { targetKind: 'node', nodeId: 'part-a', fromFrame: 13, toFrame: 14 },
+    ]).ok).toBe(false)
+    expect(planGroupedKeyMove(clip, [
+      { targetKind: 'node', nodeId: 'part-a', fromFrame: 24, toFrame: 49 },
+    ]).ok).toBe(false)
+    expect(planGroupedKeyMove(clip, [
+      { targetKind: 'node', nodeId: 'part-missing', fromFrame: 0, toFrame: 1 },
+    ]).ok).toBe(false)
+    // Identity moves drop out instead of failing.
+    const identity = planGroupedKeyMove(clip, [
+      { targetKind: 'node', nodeId: 'part-a', fromFrame: 12, toFrame: 12 },
+    ])
+    expect(identity.ok).toBe(true)
+    expect(identity.moves).toEqual([])
+  })
+})
+
+describe('dense-key row sanity (M05 budgets)', () => {
+  it('builds bounded row/frame counts for a dense clip and bounded ruler ticks', () => {
+    const groups = [createGroup({ id: 'group-dense', name: 'Dense' })]
+    const parts = Array.from({ length: 120 }, (_, index) =>
+      createPart({
+        id: `part-dense-${index}`,
+        name: `Dense ${index}`,
+        parentGroupId: 'group-dense',
+      }),
+    )
+    const denseClip: AnimationClip = {
+      id: 'clip-dense',
+      name: 'Dense',
+      endFrame: 480,
+      loop: true,
+      tracks: parts.map((part) => ({
+        nodeId: part.id,
+        keys: Array.from({ length: 40 }, (_, k) => key(k * 12)),
+      })),
+    }
+    const document = createProject({ groups, parts, clips: [denseClip] })
+    const rows = buildTimelineRows(document, denseClip, null)
+    expect(rows).toHaveLength(120)
+    expect(rows.reduce((sum, row) => sum + row.frames.length, 0)).toBe(4800)
+    expect(rulerTicks(480)).toHaveLength(41)
+    expect(rulerTicks(100000).length).toBeLessThanOrEqual(41)
+  })
+})
+
+describe('buildTimelineRows layer identity (M06 repair)', () => {
+  it('emits layer property rows with layerId and display-point curves', () => {
+    const document = robotDocument()
+    document.materials = [{ id: 'mat-eye', name: 'Eye', color: [40, 30, 20, 255] }]
+    const clip: AnimationClip = {
+      id: 'clip-layered',
+      name: 'Layered',
+      endFrame: 24,
+      loop: false,
+      tracks: [],
+      propertyTracks: [
+        {
+          targetKind: 'material',
+          targetId: 'mat-eye',
+          property: 'emissiveStrength',
+          keys: [{ frame: 0, value: 0 }, { frame: 24, value: 16 }],
+        },
+      ],
+      layers: [
+        {
+          id: 'layer-glow',
+          name: 'Glow',
+          mode: 'override',
+          weight: 1,
+          propertyTracks: [
+            {
+              targetKind: 'material',
+              targetId: 'mat-eye',
+              property: 'emissiveStrength',
+              keys: [
+                { frame: 0, value: 0, easing: 'cubic' },
+                { frame: 24, value: 32 },
+              ],
+            },
+            {
+              targetKind: 'node',
+              targetId: 'part-torso',
+              property: 'visible',
+              keys: [{ frame: 0, value: false }],
+            },
+          ],
+        },
+      ],
+    }
+    const rows = buildTimelineRows(document, clip, null)
+    const layerRows = rows.filter((row) => row.layerId !== undefined)
+    expect(layerRows.map((row) => [row.layerId, row.property, row.frames])).toEqual([
+      ['layer-glow', 'emissiveStrength', [0, 24]],
+      ['layer-glow', 'visible', [0]],
+    ])
+    // Cubic scalar curve consumed via shared display points: endpoints
+    // land on the descriptor domain bounds (0 -> 0, 32 -> 1).
+    expect(layerRows[0].curve).toEqual([
+      { frame: 0, value01: 0 },
+      { frame: 24, value01: 1 },
+    ])
+    // Stepped layer lane carries diamonds only.
+    expect(layerRows[1].curve).toEqual([])
+    // Base lane row carries no layer identity.
+    const baseRow = rows.find((row) => row.kind === 'property' && row.layerId === undefined)
+    expect(baseRow?.property).toBe('emissiveStrength')
   })
 })

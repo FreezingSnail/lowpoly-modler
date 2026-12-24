@@ -11,12 +11,13 @@ import { setKeyEdit } from '../editor/animationEdits'
 import { EditorSession } from '../editor/session'
 import { AnimationWorkspaceController } from './animationWorkspace'
 
-function clip(loop = false): AnimationClip {
+function clip(loop = false, fps?: AnimationClip['fps']): AnimationClip {
   return {
     id: 'clip-open',
     name: 'Open',
     endFrame: 24,
     loop,
+    ...(fps === undefined ? {} : { fps }),
     tracks: [
       {
         nodeId: 'part-door',
@@ -689,6 +690,34 @@ describe('AnimationWorkspaceController structural snapshot (F2)', () => {
     expect(pose.position.x).toBeGreaterThan(1)
   })
 
+  it('M01: suspension-sized advance resumes at the absolute looping position and counts dropped presentations', () => {
+    // 60 fps authored clip: one nominal tick, then a 5 s hidden-tab gap.
+    const workspace = controllerFor(documentWithClip(clip(true, 60)))
+    workspace.play()
+    workspace.advance(1 / 60)
+    const structuralBefore = workspace.getStructuralSnapshot()
+    workspace.advance(5)
+    const snapshot = workspace.getSnapshot()
+    // Absolute: 1 + 300 = 301 source frames, wrapped half-open over 24.
+    expect(snapshot.frame).toBeCloseTo(301 % 24, 9)
+    expect(snapshot.playing).toBe(true)
+    // Structural identity survives the fractional/wrapped advance (F2).
+    expect(workspace.getStructuralSnapshot()).toBe(structuralBefore)
+    // Cadence is reported separately from the authored 60 fps rate.
+    expect(snapshot.authoredFps).toBe(60)
+    expect(snapshot.presentedCount).toBe(2)
+    expect(snapshot.droppedPresentationCount).toBe(299)
+    expect(snapshot.measuredPreviewFps).toBeCloseTo(2 / (5 + 1 / 60), 9)
+    expect(snapshot.measuredPreviewFps).not.toBe(60)
+
+    const metadata = workspace.getTimingMetadata()
+    expect(metadata?.authoredFps).toBe(60)
+    expect(metadata?.requestedOutputFps).toBeNull()
+    expect(metadata?.droppedPresentationCount).toBe(299)
+    expect(metadata?.presentedCount).toBe(2)
+    expect(metadata?.durationSeconds).toBeCloseTo(24 / 60, 12)
+  })
+
   it('GIF-style suspension (no advance calls) leaves structural identity and playback intent intact', () => {
     const workspace = controllerFor(documentWithClip(clip(true)))
     workspace.play()
@@ -703,5 +732,140 @@ describe('AnimationWorkspaceController structural snapshot (F2)', () => {
     workspace.advance(1 / 24)
     expect(workspace.getSnapshot().frame).toBeGreaterThan(frameBefore)
     expect(workspace.getStructuralSnapshot()).toBe(structuralBefore)
+  })
+})
+
+// M01 per-clip clock: authored fps drives advance; legacy clips stay 24.
+describe('AnimationWorkspaceController per-clip clock (M01)', () => {
+  it('advances a 60 fps clip at 60 source frames per second, legacy at 24', () => {
+    const fast = controllerFor(documentWithClip(clip(true, 60)))
+    expect(fast.getSnapshot().authoredFps).toBe(60)
+    fast.play()
+    fast.advance(0.25) // 15 source frames at 60 fps (6 at legacy 24)
+    expect(fast.getSnapshot().frame).toBeCloseTo(15)
+
+    const legacy = controllerFor(documentWithClip(clip(true)))
+    expect(legacy.getSnapshot().authoredFps).toBe(24)
+    legacy.play()
+    legacy.advance(0.25)
+    expect(legacy.getSnapshot().frame).toBeCloseTo(6)
+  })
+
+  it('holds the terminal frame for play-once and wraps a loop at the authored rate', () => {
+    const once = controllerFor(documentWithClip(clip(false, 60)))
+    once.play()
+    once.advance(1) // 60 source frames: past the 24-frame terminal
+    expect(once.getSnapshot().frame).toBe(24)
+    expect(once.getSnapshot().playing).toBe(false)
+
+    const looping = controllerFor(documentWithClip(clip(true, 60)))
+    looping.play()
+    looping.advance(1) // 60 % 24 = 12, half-open wrap
+    expect(looping.getSnapshot().frame).toBeCloseTo(12)
+    expect(looping.getSnapshot().playing).toBe(true)
+  })
+
+  it('seeks and clamps at the authored clip end regardless of rate', () => {
+    const workspace = controllerFor(documentWithClip(clip(false, 60)))
+    workspace.setFrame(999)
+    expect(workspace.getSnapshot().frame).toBe(24)
+    workspace.setFrame(6.6)
+    expect(workspace.getSnapshot().frame).toBe(7)
+    expect(workspace.getTimingMetadata()?.authoredFps).toBe(60)
+    expect(workspace.getTimingMetadata()?.endFrame).toBe(24)
+  })
+
+  it('rejects an invalid stored clip fps on advance without moving the playhead', () => {
+    const bad = clip(false, 25 as never)
+    const workspace = controllerFor(documentWithClip(bad))
+    // Publish path stays non-throwing: authoredFps reports null.
+    expect(workspace.getSnapshot().authoredFps).toBeNull()
+    workspace.play()
+    expect(() => workspace.advance(0.1)).toThrow(/clip fps must be one of 24, 30, 48, 60/)
+    expect(workspace.getSnapshot().frame).toBe(0)
+    expect(workspace.getSnapshot().advanceCount).toBe(0)
+    expect(() => workspace.getTimingMetadata()).toThrow(/clip fps must be one of/)
+  })
+
+  it('reports null timing metadata with no active clip', () => {
+    const workspace = new AnimationWorkspaceController()
+    expect(workspace.getTimingMetadata()).toBeNull()
+  })
+})
+
+describe('AnimationWorkspaceController layered clips (M06 repair)', () => {
+  it('snapshot poses compose ordered layers over base, including layer-only nodes', () => {
+    const group = createGroup({ id: 'group-rig', name: 'Rig' })
+    const door = createPart({
+      id: 'part-door',
+      name: 'Door',
+      parentGroupId: group.id,
+      transform: { ...createIdentityTransform(), position: { x: 1, y: 0, z: 0 } },
+    })
+    const arm = createPart({
+      id: 'part-arm',
+      name: 'Arm',
+      parentGroupId: group.id,
+      transform: { ...createIdentityTransform(), position: { x: 0, y: 1, z: 0 } },
+    })
+    const layered: AnimationClip = {
+      id: 'clip-open',
+      name: 'Open',
+      endFrame: 24,
+      loop: false,
+      tracks: [
+        {
+          nodeId: 'part-door',
+          keys: [
+            { frame: 0, position: { x: 1, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+            { frame: 24, position: { x: 5, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+          ],
+        },
+      ],
+      layers: [
+        {
+          id: 'layer-lift',
+          name: 'Lift',
+          mode: 'additive',
+          weight: 1,
+          tracks: [
+            {
+              nodeId: 'part-door',
+              keys: [
+                { frame: 0, position: { x: 1, y: 2, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+                { frame: 24, position: { x: 1, y: 2, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+              ],
+              referencePose: {
+                position: { x: 1, y: 0, z: 0 },
+                rotation: { x: 0, y: 0, z: 0, w: 1 },
+              },
+            },
+            {
+              nodeId: 'part-arm',
+              keys: [
+                { frame: 0, position: { x: 3, y: 1, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+                { frame: 24, position: { x: 3, y: 1, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const document = createProject({ groups: [group], parts: [door, arm], clips: [layered] })
+    const workspace = controllerFor(document)
+
+    // setFrame snaps to whole frames (6.5 -> 7): base x = 1 + 4*(7/24);
+    // additive lift adds +2y. (Fractional-frame parity is pinned against
+    // clipPoseOverrides in animationLayers.test.ts.)
+    workspace.setFrame(6.5)
+    expect(workspace.getSnapshot().frame).toBe(7)
+    const doorPose = workspace.poseForNode('part-door')!
+    expect(doorPose.position.x).toBeCloseTo(1 + 4 * (7 / 24), 9)
+    expect(doorPose.position.y).toBeCloseTo(2, 9)
+    // Layer-only node (no base track) previews at its override pose.
+    expect(workspace.poseForNode('part-arm')!.position).toEqual({ x: 3, y: 1, z: 0 })
+    expect(workspace.getSnapshot().poseOverrides.get('part-arm')!.position.x).toBe(3)
+    // Document untouched by preview sampling.
+    expect(document.clips[0].tracks).toHaveLength(1)
   })
 })

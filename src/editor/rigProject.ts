@@ -37,6 +37,8 @@ import {
 } from './sharedRigCompare'
 import type { DocumentEdit } from './session'
 import { resolvePoseBindings, savedPoses, type SavedPose } from './poseLibrary'
+import { clonePropertyTracks } from './propertyLanes'
+import { cloneAnimationLayers } from './animationLayers'
 
 export interface CreateRigProjectOptions {
   projectId: string
@@ -358,18 +360,54 @@ export function previewRigProject(source: ProjectDocument, options: CreateRigPro
   const restGuide = buildRigRestGuide(source).map((row) => ({ ...row, included: controls.find((c) => c.bindingName === row.bindingName)?.included ?? false }))
   const referenceParts = referencePartsForPreview(source, includedGroupIds, bindingByGroupId)
   const isTrackIncluded = (clip: AnimationClip) => clip.tracks.every((t) => includedGroupIds.has(t.nodeId))
+  // Property lanes (M03): node visibility lanes on included controls carry
+  // (remapped); material/light/other lanes cannot exist in a rig project
+  // (it carries no materials), so preview excludes the clip with a reason
+  // and creation refuses instead of silently dropping the lane.
+  const propertyLaneProblem = (clip: AnimationClip): string | null => {
+    for (const lane of clip.propertyTracks ?? []) {
+      if (lane.targetKind !== 'node') {
+        return `${lane.targetKind} property lane "${lane.property}" on target "${lane.targetId}" cannot be carried into a rig project (no materials/lights are copied)`
+      }
+      if (!includedGroupIds.has(lane.targetId)) {
+        return `property lane "${lane.property}" targets non-included node "${lane.targetId}"`
+      }
+    }
+    // M06: layer pose/property targets follow the same rule — preview
+    // excludes (and creation refuses) instead of silently dropping layers.
+    for (const layer of clip.layers ?? []) {
+      for (const track of layer.tracks ?? []) {
+        if (!includedGroupIds.has(track.nodeId)) {
+          return `animation layer "${layer.id}" track targets non-included node "${track.nodeId}"`
+        }
+      }
+      for (const lane of layer.propertyTracks ?? []) {
+        if (lane.targetKind !== 'node') {
+          return `animation layer "${layer.id}" ${lane.targetKind} property lane "${lane.property}" on target "${lane.targetId}" cannot be carried into a rig project (no materials/lights are copied)`
+        }
+        if (!includedGroupIds.has(lane.targetId)) {
+          return `animation layer "${layer.id}" property lane "${lane.property}" targets non-included node "${lane.targetId}"`
+        }
+      }
+    }
+    return null
+  }
   let clips: RigProjectPreview['clips'] = []
   try {
     const selected = selectClips(source, options)
     const entries: RigProjectPreview['clips'] = []
     for (const clip of selected.clips) {
       const bad = clip.tracks.find((t) => !includedGroupIds.has(t.nodeId))
-      entries.push({ id: clip.id, name: clip.name, source: 'clip', included: bad === undefined, ...(bad ? { reason: `track targets non-included node "${bad.nodeId}"` } : {}) })
+      const laneProblem = bad === undefined ? propertyLaneProblem(clip) : null
+      const reason = bad ? `track targets non-included node "${bad.nodeId}"` : laneProblem
+      entries.push({ id: clip.id, name: clip.name, source: 'clip', included: reason === null, ...(reason ? { reason } : {}) })
     }
     for (const clip of selected.libraryClips) {
       if (entries.some((e) => e.source === 'clip' && e.id === clip.id)) continue
       const bad = clip.tracks.find((t) => !includedGroupIds.has(t.nodeId))
-      entries.push({ id: clip.id, name: clip.name, source: 'library', included: bad === undefined, ...(bad ? { reason: `track targets non-included node "${bad.nodeId}"` } : {}) })
+      const laneProblem = bad === undefined ? propertyLaneProblem(clip) : null
+      const reason = bad ? `track targets non-included node "${bad.nodeId}"` : laneProblem
+      entries.push({ id: clip.id, name: clip.name, source: 'library', included: reason === null, ...(reason ? { reason } : {}) })
     }
     clips = entries
     void isTrackIncluded
@@ -500,7 +538,62 @@ export function createProjectFromRig(
       if (binding === undefined) fail(`clip "${clip.id}" track targets node "${t.nodeId}" outside the included controls (incompatible mapping)`)
       return { nodeId: groupIdByBinding.get(binding)!, keys: t.keys.map((k) => ({ frame: k.frame, position: { ...k.position }, rotation: { ...k.rotation }, ...(k.scale === undefined ? {} : { scale: { ...k.scale } }) })) }
     })
-    const remapped: AnimationClip = { id: freshId, name: clip.name, endFrame: clip.endFrame, loop: clip.loop, tracks, ...(clip.markers === undefined ? {} : { markers: clip.markers.map((m) => ({ ...m })) }) }
+    // Property lanes + fps (M03): carry node lanes on included controls
+    // remapped to fresh ids and the authored fps; refuse (never silently
+    // drop) material/other-kind lanes and lanes on non-control nodes.
+    const propertyTracks = clonePropertyTracks(clip.propertyTracks ?? []).map((lane) => {
+      if (lane.targetKind !== 'node') {
+        fail(`clip "${clip.id}" ${lane.targetKind} property lane "${lane.property}" on target "${lane.targetId}" cannot be carried into a rig project, which copies no materials or lights`)
+      }
+      const binding = bindingBySourceGroup.get(lane.targetId)
+      if (binding === undefined) {
+        fail(`clip "${clip.id}" property lane "${lane.property}" targets node "${lane.targetId}" outside the included controls (incompatible mapping)`)
+      }
+      return { ...lane, targetId: groupIdByBinding.get(binding)! }
+    })
+    // M06: layers carry remapped by binding like base tracks/lanes;
+    // targets outside the included controls (or non-node property kinds)
+    // refuse creation instead of silently omitting the layer.
+    const layers = cloneAnimationLayers(clip.layers ?? []).map((layer) => {
+      const remappedTracks = (layer.tracks ?? []).map((track) => {
+        const binding = bindingBySourceGroup.get(track.nodeId)
+        if (binding === undefined) {
+          fail(`clip "${clip.id}" animation layer "${layer.id}" track targets node "${track.nodeId}" outside the included controls (incompatible mapping)`)
+        }
+        return { ...track, nodeId: groupIdByBinding.get(binding)! }
+      })
+      const seenNodes = new Set<string>()
+      for (const track of remappedTracks) {
+        if (seenNodes.has(track.nodeId)) {
+          fail(`clip "${clip.id}" animation layer "${layer.id}" would write node "${track.nodeId}" twice after remapping`)
+        }
+        seenNodes.add(track.nodeId)
+      }
+      const remappedLanes = (layer.propertyTracks ?? []).map((lane) => {
+        if (lane.targetKind !== 'node') {
+          fail(`clip "${clip.id}" animation layer "${layer.id}" ${lane.targetKind} property lane "${lane.property}" on target "${lane.targetId}" cannot be carried into a rig project, which copies no materials or lights`)
+        }
+        const binding = bindingBySourceGroup.get(lane.targetId)
+        if (binding === undefined) {
+          fail(`clip "${clip.id}" animation layer "${layer.id}" property lane "${lane.property}" targets node "${lane.targetId}" outside the included controls (incompatible mapping)`)
+        }
+        return { ...lane, targetId: groupIdByBinding.get(binding)! }
+      })
+      const seenLanes = new Set<string>()
+      for (const lane of remappedLanes) {
+        const identity = `${lane.targetKind}:${lane.targetId}:${lane.property}`
+        if (seenLanes.has(identity)) {
+          fail(`clip "${clip.id}" animation layer "${layer.id}" would write lane "${identity}" twice after remapping`)
+        }
+        seenLanes.add(identity)
+      }
+      return {
+        ...layer,
+        ...(layer.tracks === undefined ? {} : { tracks: remappedTracks }),
+        ...(layer.propertyTracks === undefined ? {} : { propertyTracks: remappedLanes }),
+      }
+    })
+    const remapped: AnimationClip = { id: freshId, name: clip.name, endFrame: clip.endFrame, ...(clip.fps === undefined ? {} : { fps: clip.fps }), loop: clip.loop, tracks, ...(clip.markers === undefined ? {} : { markers: clip.markers.map((m) => ({ ...m })) }), ...(propertyTracks.length === 0 ? {} : { propertyTracks }), ...(layers.length === 0 ? {} : { layers }) }
     remappedBySourceId.set(clip.id, remapped)
     return remapped
   }

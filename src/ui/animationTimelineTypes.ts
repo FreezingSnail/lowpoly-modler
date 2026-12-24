@@ -50,6 +50,13 @@ export interface AnimationTimelineProps {
   onToggleAutoKey: (enabled: boolean) => void
   onCreateClip: (name: string) => void
   applyTextureEdit?: (edit: DocumentEdit) => void
+  /**
+   * M05: commit one whole-clip replacement (shot split/rename/reorder,
+   * grouped key move, remap apply) as a single session edit — one undo
+   * step. When omitted, the controller falls back to `applyTextureEdit`,
+   * the generic `DocumentEdit` applier the shell already wires.
+   */
+  applyClipEdit?: (edit: DocumentEdit) => void
   geometryReview?: ReactNode
   onEditMarker?: (id: string | null, name: string | null, frame: number) => void
   onRenameClip: (name: string) => void

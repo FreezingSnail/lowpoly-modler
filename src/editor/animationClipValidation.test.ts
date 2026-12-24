@@ -670,4 +670,59 @@ describe('camera cuts (FL8.19)', () => {
     expect(emptied[0]).not.toHaveProperty('cameraCuts')
     expect(cloned[0].cameraCuts![0]).toEqual({ frame: 0, cameraId: 'camera-wide' })
   })
+
+  it('accepts unique shot ids/names/groups (M05) and repeated cameras', () => {
+    expect(cutIssues([
+      { frame: 0, cameraId: 'camera-wide', id: 'shot-open', name: 'Open', groupId: 'act-1' },
+      { frame: 12, cameraId: 'camera-escort', id: 'shot-push' },
+      { frame: 24, cameraId: 'camera-wide', id: 'shot-return', name: 'Return' },
+    ])).toEqual([])
+  })
+
+  it('rejects duplicate shot ids and blank shot metadata', () => {
+    expect(cutIssues([
+      { frame: 0, cameraId: 'camera-wide', id: 'shot-open' },
+      { frame: 12, cameraId: 'camera-escort', id: 'shot-open' },
+    ])).toContainEqual({
+      path: 'clips[0].cameraCuts[1].id',
+      message: 'duplicate shot id "shot-open"',
+    })
+    expect(cutIssues([
+      { frame: 0, cameraId: 'camera-wide', id: '' },
+    ])).toContainEqual({
+      path: 'clips[0].cameraCuts[0].id',
+      message: 'expected a non-empty shot id',
+    })
+    expect(cutIssues([
+      { frame: 0, cameraId: 'camera-wide', name: '  ' },
+    ])).toContainEqual({
+      path: 'clips[0].cameraCuts[0].name',
+      message: 'expected a non-empty shot name',
+    })
+    expect(cutIssues([
+      { frame: 0, cameraId: 'camera-wide', groupId: 7 },
+    ])).toContainEqual({
+      path: 'clips[0].cameraCuts[0].groupId',
+      message: 'expected a non-empty shot group id',
+    })
+  })
+
+  it('clones shot metadata deeply and omits it for legacy cuts', () => {
+    const source: AnimationClip[] = [{
+      id: 'clip-cuts',
+      name: 'Cut clip',
+      endFrame: 24,
+      loop: false,
+      tracks: [],
+      cameraCuts: [
+        { frame: 0, cameraId: 'camera-wide', id: 'shot-open', name: 'Open', groupId: 'act-1' },
+        { frame: 12, cameraId: 'camera-escort' },
+      ],
+    }]
+    const cloned = cloneAnimationClips(source)
+    expect(cloned).toEqual(source)
+    expect(cloned[0].cameraCuts![0]).not.toBe(source[0].cameraCuts![0])
+    expect(cloned[0].cameraCuts![1]).toEqual({ frame: 12, cameraId: 'camera-escort' })
+    expect(Object.keys(cloned[0].cameraCuts![1])).toEqual(['frame', 'cameraId'])
+  })
 })

@@ -26,6 +26,7 @@
 import {
   createGroup,
   createIdentityTransform,
+  pruneDocumentCinematicRecordsForDeletedNodes,
   type GroupRecord,
   type PartRecord,
   type ProjectDocument,
@@ -34,6 +35,8 @@ import {
 import { computeNodesBounds } from './groupNodes'
 import { clearCameraBindingsForDeletedNodes } from './cameraBindings'
 import { skinEditBlockReason, skinPartIdsBoundToGroup } from './partSkin'
+import { pruneTypedLightsForDeletedNodes } from './typedLights'
+import { removeAnimationLayersForNode } from './animationLayers'
 import type { DocumentEdit } from './session'
 
 export interface GroupSiblingsOptions {
@@ -235,12 +238,18 @@ export function deleteGroupInventory(
     const removedTracks = clip.tracks.filter((track) =>
       removedNodeIds.has(track.nodeId),
     )
-    if (removedTracks.length === 0) {
+    // M06: layer tracks targeting removed nodes count as removed tracks.
+    const removedLayerTracks = (clip.layers ?? []).flatMap((layer) =>
+      (layer.tracks ?? []).filter((track) => removedNodeIds.has(track.nodeId)),
+    )
+    if (removedTracks.length === 0 && removedLayerTracks.length === 0) {
       continue
     }
     clipIds.push(clip.id)
-    trackCount += removedTracks.length
-    keyCount += removedTracks.reduce((sum, track) => sum + track.keys.length, 0)
+    trackCount += removedTracks.length + removedLayerTracks.length
+    keyCount +=
+      removedTracks.reduce((sum, track) => sum + track.keys.length, 0) +
+      removedLayerTracks.reduce((sum, track) => sum + track.keys.length, 0)
   }
 
   return {
@@ -498,6 +507,9 @@ export function deleteNode(
   // Remove every track that targets a deleted node, in the same edit as the
   // geometry deletion. Renaming a surviving node keeps its track, and an
   // emptied clip stays valid because it may be authored again later.
+  // Typed property lanes (M03) scrub in the same step for parity: a node
+  // `visible` lane outliving its target would fail document validation at
+  // load. Emptied lane lists omit the field so legacy bytes stay identical.
   const deletedNodeIds = new Set<string>([
     ...deletedGroupIds,
     ...deletedPartIds,
@@ -506,7 +518,40 @@ export function deleteNode(
     const tracks = clip.tracks.filter(
       (track) => !deletedNodeIds.has(track.nodeId),
     )
-    return tracks.length === clip.tracks.length ? clip : { ...clip, tracks }
+    const propertyTracks = (clip.propertyTracks ?? []).filter(
+      (lane) =>
+        !(lane.targetKind === 'node' && deletedNodeIds.has(lane.targetId)),
+    )
+    const tracksChanged = tracks.length !== clip.tracks.length
+    const lanesChanged = propertyTracks.length !== (clip.propertyTracks?.length ?? 0)
+    // M06: layer pose tracks and node property lanes targeting deleted
+    // nodes scrub in the same undo step; a layer left empty stays a valid
+    // (inert) record. Unaffected clips keep their identity below.
+    const layersTouchDeleted = (clip.layers ?? []).some(
+      (layer) =>
+        (layer.tracks ?? []).some((track) => deletedNodeIds.has(track.nodeId)) ||
+        (layer.propertyTracks ?? []).some(
+          (lane) =>
+            lane.targetKind === 'node' && deletedNodeIds.has(lane.targetId),
+        ),
+    )
+    if (!tracksChanged && !lanesChanged && !layersTouchDeleted) return clip
+    let layers = clip.layers
+    if (layersTouchDeleted && layers !== undefined) {
+      layers = layers
+      for (const deletedNodeId of deletedNodeIds) {
+        layers = removeAnimationLayersForNode(layers, deletedNodeId)
+      }
+      if (layers.length === 0) layers = undefined
+    }
+    const withLayers = layers === undefined ? { ...clip, tracks } : { ...clip, tracks, layers }
+    if (!lanesChanged) return withLayers
+    if (propertyTracks.length === 0) {
+      const { propertyTracks: _removed, ...rest } = withLayers
+      void _removed
+      return rest
+    }
+    return { ...withLayers, propertyTracks }
   })
 
   const nextDocument: ProjectDocument = {
@@ -532,13 +577,29 @@ export function deleteNode(
                       !deletedNodeIds.has(mount.mountGroupId) &&
                       !deletedNodeIds.has(mount.surfacePartId),
                   )
-                : !deletedPartIds.has(recipe.partId),
+                : recipe.kind === 'curved-armor'
+                  ? recipe.ownership.supportIds.every(
+                      (id) => !deletedNodeIds.has(id),
+                    ) &&
+                    recipe.ownership.childIds.every(
+                      (id) => !deletedNodeIds.has(id),
+                    )
+                  : !deletedPartIds.has(recipe.partId),
           ),
         }),
   }
-  // Camera node bindings must never outlive their deleted attachment/aim
-  // nodes: clear the reference (or whole binding) in the same undo step.
-  return clearCameraBindingsForDeletedNodes(nextDocument, deletedNodeIds)
+  // Camera node bindings and typed-light parent/aim references must never
+  // outlive their deleted nodes: clear them in the same undo step.
+  // R3 (1.17 repair): M08 routes / M09 constraints / M10 rigs referencing
+  // deleted nodes scrub (with route cascade) in the same step, exactly
+  // like tracks, lanes, recipes, bindings and typed lights above.
+  return pruneDocumentCinematicRecordsForDeletedNodes(
+    clearCameraBindingsForDeletedNodes(
+      pruneTypedLightsForDeletedNodes(nextDocument, deletedNodeIds),
+      deletedNodeIds,
+    ),
+    deletedNodeIds,
+  )
 }
 
 /**

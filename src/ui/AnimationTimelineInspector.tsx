@@ -77,6 +77,26 @@ export default function AnimationTimelineInspector({
   const flythroughPreview = controller.flythroughPreview
   const flythroughPlan = flythroughPreview.plan
   const selectedRow = controller.selectedRow
+  // M05 repair: session lane locks disable add/delete on the locked lane
+  // (the controller also refuses them if invoked some other way).
+  const selectedNodeRow =
+    selectedNodeId === null
+      ? undefined
+      : controller.rows.find(
+          (row) => row.kind !== 'camera' && row.nodeId === selectedNodeId,
+        )
+  const selectedNodeLaneLocked =
+    selectedNodeRow !== undefined && controller.isRowLocked(selectedNodeRow)
+  const selectedCameraRow =
+    selectedCameraId === null
+      ? undefined
+      : controller.rows.find(
+          (row) => row.kind === 'camera' && row.cameraId === selectedCameraId,
+        )
+  const selectedCameraLaneLocked =
+    selectedCameraRow !== undefined && controller.isRowLocked(selectedCameraRow)
+  const selectedKeyLaneLocked =
+    selectedRow !== undefined && controller.isRowLocked(selectedRow)
   const cutError = controller.cutError
   const effectiveCutCameraId = controller.effectiveCutCameraId
 
@@ -100,7 +120,13 @@ export default function AnimationTimelineInspector({
             activeClip === null ||
             selectedNodeId === null ||
             !selectedNodeEditable ||
-            playing
+            playing ||
+            selectedNodeLaneLocked
+          }
+          title={
+            selectedNodeLaneLocked
+              ? `Lane "${selectedNodeRow?.name ?? selectedNodeId}" is locked; unlock it before adding keys`
+              : undefined
           }
           onClick={() => controller.addKey()}
         >
@@ -113,13 +139,16 @@ export default function AnimationTimelineInspector({
             activeClip === null ||
             selectedCameraId === null ||
             selectedCameraLocked ||
+            selectedCameraLaneLocked ||
             playing ||
             props.onSetCameraKey === undefined
           }
           title={
-            selectedCameraLocked
-              ? 'Unlock the camera before keying its animation'
-              : 'Key the selected saved camera pose at this frame'
+            selectedCameraLaneLocked
+              ? `Lane "${selectedCameraRow?.name ?? selectedCameraId}" is locked; unlock it before adding keys`
+              : selectedCameraLocked
+                ? 'Unlock the camera before keying its animation'
+                : 'Key the selected saved camera pose at this frame'
           }
           onClick={() => controller.addCameraKey()}
         >
@@ -128,7 +157,12 @@ export default function AnimationTimelineInspector({
         <button
           type="button"
           data-animation-delete-key=""
-          disabled={selectedKey === null || playing}
+          disabled={selectedKey === null || playing || selectedKeyLaneLocked}
+          title={
+            selectedKeyLaneLocked
+              ? `Lane "${selectedRow?.name ?? selectedKey?.nodeId}" is locked; unlock it before deleting keys`
+              : undefined
+          }
           onClick={() => controller.deleteSelectedKey()}
         >
           Delete Key

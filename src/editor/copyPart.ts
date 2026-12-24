@@ -57,10 +57,43 @@ import type {
 } from './document'
 import { authoredFaceFlags, isImportedTexture } from './document'
 import { cloneNodeExtrasWithoutGeneratedOwnership } from './generatedComponent'
+import {
+  CinematicBindingsError,
+  remapCinematicBindingExtras,
+} from '../scripting/cinematicBindings'
 
-function copiedExtras(node: NodeRecord): Pick<NodeRecord, 'extras'> | {} {
+/**
+ * Extras for a copied node: generated-ownership markers stripped (as
+ * before), then `modlerCinematic` owner/target references remapped through
+ * `idMap` when the caller/copy operation knows the source→copy id mapping
+ * (A1 phase 1). References absent from the map stay verbatim.
+ *
+ * Tolerant on invalid annotations: a pre-existing malformed
+ * `modlerCinematic` record (or a map the remapper rejects) is copied
+ * verbatim instead of failing the whole copy — annotations are inert data
+ * at this layer and discovery reports them; only a *valid* annotation is
+ * remapped. Validating/copying geometry must not regress because of a
+ * planner annotation.
+ */
+function copiedExtras(
+  node: NodeRecord,
+  idMap?: Readonly<Record<string, string>>,
+): Pick<NodeRecord, 'extras'> | {} {
   const extras = cloneNodeExtrasWithoutGeneratedOwnership(node.extras)
-  return extras === undefined ? {} : { extras }
+  if (extras === undefined) {
+    return {}
+  }
+  if (idMap === undefined || !('modlerCinematic' in extras)) {
+    return { extras }
+  }
+  try {
+    return { extras: remapCinematicBindingExtras(extras, idMap) }
+  } catch (error) {
+    if (error instanceof CinematicBindingsError) {
+      return { extras }
+    }
+    throw error
+  }
 }
 import type { DocumentEdit } from './session'
 import {
@@ -93,6 +126,14 @@ export interface CopyPartOptions {
   id?: string
   /** Display name. Defaults to the source name plus ` copy` or ` mirror`. */
   name?: string
+  /**
+   * A1: stable-id remap applied to `modlerCinematic` owner/target
+   * references in the copied extras. The source→copy self-mapping is
+   * always applied on top of this map (and wins on conflict), so a
+   * self-referencing annotation follows the copy even when `idMap` is
+   * omitted. References absent from the map are kept verbatim.
+   */
+  idMap?: Readonly<Record<string, string>>
 }
 
 /** Result shared by duplicate and mirror. */
@@ -909,6 +950,13 @@ function copyPartStructure(
     ? source.position
     : reflectVec3(source.position, mirrorAxis)
 
+  // A1: self-references in the source annotation follow the copy; a
+  // caller-supplied idMap additionally remaps other known node ids
+  // (e.g. an owner group that is itself being copied elsewhere).
+  const cinematicIdMap: Record<string, string> = {
+    ...(options.idMap ?? {}),
+    [source.id]: partId,
+  }
   const newPart: PartRecord = {
     id: partId,
     name,
@@ -917,7 +965,7 @@ function copyPartStructure(
     rotation: { ...source.rotation },
     scale: { ...source.scale },
     pivot: { ...initialPivot },
-    ...copiedExtras(source),
+    ...copiedExtras(source, cinematicIdMap),
     mesh: { vertices: [], faces: [] },
   }
 
@@ -1236,6 +1284,14 @@ function remapGroupSubtree(
   const remappedId = (sourceId: string): string =>
     options.idBySourceId.get(sourceId)!
 
+  // A1: internal references between copied subtree nodes follow the
+  // clones; references to nodes outside the subtree are absent from this
+  // map and stay verbatim.
+  const cinematicIdMap: Record<string, string> = {}
+  for (const [sourceId, newId] of options.idBySourceId) {
+    cinematicIdMap[sourceId] = newId
+  }
+
   const mirroredGroups = subtree.groups.map((source) => {
     const basePosition =
       axis === null ? { ...source.position } : reflectVec3(source.position, axis)
@@ -1262,7 +1318,7 @@ function remapGroupSubtree(
       scale: { ...source.scale },
       pivot:
         axis === null ? { ...source.pivot } : reflectVec3(source.pivot, axis),
-      ...copiedExtras(source),
+      ...copiedExtras(source, cinematicIdMap),
     }
   })
 
@@ -1311,7 +1367,7 @@ function remapGroupSubtree(
       scale: { ...source.scale },
       pivot:
         axis === null ? { ...source.pivot } : reflectVec3(source.pivot, axis),
-      ...copiedExtras(source),
+      ...copiedExtras(source, cinematicIdMap),
       mesh: { vertices: [], faces: [] },
     }
 

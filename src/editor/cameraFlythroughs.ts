@@ -50,6 +50,15 @@ import {
 } from './animationPose'
 import { replaceCameraKeysInRange } from './animationEdits'
 import type { DocumentEdit } from './session'
+import {
+  bakeBezierRouteToCameraKeys,
+  bezierRouteSummary,
+  type BezierDistanceKey,
+  type BezierOrientationMode,
+  type BezierPathRecord,
+  type BezierPointTransform,
+} from './bezierRoutes'
+import { resolveClipFps } from './clipClock'
 
 /** Bounded key count for one follow or flythrough bake. */
 export const MAX_CAMERA_FLYTHROUGH_KEYS = MAX_CAMERA_PRESET_KEYS
@@ -1333,4 +1342,222 @@ export function applyCameraFollowPresetEdit(
 ): DocumentEdit {
   return (document) =>
     applyCameraFollowPreset(document, clipId, cameraId, request, options)
+}
+
+/* ------------------------------------------------------------------------
+ * Bezier route flythrough planner (M08 additive adapter)
+ *
+ * Plans ordinary world-space `CameraPoseKey` batches by baking a reusable
+ * Bezier route record (`bezierRoutes.ts`) through its distance-over-time
+ * curve. This reuses the flythrough planner's document checks, lens
+ * handling, replacement preview and single-transaction commit, while the
+ * route sampling itself (adaptive arc length, parallel-transport frames,
+ * eased/stopped/reversed travel) lives in the shared route evaluator.
+ * Frame/second conversion uses the clip's authored rate via `clipClock`.
+ * ---------------------------------------------------------------------- */
+
+export interface CameraBezierFlythroughRequest {
+  /** Reusable Bezier route geometry (path space separate from timing). */
+  readonly route: BezierPathRecord
+  /** Optional distance curve override; defaults to the route's own curve. */
+  readonly distanceCurve?: readonly BezierDistanceKey[]
+  readonly startFrame: number
+  readonly endFrame: number
+  /** Optional fixed world aim point; omitted looks along the path tangent. */
+  readonly target?: Vec3
+  readonly focusDistance?: number
+  readonly easing?: CameraKeyEasing
+  /** Maximum frame gap between generated keys (default 24). */
+  readonly maxFrameStep?: number
+  /** Maximum adjacent key rotation in degrees (default 45). */
+  readonly maxRotationStepDegrees?: number
+  /** Max positional chord deviation for the adaptive bake (meters). */
+  readonly toleranceMeters?: number
+  /** Key budget (default and maximum: {@link MAX_CAMERA_FLYTHROUGH_KEYS}). */
+  readonly maxKeys?: number
+  readonly orientation?: BezierOrientationMode
+  /** Parent/world conversion applied before measuring arc length. */
+  readonly transformPoint?: BezierPointTransform
+}
+
+export interface CameraBezierFlythroughPlan {
+  readonly cameraId: string
+  readonly cameraName: string
+  readonly kind: 'bezier-flythrough'
+  readonly range: { readonly startFrame: number; readonly endFrame: number }
+  readonly routeId: string
+  readonly closed: boolean
+  readonly target?: Vec3
+  readonly lookMode: 'target' | 'tangent'
+  readonly focusDistance: number
+  readonly easing: CameraKeyEasing
+  readonly durationFrames: number
+  readonly durationSeconds: number
+  readonly fps: number
+  readonly arcLength: number
+  readonly maxDeviationMeters: number
+  readonly keys: readonly CameraPoseKey[]
+  readonly keyFrames: readonly number[]
+  readonly closure: CameraMotionPresetClosure
+  readonly replacement: CameraMotionPresetReplacement
+}
+
+export interface CameraBezierFlythroughApplyOptions {
+  readonly confirmReplace?: boolean
+}
+
+export function planCameraBezierFlythrough(
+  document: ProjectDocument,
+  clipId: string,
+  cameraId: string,
+  request: CameraBezierFlythroughRequest,
+): CameraBezierFlythroughPlan {
+  const clip = findClip(document, clipId)
+  const camera = findUnlockedCamera(document, cameraId)
+  const sampling = validateRangeAndSampling(
+    clip,
+    clipId,
+    request.startFrame,
+    request.endFrame,
+    request.easing,
+    request.maxFrameStep,
+    request.maxRotationStepDegrees,
+    'Camera bezier flythrough',
+  )
+  if (
+    request.maxKeys !== undefined
+    && request.maxKeys > MAX_CAMERA_FLYTHROUGH_KEYS
+  ) {
+    throw new Error(
+      `Camera bezier flythrough maxKeys must be at most ${MAX_CAMERA_FLYTHROUGH_KEYS}; received ${request.maxKeys}`,
+    )
+  }
+  const fps = resolveClipFps(clip)
+  const base = cameraPresetBasePose(camera)
+  const lens = {
+    ...(base.fovDegrees === undefined ? {} : { fovDegrees: base.fovDegrees }),
+    ...(base.orthoHeight === undefined
+      ? {}
+      : { orthoHeight: base.orthoHeight }),
+    ...(base.shift === undefined ? {} : { shift: base.shift }),
+  }
+  const target = request.target === undefined
+    ? undefined
+    : finiteVec3(request.target, 'Camera bezier flythrough target')
+  const focusDistance = request.focusDistance ?? base.focus
+  if (!Number.isFinite(focusDistance) || !(focusDistance > 0)) {
+    throw new Error(
+      'Camera bezier flythrough focusDistance must be finite and greater than zero',
+    )
+  }
+  const baked = bakeBezierRouteToCameraKeys({
+    route: request.route,
+    ...(request.distanceCurve === undefined
+      ? {}
+      : { distanceCurve: request.distanceCurve }),
+    startFrame: request.startFrame,
+    endFrame: request.endFrame,
+    fps,
+    lens,
+    focusDistance,
+    ...(target === undefined ? {} : { target }),
+    easing: sampling.easing,
+    maxFrameStep: sampling.maxFrameStep,
+    maxRotationStepDegrees: sampling.maxRotationStep,
+    ...(request.toleranceMeters === undefined
+      ? {}
+      : { toleranceMeters: request.toleranceMeters }),
+    maxKeys: request.maxKeys ?? MAX_CAMERA_FLYTHROUGH_KEYS,
+    ...(request.orientation === undefined
+      ? {}
+      : { orientation: request.orientation }),
+    ...(request.transformPoint === undefined
+      ? {}
+      : { transformPoint: request.transformPoint }),
+  })
+  const keys = baked.keys
+  const closure = closureFor(keys)
+  const effectiveCurve = request.distanceCurve ?? request.route.distanceCurve
+  const traversesFullLoop =
+    request.route.closed
+    && (effectiveCurve === undefined
+      || Math.abs(
+        effectiveCurve[effectiveCurve.length - 1].distanceMeters
+          - baked.arcLength,
+      ) <= 1e-6)
+  if (traversesFullLoop && !closure.closed) {
+    throw new Error(
+      'Camera bezier flythrough closed route closure failed: endpoint pose does not match start',
+    )
+  }
+  const replacement = cameraPresetKeyReplacement(
+    clip,
+    cameraId,
+    request.startFrame,
+    request.endFrame,
+  )
+  return {
+    cameraId,
+    cameraName: camera.name,
+    kind: 'bezier-flythrough',
+    range: { startFrame: request.startFrame, endFrame: request.endFrame },
+    routeId: request.route.id,
+    closed: request.route.closed,
+    ...(target === undefined ? {} : { target: { ...target } }),
+    lookMode: target === undefined ? 'tangent' : 'target',
+    focusDistance: target === undefined ? focusDistance : keys[0].focus,
+    easing: sampling.easing,
+    durationFrames: sampling.rangeFrames,
+    durationSeconds: baked.durationSeconds,
+    fps,
+    arcLength: baked.arcLength,
+    maxDeviationMeters: baked.maxDeviationMeters,
+    keys,
+    keyFrames: keys.map((key) => key.frame),
+    closure,
+    replacement,
+  }
+}
+
+export function applyCameraBezierFlythrough(
+  document: ProjectDocument,
+  clipId: string,
+  cameraId: string,
+  request: CameraBezierFlythroughRequest,
+  options: CameraBezierFlythroughApplyOptions = {},
+): ProjectDocument {
+  const plan = planCameraBezierFlythrough(document, clipId, cameraId, request)
+  if (
+    plan.replacement.requiresConfirmation
+    && options.confirmReplace !== true
+  ) {
+    throw new Error(
+      `Camera bezier flythrough would replace ${plan.replacement.conflicts.length} existing key(s) at frame(s) ${plan.replacement.conflicts.join(', ')} in replacement range ${plan.range.startFrame}–${plan.range.endFrame}; confirm replacement to continue`,
+    )
+  }
+  return replaceCameraKeysInRange(
+    document,
+    clipId,
+    cameraId,
+    plan.range.startFrame,
+    plan.range.endFrame,
+    plan.keys,
+  )
+}
+
+export function applyCameraBezierFlythroughEdit(
+  clipId: string,
+  cameraId: string,
+  request: CameraBezierFlythroughRequest,
+  options: CameraBezierFlythroughApplyOptions = {},
+): DocumentEdit {
+  return (document) =>
+    applyCameraBezierFlythrough(document, clipId, cameraId, request, options)
+}
+
+/** Bounded summary re-export for route readback near the flythrough planner. */
+export function cameraBezierFlythroughRouteSummary(
+  route: BezierPathRecord,
+): ReturnType<typeof bezierRouteSummary> {
+  return bezierRouteSummary(route)
 }

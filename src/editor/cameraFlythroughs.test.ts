@@ -10,18 +10,27 @@ import {
 } from './document'
 import type { CameraPoseKey } from './animationTypes'
 import {
+  applyCameraBezierFlythrough,
+  applyCameraBezierFlythroughEdit,
   applyCameraFollowPreset,
   applyCameraFollowPresetEdit,
   applyCameraSplineFlythrough,
   applyCameraSplineFlythroughEdit,
+  planCameraBezierFlythrough,
   planCameraFollowPreset,
   planCameraSplineFlythrough,
   sampleCameraFlythroughPath,
   MAX_CAMERA_FLYTHROUGH_CONTROL_POINTS,
   MAX_CAMERA_FLYTHROUGH_KEYS,
+  type CameraBezierFlythroughRequest,
   type CameraFollowPresetRequest,
   type CameraSplineFlythroughRequest,
 } from './cameraFlythroughs'
+import {
+  bezierRouteArcLength,
+  createBezierPathRecord,
+  linearBezierDistanceCurve,
+} from './bezierRoutes'
 import {
   resolveCameraTracks,
   sampleCameraTrack,
@@ -947,5 +956,191 @@ describe('camera follow preset planner (FL8.13)', () => {
     expect(session.undo()).toBe(true)
     expect(cameraKeys(session.document).map((key) => key.frame)).toEqual([0])
     expect(session.document).toBe(document)
+  })
+})
+
+const BEZIER_LOOP_POINTS: Vec3[] = [
+  { x: 0, y: 0, z: 0 },
+  { x: 4, y: 1, z: 0 },
+  { x: 4, y: 0, z: 4 },
+  { x: 0, y: 1, z: 4 },
+]
+
+describe('camera bezier flythrough planner (M08 adapter)', () => {
+  function bezierFlythroughRequest(
+    overrides: Partial<CameraBezierFlythroughRequest> = {},
+  ): CameraBezierFlythroughRequest {
+    const route = createBezierPathRecord({
+      id: 'route-fly',
+      name: 'Fly route',
+      points: OPEN_PATH,
+    })
+    return {
+      route,
+      distanceCurve: linearBezierDistanceCurve(bezierRouteArcLength(route), 2),
+      startFrame: 0,
+      endFrame: 48,
+      maxFrameStep: 12,
+      toleranceMeters: 0.05,
+      ...overrides,
+    }
+  }
+
+  it('bakes a Bezier route to deterministic keys with exact endpoints', () => {
+    const document = cameraDocument()
+    const plan = planCameraBezierFlythrough(
+      document,
+      'clip-camera',
+      'camera-hero',
+      bezierFlythroughRequest(),
+    )
+    expect(plan.kind).toBe('bezier-flythrough')
+    expect(plan.routeId).toBe('route-fly')
+    expect(plan.keys[0].eye).toEqual(OPEN_PATH[0])
+    expect(plan.keys[plan.keys.length - 1].eye).toEqual(
+      OPEN_PATH[OPEN_PATH.length - 1],
+    )
+    expect(plan.arcLength).toBeCloseTo(
+      bezierRouteArcLength(
+        createBezierPathRecord({ id: 'route-fly', name: 'Fly route', points: OPEN_PATH }),
+      ),
+      9,
+    )
+    expect(plan.maxDeviationMeters).toBeLessThanOrEqual(0.05 + 1e-12)
+    expect(plan.durationSeconds).toBe(2)
+    expect(plan.fps).toBe(24)
+    expect(plan.keys.every((key) => key.fovDegrees === 50)).toBe(true)
+    const again = planCameraBezierFlythrough(
+      document,
+      'clip-camera',
+      'camera-hero',
+      bezierFlythroughRequest(),
+    )
+    expect(JSON.stringify(again)).toBe(JSON.stringify(plan))
+    const applied = applyCameraBezierFlythrough(
+      document,
+      'clip-camera',
+      'camera-hero',
+      bezierFlythroughRequest(),
+    )
+    expect(cameraKeys(applied)).toEqual(plan.keys)
+    expect(validateProjectDocument(applied)).toEqual([])
+  })
+
+  it('uses the authored clip rate for duration (120 frames at 60 fps = 2 s)', () => {
+    const base = cameraDocument()
+    const document: ProjectDocument = {
+      ...base,
+      clips: [{ ...base.clips[0], endFrame: 240, fps: 60 }],
+    }
+    const route = createBezierPathRecord({
+      id: 'route-60',
+      name: 'Sixty',
+      points: OPEN_PATH,
+    })
+    const plan = planCameraBezierFlythrough(document, 'clip-camera', 'camera-hero', {
+      route,
+      distanceCurve: linearBezierDistanceCurve(bezierRouteArcLength(route), 2),
+      startFrame: 0,
+      endFrame: 120,
+      maxFrameStep: 24,
+      toleranceMeters: 0.1,
+    })
+    expect(plan.fps).toBe(60)
+    expect(plan.durationSeconds).toBe(2)
+    expect(plan.durationFrames).toBe(120)
+  })
+
+  it('closes a full-loop traversal and commits one undo step', () => {
+    const route = createBezierPathRecord({
+      id: 'route-loop',
+      name: 'Loop',
+      closed: true,
+      points: BEZIER_LOOP_POINTS,
+    })
+    const document = cameraDocument()
+    const request: CameraBezierFlythroughRequest = {
+      route,
+      distanceCurve: linearBezierDistanceCurve(bezierRouteArcLength(route), 4),
+      startFrame: 0,
+      endFrame: 96,
+      maxFrameStep: 12,
+      toleranceMeters: 0.05,
+    }
+    const plan = planCameraBezierFlythrough(document, 'clip-camera', 'camera-hero', request)
+    expect(plan.closed).toBe(true)
+    expect(plan.closure.closed).toBe(true)
+    expect(plan.keys[0].eye).toEqual(plan.keys[plan.keys.length - 1].eye)
+    const session = new EditorSession(document)
+    expect(
+      session.apply(
+        applyCameraBezierFlythroughEdit('clip-camera', 'camera-hero', request),
+      ),
+    ).toBe(true)
+    // Frames and eyes are exact; session storage may renormalize quaternions
+    // by <1ulp, so rotations are compared by dot product.
+    const appliedKeys = cameraKeys(session.document)
+    expect(appliedKeys.map((key) => key.frame)).toEqual(plan.keyFrames)
+    expect(appliedKeys.map((key) => key.eye)).toEqual(plan.keys.map((key) => key.eye))
+    for (let index = 0; index < appliedKeys.length; index += 1) {
+      expect(dotQ(appliedKeys[index].rotation, plan.keys[index].rotation)).toBeGreaterThan(0.999999)
+    }
+    expect(session.undo()).toBe(true)
+    expect(cameraKeys(session.document)).toEqual([])
+    expect(session.document).toBe(document)
+  })
+
+  it('previews conflicts, refuses over-budget bakes and rejects locked cameras', () => {
+    const document = cameraDocument()
+    const plan = planCameraBezierFlythrough(
+      document,
+      'clip-camera',
+      'camera-hero',
+      bezierFlythroughRequest({ startFrame: 24, endFrame: 96 }),
+    )
+    const withConflict = setCameraKey(document, 'clip-camera', 'camera-hero', {
+      ...plan.keys[0],
+      frame: 48,
+    })
+    expect(
+      planCameraBezierFlythrough(
+        withConflict,
+        'clip-camera',
+        'camera-hero',
+        bezierFlythroughRequest({ startFrame: 24, endFrame: 96 }),
+      ).replacement.conflicts,
+    ).toEqual([48])
+    expect(() =>
+      applyCameraBezierFlythrough(
+        withConflict,
+        'clip-camera',
+        'camera-hero',
+        bezierFlythroughRequest({ startFrame: 24, endFrame: 96 }),
+      ),
+    ).toThrow(/confirm replacement/)
+    expect(() =>
+      planCameraBezierFlythrough(
+        document,
+        'clip-camera',
+        'camera-hero',
+        bezierFlythroughRequest({
+          toleranceMeters: 0.0001,
+          maxRotationStepDegrees: 2,
+          maxKeys: 4,
+        }),
+      ),
+    ).toThrow(/budget/)
+    expect(() =>
+      planCameraBezierFlythrough(
+        document,
+        'clip-camera',
+        'camera-hero',
+        bezierFlythroughRequest({ maxKeys: MAX_CAMERA_FLYTHROUGH_KEYS + 1 }),
+      ),
+    ).toThrow(/at most 64/)
+    const locked = cameraDocument({ locked: true })
+    expect(() =>
+      planCameraBezierFlythrough(locked, 'clip-camera', 'camera-hero', bezierFlythroughRequest()),
+    ).toThrow(/locked/i)
   })
 })
