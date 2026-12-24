@@ -12,6 +12,7 @@ import {
   type Mesh,
   type MeshVertex,
   type PartRecord,
+  type ProjectDocument,
   type Rgba,
   type TextureRecord,
   type Transform,
@@ -36,6 +37,8 @@ import {
   type PoseOverrideMap,
 } from './meshGeometry'
 import { setNodeLocalTransform, setNodeLocalTransformEdit } from './partTransform'
+import type { AnimationClip } from '../editor/animationTypes'
+import type { TypedLightRecord } from '../editor/typedLights'
 import {
   DocumentScene,
   TextureCache,
@@ -5508,6 +5511,826 @@ describe('conservative raycast bounds query (A8)', () => {
       )
     } finally {
       batchScene.dispose()
+    }
+  })
+})
+
+describe('DocumentScene mixed light + local-fog lanes (R07 wiring repair B1)', () => {
+  const spotRecord = (): TypedLightRecord =>
+    ({
+      id: 'beam',
+      kind: 'spot',
+      parentNodeId: null,
+      position: { x: 0, y: 0, z: 10 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      enabled: true,
+      intensity: 2,
+      color: [255, 204, 128],
+      range: 30,
+      innerAngleDegrees: 15,
+      outerAngleDegrees: 30,
+    }) as TypedLightRecord
+
+  function mixedDocument(clip: AnimationClip) {
+    return createProject({
+      parts: [boxPart()],
+      lights: [spotRecord()],
+      presentation: {
+        localFogVolumes: {
+          volumes: [
+            {
+              id: 'shaft-1',
+              kind: 'cone',
+              lightId: 'beam',
+              density: 0.1,
+              softness: 0,
+              noiseAmount: 0,
+              range: 20,
+            },
+          ],
+          maxSamplesPerRay: 8,
+          tier: 'marched',
+        },
+      },
+      clips: [clip],
+    })
+  }
+
+  const mixedClip = (lightTargetId = 'beam'): AnimationClip =>
+    ({
+      id: 'clip-mixed',
+      name: 'Mixed',
+      endFrame: 24,
+      loop: false,
+      tracks: [],
+      propertyTracks: [
+        {
+          targetKind: 'light',
+          targetId: lightTargetId,
+          property: 'intensity',
+          keys: [
+            { frame: 0, value: 2 },
+            { frame: 24, value: 5 },
+          ],
+        },
+        {
+          targetKind: 'light',
+          targetId: 'beam',
+          property: 'range',
+          keys: [
+            { frame: 0, value: 30 },
+            { frame: 24, value: 12 },
+          ],
+        },
+        {
+          targetKind: 'vfx',
+          targetId: 'shaft-1',
+          property: 'localFogDensity',
+          keys: [
+            { frame: 0, value: 0.1 },
+            { frame: 24, value: 0.45 },
+          ],
+        },
+        {
+          targetKind: 'project',
+          targetId: 'project',
+          property: 'localFogTier',
+          keys: [{ frame: 24, value: 'analytic' }],
+        },
+        {
+          targetKind: 'project',
+          targetId: 'project',
+          property: 'localFogMaxSamples',
+          keys: [{ frame: 24, value: 3 }],
+        },
+      ],
+    }) as AnimationClip
+
+  function localFogUniforms(scene: DocumentScene) {
+    const material = scene.getPartObject('part-box')!
+      .materials[0] as THREE.ShaderMaterial
+    return material.uniforms
+  }
+
+  it('sync with one mixed clip applies light lanes AND merged local-fog lanes (no rest degradation)', () => {
+    const scene = new DocumentScene()
+    try {
+      const clip = mixedClip()
+      const document = mixedDocument(clip)
+      scene.sync(document, undefined, { clip, frame: 24 })
+
+      const evaluated = scene.evaluatedLightRig()
+      expect(evaluated).not.toBeNull()
+      const beam = evaluated!.lights.find((light) => light.id === 'beam')
+      const beamRecord = beam?.record as
+        | { intensity?: number; range?: number }
+        | undefined
+      expect(beamRecord?.intensity).toBe(5)
+      expect(beamRecord?.range).toBe(12)
+
+      const uniforms = localFogUniforms(scene)
+      expect(uniforms.uLocalFogActive.value).toBe(1)
+      // vfx density lane merged onto the authored shaft config.
+      expect(uniforms.uLocalFogCenterDensity.value[0].w).toBeCloseTo(0.45, 12)
+      // Project tier/max-samples lanes merged.
+      expect(uniforms.uLocalFogParamsA.value.x).toBe(3)
+      expect(uniforms.uLocalFogParamsA.value.y).toBe(1)
+      // Shaft range re-resolved against the keyed lamp range (12),
+      // not the authored rest clamp (min(20, 30) = 20).
+      expect(uniforms.uLocalFogShape.value[0].x).toBe(12)
+      // Typed slot carries the keyed intensity/range too.
+      expect(uniforms.uTypedParams.value[0]!.x).toBe(5)
+      expect(uniforms.uTypedParams.value[0]!.y).toBe(12)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('applyPose re-resolves the same mixed clip per frame', () => {
+    const scene = new DocumentScene()
+    try {
+      const clip = mixedClip()
+      const document = mixedDocument(clip)
+      scene.sync(document)
+      // Rest pose first: authored values reach the rig.
+      let uniforms = localFogUniforms(scene)
+      expect(uniforms.uLocalFogCenterDensity.value[0].w).toBeCloseTo(0.1, 12)
+      expect(uniforms.uLocalFogShape.value[0].x).toBe(20)
+      expect(uniforms.uTypedParams.value[0]!.x).toBe(2)
+
+      scene.applyPose(document, undefined, { clip, frame: 24 })
+      const beam = scene
+        .evaluatedLightRig()!
+        .lights.find((light) => light.id === 'beam')
+      const beamRecord = beam?.record as
+        | { intensity?: number; range?: number }
+        | undefined
+      expect(beamRecord?.intensity).toBe(5)
+      expect(beamRecord?.range).toBe(12)
+
+      uniforms = localFogUniforms(scene)
+      expect(uniforms.uLocalFogCenterDensity.value[0].w).toBeCloseTo(0.45, 12)
+      expect(uniforms.uLocalFogParamsA.value.x).toBe(3)
+      expect(uniforms.uLocalFogParamsA.value.y).toBe(1)
+      expect(uniforms.uLocalFogShape.value[0].x).toBe(12)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('layered light lanes reach the evaluated rig (M06 repair)', () => {
+    const scene = new DocumentScene()
+    try {
+      const clip: AnimationClip = {
+        id: 'clip-layered-light',
+        name: 'LayeredLight',
+        endFrame: 24,
+        loop: false,
+        tracks: [],
+        propertyTracks: [
+          {
+            targetKind: 'light',
+            targetId: 'beam',
+            property: 'intensity',
+            keys: [
+              { frame: 0, value: 2 },
+              { frame: 24, value: 2 },
+            ],
+          },
+        ],
+        layers: [
+          {
+            id: 'layer-boost',
+            name: 'Boost',
+            mode: 'override',
+            weight: 1,
+            propertyTracks: [
+              {
+                targetKind: 'light',
+                targetId: 'beam',
+                property: 'intensity',
+                keys: [
+                  { frame: 0, value: 7 },
+                  { frame: 24, value: 7 },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+      const document = mixedDocument(clip)
+      scene.sync(document, undefined, { clip, frame: 24 })
+      const beam = scene
+        .evaluatedLightRig()!
+        .lights.find((light) => light.id === 'beam')
+      const beamRecord = beam?.record as { intensity?: number } | undefined
+      // Layer override (7) wins over the constant base lane (2); the
+      // pre-repair base-only evaluator would have reported 2.
+      expect(beamRecord?.intensity).toBe(7)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('unknown light id still degrades safely to rest (no throw leak, authored fog kept)', () => {
+    const scene = new DocumentScene()
+    try {
+      const clip = mixedClip('ghost-lamp')
+      const document = mixedDocument(clip)
+      expect(() =>
+        scene.sync(document, undefined, { clip, frame: 24 }),
+      ).not.toThrow()
+
+      const beam = scene
+        .evaluatedLightRig()!
+        .lights.find((light) => light.id === 'beam')
+      const beamRecord = beam?.record as
+        | { intensity?: number; range?: number }
+        | undefined
+      // Rest evaluation: keyed light lanes AND local-fog lanes are
+      // dropped together (existing catch semantics), authored
+      // values reach the rig instead.
+      expect(beamRecord?.intensity).toBe(2)
+      expect(beamRecord?.range).toBe(30)
+
+      const uniforms = localFogUniforms(scene)
+      expect(uniforms.uLocalFogActive.value).toBe(1)
+      expect(uniforms.uLocalFogCenterDensity.value[0].w).toBeCloseTo(0.1, 12)
+      expect(uniforms.uLocalFogParamsA.value.x).toBe(8)
+      expect(uniforms.uLocalFogParamsA.value.y).toBe(0)
+      expect(uniforms.uLocalFogShape.value[0].x).toBe(20)
+    } finally {
+      scene.dispose()
+    }
+  })
+})
+
+describe('seeded particles in DocumentScene (R10 wiring)', () => {
+  const emitter = {
+    id: 'dust-1',
+    shape: 'point' as const,
+    spawnRate: 5,
+    lifetimeSeconds: 2,
+    lifetimeJitter: 0,
+    velocity: { x: 0, y: 0, z: 0 },
+    velocityJitter: 0,
+    drag: 0,
+    acceleration: { x: 0, y: 0, z: 0 },
+    wobbleAmplitude: 0,
+    startSize: 0.05,
+    endSize: 0.05,
+    sizeJitter: 0,
+    peakAlpha: 1,
+    alphaFadeIn: 0,
+    alphaFadeOut: 0,
+    softDistance: 0.5,
+    seed: 3,
+  }
+
+  function seededDocument(extra?: Partial<ProjectDocument>): ProjectDocument {
+    return createProject({
+      parts: [boxPart()],
+      presentation: { seededParticles: { emitters: [emitter] } },
+      ...extra,
+    })
+  }
+
+  it('committed config resolves, evaluates a bounded pool and shows the instanced mesh', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = seededDocument()
+      scene.setSeededParticlesTime(0.5)
+      scene.sync(document)
+      expect(scene.seededParticlePlan()?.emitters).toHaveLength(1)
+      expect(scene.seededParticlesConfig()?.emitters?.[0]?.id).toBe('dust-1')
+      const pool = scene.seededParticlePool()!
+      expect(pool.liveCount).toBeGreaterThan(0)
+      expect(pool.liveCount).toBeLessThanOrEqual(1024)
+      expect(scene.particleRoot.children).toHaveLength(1)
+      expect((scene.particleRoot.children[0] as THREE.Mesh).visible).toBe(true)
+      // Particles never enter the document root (picking/bounds/export).
+      expect(scene.root.children).not.toContain(scene.particleRoot.children[0])
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('absent config keeps the mesh hidden and plan null', () => {
+    const scene = new DocumentScene()
+    try {
+      scene.sync(createProject({ parts: [boxPart()] }))
+      expect(scene.seededParticlePlan()).toBeNull()
+      expect(scene.seededParticlePool()).toBeNull()
+      expect(scene.particleRoot.children).toHaveLength(0)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('clip seeded lanes merge onto the committed config for the sampled frame', () => {
+    const scene = new DocumentScene()
+    try {
+      const clip = {
+        id: 'clip-dust',
+        name: 'Dust',
+        endFrame: 24,
+        loop: false,
+        tracks: [],
+        fps: 24,
+        propertyTracks: [
+          {
+            targetKind: 'vfx',
+            targetId: 'dust-1',
+            property: 'seededParticleSpawnRate',
+            keys: [
+              { frame: 0, value: 5 },
+              { frame: 24, value: 20 },
+            ],
+          },
+          {
+            targetKind: 'project',
+            targetId: 'project',
+            property: 'seededParticlesMaxLive',
+            keys: [{ frame: 24, value: 64 }],
+          },
+        ],
+      } as unknown as AnimationClip
+      const document = { ...seededDocument(), clips: [clip] }
+      scene.sync(document, undefined, { clip, frame: 24 })
+      expect(scene.seededParticlesConfig()?.emitters?.[0]?.spawnRate).toBe(20)
+      expect(scene.seededParticlesConfig()?.maxLiveParticles).toBe(64)
+      expect(scene.seededParticlePlan()?.emitters[0]?.spawnRate).toBe(20)
+      // Base document untouched.
+      expect(document.presentation?.seededParticles?.emitters?.[0]?.spawnRate).toBe(5)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('pose-at-birth: a moving parent leaves early particles at their birth pose', () => {
+    const scene = new DocumentScene()
+    try {
+      const rig = createGroup({
+        id: 'rig-1',
+        name: 'Rig',
+        transform: { ...createIdentityTransform(), position: { x: 0, y: 0, z: 0 } },
+      })
+      const clip = {
+        id: 'clip-move',
+        name: 'Move',
+        endFrame: 24,
+        loop: false,
+        fps: 24,
+        tracks: [
+          {
+            nodeId: 'rig-1',
+            keys: [
+              { frame: 0, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+              { frame: 24, position: { x: 20, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+            ],
+          },
+        ],
+        propertyTracks: [],
+      } as unknown as AnimationClip
+      const document = createProject({
+        groups: [rig],
+        parts: [boxPart()],
+        clips: [clip],
+        presentation: {
+          seededParticles: { emitters: [{ ...emitter, parentId: 'rig-1' }] },
+        },
+      })
+      scene.sync(document, undefined, { clip, frame: 24 })
+      const pool = scene.seededParticlePool()!
+      const byBirth = new Map(pool.particles.map((p) => [p.birthIndex, p]))
+      // Birth k=0 at t=0: rig was at x=0 then (sample-time-only sampling
+      // would wrongly place it near x=20).
+      expect(byBirth.get(0)?.worldPosition[0]).toBeCloseTo(0, 6)
+      // Latest birth at t=1: rig at x=20.
+      const last = pool.particles[pool.particles.length - 1]!
+      expect(last.worldPosition[0]).toBeCloseTo(20, 6)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('reverse seek reproduces the identical pool (per-frame invalidation)', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = seededDocument()
+      scene.sync(document)
+      scene.setSeededParticlesTime(0.5)
+      const forward = JSON.parse(JSON.stringify(scene.seededParticlePool())) as unknown
+      scene.setSeededParticlesTime(0.1)
+      expect(scene.seededParticlePool()).not.toEqual(forward)
+      scene.setSeededParticlesTime(0.5)
+      expect(scene.seededParticlePool()).toEqual(forward)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('host depth provider at the centre fades particles behind a near surface', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = seededDocument()
+      const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100)
+      camera.position.set(0, 0, 10)
+      camera.lookAt(0, 0, 0)
+      camera.updateMatrixWorld(true)
+      scene.setSeededParticlesCamera(camera)
+      scene.setSeededParticleDepthProvider(() => 0.01)
+      scene.setSeededParticlesTime(0.5)
+      scene.sync(document)
+      const pool = scene.seededParticlePool()!
+      expect(pool.liveCount).toBeGreaterThan(0)
+      for (const particle of pool.particles) {
+        expect(particle.alphaContinuous).toBe(0)
+        expect(particle.depthFade).toBe(0)
+      }
+      // Empty depth (provider null) restores full fade factor 1.
+      scene.setSeededParticleDepthProvider(() => null)
+      for (const particle of scene.seededParticlePool()!.particles) {
+        expect(particle.depthFade).toBe(1)
+        expect(particle.alphaContinuous).toBeGreaterThan(0)
+      }
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('preview config evaluates against the live context; next sync clears it', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = seededDocument()
+      scene.setSeededParticlesTime(0.5)
+      scene.sync(document)
+      scene.previewSeededParticles({ emitters: [{ ...emitter, id: 'preview-1', spawnRate: 40 }] })
+      expect(scene.seededParticlePlan()?.emitters[0]?.id).toBe('preview-1')
+      scene.sync(document)
+      expect(scene.seededParticlePlan()?.emitters[0]?.id).toBe('dust-1')
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  // B1 regression (3.20 reviewer hazard mirrored in the seeded branch):
+  // a mixed light+particle clip must apply BOTH lane sets through
+  // sync and applyPose; an unknown light id still degrades safely.
+  describe('mixed light+particle clips (B1)', () => {
+    const spot = {
+      id: 'beam',
+      kind: 'spot',
+      parentNodeId: null,
+      position: { x: 0, y: 0, z: 10 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      enabled: true,
+      intensity: 2,
+      color: [255, 204, 128],
+      range: 30,
+      innerAngleDegrees: 15,
+      outerAngleDegrees: 30,
+    } as unknown as TypedLightRecord
+
+    const mixedClip = (lightTargetId = 'beam'): AnimationClip =>
+      ({
+        id: 'clip-mixed-particles',
+        name: 'Mixed',
+        endFrame: 24,
+        loop: false,
+        fps: 24,
+        tracks: [],
+        propertyTracks: [
+          {
+            targetKind: 'light',
+            targetId: lightTargetId,
+            property: 'intensity',
+            keys: [
+              { frame: 0, value: 2 },
+              { frame: 24, value: 5 },
+            ],
+          },
+          {
+            targetKind: 'vfx',
+            targetId: 'dust-1',
+            property: 'seededParticleSpawnRate',
+            keys: [
+              { frame: 0, value: 5 },
+              { frame: 24, value: 20 },
+            ],
+          },
+        ],
+      }) as AnimationClip
+
+    function mixedDocument(lightTargetId = 'beam') {
+      const clip = mixedClip(lightTargetId)
+      return {
+        clip,
+        document: createProject({
+          parts: [boxPart()],
+          lights: [spot],
+          clips: [clip],
+          presentation: { seededParticles: { emitters: [emitter] } },
+        }),
+      }
+    }
+
+    function beamIntensity(scene: DocumentScene): number | undefined {
+      const beam = scene.evaluatedLightRig()?.lights.find((l) => l.id === 'beam')
+      return (beam?.record as { intensity?: number } | undefined)?.intensity
+    }
+
+    it('sync applies light lanes AND seeded lanes (no rest degradation)', () => {
+      const scene = new DocumentScene()
+      try {
+        const { clip, document } = mixedDocument()
+        scene.sync(document, undefined, { clip, frame: 24 })
+        expect(beamIntensity(scene)).toBe(5)
+        expect(scene.seededParticlesConfig()?.emitters?.[0]?.spawnRate).toBe(20)
+        expect(scene.seededParticlePlan()?.emitters[0]?.spawnRate).toBe(20)
+        expect(document.presentation?.seededParticles?.emitters?.[0]?.spawnRate).toBe(5)
+      } finally {
+        scene.dispose()
+      }
+    })
+
+    it('applyPose applies light lanes AND seeded lanes', () => {
+      const scene = new DocumentScene()
+      try {
+        const { clip, document } = mixedDocument()
+        scene.sync(document)
+        scene.applyPose(document, undefined, { clip, frame: 24 })
+        expect(beamIntensity(scene)).toBe(5)
+        expect(scene.seededParticlesConfig()?.emitters?.[0]?.spawnRate).toBe(20)
+      } finally {
+        scene.dispose()
+      }
+    })
+
+    it('unknown light id still degrades safely to rest without throwing', () => {
+      const scene = new DocumentScene()
+      try {
+        const { clip, document } = mixedDocument('ghost-lamp')
+        expect(() => scene.sync(document, undefined, { clip, frame: 24 })).not.toThrow()
+        expect(beamIntensity(scene)).toBe(2)
+        // Seeded sampler falls back to authored config (rest), never throws.
+        expect(scene.seededParticlesConfig()?.emitters?.[0]?.spawnRate).toBe(5)
+        expect(() =>
+          scene.applyPose(document, undefined, { clip, frame: 24 }),
+        ).not.toThrow()
+        expect(beamIntensity(scene)).toBe(2)
+      } finally {
+        scene.dispose()
+      }
+    })
+  })
+})
+
+describe('contact AO in DocumentScene (R09 wiring, CPU field)', () => {
+  const W = 33
+  const H = 33
+  function grooveGrid(cx: number) {
+    const depthMeters = new Float64Array(W * H)
+    const normalsViewForward = new Float64Array(W * H * 3)
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        depthMeters[y * W + x] = 5 + Math.max(0, 8 - Math.abs(x - cx)) * 0.04
+        const base = (y * W + x) * 3
+        normalsViewForward[base + 2] = -1
+      }
+    }
+    return { width: W, height: H, depthMeters, normalsViewForward }
+  }
+  const orthoParams = {
+    nearMeters: 0.1,
+    farMeters: 100,
+    projection: 'orthographic' as const,
+    orthoPixelsPerMeter: 32,
+  }
+  function contactDocument() {
+    return createProject({
+      parts: [boxPart()],
+      presentation: { contactAO: { radiusMeters: 0.25, contactRadiusMeters: 0.25 } },
+    })
+  }
+  it('no provider: named fallback tier, no field, diagnostics name depth+source', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = contactDocument()
+      scene.sync(document)
+      expect(scene.contactAOPlan()?.tier).toBe('contact-ao-unavailable')
+      expect(scene.contactAODiagnostics()).toContain('contact-ao-depth-unavailable')
+      expect(scene.contactAODiagnostics()).toContain('contact-ao-source-unavailable')
+      expect(scene.contactAOFieldFactors()).toBeNull()
+      expect(scene.contactAOConfig()?.radiusMeters).toBe(0.25)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('provider grid computes the CPU field; reverse seek A/B/A is identical', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = contactDocument()
+      let cx = 16
+      scene.setContactAODepthGridProvider(() => ({
+        grid: grooveGrid(cx),
+        camera: orthoParams,
+      }))
+      scene.sync(document)
+      expect(scene.contactAOPlan()?.tier).toBe('contact-ao-half-res')
+      const a1 = Array.from(scene.contactAOFieldFactors()!)
+      expect(a1[H * W * 0 + 16]).toBeLessThan(1) // groove center row pixel darkened below 1
+      expect(a1[16 * W + 16]).toBeLessThan(0.95)
+      cx = 21
+      scene.sync(document)
+      const b = Array.from(scene.contactAOFieldFactors()!)
+      expect(b).not.toEqual(a1)
+      cx = 16
+      scene.sync(document)
+      expect(Array.from(scene.contactAOFieldFactors()!)).toEqual(a1)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('clip contactAO lanes merge onto the authored record for the sampled frame', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = contactDocument()
+      scene.setContactAODepthGridProvider(() => ({
+        grid: grooveGrid(16),
+        camera: orthoParams,
+      }))
+      const clip = {
+        id: 'clip-ao',
+        name: 'AO',
+        endFrame: 24,
+        loop: false,
+        tracks: [],
+        propertyTracks: [
+          {
+            id: 'lane-1',
+            targetKind: 'project' as const,
+            targetId: 'project',
+            property: 'contactAORadiusMeters',
+            keys: [
+              { frame: 0, value: 0.25 },
+              { frame: 24, value: 0.9 },
+            ],
+          },
+        ],
+      }
+      scene.sync(document, undefined, { clip: clip as never, frame: 24 })
+      expect(scene.contactAOConfig()?.radiusMeters).toBeCloseTo(0.9, 12)
+      // Base document never mutated.
+      expect(document.presentation?.contactAO?.radiusMeters).toBe(0.25)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  // R09 repair B1: three.js view (−Z forward) → library view-forward
+  // (+Z away) conversion for contact light directions, exercised
+  // through provider + camera + rig (previously untested path).
+  function flatGrid() {
+    const depthMeters = new Float64Array(W * H).fill(5)
+    const normalsViewForward = new Float64Array(W * H * 3)
+    for (let i = 0; i < W * H; i++) normalsViewForward[i * 3 + 2] = -1
+    return { width: W, height: H, depthMeters, normalsViewForward }
+  }
+  function rampGrid() {
+    // Depth decreases (closer) to the left of centre: occluder side.
+    const depthMeters = new Float64Array(W * H)
+    const normalsViewForward = new Float64Array(W * H * 3)
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        depthMeters[y * W + x] = 5 - Math.max(0, 16 - x) * 0.04
+        normalsViewForward[(y * W + x) * 3 + 2] = -1
+      }
+    }
+    return { width: W, height: H, depthMeters, normalsViewForward }
+  }
+  function identityCamera(): THREE.PerspectiveCamera {
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100)
+    camera.position.set(0, 0, 0)
+    camera.lookAt(0, 0, -5)
+    camera.updateMatrixWorld(true)
+    return camera
+  }
+  function contactUniforms(scene: DocumentScene) {
+    const partObject = scene.getPartObject('part-box')!
+    const material = partObject.materials.find(
+      (entry): entry is THREE.ShaderMaterial =>
+        entry instanceof THREE.ShaderMaterial,
+    )!
+    return material.uniforms
+  }
+
+  it('B1: flat grid + canonical legacy directional reads ≈1, not fully darkened', () => {
+    const scene = new DocumentScene()
+    try {
+      // No authored directional: the canonical legacy rig direction.
+      const document = contactDocument()
+      scene.setContactAODepthGridProvider(() => ({
+        grid: flatGrid(),
+        camera: orthoParams,
+      }))
+      scene.setContactAOCamera(identityCamera())
+      scene.sync(document)
+      const uniforms = contactUniforms(scene)
+      expect(uniforms.uContactAODirectionalContact.value).toBeCloseTo(1, 6)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('B1: occluder-side directional is contact-darkened below the open side', () => {
+    const scene = new DocumentScene()
+    try {
+      let grid = rampGrid()
+      scene.setContactAODepthGridProvider(() => ({ grid, camera: orthoParams }))
+      scene.setContactAOCamera(identityCamera())
+      const withDirectional = (x: number) =>
+        createProject({
+          parts: [boxPart()],
+          presentation: {
+            contactAO: { radiusMeters: 0.25, contactRadiusMeters: 0.25 },
+            directional: {
+              color: [255, 255, 255],
+              intensity: 1,
+              // World direction toward the light; three-view z +0.3 is
+              // toward the camera => library z −0.3 after the flip.
+              direction: { x, y: 0, z: 0.3 },
+            },
+          },
+        })
+      scene.sync(withDirectional(-1))
+      const occluded = contactUniforms(scene).uContactAODirectionalContact.value as number
+      scene.sync(withDirectional(1))
+      const open = contactUniforms(scene).uContactAODirectionalContact.value as number
+      grid = flatGrid()
+      expect(open).toBeCloseTo(1, 6)
+      expect(occluded).toBeLessThan(open - 0.05)
+      expect(occluded).toBeLessThan(0.9)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('B1: point lights use frame-centre surface→light (flat behind-camera ≈1; ramp occluder < open)', () => {
+    const scene = new DocumentScene()
+    try {
+      let grid = flatGrid()
+      scene.setContactAODepthGridProvider(() => ({ grid, camera: orthoParams }))
+      scene.setContactAOCamera(identityCamera())
+      const withPoint = (position: { x: number; y: number; z: number }) =>
+        createProject({
+          parts: [boxPart()],
+          presentation: {
+            contactAO: { radiusMeters: 0.25, contactRadiusMeters: 0.25 },
+            pointLights: [
+              { id: 'pt-1', color: [255, 255, 255], position, intensity: 1, range: 20 },
+            ],
+          },
+        })
+      const pointFactor = () =>
+        (contactUniforms(scene).uContactAOPointContactFactors.value as number[])[0]!
+      // Light behind the camera (world +Z, three-view behind): the
+      // centre surface faces it, so the correct factor is exactly 1
+      // on a flat grid (the camera→light proxy read 0 here).
+      scene.sync(withPoint({ x: 0, y: 0, z: 2 }))
+      expect(pointFactor()).toBeCloseTo(1, 6)
+      // Ramp grid: light left of centre (closer, between camera and
+      // surface) is occluded by the ramp; the mirrored light is open.
+      grid = rampGrid()
+      scene.sync(withPoint({ x: -3, y: 0, z: -3 }))
+      const occluded = pointFactor()
+      scene.sync(withPoint({ x: 3, y: 0, z: -3 }))
+      const open = pointFactor()
+      expect(open).toBeCloseTo(1, 6)
+      expect(occluded).toBeLessThan(open - 0.05)
+      expect(occluded).toBeLessThan(0.9)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('preview path evaluates without a committed sync; next sync clears it', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = contactDocument()
+      scene.setContactAODepthGridProvider(() => ({
+        grid: grooveGrid(16),
+        camera: orthoParams,
+      }))
+      scene.sync(document)
+      scene.previewContactAO({ radiusMeters: 0.9 })
+      expect(scene.contactAOConfig()?.radiusMeters).toBe(0.9)
+      scene.sync(document)
+      expect(scene.contactAOConfig()?.radiusMeters).toBe(0.25)
+    } finally {
+      scene.dispose()
     }
   })
 })

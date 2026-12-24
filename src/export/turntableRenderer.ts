@@ -18,6 +18,7 @@ import type { ProjectDocument } from '../editor/document'
 import {
   collectOutlineSegments,
   DocumentScene,
+  type DocumentSceneLightSample,
 } from '../viewport/sceneObjects'
 
 export { collectOutlineSegments, MAX_OUTLINE_SEGMENTS } from '../viewport/sceneObjects'
@@ -68,6 +69,11 @@ export interface TurntableCaptureSnapshot {
   readonly document: ProjectDocument
   /** Sampled clip poses and staging currently shown by the editor. */
   readonly poseOverrides?: PoseOverrideMap
+  /**
+   * R04: optional typed-light sample (clip + frame) so keyed light lanes
+   * evaluate in the capture; omitted keeps posed/authored evaluation.
+   */
+  readonly lightSample?: DocumentSceneLightSample
   /** Session-only parts that must stay out of the exported frames. */
   readonly hiddenPartIds: ReadonlySet<string>
   /** Scene +Y rotation that places frame zero in the current editor view. */
@@ -463,7 +469,7 @@ export async function renderTurntableFrames(
       instanceBatching: false,
     })
     documentScene.setHiddenPartIds(hiddenPartIds)
-    documentScene.sync(snapshot.document, poseOverrides)
+    documentScene.sync(snapshot.document, poseOverrides, snapshot.lightSample)
 
     const pivotGroup = new THREE.Group()
     pivotGroup.name = 'TurntablePivot'

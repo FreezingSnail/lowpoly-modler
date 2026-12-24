@@ -25,7 +25,7 @@ import { previewPointConstraint, type PointConstraintResult } from './pointConst
 import { planPoseTransition, compareClipEndpoints, type PoseTransitionEasing, type ClipEndpointComparison } from './poseTransition'
 import { resolvePoseBindings, savedPoses } from './poseLibrary'
 import { bakeTargetKeysEdit, previewTargetBake, type SolvedPoseKey, type TargetBakePreview } from './animationTargetEdits'
-import { evaluateLoopClosure, resolveClipTracks, sampleClipPose, clipPoseOverrides, restPoseForNode, type LoopClosureReport } from './animationPose'
+import { evaluateLoopClosure, clipPoseOverrides, restPoseForNode, type LoopClosureReport } from './animationPose'
 import { createNodeWorldMatrix, createParentWorldMatrix } from '../scene/sceneMath'
 import type { DocumentEdit } from './session'
 
@@ -195,8 +195,6 @@ export function planTwoBoneBake(document: ProjectDocument, spec: TwoBoneBakeSpec
   if (frames.length * 2 > 8192) throw new Error('two-bone bake exceeds the key budget')
   const targetAt = (f: number) => (typeof spec.target === 'function' ? spec.target(f) : { ...spec.target })
   const poleAt = (f: number) => (typeof spec.pole === 'function' ? spec.pole(f) : { ...spec.pole })
-  const resolved = resolveClipTracks(document, clip)
-
   const diagnostics: TwoBoneFrameDiagnostic[] = []
   const tipPoints: Vec3[] = []
   const rawKeys: SolvedPoseKey[] = []
@@ -204,10 +202,13 @@ export function planTwoBoneBake(document: ProjectDocument, spec: TwoBoneBakeSpec
   let previousSolved: Map<string, { position: Vec3; rotation: Quaternion; scale?: Vec3 }> | null = null
 
   for (const frame of frames) {
-    const sampled = sampleClipPose(resolved, frame)
+    // 1.17: chain positions come from the composed sampler (nested →
+    // base → layers → constraints), so a constraint-driven root feeds
+    // the solver its live position.
+    const sampled = clipPoseOverrides(document, clip, frame)
     // Ancestors outside the chain keep their sampled animation; the chain
     // itself is evaluated at rest geometry so the solver owns its rotations.
-    const overrides = new Map(clipPoseOverrides(document, clip, frame))
+    const overrides = new Map(sampled)
     for (const id of [spec.rootId, spec.jointId, spec.tipId]) overrides.delete(id)
     const parentWorld = createParentWorldMatrix(root, document, overrides).toArray()
     const restWorld = (nodeId: string): Vec3 => {

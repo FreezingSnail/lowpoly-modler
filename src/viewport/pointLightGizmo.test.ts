@@ -392,3 +392,91 @@ describe('lighting panel point selection (L04)', () => {
     expect(tag1).toContain('aria-pressed="false"')
   })
 })
+
+describe('typed spot cone gizmo (R04 repair)', () => {
+  function coneMeshes(overlay: PointLightGizmoOverlay): THREE.Mesh[] {
+    const meshes: THREE.Mesh[] = []
+    overlay.group.traverse((child) => {
+      if (child instanceof THREE.Mesh && typeof child.userData.typedLampId === 'string') {
+        meshes.push(child)
+      }
+    })
+    return meshes
+  }
+
+  it('draws outer+inner cones from evaluated params, editor-only group', () => {
+    const overlay = new PointLightGizmoOverlay()
+    const result = overlay.sync({
+      lights: [],
+      selectedId: null,
+      helpersVisible: true,
+      typedSpots: [
+        {
+          id: 'lamp-search',
+          apex: { x: 1, y: 2, z: 3 },
+          direction: { x: 0, y: 0, z: -2 },
+          outerAngleDegrees: 30,
+          innerAngleDegrees: 10,
+          range: 6,
+        },
+      ],
+    })
+    expect(result.gizmoVisible).toBe(false) // no legacy point selected
+    expect(overlay.group.visible).toBe(true) // cones alone show the group
+    expect(overlay.typedSpotConeIds()).toEqual(['lamp-search'])
+    const cones = coneMeshes(overlay)
+    expect(cones.map((mesh) => mesh.name)).toEqual([
+      'TypedSpotCone-lamp-search',
+      'TypedSpotCone-lamp-search-inner',
+    ])
+    const outer = cones[0]!
+    expect(outer.parent).toBe(overlay.group)
+    expect(outer.position.toArray()).toEqual([1, 2, 3])
+    const radius = Math.tan((30 * Math.PI) / 180) * 6
+    expect(outer.scale.x).toBeCloseTo(radius, 12)
+    expect(outer.scale.y).toBeCloseTo(6, 12)
+    expect(outer.scale.z).toBeCloseTo(radius, 12)
+    // Local -Y (cone axis) rotated onto the normalized direction (0,0,-1).
+    const axis = new THREE.Vector3(0, -1, 0).applyQuaternion(outer.quaternion)
+    expect(axis.x).toBeCloseTo(0, 12)
+    expect(axis.y).toBeCloseTo(0, 12)
+    expect(axis.z).toBeCloseTo(-1, 12)
+    const inner = cones[1]!
+    expect(inner.scale.x).toBeCloseTo(Math.tan((10 * Math.PI) / 180) * 6, 12)
+    // Cones never pick as point markers (raycast disabled, not in markerMeshes).
+    expect(overlay.markerLightId(outer)).toBeNull()
+    expect(outer.userData.typedLampId).toBe('lamp-search')
+    overlay.dispose()
+    expect(overlay.typedSpotConeIds()).toEqual([])
+  })
+
+  it('skips invalid spots and removes cones when spots go away', () => {
+    const overlay = new PointLightGizmoOverlay()
+    overlay.sync({
+      lights: [],
+      selectedId: null,
+      helpersVisible: true,
+      typedSpots: [
+        {
+          id: 'lamp-bad',
+          apex: { x: 0, y: 0, z: 0 },
+          direction: { x: 0, y: 0, z: -1 },
+          outerAngleDegrees: 30,
+          range: 0,
+        },
+        {
+          id: 'lamp-good',
+          apex: { x: 0, y: 1, z: 0 },
+          direction: { x: 1, y: 0, z: 0 },
+          outerAngleDegrees: 20,
+          range: 3,
+        },
+      ],
+    })
+    expect(overlay.typedSpotConeIds()).toEqual(['lamp-good'])
+    overlay.sync({ lights: [], selectedId: null, helpersVisible: true })
+    expect(overlay.typedSpotConeIds()).toEqual([])
+    expect(coneMeshes(overlay)).toEqual([])
+    overlay.dispose()
+  })
+})

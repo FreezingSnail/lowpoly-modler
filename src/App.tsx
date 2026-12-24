@@ -167,6 +167,10 @@ import {
   EditorSession,
   createNewSessionDocument,
 } from './editor/session'
+import {
+  buildLampInspection,
+  createLampPanelHandlers,
+} from './editor/lampAuthoring'
 import { createTemplateDocument } from './editor/projectTemplates'
 import { createStarterDocument, isStarterId, type StarterId } from './editor/starterAssets'
 import {
@@ -214,6 +218,24 @@ import { resolveSkinPreviewTarget } from './ui/appSkinPreview'
 import { BindSpaceEditPanel } from './ui/BindSpaceEditPanel'
 import { WeightAuthoringPanel } from './ui/WeightAuthoringPanel'
 import { AnimatedClearanceReviewPanel } from './ui/AnimatedClearanceReviewPanel'
+import { DiagnosticsPanel } from './ui/DiagnosticsPanel'
+import {
+  assertNoOverlayLeakage,
+  buildDiagnosticOverlays,
+  buildRerunRequest,
+  createDiagnosticIntentAnnotation,
+  createDiagnosticsExposureCache,
+  runDiagnosticsExposure,
+  stripOverlaysForCapture,
+  stripOverlaysForDelivery,
+  type DiagnosticEventRow,
+  type DiagnosticIntentAnnotation,
+  type DiagnosticJumpTarget,
+  type DiagnosticOverlayDescriptor,
+  type DiagnosticsExposureRequest,
+  type DiagnosticsExposureResult,
+} from './scripting/diagnosticsExposure'
+import { createPosedSurfaceEvidenceCache } from './scripting/posedSurfaceEvidence'
 import {
   resolveWeightAuthoringTarget,
   weightAuthoringDisabledReason,
@@ -640,7 +662,19 @@ import {
   type CameraInspectorDraft,
   type CameraOrientationReadout,
 } from './ui/namedCameraPicker'
-import { resolveLightingControlValues } from './ui/lightingControls'
+import {
+  buildCinematicTonePatch,
+  buildLocalFogConfigPatch,
+  buildLocalFogVolumePatch,
+  buildSeededParticleEmitterPatch,
+  buildSeededParticlesConfigPatch,
+  resolveLightingControlValues,
+  type CinematicToneControlPatch,
+  type LocalFogConfigControlPatch,
+  type LocalFogVolumeControlPatch,
+  type SeededParticleEmitterControlPatch,
+  type SeededParticlesConfigControlPatch,
+} from './ui/lightingControls'
 import {
   backgroundColorPatch,
   backgroundSelectValue,
@@ -2636,6 +2670,19 @@ export default function App() {
     useState<AnimatedClearanceReview | null>(null)
   const [animatedClearanceStatus, setAnimatedClearanceStatus] = useState<string | null>(null)
   const clearanceRunRef = useRef(0)
+  // G3 scoped diagnostics host state (transient only): last run, its
+  // request (for rerun narrowing), editor-only overlays, row selection and
+  // intent annotations. Mirrors the clearance host above; cleared on
+  // clip/revision change so stale rows are never shown as current.
+  const [diagnosticsRun, setDiagnosticsRun] = useState<DiagnosticsExposureResult | null>(null)
+  const [diagnosticsStatus, setDiagnosticsStatus] = useState<string | null>(null)
+  const [diagnosticsRequest, setDiagnosticsRequest] = useState<DiagnosticsExposureRequest | null>(null)
+  const [diagnosticOverlays, setDiagnosticOverlays] = useState<readonly DiagnosticOverlayDescriptor[] | null>(null)
+  const [selectedDiagnosticKeys, setSelectedDiagnosticKeys] = useState<readonly string[]>([])
+  const [diagnosticAnnotations, setDiagnosticAnnotations] = useState<readonly DiagnosticIntentAnnotation[]>([])
+  const diagnosticsRunRef = useRef(0)
+  const [diagnosticsCache] = useState(() => createDiagnosticsExposureCache())
+  const [diagnosticsPosedCache] = useState(() => createPosedSurfaceEvidenceCache())
   // S2: read-only skin preview (controlled scrub frame; never writes document).
   const [skinPreviewFrame, setSkinPreviewFrame] = useState(0)
   const [skinPreviewVisible, setSkinPreviewVisible] = useState(true)
@@ -4992,6 +5039,148 @@ export default function App() {
     applyAction(() => {
       session.apply((current) => patchProjectPresentation(current, patch))
     }, 'Change appearance')
+  }
+
+  // R04: typed-lamp panel host wiring. Sampled rows/header counts use
+  // the SAME workspace sample seam as viewport playback (active clip +
+  // structural frame via buildLampInspection); callbacks commit through
+  // lampAuthoring transitions (preset split host-side), pinned to the
+  // render-time revision, errors surface as status text.
+  const lampInspection = useMemo(() => {
+    if ((document.lights?.length ?? 0) === 0) return null
+    try {
+      return buildLampInspection(
+        document,
+        activeClip !== null
+          ? { clipId: activeClip.id, frame: animation.frame }
+          : {},
+      )
+    } catch {
+      return null
+    }
+  }, [document, activeClip?.id, animation.frame])
+  const lampHandlers = createLampPanelHandlers(session, {
+    expectedRevision: session.revision,
+    swallowErrors: true,
+    getSampleFrame: () => {
+      const snapshot = animationWorkspace.getSnapshot()
+      return snapshot.activeClipId === null
+        ? null
+        : {
+            clipId: snapshot.activeClipId,
+            frame: Math.round(snapshot.frame),
+          }
+    },
+    onError: (message) => setStatus(message),
+  })
+
+  // R07 local-fog panel host wiring (3.21): field changes recompute
+  // the whole-config patch from the CURRENT document inside one
+  // session.apply (one undo step), so a render-time snapshot can
+  // never clobber a concurrent edit and a stale generation/editing
+  // session rejects through the same path as `patchPresentation`.
+  const localFogHandlers = {
+    onPatchLocalFogVolume: (
+      volumeId: string,
+      patch: LocalFogVolumeControlPatch,
+    ): void => {
+      applyAction(() => {
+        session.apply((current) => {
+          const built = buildLocalFogVolumePatch(
+            current.presentation?.localFogVolumes ?? null,
+            volumeId,
+            patch,
+          )
+          return built === null
+            ? current
+            : patchProjectPresentation(current, built)
+        })
+      }, 'Change appearance')
+    },
+    onPatchLocalFogConfig: (patch: LocalFogConfigControlPatch): void => {
+      applyAction(() => {
+        session.apply((current) => {
+          const built = buildLocalFogConfigPatch(
+            current.presentation?.localFogVolumes ?? null,
+            patch,
+          )
+          return built === null
+            ? current
+            : patchProjectPresentation(current, built)
+        })
+      }, 'Change appearance')
+    },
+  }
+
+  // R05 cinematic-tone panel host wiring (3.14): field changes
+  // recompute the whole-record patch from the CURRENT document inside
+  // one session.apply (one undo step), so a render-time snapshot can
+  // never clobber a concurrent edit; `null` clears the record back to
+  // the legacy shading path. Invalid changes (builder null) are
+  // no-ops returning the current document unchanged.
+  const cinematicToneHandlers = {
+    onPatchCinematicTone: (
+      patch: CinematicToneControlPatch | null,
+    ): void => {
+      applyAction(() => {
+        session.apply((current) => {
+          if (patch === null) {
+            return patchProjectPresentation(current, {
+              cinematicTone: null,
+            })
+          }
+          const built = buildCinematicTonePatch(
+            current.presentation?.cinematicTone ?? null,
+            patch,
+          )
+          return built === null
+            ? current
+            : patchProjectPresentation(current, built)
+        })
+      }, 'Change appearance')
+    },
+  }
+
+  // R10 seeded-particles panel host wiring (3.24): field changes
+  // recompute the whole-config patch from the CURRENT document inside
+  // one session.apply (one undo step), so a render-time snapshot can
+  // never clobber a concurrent edit and a stale generation/editing
+  // session rejects through the same path as `patchPresentation`.
+  // Invalid changes (builder null) are no-ops returning the current
+  // document unchanged. Emitter creation remains DSL-only.
+  const seededParticlesHandlers = {
+    onPatchSeededParticleEmitter: (
+      emitterId: string,
+      patch: SeededParticleEmitterControlPatch,
+    ): void => {
+      applyAction(() => {
+        session.apply((current) => {
+          const built = buildSeededParticleEmitterPatch(
+            current.presentation?.seededParticles ?? null,
+            emitterId,
+            patch,
+          )
+          return built === null
+            ? current
+            : patchProjectPresentation(current, built)
+        })
+      }, 'Change appearance')
+    },
+    onPatchSeededParticlesConfig: (
+      patch: SeededParticlesConfigControlPatch,
+    ): void => {
+      applyAction(() => {
+        session.apply((current) => {
+          const built = buildSeededParticlesConfigPatch(
+            current.presentation?.seededParticles ?? null,
+            patch,
+          )
+          return built === null
+            ? current
+            : patchProjectPresentation(current, built)
+        })
+      }, 'Change appearance')
+    },
   }
 
   // P03 continuous-light gestures: one controller snapshots the committed
@@ -10367,6 +10556,178 @@ export default function App() {
     setAnimatedClearanceStatus(null)
   }, [projectGeneration, activeClip?.id, session.revision]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Overlay creation choke point (phase-2b recheck): every App path that
+  // materializes viewport overlays — run and row-select alike — goes
+  // through here: build, assert editor-only flags, and strip for
+  // capture/delivery (asserted empty). Real capture paths build their
+  // own DocumentScene from the document snapshot and never consume these.
+  const buildEditorDiagnosticOverlays = (
+    events: readonly DiagnosticEventRow[],
+    selectedKeys: readonly string[],
+  ): DiagnosticOverlayDescriptor[] => {
+    const overlays = buildDiagnosticOverlays(events, selectedKeys)
+    assertNoOverlayLeakage(overlays)
+    if (stripOverlaysForCapture(overlays).length !== 0 || stripOverlaysForDelivery(overlays).length !== 0) {
+      throw new Error('diagnostic overlays leaked into capture/delivery path')
+    }
+    return overlays
+  }
+
+  // G3: scoped diagnostics run (posed + fragile stages) for the active
+  // clip sampled across its range, or the rest pose without a clip.
+  // Generation-guarded like clearance above; the G1 posed cache is shared
+  // session-wide across both stages and frames.
+  const handleRunDiagnostics = (request: DiagnosticsExposureRequest): void => {
+    const runId = diagnosticsRunRef.current + 1
+    diagnosticsRunRef.current = runId
+    try {
+      const result = runDiagnosticsExposure(
+        document,
+        { ...request, revision: session.revision, annotations: diagnosticAnnotations },
+        {
+          cache: diagnosticsCache,
+          posedCache: diagnosticsPosedCache,
+          expectedRevision: session.revision,
+          isCurrent: () => diagnosticsRunRef.current === runId,
+        },
+      )
+      if (diagnosticsRunRef.current !== runId) {
+        setDiagnosticsStatus('Diagnostics result discarded (stale generation)')
+        return
+      }
+      const overlays = buildEditorDiagnosticOverlays(result.events, selectedDiagnosticKeys)
+      setDiagnosticsRun(result)
+      setDiagnosticsRequest(request)
+      setDiagnosticOverlays(overlays)
+      setDiagnosticsStatus(
+        `Diagnostics ${result.coverage.status} · ${result.totalEvents} event(s)`
+        + `${result.suppressedEvents > 0 ? ` (${result.suppressedEvents} suppressed by budget)` : ''}`
+        + `${result.expiredAnnotations.length > 0 ? ` · ${result.expiredAnnotations.length} expired annotation(s)` : ''}`
+        + `${result.cacheHit ? ' · cached' : ''}`,
+      )
+    } catch (error) {
+      if (diagnosticsRunRef.current !== runId) {
+        setDiagnosticsStatus('Diagnostics result discarded (stale generation)')
+        return
+      }
+      setDiagnosticsStatus(
+        `Diagnostics failed: ${error instanceof Error ? error.message : 'unknown error'} · project unchanged`,
+      )
+    }
+  }
+  const handleRunDiagnosticsUi = (): void => {
+    const frames = activeClip !== null
+      ? ((): number[] => {
+          const end = activeClip.endFrame
+          const step = end <= 120 ? 1 : Math.ceil(end / 120)
+          const sampled: number[] = []
+          for (let frame = 0; frame < end; frame += step) sampled.push(frame)
+          if (sampled[sampled.length - 1] !== end) sampled.push(end)
+          return sampled
+        })()
+      : undefined
+    const viewportPose = selectedOutputCameraId === null
+      ? viewportRef.current?.getShotCamera() ?? null
+      : null
+    const camera = selectedOutputCameraId !== null
+      // Phase-2b recheck: with a clip active the named camera must resolve
+      // through its animated lane at each sample frame (G2 forwards
+      // `animated` only when set); at rest it stays a static camera.
+      ? {
+          kind: 'named',
+          cameraId: selectedOutputCameraId,
+          ...(activeClip !== null ? { animated: true } : {}),
+        } as const
+      : viewportPose !== null
+        ? { kind: 'pose', shotId: 'viewport-camera', pose: viewportPose } as const
+        : null
+    handleRunDiagnostics({
+      revision: session.revision,
+      clipId: activeClip?.id ?? null,
+      ...(frames !== undefined ? { frames } : {}),
+      width: 512,
+      height: 512,
+      ...(camera !== null ? { cameras: [camera] } : { includeFragile: false }),
+    })
+  }
+  const handleDiagnosticsJump = (target: DiagnosticJumpTarget): void => {
+    const clip = target.clipId !== null
+      ? document.clips.find((candidate) => candidate.id === target.clipId) ?? activeClip
+      : activeClip
+    if (target.clipId !== null && animation.activeClipId !== target.clipId) {
+      animationWorkspace.setActiveClip(target.clipId)
+    }
+    const plan = planClearanceJump(document, clip, target.frame ?? 0, target.partIds, target.faceIds)
+    animationWorkspace.pause()
+    if (target.frame !== null) animationWorkspace.setFrame(plan.frame)
+    setSelectedPartIds([...plan.selectedPartIds])
+    setSelectedGroupId(null)
+    setSelectedFaceIds([...plan.selectedFaceIds])
+    setSelectedCornerIds([])
+    setSelectedDiagnosticKeys([target.eventKey])
+    setStatus(
+      `Diagnostics jump · ${target.kind} ${target.frame === null ? 'rest' : `frame ${plan.frame}`}: ${plan.selectedPartIds.join(' + ') || 'no affected parts'}`,
+    )
+  }
+  const handleDiagnosticsSelect = (event: DiagnosticEventRow): void => {
+    const plan = planClearanceJump(document, activeClip, event.worstFrame ?? 0, event.partIds, event.faceIds)
+    setSelectedPartIds([...plan.selectedPartIds])
+    setSelectedGroupId(null)
+    setSelectedFaceIds([...plan.selectedFaceIds])
+    setSelectedCornerIds([])
+    setSelectedDiagnosticKeys([event.key])
+    setDiagnosticOverlays(buildEditorDiagnosticOverlays(diagnosticsRun?.events ?? [], [event.key]))
+  }
+  const handleDiagnosticsIsolate = (target: { isolateNodeIds: readonly string[]; frame: number | null; eventKey: string }): void => {
+    // No general isolate mode exists in App (rig isolation only); mirror
+    // the intersection-focus pattern: select + frame the affected parts.
+    handleDiagnosticsJump({
+      kind: 'worst', clipId: activeClip?.id ?? null, frame: target.frame,
+      partIds: [...target.isolateNodeIds], faceIds: [],
+      cameraId: null, shotKey: null, witnessPoint: null, eventKey: target.eventKey,
+    })
+    viewportRef.current?.framePartIds(target.isolateNodeIds)
+  }
+  const handleDiagnosticsRerun = (event: DiagnosticEventRow): void => {
+    if (diagnosticsRequest === null) {
+      setDiagnosticsStatus('Diagnostics rerun unavailable: no previous run to narrow')
+      return
+    }
+    handleRunDiagnostics(buildRerunRequest(diagnosticsRequest, event))
+  }
+  const handleDiagnosticsAnnotate = (event: DiagnosticEventRow): void => {
+    try {
+      const annotation = createDiagnosticIntentAnnotation(document, {
+        id: `diag-intent-${event.key}`,
+        reason: `Marked intentional in diagnostics panel (class ${event.class})`,
+        revision: session.revision,
+        issueKey: event.key,
+        partIds: event.partIds,
+        classes: [event.class],
+      })
+      setDiagnosticAnnotations((current) => [
+        ...current.filter((candidate) => candidate.id !== annotation.id),
+        annotation,
+      ])
+      setStatus('Intent annotation saved — rerun diagnostics to apply; it expires on topology change')
+    } catch (error) {
+      setStatus(
+        `Intent annotation refused: ${error instanceof Error ? error.message : 'unknown error'} · project unchanged`,
+      )
+    }
+  }
+  useEffect(() => {
+    diagnosticsRunRef.current += 1
+    setDiagnosticsRun(null)
+    setDiagnosticsStatus(null)
+    setDiagnosticsRequest(null)
+    setDiagnosticOverlays(null)
+    setSelectedDiagnosticKeys([])
+  }, [projectGeneration, activeClip?.id, session.revision]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setDiagnosticAnnotations([])
+  }, [projectGeneration, activeClip?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // R4 follow-up: one undoable edit removing rig reference geometry;
   // no-op (project unchanged) when none present.
   const handleRemoveRigReferenceGeometry = (): void => {
@@ -14203,6 +14564,44 @@ export default function App() {
     getPointLightPlacementContext: () =>
       viewportRef.current?.getPointLightPlacementContext() ?? null,
     directionSpace: presentation?.directionSpace ?? ('world' as const),
+    typedLights: document.lights ?? [],
+    lampNodeOptions: [
+      ...document.groups.map((group) => ({
+        id: group.id,
+        label: group.name || group.id,
+      })),
+      ...document.parts.map((part) => ({
+        id: part.id,
+        label: part.name || part.id,
+      })),
+    ],
+    lampInspectionRows:
+      lampInspection?.rows.map((row) => ({
+        id: row.id,
+        direction: row.direction,
+        worldPosition: row.worldPosition,
+        localSlotIndex: row.localSlotIndex,
+        directionalSlotIndex: row.directionalSlotIndex,
+        aiming: row.aiming,
+        fallbackCodes: row.fallbackCodes,
+      })) ?? [],
+    lampInspectionSummary:
+      lampInspection === null
+        ? null
+        : {
+            localSlotsUsed: lampInspection.localSlotsUsed,
+            localSlotCapacity: lampInspection.localSlotCapacity,
+            legacyPointCount: lampInspection.legacyPointCount,
+          },
+    lampActiveClipId: activeClip?.id ?? null,
+    lampSampleFrame: Math.round(animation.frame),
+    ...lampHandlers,
+    localFogVolumes: presentation?.localFogVolumes ?? null,
+    ...localFogHandlers,
+    cinematicTone: presentation?.cinematicTone ?? null,
+    ...cinematicToneHandlers,
+    seededParticles: presentation?.seededParticles ?? null,
+    ...seededParticlesHandlers,
   }
 
   const cameraManagerProps = {
@@ -14330,6 +14729,10 @@ export default function App() {
       session.apply(edit)
       setStatus('Updated texture animation')
     }, 'Update texture animation'),
+    applyClipEdit: (edit) => applyAction(() => {
+      session.apply(edit)
+      setStatus('Updated clip')
+    }, 'Update clip'),
     geometryReview: activeClip && <GeometryReview
       key={JSON.stringify([projectLifecycle.generation, session.revision, activeClip.id])}
       clip={activeClip} parts={document.parts} selected={selectedPartIds}
@@ -15401,6 +15804,7 @@ export default function App() {
             bevelPreview={bevelPreviewOverlay}
             highlightFace={hoveredFace}
             intersectionPair={focusedIntersectionPair?.partIds ?? null}
+            diagnosticOverlays={diagnosticOverlays}
             onHoverFace={handleHoverFace}
             pointEditing={shapePointEditing}
             onTogglePointEditing={toggleShapePointEditing}
@@ -17474,6 +17878,28 @@ export default function App() {
               <AnimatedClearanceReviewPanel
                 review={animatedClearanceReview}
                 onJumpToFrame={handleClearanceJumpToFrame}
+              />
+            </section>
+            <section data-diagnostics-host="" aria-label="Scoped diagnostics host">
+              <h2>Scoped diagnostics</h2>
+              <button type="button" data-run-diagnostics=""
+                onClick={handleRunDiagnosticsUi}>
+                Run scoped diagnostics
+              </button>
+              {diagnosticsStatus !== null ? (
+                <p role="status" data-diagnostics-app-status="">{diagnosticsStatus}</p>
+              ) : null}
+              <DiagnosticsPanel
+                events={diagnosticsRun?.events ?? null}
+                incompleteReasons={diagnosticsRun?.coverage.incompleteReasons ?? []}
+                suppressedEvents={diagnosticsRun?.suppressedEvents ?? 0}
+                selectedKeys={selectedDiagnosticKeys}
+                onSelect={handleDiagnosticsSelect}
+                onJumpToWorst={(target) => handleDiagnosticsJump(target)}
+                onJumpToFirst={(target) => handleDiagnosticsJump(target)}
+                onIsolate={(target) => handleDiagnosticsIsolate(target)}
+                onRerun={handleDiagnosticsRerun}
+                onAnnotateIntentional={handleDiagnosticsAnnotate}
               />
             </section>
             <PoseMotionAuthoringPanel

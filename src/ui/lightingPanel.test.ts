@@ -523,3 +523,209 @@ describe('lightingPanelLayout viewport clamp (koe)', () => {
     expect(tall.maxHeight).toBe(560)
   })
 })
+
+describe('lighting panel local fog section (R07 authoring, 3.21)', () => {
+  const fogConfig = {
+    enabled: true,
+    volumes: [
+      {
+        id: 'bank-1',
+        kind: 'box' as const,
+        density: 0.2,
+        softness: 0.4,
+        center: { x: 0, y: 1, z: 0 },
+        halfExtents: { x: 2, y: 1, z: 2 },
+      },
+      {
+        id: 'shaft-1',
+        kind: 'cone' as const,
+        density: 0.05,
+        lightId: 'spot-1',
+        range: 9,
+      },
+    ],
+  }
+
+  it('is absent without the prop (legacy panel unchanged)', () => {
+    const markup = renderPanel()
+    expect(markup).not.toContain('data-local-fog-volume')
+    expect(markup).not.toContain('<legend>Local fog</legend>')
+  })
+
+  it('lists volumes with enable/density/softness controls and cone range', () => {
+    const markup = renderPanel({
+      localFogVolumes: fogConfig,
+      onPatchLocalFogVolume: vi.fn(),
+      onPatchLocalFogConfig: vi.fn(),
+    })
+    expect(markup).toContain('<legend>Local fog</legend>')
+    expect(markup).toContain('data-local-fog-volume="bank-1"')
+    expect(markup).toContain('data-local-fog-volume-enabled="bank-1"')
+    expect(markup).toContain('data-local-fog-density="bank-1"')
+    expect(markup).toContain('data-local-fog-softness="bank-1"')
+    expect(markup).toContain('data-local-fog-volume="shaft-1"')
+    expect(markup).toContain('data-local-fog-range="shaft-1"')
+    // Box volumes carry no cone range input.
+    expect(markup).not.toContain('data-local-fog-range="bank-1"')
+    expect(markup).toContain('data-local-fog-enabled=""')
+  })
+
+  it('shows the empty state for a null config and disables controls without handlers', () => {
+    expect(renderPanel({ localFogVolumes: null })).toContain(
+      'data-local-fog-empty=""',
+    )
+    const readOnly = renderPanel({ localFogVolumes: fogConfig })
+    expect(tag(readOnly, 'data-local-fog-density="bank-1"')).toContain(
+      'disabled=""',
+    )
+  })
+})
+
+describe('lighting panel cinematic tone section (R05 authoring, 3.14)', () => {
+  const toneRecord = {
+    enabled: true,
+    blackPoint: 0.05,
+    shadowFloor: 0.1,
+    exposure: 1.4,
+    shoulder: 0.6,
+    bands: 12,
+    strength: 0.8,
+    cellPx: 3,
+    restCellSize: 0.05,
+    anchor: 'screen' as const,
+    localCoupling: 'legacy' as const,
+  }
+
+  it('is absent without the prop (legacy panel unchanged)', () => {
+    const markup = renderPanel()
+    expect(markup).not.toContain('data-cinematic-tone')
+    expect(markup).not.toContain('<legend>Cinematic tone</legend>')
+  })
+
+  it('renders every record field control for an authored record', () => {
+    const markup = renderPanel({
+      cinematicTone: toneRecord,
+      onPatchCinematicTone: vi.fn(),
+    })
+    expect(markup).toContain('<legend>Cinematic tone</legend>')
+    expect(markup).toContain('data-cinematic-tone-enabled=""')
+    expect(markup).toContain('data-cinematic-tone-clear=""')
+    for (const slug of [
+      'black-point',
+      'shadow-floor',
+      'exposure',
+      'shoulder',
+      'bands',
+      'strength',
+      'cell-px',
+      'rest-cell-size',
+    ]) {
+      expect(markup).toContain(`data-cinematic-tone="${slug}"`)
+    }
+    expect(markup).toContain('data-cinematic-tone-anchor=""')
+    expect(markup).toContain('data-cinematic-tone-local-coupling=""')
+    // Authored values are controlled inputs (exposure 1.4, bands 12).
+    expect(tag(markup, 'data-cinematic-tone="exposure"')).toContain(
+      'value="1.4"',
+    )
+    expect(tag(markup, 'data-cinematic-tone="bands"')).toContain('value="12"')
+    // SSR renders the controlled select's chosen option as selected.
+    expect(markup).toMatch(/<option value="screen" selected=""/)
+    expect(markup).toMatch(/<option value="legacy" selected=""/)
+  })
+
+  it('renders creation controls (no clear) for a null record, disabled without handlers', () => {
+    const markup = renderPanel({
+      cinematicTone: null,
+      onPatchCinematicTone: vi.fn(),
+    })
+    expect(markup).toContain('<legend>Cinematic tone</legend>')
+    expect(markup).toContain('data-cinematic-tone="exposure"')
+    expect(markup).not.toContain('data-cinematic-tone-clear')
+
+    const readOnly = renderPanel({ cinematicTone: toneRecord })
+    expect(tag(readOnly, 'data-cinematic-tone="exposure"')).toContain(
+      'disabled=""',
+    )
+    expect(tag(readOnly, 'data-cinematic-tone-enabled=""')).toContain(
+      'disabled=""',
+    )
+  })
+})
+
+describe('lighting panel seeded particles section (R10 authoring, 3.24)', () => {
+  const seededConfig = {
+    enabled: true,
+    emitters: [
+      {
+        id: 'dust-1',
+        preset: 'dust' as const,
+        spawnRate: 24,
+        lifetimeSeconds: 6,
+        drag: 0.05,
+        peakAlpha: 0.35,
+        startSize: 0.015,
+        endSize: 0.03,
+      },
+      { id: 'jet-1', preset: 'exhaust' as const, parentId: null },
+    ],
+  }
+
+  it('is absent without the prop (legacy panel unchanged)', () => {
+    const markup = renderPanel()
+    expect(markup).not.toContain('data-seeded-particle')
+    expect(markup).not.toContain('<legend>Seeded particles</legend>')
+  })
+
+  it('renders config + per-emitter controls for an authored config', () => {
+    const markup = renderPanel({
+      seededParticles: seededConfig,
+      onPatchSeededParticleEmitter: vi.fn(),
+      onPatchSeededParticlesConfig: vi.fn(),
+    })
+    expect(markup).toContain('<legend>Seeded particles</legend>')
+    expect(markup).toContain('data-seeded-particles-enabled=""')
+    expect(markup).toContain('data-seeded-particle-emitter="dust-1"')
+    expect(markup).toContain('data-seeded-particle-name="dust-1"')
+    expect(markup).toContain('data-seeded-particle-enabled="dust-1"')
+    expect(markup).toContain('data-seeded-particle-preset="dust-1"')
+    expect(markup).toContain('data-seeded-particle-emitter="jet-1"')
+    for (const slug of [
+      'spawn-rate',
+      'lifetime',
+      'drag',
+      'peak-alpha',
+      'start-size',
+      'end-size',
+    ]) {
+      expect(markup).toContain(`data-seeded-particle-kind="${slug}"`)
+    }
+    // Authored values are controlled inputs; unset fields show the
+    // preset placeholder (exhaust lifetime 1.2 on jet-1).
+    expect(
+      tag(markup, 'data-seeded-particle-field="dust-1"'),
+    ).toBeTruthy()
+    expect(markup).toContain('value="24"')
+    expect(markup).toContain('value="6"')
+    expect(markup).toContain('placeholder="1.2"')
+    // SSR renders the controlled preset select's chosen option.
+    expect(markup).toMatch(/<option value="dust" selected=""/)
+    expect(markup).toMatch(/<option value="exhaust" selected=""/)
+  })
+
+  it('shows the empty state for a null config and disables controls without handlers', () => {
+    expect(renderPanel({ seededParticles: null })).toContain(
+      'data-seeded-particles-empty=""',
+    )
+    const readOnly = renderPanel({ seededParticles: seededConfig })
+    expect(
+      tag(readOnly, 'data-seeded-particle-enabled="dust-1"'),
+    ).toContain('disabled=""')
+    expect(
+      tag(readOnly, 'data-seeded-particle-preset="dust-1"'),
+    ).toContain('disabled=""')
+    expect(tag(readOnly, 'data-seeded-particles-enabled=""')).toContain(
+      'disabled=""',
+    )
+  })
+})

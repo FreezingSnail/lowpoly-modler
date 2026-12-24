@@ -39,12 +39,26 @@ import {
   createRestTransformUniforms,
   resolveGrainFrame,
   resolveLightingRig,
+  resolveViewLightDirection,
   setRestTransformUniforms,
   type DitheredLightingState,
   type GrainFrame,
   type ResolvedLightingRig,
   type RestTransformUniforms,
 } from './ditheredLighting'
+import {
+  CONTACT_AO_PROJECT_LANE_PROPERTIES,
+  MERGED_CONTACT_AO_PROPERTY_REGISTRY,
+  computeContactAOField,
+  computeContactShadowField,
+  contactAOViewPosition,
+  mergeContactAOOverlay,
+  resolveContactAO,
+  type ContactAOCameraParams,
+  type ContactAODepthGrid,
+  type ContactAORecord as ViewportContactAORecord,
+  type ResolvedContactAOPlan,
+} from './contactAO'
 import {
   createVertexSnapState,
   type VertexSnapState,
@@ -78,6 +92,51 @@ import {
   type PoseOverrideMap,
 } from '../scene/sceneMath'
 import { socketOf, type AssetSocket } from '../editor/document'
+import type { AnimationClip } from '../editor/animationTypes'
+import {
+  createPropertyRegistry,
+  type PropertyRegistry,
+  type SampledPropertyOverlay,
+} from '../editor/propertyLanes'
+import {
+  clipPoseOverrides,
+  clipPropertyOverlay,
+} from '../editor/animationPose'
+import { documentTypedLights } from '../editor/typedLights'
+import {
+  LIGHT_EVALUATION_PROPERTY_DESCRIPTORS,
+  evaluateClipLightRig,
+  evaluateLightRig,
+  type EvaluatedLightRig,
+} from '../editor/lightEvaluation'
+import {
+  LOCAL_FOG_PROJECT_LANE_PROPERTIES,
+  LOCAL_FOG_VOLUME_LANE_PROPERTIES,
+  mergeLocalFogOverlay,
+} from './localFogVolumes'
+import {
+  MAX_LIVE_SEEDED_PARTICLES,
+  SEEDED_PARTICLE_EMITTER_LANE_PROPERTIES,
+  SEEDED_PARTICLE_PROJECT_LANE_PROPERTIES,
+  evaluateSeededParticlePool,
+  mergeSeededParticleOverlay,
+  resolveSeededParticlePlan,
+  seededParticleMinFootprintDepth,
+  type ResolvedSeededParticleEmitter,
+  type ResolvedSeededParticlePlan,
+  type SeededEmitterPose,
+  type SeededParticleBaseInfo,
+  type SeededParticlePoolResult,
+  type SeededParticlesConfig as ViewportSeededParticlesConfig,
+} from './seededParticles'
+import {
+  evaluateOrderedFogRay,
+  orderedFogBayerThreshold,
+  orderedFogScreenCell,
+  orderedFogWorldCell,
+  resolveOrderedFog,
+} from './orderedFog'
+import { frameToSeconds, tryResolveClipFps } from '../editor/clipClock'
 import { skinRecordFor } from '../editor/partSkin'
 import {
   SkinEvaluationCache,
@@ -2877,6 +2936,191 @@ export function collectOutlineSegments(
   return points
 }
 
+/**
+ * Optional typed-light sample for `sync`/`applyPose` (R04): a clip +
+ * frame evaluates through `evaluateClipLightRig` (pose → property
+ * lanes → lights); a bare property overlay evaluates over the given
+ * pose overrides. Omitting it evaluates typed lamps over the pose
+ * overrides alone (authored values), which is what ordinary viewport
+ * playback and capture callers get with no signature change.
+ */
+export interface DocumentSceneLightSample {
+  readonly clip?: AnimationClip
+  readonly frame?: number
+  readonly propertyOverlay?: SampledPropertyOverlay
+}
+
+/**
+ * Live-viewport lane registry (R07 wiring, lowpoly-modler-5pss.3.20):
+ * R02 light-evaluation descriptors composed on top of the merged
+ * local-fog registry (built-ins + ordered fog + cinematic + local
+ * fog), so a clip carrying `vfx` local-fog volume lanes and project
+ * local-fog tier lanes samples through the same merged threading as
+ * the capture path (`sceneRender`) instead of throwing in the
+ * light-only evaluator and degrading the whole frame to rest.
+ */
+const SCENE_LIGHTING_PROPERTY_REGISTRY: PropertyRegistry =
+  createPropertyRegistry(
+    LIGHT_EVALUATION_PROPERTY_DESCRIPTORS,
+    // R10 wiring: seeded-particle descriptors compose too (the merged
+    // seeded registry already carries local fog + fog + cinematic).
+    // R09 wiring (3.25): contact/AO descriptors compose on top (the
+    // merged contact-AO registry carries seeded + local fog + fog +
+    // cinematic), so contact lanes sample through the same branch.
+    MERGED_CONTACT_AO_PROPERTY_REGISTRY,
+  )
+
+function overlayHasSeededParticleLanes(
+  overlay: SampledPropertyOverlay | undefined,
+): boolean {
+  return (
+    overlay?.values.some(
+      (entry) =>
+        (entry.targetKind === 'project' &&
+          (SEEDED_PARTICLE_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
+            entry.property,
+          )) ||
+        (entry.targetKind === 'vfx' &&
+          (SEEDED_PARTICLE_EMITTER_LANE_PROPERTIES as readonly string[]).includes(
+            entry.property,
+          )),
+    ) ?? false
+  )
+}
+
+/**
+ * Uniform-scalar pose at birth from a parent world matrix (R10 wiring,
+ * B2-fixed contract): position/quaternion decompose verbatim; a
+ * non-uniform parent scale is **baked** to its geometric-mean uniform
+ * scalar (cbrt of the component product) for origin offset, spawn
+ * offset and velocity inside the library evaluator. Sprite size is
+ * never scaled by pose scale (authored world meters, library-pinned).
+ */
+export function seededParticlePoseFromWorldMatrix(
+  matrix: THREE.Matrix4,
+): SeededEmitterPose {
+  const position = new THREE.Vector3()
+  const quaternion = new THREE.Quaternion()
+  const scale = new THREE.Vector3()
+  matrix.decompose(position, quaternion, scale)
+  const sx = Math.abs(scale.x)
+  const sy = Math.abs(scale.y)
+  const sz = Math.abs(scale.z)
+  const uniform =
+    sx > 0 && sy > 0 && sz > 0 ? Math.cbrt(sx * sy * sz) : 1
+  return {
+    position: { x: position.x, y: position.y, z: position.z },
+    quaternion: {
+      x: quaternion.x,
+      y: quaternion.y,
+      z: quaternion.z,
+      w: quaternion.w,
+    },
+    scale: Number.isFinite(uniform) && uniform > 0 ? uniform : 1,
+  }
+}
+
+/**
+ * Separate seeded-particle instanced material (R10 wiring): billboard
+ * quads expanded from per-instance evaluated attributes, rendered in
+ * the transparent pass after opaque surfaces and before glow/display
+ * conversion (three.js orders transparent after opaque; `renderOrder`
+ * on the mesh pins it ahead of any transparent post consumers).
+ * CPU `alphaOrdered` is consumed verbatim — single ownership, no
+ * fragment ordered re-quantization. Premultiplied-over blending pairs
+ * with the pre-attenuated instance colours the refresh writes.
+ */
+export function createSeededParticleMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendEquation: THREE.AddEquation,
+    uniforms: {
+      uCameraRight: { value: new THREE.Vector3(1, 0, 0) },
+      uCameraUp: { value: new THREE.Vector3(0, 1, 0) },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec3 instancePosition;
+      attribute vec3 instanceColor;
+      attribute vec2 instanceSizeAlpha;
+      uniform vec3 uCameraRight;
+      uniform vec3 uCameraUp;
+      varying vec2 vUv;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vUv = uv;
+        vColor = instanceColor;
+        vAlpha = instanceSizeAlpha.y;
+        vec3 world = instancePosition
+          + (uCameraRight * position.x + uCameraUp * position.y) * instanceSizeAlpha.x;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(world, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        float d = length((vUv - 0.5) * 2.0);
+        float falloff = smoothstep(1.0, 0.25, d);
+        float a = clamp(vAlpha, 0.0, 1.0) * falloff;
+        gl_FragColor = vec4(vColor * a, a);
+      }
+    `,
+  })
+}
+
+function overlayHasContactAOLanes(
+  overlay: SampledPropertyOverlay | undefined,
+): boolean {
+  return (
+    overlay?.values.some(
+      (entry) =>
+        entry.targetKind === 'project' &&
+        (CONTACT_AO_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
+          entry.property,
+        ),
+    ) ?? false
+  )
+}
+
+/**
+ * One sampled frame's depth/normal grid for the contact-AO CPU field
+ * (R09 wiring pin, 3.25): `grid` holds linear forward depth in meters
+ * (+ optional view-forward normals) at the host's chosen resolution
+ * (half-res by the record's `resolutionScale`), `camera` the matching
+ * unprojection parameters. Supplied per sampled frame by the host
+ * provider below — never cached across frames, so reverse seeks
+ * recompute from that frame's grid (A/B/A identical by purity).
+ */
+export interface ContactAOGridSample {
+  readonly grid: ContactAODepthGrid
+  readonly camera: ContactAOCameraParams
+}
+
+function overlayHasLocalFogLanes(
+  overlay: SampledPropertyOverlay | undefined,
+): boolean {
+  return (
+    overlay?.values.some(
+      (entry) =>
+        (entry.targetKind === 'project' &&
+          (LOCAL_FOG_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
+            entry.property,
+          )) ||
+        (entry.targetKind === 'vfx' &&
+          (LOCAL_FOG_VOLUME_LANE_PROPERTIES as readonly string[]).includes(
+            entry.property,
+          )),
+    ) ?? false
+  )
+}
+
 export class DocumentScene {
   readonly root = new THREE.Group()
   /**
@@ -2949,6 +3193,98 @@ export class DocumentScene {
    * first call — the shared uniforms start at the invalid legacy fallback.
    */
   private lightingFrameCache: GrainFrame | null = null
+  /**
+   * R04 (lowpoly-modler-5pss.3.4): last typed-light rig evaluation
+   * pushed by `sync`/`applyPose` (clip-sampled when a light sample was
+   * supplied, pose-sampled otherwise), or null on the legacy-only
+   * path. Exposed via {@link DocumentScene.evaluatedLightRig} so
+   * inspection/headless comparisons can verify the viewport consumed
+   * the same world records the evaluator produced.
+   */
+  private lastEvaluatedLightRig: EvaluatedLightRig | null = null
+  /**
+   * R07 wiring: live R08 spot-shadow plan key last pushed (lamp
+   * id/slot/pose/cone/range/near/atlas size). A bound depth texture
+   * is only valid under the key it was rendered for; see
+   * {@link DocumentScene.syncSpotShadowBinding}.
+   */
+  private lastSpotShadowPlanKey: string | null = null
+  /**
+   * R10 wiring: seeded-particle pass lives in its own sibling root
+   * (never `root`): picking, document bounds and export traverse only
+   * `root`, so evaluated particles can never leak into any of them.
+   * The Viewport host adds this root to its scene beside `root`.
+   */
+  readonly particleRoot = new THREE.Group()
+  private seededParticleMesh: THREE.Mesh | null = null
+  private seededParticleGeometry: THREE.InstancedBufferGeometry | null = null
+  private seededParticleMaterial: THREE.ShaderMaterial | null = null
+  private seededAttributes: {
+    readonly positions: THREE.InstancedBufferAttribute
+    readonly colors: THREE.InstancedBufferAttribute
+    readonly sizeAlpha: THREE.InstancedBufferAttribute
+  } | null = null
+  /**
+   * Last frame context particles were resolved against (document +
+   * pose overrides + light sample). Setters (time/camera/depth)
+   * re-evaluate the pool from this context on every call — there is
+   * no cross-frame pool cache, so reverse seeks never observe stale
+   * particles (per-frame invalidation, R10 wiring).
+   */
+  private seededParticleContext: {
+    readonly document: ProjectDocument
+    readonly poseOverrides?: PoseOverrideMap
+    readonly sample?: DocumentSceneLightSample
+  } | null = null
+  private lastSeededParticlesConfig: ViewportSeededParticlesConfig | null = null
+  private lastSeededParticlePlan: ResolvedSeededParticlePlan | null = null
+  private lastSeededParticlePool: SeededParticlePoolResult | null = null
+  private seededParticleTimeSeconds = 0
+  private seededParticleCamera: THREE.Camera | null = null
+  private seededScreenHeight = 0
+  private seededPixelRatio = 1
+  /**
+   * Host-supplied centre-depth provider (e.g. a GPU half-resolution
+   * opaque depth target sampled at the particle centre / min over
+   * footprint tiles). Null = the CPU reference raycast provider below.
+   */
+  private seededDepthProvider:
+    | ((particle: SeededParticleBaseInfo, cameraPosition: { x: number; y: number; z: number }) => number | null)
+    | null = null
+  private seededPreviewActive = false
+  private seededPreviewConfig: ViewportSeededParticlesConfig | null = null
+  /**
+   * R09 wiring (3.25): contact/AO CPU-field state. The ambient factor
+   * field is recomputed from the current frame's depth/normal grid
+   * on every sync/applyPose and setter — no cross-frame cache — and
+   * uploaded as a half-res `NearestFilter` DataTexture (bilinear
+   * upsampling across depth cliffs is forbidden; nearest texel reads
+   * preserve the library's cliff-break rule). GPU depth/normal
+   * targets (3.23 pattern) are unavailable today, so the grid comes
+   * from the host provider seam below; with no provider the plan
+   * degrades to the named baked-only/unavailable tiers (factor 1).
+   */
+  private contactAOContext: {
+    readonly document: ProjectDocument
+    readonly poseOverrides?: PoseOverrideMap
+    readonly sample?: DocumentSceneLightSample
+  } | null = null
+  private lastContactAOConfig: ViewportContactAORecord | null = null
+  private lastContactAOPlan: ResolvedContactAOPlan | null = null
+  private lastContactAODiagnostics: readonly string[] = []
+  private lastContactAOField: Float32Array | null = null
+  private contactAOFieldTexture: THREE.DataTexture | null = null
+  private contactAOCamera: THREE.Camera | null = null
+  private contactAODepthGridProvider:
+    | ((frame: {
+        readonly document: ProjectDocument
+        readonly camera: THREE.Camera | null
+      }) => ContactAOGridSample | null)
+    | null = null
+  private contactAOPreviewActive = false
+  private contactAOPreviewConfig: ViewportContactAORecord | null = null
+  /** Last rig pushed via {@link pushLightingRig} (contact aggregates read its slots). */
+  private lastPushedRig: ResolvedLightingRig | null = null
   private hiddenPartIds: ReadonlySet<string> = new Set<string>()
   private previewOverrides: ReadonlyMap<string, THREE.Texture> = new Map()
   /**
@@ -3774,6 +4110,7 @@ export class DocumentScene {
     this.outlinesEnabled = options.outlines ?? false
     this.instanceBatching = options.instanceBatching ?? true
     this.outlineRoot.name = 'DocumentOutlines'
+    this.particleRoot.name = 'SeededParticles'
     if (options.previewOverrides !== undefined) {
       this.previewOverrides = options.previewOverrides
     }
@@ -4021,9 +4358,271 @@ export class DocumentScene {
    * previews can toggle the profile live; per-part rest transforms are
    * never touched here.
    */
+  /** Last typed-light evaluation consumed by sync/applyPose (R04). */
+  evaluatedLightRig(): EvaluatedLightRig | null {
+    return this.lastEvaluatedLightRig
+  }
+
+  /**
+   * R04 rig resolution: typed lamps evaluate through the shared
+   * evaluator (clip+frame → `evaluateClipLightRig`; otherwise the
+   * posed rest evaluation over `poseOverrides`, so a parented lamp
+   * travels with its parent during ordinary playback/capture with no
+   * transform keys on the lamp). The evaluated `worldRecords` feed
+   * the shared shader rig resolver (parent already consumed, legacy
+   * slot accounting re-checked there), and evaluated global lanes
+   * ride `globals.presentation`. Documents without typed lamps and
+   * without a light sample keep the exact legacy rig call.
+   */
+  private resolveSceneLightingRig(
+    document: ProjectDocument,
+    poseOverrides: PoseOverrideMap | undefined,
+    sample: DocumentSceneLightSample | undefined,
+  ): ResolvedLightingRig | null {
+    const hasTypedLights = (document.lights?.length ?? 0) > 0
+    // R04 repair: a passed sample only engages evaluation when the
+    // document actually has typed lamps or light/project lanes to
+    // sample — lamp-less playback/captures keep the exact legacy rig
+    // path (and its cost profile) untouched.
+    const clipHasLightLanes =
+      sample?.clip?.propertyTracks?.some(
+        (lane) => lane.targetKind === 'light' || lane.targetKind === 'project',
+      ) ?? false
+    const overlayHasLightLanes =
+      sample?.propertyOverlay?.values.some(
+        (entry) =>
+          entry.targetKind === 'light' || entry.targetKind === 'project',
+      ) ?? false
+    // R07 wiring: local-fog lanes alone (vfx per-volume lanes, or
+    // project tier lanes with no typed lamps in the document) also
+    // engage evaluation so animated density/range/tier reach the rig
+    // instead of silently keeping the authored config.
+    const clipHasLocalFogLanes =
+      sample?.clip?.propertyTracks?.some(
+        (lane) =>
+          (lane.targetKind === 'project' &&
+            (LOCAL_FOG_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
+              lane.property,
+            )) ||
+          (lane.targetKind === 'vfx' &&
+            (LOCAL_FOG_VOLUME_LANE_PROPERTIES as readonly string[]).includes(
+              lane.property,
+            )),
+      ) ?? false
+    const hasLocalFogOverlayLanes = overlayHasLocalFogLanes(
+      sample?.propertyOverlay,
+    )
+    // R10 wiring: seeded-particle lanes (vfx per-emitter / project)
+    // engage the same merged-registry sampling branch so a clip
+    // carrying only particle lanes samples instead of degrading.
+    const clipHasSeededParticleLanes =
+      sample?.clip?.propertyTracks?.some(
+        (lane) =>
+          (lane.targetKind === 'project' &&
+            (SEEDED_PARTICLE_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
+              lane.property,
+            )) ||
+          (lane.targetKind === 'vfx' &&
+            (SEEDED_PARTICLE_EMITTER_LANE_PROPERTIES as readonly string[]).includes(
+              lane.property,
+            )),
+      ) ?? false
+    const hasSeededParticleOverlayLanes = overlayHasSeededParticleLanes(
+      sample?.propertyOverlay,
+    )
+    // R09 wiring: contact-AO project lanes engage the same merged
+    // branch (lane-only engagement, like local fog / seeded).
+    const clipHasContactAOLanes =
+      sample?.clip?.propertyTracks?.some(
+        (lane) =>
+          lane.targetKind === 'project' &&
+          (CONTACT_AO_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
+            lane.property,
+          ),
+      ) ?? false
+    const hasContactAOOverlayLanes = overlayHasContactAOLanes(
+      sample?.propertyOverlay,
+    )
+    // M06: layered clips engage the merged-registry sampling branch below
+    // (layered poses + overlay) instead of the base-only light evaluator,
+    // so lamp parenting/aim follows composed layer output.
+    const clipHasAnimationLayers =
+      (sample?.clip?.layers?.length ?? 0) > 0
+    const hasSample =
+      sample !== undefined &&
+      (sample.clip !== undefined ||
+        sample.frame !== undefined ||
+        sample.propertyOverlay !== undefined) &&
+      (hasTypedLights ||
+        clipHasLightLanes ||
+        overlayHasLightLanes ||
+        clipHasLocalFogLanes ||
+        hasLocalFogOverlayLanes ||
+        clipHasSeededParticleLanes ||
+        hasSeededParticleOverlayLanes ||
+        clipHasContactAOLanes ||
+        hasContactAOOverlayLanes ||
+        clipHasAnimationLayers)
+    if (!hasTypedLights && !hasSample) {
+      this.lastEvaluatedLightRig = null
+      return null
+    }
+    let evaluated: EvaluatedLightRig
+    let localFogOverlay: SampledPropertyOverlay | undefined
+    try {
+      if (
+        sample?.clip !== undefined &&
+        sample.frame !== undefined &&
+        (clipHasLocalFogLanes ||
+          clipHasSeededParticleLanes ||
+          clipHasContactAOLanes ||
+          clipHasAnimationLayers)
+      ) {
+        // R07 merged threading (clip branch): the light-only
+        // `evaluateClipLightRig` registry cannot resolve `vfx`
+        // local-fog lanes (its `targetExists` knows only lamps), so
+        // sampling pose + lanes here mirrors its contract with the
+        // composed scene registry, a vfx existence check (unknown
+        // volume ids stay ignored-but-reportable at merge time, per
+        // `mergeLocalFogOverlay`), and the same lamp-aware check as
+        // `evaluateClipLightRig` (lightEvaluation.ts `targetExists`:
+        // known typed-light ids from the document) — without the
+        // lamp check, non-singleton `light` lanes in a mixed clip
+        // would throw here and the catch below would degrade the
+        // whole frame to rest, losing light AND local-fog lanes.
+        // Clips without local-fog lanes keep the exact existing
+        // evaluator path below; an unknown light id still throws and
+        // degrades safely to the posed rest evaluation.
+        const clip = sample.clip
+        const frame = sample.frame
+        const lightIds = new Set(
+          documentTypedLights(document).map((light) => light.id),
+        )
+        // M06: layered pose + property sampling (animationPose paths) so
+        // the rig follows composed layers, incl. layer-only nodes.
+        const poses = clipPoseOverrides(document, clip, frame)
+        const overlay = clipPropertyOverlay(document, clip, frame, {
+          registry: SCENE_LIGHTING_PROPERTY_REGISTRY,
+          targetExists: (targetKind, targetId) =>
+            targetKind === 'vfx' ||
+            (targetKind === 'light' && lightIds.has(targetId)),
+        })
+        localFogOverlay = overlay
+        evaluated = evaluateLightRig(document, {
+          poseOverrides: poses,
+          propertyOverlay: overlay,
+          frame,
+        })
+      } else if (sample?.clip !== undefined && sample.frame !== undefined) {
+        evaluated = evaluateClipLightRig(document, sample.clip, sample.frame)
+      } else {
+        evaluated = evaluateLightRig(document, {
+          poseOverrides,
+          propertyOverlay: sample?.propertyOverlay,
+          frame: sample?.frame,
+        })
+        if (hasLocalFogOverlayLanes || hasContactAOOverlayLanes) {
+          localFogOverlay = sample?.propertyOverlay
+        }
+      }
+    } catch {
+      // A clip whose lanes no longer resolve (e.g. a deleted lamp)
+      // degrades to the posed rest evaluation instead of failing the
+      // whole scene sync; the evaluator's diagnostics explain lamps.
+      evaluated = evaluateLightRig(document, { poseOverrides })
+      localFogOverlay = undefined
+    }
+    this.lastEvaluatedLightRig = evaluated
+    // R07 wiring: animated local-fog lanes merge onto the authored
+    // config for this frame (base document never mutated). Shaft
+    // geometry resolves from the evaluated typed locals inside
+    // `resolveLightingRig` (R02 `worldRecords` → R03 slots), and
+    // this resolver runs on every sync/applyPose frame — that
+    // per-frame re-resolve is what makes animated aim/range follow
+    // in the shader, where lamp aim is snapshot-packed at rig-write
+    // time (see `writeLocalFogUniforms` in ditheredLighting.ts);
+    // a range increase therefore re-resolves instead of staying
+    // pinned to the resolve-time snapshot range.
+    const localFogConfig =
+      localFogOverlay !== undefined
+        ? mergeLocalFogOverlay(
+            document.presentation?.localFogVolumes ?? null,
+            localFogOverlay,
+          )
+        : (document.presentation?.localFogVolumes ?? null)
+    // R09 wiring: animated contact-AO lanes merge onto the authored
+    // record for this frame the same way (base never mutated). The
+    // capability claim mirrors the depth-grid provider seam:
+    // no provider => depth unavailable (named fallback tier); the
+    // per-frame field refresh below re-resolves with the actual
+    // sampled grid. Bakes are not plumbed per-vertex yet, so the
+    // bake source is explicitly unavailable (F3).
+    const contactAOConfig =
+      localFogOverlay !== undefined
+        ? mergeContactAOOverlay(
+            (document.presentation?.contactAO ?? null) as unknown as
+              | ViewportContactAORecord
+              | null,
+            localFogOverlay,
+          )
+        : ((document.presentation?.contactAO ?? null) as unknown as
+            | ViewportContactAORecord
+            | null)
+    return resolveLightingRig(
+      evaluated.globals.presentation ?? document.presentation,
+      {
+        cinematicTone: document.presentation?.cinematicTone ?? null,
+        orderedFog: document.presentation?.orderedFog ?? null,
+        typedLights: [...evaluated.worldRecords],
+        localFog: localFogConfig,
+        contactAO: contactAOConfig,
+        contactAOCapabilities: {
+          depthAvailable: this.contactAODepthGridProvider !== null,
+          bakeAvailable: false,
+        },
+      },
+    )
+  }
+
   previewLightingRig(rig: ResolvedLightingRig): void {
     lightingPreviewStats.uniformApplications += 1
+    this.pushLightingRig(rig)
+  }
+
+  /**
+   * Push one resolved rig and enforce the R08 shadow-texture key
+   * rule (R07 wiring): a depth texture is valid only under the live
+   * plan key it was rendered for (`spotShadowCacheKey` covers lamp
+   * id/pose/cone/range/near + atlas size + casters). No product
+   * depth pass binds a texture in `DocumentScene` yet, so whenever
+   * the live plan key changes any previously bound texture is stale
+   * by definition — clear it (lit fallback) rather than sampling
+   * foreign depth; the depth-pass owner must re-render under the
+   * live key and rebind. Caster-only changes keep the lamp key and
+   * remain that owner's invalidation duty (the CPU sampler guards
+   * them via the full atlas key).
+   */
+  private pushLightingRig(rig: ResolvedLightingRig): void {
+    this.lastPushedRig = rig
     this.lighting.setRig(rig)
+    const plan = rig.spotShadow ?? null
+    const key =
+      plan === null
+        ? null
+        : JSON.stringify([
+            plan.lightId,
+            plan.slotIndex,
+            plan.lamp.position,
+            plan.lamp.direction,
+            plan.lamp.outerAngleRadians,
+            plan.lamp.range,
+            plan.lamp.nearMeters,
+            plan.atlasSize,
+          ])
+    if (key !== this.lastSpotShadowPlanKey) {
+      this.lastSpotShadowPlanKey = key
+      this.lighting.setSpotShadowTexture(null)
+    }
   }
 
   /**
@@ -4049,6 +4648,866 @@ export class DocumentScene {
     }
     this.lightingFrameCache = frame
     this.lighting.setGrainFrame(frame)
+    // R05 wiring: the screen-anchor cell flip uses the same LOGICAL
+    // height as the grain frame (CSS/output-cell pixels, never device
+    // pixels). NOTE: shader screen anchoring still divides device
+    // gl_FragCoord by logical cellPx, so cells are DPR-correct only
+    // at DPR 1 until the pixel-ratio uniform lands (3.16). An invalid
+    // frame pushes 0, which the shader reads as the unflipped
+    // fallback exactly like a never-pushed height.
+    this.lighting.setCinematicScreenHeight(frame.valid ? frame.logicalHeight : 0)
+    // R06 wiring: fog screen cells flip by the same LOGICAL height.
+    // Captures reach this through their own `setLightingFrame(camera,
+    // frameHeight)` push (turntable/GIF/scene-render), so frame-height
+    // anchoring holds there exactly as in the live viewport; the
+    // pixel ratio is pushed separately (captures force ratio 1, the
+    // lighting-state default).
+    this.lighting.setOrderedFogScreenHeight(frame.valid ? frame.logicalHeight : 0)
+    // R07 wiring: local-fog screen cells flip by the same LOGICAL
+    // (frame-based) height — captures anchor to their output-cell
+    // height exactly like R06, never host clientHeight.
+    this.lighting.setLocalFogScreenHeight(frame.valid ? frame.logicalHeight : 0)
+    // R10 wiring: same frame-based logical height for particle cells.
+    this.seededScreenHeight = frame.valid ? frame.logicalHeight : 0
+    this.lighting.setSeededParticlesScreenHeight(this.seededScreenHeight)
+    // R09 wiring: device-pixel viewport size for the contact-AO field
+    // sample (gl_FragCoord divisor): logical height × aspect from the
+    // real projection, scaled by the pushed pixel ratio (captures
+    // force ratio 1, the state default). Invalid frame => 0 (no
+    // field sampling, factor exactly 1).
+    if (frame.valid) {
+      const elements = camera.projectionMatrix.elements
+      const aspect =
+        elements[0] !== 0 && Number.isFinite(elements[0]) && Number.isFinite(elements[5])
+          ? Math.abs(elements[5]! / elements[0]!)
+          : 1
+      const width = frame.logicalHeight * aspect * this.seededPixelRatio
+      const height = frame.logicalHeight * this.seededPixelRatio
+      this.lighting.setContactAOViewportSize(
+        Number.isFinite(width) && width > 0 ? width : 0,
+        Number.isFinite(height) && height > 0 ? height : 0,
+      )
+    } else {
+      this.lighting.setContactAOViewportSize(0, 0)
+    }
+  }
+
+  /**
+   * Push the logical screen height for the R05 screen anchor
+   * (top-left flip) without touching the grain frame. Callers pass
+   * CSS/output-cell height, never device pixels; malformed heights
+   * sanitize to the 0 unflipped fallback in the lighting state.
+   * Idempotent with {@link setLightingFrame}, which pushes the same
+   * logical height from its resolved frame.
+   */
+  setCinematicScreenHeight(logicalHeight: number): void {
+    this.lighting.setCinematicScreenHeight(logicalHeight)
+  }
+
+  /**
+   * Push the logical screen height for the R06 screen anchor without
+   * touching the grain frame (mirror of {@link setCinematicScreenHeight}).
+   * Callers pass CSS/output-cell height, never device pixels; malformed
+   * heights sanitize to the 0 unflipped fallback in the lighting state.
+   * `setLightingFrame` pushes the same height from its resolved frame.
+   */
+  setOrderedFogScreenHeight(logicalHeight: number): void {
+    this.lighting.setOrderedFogScreenHeight(logicalHeight)
+  }
+
+  /**
+   * Push the renderer pixel ratio for R06 screen-anchor cells (device
+   * pixels / ratio = logical pixels). Host-owned frame state: survives
+   * `setRig`, sanitized in the lighting state. Captures that force
+   * ratio 1 need no push (the state default is 1).
+   */
+  setOrderedFogPixelRatio(pixelRatio: number): void {
+    this.lighting.setOrderedFogPixelRatio(pixelRatio)
+  }
+
+  /**
+   * Push explicit timeline time (seconds, `frame / fps` at the sampled
+   * clip's authored rate) for R06 cell drift. Never wall-clock time:
+   * the rest/static pose pushes 0 and repeated seeks to the same sample
+   * push the identical value. Sanitized in the lighting state.
+   */
+  setOrderedFogTime(timeSeconds: number): void {
+    this.lighting.setOrderedFogTime(timeSeconds)
+  }
+
+  /**
+   * Push the logical screen height for the R07 screen anchor without
+   * touching the grain frame (mirror of {@link setOrderedFogScreenHeight}).
+   * Callers pass CSS/output-cell height, never device pixels;
+   * `setLightingFrame` pushes the same frame-based height from its
+   * resolved frame (the capture path).
+   */
+  setLocalFogScreenHeight(logicalHeight: number): void {
+    this.lighting.setLocalFogScreenHeight(logicalHeight)
+  }
+
+  /**
+   * Push the renderer pixel ratio for R07 screen-anchor cells
+   * (device pixels / ratio = logical pixels). Host-owned frame
+   * state, survives `setRig`; captures forcing ratio 1 need no push.
+   */
+  setLocalFogPixelRatio(pixelRatio: number): void {
+    this.lighting.setLocalFogPixelRatio(pixelRatio)
+  }
+
+  /**
+   * Push explicit timeline time (seconds, `frame / fps` at the
+   * sampled clip's authored rate) for R07 noise drift. Absolute
+   * sample time only — never wall-clock: rest/static pushes 0 and
+   * repeated seeks push the identical value.
+   */
+  setLocalFogTime(timeSeconds: number): void {
+    this.lighting.setLocalFogTime(timeSeconds)
+  }
+
+  // ---------------------------------------------------------------------
+  // R09 wiring (3.25): contact shadows / ambient occlusion — CPU
+  // field per sampled frame. GPU decision (pinned): the half-res
+  // GPU depth/normal target (3.23 pattern) is unavailable, so this
+  // bead computes the screen-AO field on the CPU per sampled frame
+  // from a host-supplied depth/normal grid (`setContactAODepthGridProvider`,
+  // the seam a future GPU target binds through) and uploads it as a
+  // NearestFilter factor texture; per-light contact factors are
+  // host-computed aggregates (mean of the per-pixel CPU contact
+  // field over occupied texels, one scalar per slot per frame, with
+  // frame-centre surface→light directions converted from three.js
+  // view space (−Z forward) into library view-forward (+Z away) —
+  // R09 repair B1).
+  // Cost: the AO field is O(w·h·directionCount·stepsPerDirection)
+  // horizon samples plus one contact field per affected light —
+  // at the default half-res (resolutionScale 0.5) grids this is the
+  // documented per-frame price; there is no cross-frame cache, so
+  // reverse seeks recompute from that frame's grid (A/B/A identical
+  // by the library's pure-function contract). No GPU parity claim
+  // is made until the depth/normal target lands (evidence 3.25).
+  // ---------------------------------------------------------------------
+
+  /** Last merged contact-AO config consumed by sync/applyPose. */
+  contactAOConfig(): ViewportContactAORecord | null {
+    return this.lastContactAOConfig
+  }
+
+  /** Last resolved contact-AO plan, or null when inactive/unavailable. */
+  contactAOPlan(): ResolvedContactAOPlan | null {
+    return this.lastContactAOPlan
+  }
+
+  /** Named fallback diagnostics of the last contact-AO resolution. */
+  contactAODiagnostics(): readonly string[] {
+    return this.lastContactAODiagnostics
+  }
+
+  /** Last CPU screen-AO field (top-left row-major), or null when none was computed. */
+  contactAOFieldFactors(): Float32Array | null {
+    return this.lastContactAOField
+  }
+
+  /**
+   * Host depth/normal grid provider override (per sampled frame;
+   * null restores the named capability fallback — depth unavailable
+   * tier, factor exactly 1). The GPU half-res depth/normal target
+   * (3.23 pattern) binds through this seam when it lands.
+   */
+  setContactAODepthGridProvider(
+    provider: ((
+      frame: {
+        readonly document: ProjectDocument
+        readonly camera: THREE.Camera | null
+      },
+    ) => ContactAOGridSample | null) | null,
+  ): void {
+    this.contactAODepthGridProvider = provider
+    this.refreshContactAO()
+  }
+
+  /** Push the live camera for contact-factor view directions; re-evaluates the field. */
+  setContactAOCamera(camera: THREE.Camera): void {
+    this.contactAOCamera = camera
+    this.refreshContactAO()
+  }
+
+  /** Device-pixel viewport size for field sampling (uniform only; no field recompute). */
+  setContactAOViewportSize(width: number, height: number): void {
+    this.lighting.setContactAOViewportSize(width, height)
+  }
+
+  /**
+   * Preview path: evaluate an authored presentation's contact-AO
+   * config against the current frame context without a committed
+   * sync. The next sync/applyPose clears the preview.
+   */
+  previewContactAO(config: ViewportContactAORecord | null): void {
+    this.contactAOPreviewActive = true
+    this.contactAOPreviewConfig = config
+    this.refreshContactAO()
+  }
+
+  private resolveContactAOConfig(
+    document: ProjectDocument,
+    sample: DocumentSceneLightSample | undefined,
+  ): ViewportContactAORecord | null {
+    const authored = (document.presentation?.contactAO ?? null) as unknown as
+      | ViewportContactAORecord
+      | null
+    if (this.contactAOPreviewActive) return this.contactAOPreviewConfig
+    if (sample?.clip !== undefined && sample.frame !== undefined) {
+      const clipHasContactLanes =
+        sample.clip.propertyTracks?.some(
+          (lane) =>
+            lane.targetKind === 'project' &&
+            (CONTACT_AO_PROJECT_LANE_PROPERTIES as readonly string[]).includes(lane.property),
+        ) ?? false
+      if (clipHasContactLanes) {
+        // B1 pattern (3.20/3.22): accept known typed-light ids too, so
+        // a mixed light+contact clip cannot throw unknown-light here
+        // and degrade the whole frame to rest.
+        const lightIds = new Set(
+          documentTypedLights(document).map((light) => light.id),
+        )
+        try {
+          const overlay = clipPropertyOverlay(document, sample.clip, sample.frame, {
+            registry: SCENE_LIGHTING_PROPERTY_REGISTRY,
+            targetExists: (targetKind, targetId) =>
+              targetKind === 'vfx' ||
+              (targetKind === 'light' && lightIds.has(targetId)),
+          })
+          return mergeContactAOOverlay(authored, overlay)
+        } catch {
+          return authored
+        }
+      }
+      return authored
+    }
+    if (overlayHasContactAOLanes(sample?.propertyOverlay)) {
+      return mergeContactAOOverlay(authored, sample!.propertyOverlay!)
+    }
+    return authored
+  }
+
+  private refreshContactAO(): void {
+    const context = this.contactAOContext
+    if (context === null) return
+    const { document, sample } = context
+    const config = this.resolveContactAOConfig(document, sample)
+    this.lastContactAOConfig = config
+    let gridSample: ContactAOGridSample | null = null
+    if (this.contactAODepthGridProvider !== null) {
+      try {
+        gridSample = this.contactAODepthGridProvider({
+          document,
+          camera: this.contactAOCamera,
+        })
+      } catch {
+        gridSample = null
+      }
+    }
+    const { plan, report } = resolveContactAO(config, {
+      depthAvailable: gridSample !== null,
+      normalsAvailable: gridSample?.grid.normalsViewForward !== undefined,
+      // No per-vertex bake source is plumbed yet (derived-not-persisted
+      // at format 42; attribute plumbing deferred with the GPU target),
+      // so the bake source is explicitly unavailable (F3 naming).
+      bakeAvailable: false,
+    })
+    this.lastContactAOPlan = plan
+    this.lastContactAODiagnostics = [...report.diagnostics, ...report.warnings]
+    this.lighting.setContactAO(plan)
+    this.lastContactAOField = null
+    if (this.contactAOFieldTexture !== null) {
+      this.contactAOFieldTexture.dispose()
+      this.contactAOFieldTexture = null
+    }
+    this.lighting.setContactAOFieldTexture(null)
+    this.lighting.setContactAOContactFactors({})
+    if (
+      plan === null ||
+      gridSample === null ||
+      (plan.tier !== 'contact-ao-full' && plan.tier !== 'contact-ao-half-res')
+    ) {
+      return
+    }
+    const resolved = plan.resolved
+    const { grid, camera: cameraParams } = gridSample
+    if (resolved.screenEnabled) {
+      const field = computeContactAOField(grid, resolved, cameraParams)
+      this.lastContactAOField = field.factors
+      if (field.width > 0 && field.height > 0) {
+        // Bottom-up rows so gl_FragCoord.y (origin bottom-left) maps
+        // to texture v directly; NearestFilter ONLY (cliff-rejecting
+        // upsample statement: nearest texel reads can never bleed AO
+        // across a depth cliff — bilinear would void the no-halo rule).
+        const data = new Uint8Array(field.width * field.height * 4)
+        for (let y = 0; y < field.height; y++) {
+          const srcRow = field.height - 1 - y
+          for (let x = 0; x < field.width; x++) {
+            const factor = field.factors[srcRow * field.width + x] ?? 1
+            const out = (y * field.width + x) * 4
+            data[out] = Math.round(Math.min(1, Math.max(0, factor)) * 255)
+            data[out + 1] = 255
+            data[out + 2] = 0
+            data[out + 3] = 255
+          }
+        }
+        const texture = new THREE.DataTexture(
+          data,
+          field.width,
+          field.height,
+          THREE.RGBAFormat,
+        )
+        texture.minFilter = THREE.NearestFilter
+        texture.magFilter = THREE.NearestFilter
+        texture.needsUpdate = true
+        this.contactAOFieldTexture = texture
+        this.lighting.setContactAOFieldTexture(texture, field.width, field.height)
+      }
+    }
+    if (resolved.contactEnabled && this.contactAOCamera !== null) {
+      const rig = this.lastPushedRig
+      const camera = this.contactAOCamera
+      camera.updateMatrixWorld(true)
+      // Convention bridge (R09 repair B1, 3.25): three.js view space
+      // looks down −Z (a surface facing the camera has normal z > 0),
+      // while the contactAO library works in view-forward space
+      // (+Z away from the camera; facing normal z < 0). Every
+      // three-view direction/position therefore converts by negating
+      // Z — passing three-view components straight through flipped
+      // the light elevation sign and fully darkened lit surfaces.
+      const threeViewToLibrary = (
+        view: THREE.Vector3,
+      ): [number, number, number] => [view.x, view.y, -view.z]
+      const worldDirectionToLibrary = (
+        dirWorld: THREE.Vector3,
+      ): [number, number, number] =>
+        threeViewToLibrary(
+          dirWorld.clone().transformDirection(camera.matrixWorldInverse),
+        )
+      // Frame-centre surface position in library coordinates (the
+      // aggregate anchor for point-light directions): grid centre
+      // texel unprojected by the library camera at its own depth.
+      const centreX = Math.floor((grid.width - 1) / 2)
+      const centreY = Math.floor((grid.height - 1) / 2)
+      const centreDepth = grid.depthMeters[centreY * grid.width + centreX]
+      const centrePos =
+        centreDepth !== undefined &&
+        Number.isFinite(centreDepth) &&
+        centreDepth >= 0
+          ? contactAOViewPosition(
+              centreX,
+              centreY,
+              centreDepth,
+              cameraParams,
+              grid.width,
+              grid.height,
+            )
+          : null
+      // Surface→light direction at the frame centre for a world-space
+      // light position, in library coordinates (light position via
+      // the three-view transform + the same Z flip). Null when the
+      // centre texel cannot be unprojected (factor then reads 1).
+      const pointDirectionToLibrary = (
+        worldPosition: readonly [number, number, number],
+      ): [number, number, number] | null => {
+        if (centrePos === null) return null
+        const viewPos = new THREE.Vector3(...worldPosition).applyMatrix4(
+          camera.matrixWorldInverse,
+        )
+        const libPos = threeViewToLibrary(viewPos)
+        return [libPos[0] - centrePos[0], libPos[1] - centrePos[1], libPos[2] - centrePos[2]]
+      }
+      const meanContactFactor = (dirViewForward: readonly [number, number, number]): number => {
+        const field = computeContactShadowField(grid, dirViewForward, resolved, cameraParams)
+        let sum = 0
+        let count = 0
+        for (let i = 0; i < field.factors.length; i++) {
+          const depth = grid.depthMeters[i]
+          if (depth !== undefined && Number.isFinite(depth) && depth >= 0) {
+            sum += field.factors[i] ?? 1
+            count += 1
+          }
+        }
+        return count > 0 ? sum / count : 1
+      }
+      const typed: number[] = []
+      const points: number[] = []
+      if (rig !== null) {
+        for (const light of rig.typedLights ?? []) {
+          // Aggregate approximation (pinned CPU scope): surface→light
+          // at the frame centre — centre-relative position direction
+          // for points; negated cone/emitter direction (converted
+          // three-view → library) for spot/rect.
+          if (light.kind === 'point') {
+            const dir = pointDirectionToLibrary(light.position)
+            typed.push(dir === null ? 1 : meanContactFactor(dir))
+          } else {
+            typed.push(
+              meanContactFactor(
+                worldDirectionToLibrary(
+                  new THREE.Vector3(...light.direction).negate(),
+                ),
+              ),
+            )
+          }
+        }
+        for (const light of rig.pointLights ?? []) {
+          const dir = pointDirectionToLibrary(light.position)
+          points.push(dir === null ? 1 : meanContactFactor(dir))
+        }
+        // Legacy directional: rig direction is three-view (shader
+        // convention) — negate Z into library view-forward.
+        const dirThreeView = resolveViewLightDirection(rig, camera.matrixWorldInverse)
+        this.lighting.setContactAOContactFactors({
+          typed,
+          points,
+          directional: meanContactFactor([
+            dirThreeView[0],
+            dirThreeView[1],
+            -dirThreeView[2],
+          ]),
+        })
+        return
+      }
+      this.lighting.setContactAOContactFactors({ typed, points })
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // R10 wiring: seeded particles (resolve/merge, pose-at-birth, depth,
+  // instanced pass). The pool is re-evaluated from absolute timeline
+  // time on every sync/applyPose and on every setter below — no pool
+  // is ever cached across frames, so reverse seeks and direct seeks
+  // at the same time reproduce the identical pool (depth included).
+  // ---------------------------------------------------------------------
+
+  /** Last merged seeded-particle config consumed by sync/applyPose (tests/inspection). */
+  seededParticlesConfig(): ViewportSeededParticlesConfig | null {
+    return this.lastSeededParticlesConfig
+  }
+
+  /** Last resolved seeded-particle plan, or null when inactive. */
+  seededParticlePlan(): ResolvedSeededParticlePlan | null {
+    return this.lastSeededParticlePlan
+  }
+
+  /** Last evaluated seeded-particle pool, or null before any sync. */
+  seededParticlePool(): SeededParticlePoolResult | null {
+    return this.lastSeededParticlePool
+  }
+
+  /** Push explicit timeline time for the particle pool (never wall clock). */
+  setSeededParticlesTime(timeSeconds: number): void {
+    this.seededParticleTimeSeconds = Number.isFinite(timeSeconds)
+      ? Math.min(1e6, Math.max(-1e6, timeSeconds))
+      : 0
+    this.lighting.setSeededParticlesTime(this.seededParticleTimeSeconds)
+    this.refreshSeededParticles()
+  }
+
+  /** Push the live camera for depth/near fades and billboarding. */
+  setSeededParticlesCamera(camera: THREE.Camera): void {
+    this.seededParticleCamera = camera
+    this.refreshSeededParticles()
+  }
+
+  /** Push logical screen height for R06 screen-anchor particle cells. */
+  setSeededParticlesScreenHeight(logicalHeight: number): void {
+    this.seededScreenHeight =
+      Number.isFinite(logicalHeight) && logicalHeight >= 1 ? logicalHeight : 0
+    this.lighting.setSeededParticlesScreenHeight(this.seededScreenHeight)
+    this.refreshSeededParticles()
+  }
+
+  /** Push renderer pixel ratio for seeded-particle screen cells. */
+  setSeededParticlesPixelRatio(pixelRatio: number): void {
+    this.seededPixelRatio =
+      Number.isFinite(pixelRatio) && pixelRatio > 0
+        ? Math.min(16, Math.max(0.05, pixelRatio))
+        : 1
+    this.lighting.setSeededParticlesPixelRatio(this.seededPixelRatio)
+    this.refreshSeededParticles()
+  }
+
+  /**
+   * Host depth provider override (GPU half-resolution opaque depth
+   * target sampled at the particle centre / min over footprint). Null
+   * restores the CPU reference raycast provider. Depth metric is
+   * Euclidean camera distance (meters) on both paths — never view-Z.
+   */
+  setSeededParticleDepthProvider(
+    provider: ((
+      particle: SeededParticleBaseInfo,
+      cameraPosition: { x: number; y: number; z: number },
+    ) => number | null) | null,
+  ): void {
+    this.seededDepthProvider = provider
+    this.refreshSeededParticles()
+  }
+
+  /**
+   * Preview path (P03-style): evaluate an authored presentation's
+   * seeded-particle config against the current frame context without
+   * a committed sync. The next sync/applyPose clears the preview.
+   */
+  previewSeededParticles(
+    config: ViewportSeededParticlesConfig | null,
+  ): void {
+    this.seededPreviewActive = true
+    this.seededPreviewConfig = config
+    this.refreshSeededParticles()
+  }
+
+  private resolveSeededParticlesConfig(
+    document: ProjectDocument,
+    sample: DocumentSceneLightSample | undefined,
+  ): { readonly config: ViewportSeededParticlesConfig | null; readonly timeSeconds: number } {
+    const authored = (document.presentation?.seededParticles ?? null) as unknown as
+      | ViewportSeededParticlesConfig
+      | null
+    if (this.seededPreviewActive) {
+      return { config: this.seededPreviewConfig, timeSeconds: this.seededParticleTimeSeconds }
+    }
+    if (sample?.clip !== undefined && sample.frame !== undefined) {
+      const fps = tryResolveClipFps(sample.clip)
+      const timeSeconds = frameToSeconds(sample.frame, fps ?? 24)
+      const clipHasSeededLanes =
+        sample.clip.propertyTracks?.some(
+          (lane) =>
+            (lane.targetKind === 'project' &&
+              (SEEDED_PARTICLE_PROJECT_LANE_PROPERTIES as readonly string[]).includes(lane.property)) ||
+            (lane.targetKind === 'vfx' &&
+              (SEEDED_PARTICLE_EMITTER_LANE_PROPERTIES as readonly string[]).includes(lane.property)),
+        ) ?? false
+      if (clipHasSeededLanes) {
+        // Same merged threading as local fog: vfx emitter ids resolve
+        // at the lane layer; unknown emitter ids stay
+        // ignored-but-reportable at merge (`seededParticleUnknownEmitterIds`).
+        // B1 fix (3.20 reviewer hazard, mirrored): also accept known
+        // typed-light ids for `light` lanes exactly as
+        // `evaluateClipLightRig` does — a mixed light+particle clip
+        // must not throw unknown-light here and degrade the whole
+        // frame to rest, losing both lane sets. Unknown light ids
+        // still throw at the lane layer; the catch below degrades
+        // this sampler safely to the authored config (rest), exactly
+        // as the rig branch catch degrades to the posed rest rig.
+        const lightIds = new Set(
+          documentTypedLights(document).map((light) => light.id),
+        )
+        try {
+          const overlay = clipPropertyOverlay(document, sample.clip, sample.frame, {
+            registry: SCENE_LIGHTING_PROPERTY_REGISTRY,
+            targetExists: (targetKind, targetId) =>
+              targetKind === 'vfx' ||
+              (targetKind === 'light' && lightIds.has(targetId)),
+          })
+          return { config: mergeSeededParticleOverlay(authored, overlay), timeSeconds }
+        } catch {
+          return { config: authored, timeSeconds }
+        }
+      }
+      return { config: authored, timeSeconds }
+    }
+    if (overlayHasSeededParticleLanes(sample?.propertyOverlay)) {
+      return {
+        config: mergeSeededParticleOverlay(authored, sample!.propertyOverlay!),
+        timeSeconds: this.seededParticleTimeSeconds,
+      }
+    }
+    return { config: authored, timeSeconds: this.seededParticleTimeSeconds }
+  }
+
+  private ensureSeededParticleMesh(): void {
+    if (this.seededParticleMesh !== null) return
+    const geometry = new THREE.InstancedBufferGeometry()
+    geometry.setAttribute(
+      'position',
+      new THREE.BufferAttribute(
+        new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]),
+        3,
+      ),
+    );
+    geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2))
+    geometry.setIndex([0, 1, 2, 0, 2, 3])
+    const positions = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_LIVE_SEEDED_PARTICLES * 3),
+      3,
+    )
+    const colors = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_LIVE_SEEDED_PARTICLES * 3),
+      3,
+    )
+    const sizeAlpha = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_LIVE_SEEDED_PARTICLES * 2),
+      2,
+    )
+    positions.setUsage(THREE.DynamicDrawUsage)
+    colors.setUsage(THREE.DynamicDrawUsage)
+    sizeAlpha.setUsage(THREE.DynamicDrawUsage)
+    geometry.setAttribute('instancePosition', positions)
+    geometry.setAttribute('instanceColor', colors)
+    geometry.setAttribute('instanceSizeAlpha', sizeAlpha)
+    geometry.instanceCount = 0
+    this.seededParticleGeometry = geometry
+    this.seededAttributes = { positions, colors, sizeAlpha }
+    this.seededParticleMaterial = createSeededParticleMaterial()
+    const mesh = new THREE.Mesh(geometry, this.seededParticleMaterial)
+    mesh.name = 'SeededParticlesMesh'
+    mesh.frustumCulled = false
+    // Transparent pass (after opaque surfaces, before glow/display).
+    mesh.renderOrder = 5
+    mesh.visible = false
+    this.seededParticleMesh = mesh
+    this.particleRoot.add(mesh)
+  }
+
+  /** CPU reference depth: nearest opaque hit along the ray (Euclidean m). */
+  private seededCpuRayDepth(
+    cameraPosition: THREE.Vector3,
+    target: THREE.Vector3,
+  ): number | null {
+    const direction = target.clone().sub(cameraPosition)
+    const length = direction.length()
+    if (!(length > 1e-9) || !Number.isFinite(length)) return null
+    direction.normalize()
+    try {
+      const raycaster = new THREE.Raycaster(cameraPosition, direction)
+      const hits = raycaster.intersectObjects(this.root.children, true)
+      for (const hit of hits) {
+        if (Number.isFinite(hit.distance) && hit.distance > 0) {
+          return hit.distance
+        }
+      }
+    } catch {
+      return null
+    }
+    return null
+  }
+
+  private refreshSeededParticles(): void {
+    const context = this.seededParticleContext
+    if (context === null) return
+    const { document, poseOverrides, sample } = context
+    const { config, timeSeconds } = this.resolveSeededParticlesConfig(document, sample)
+    this.lastSeededParticlesConfig = config
+    const { plan } = resolveSeededParticlePlan(config)
+    this.lastSeededParticlePlan = plan
+    this.lighting.setSeededParticles(plan)
+    if (plan === null) {
+      this.lastSeededParticlePool = null
+      if (this.seededParticleMesh !== null) {
+        this.seededParticleMesh.visible = false
+        this.seededParticleGeometry!.instanceCount = 0
+      }
+      return
+    }
+    const groupsById = buildGroupLookup(document)
+    const nodesById = new Map<string, GroupRecord | (typeof document.parts)[number]>()
+    for (const group of document.groups) nodesById.set(group.id, group)
+    for (const part of document.parts) nodesById.set(part.id, part)
+    const clip = sample?.clip
+    const fps = clip !== undefined ? tryResolveClipFps(clip) : null
+    const overridesByBirthFrame = new Map<number, PoseOverrideMap>()
+    const poseMemo = new Map<string, SeededEmitterPose | null>()
+    const getEmitterPoseAt = (
+      emitter: ResolvedSeededParticleEmitter,
+      atTimeSeconds: number,
+    ): SeededEmitterPose | null => {
+      if (emitter.parentId === null) return null
+      const node = nodesById.get(emitter.parentId)
+      if (node === undefined) return null
+      // Pose-at-birth: with a clip, sample the parent chain at the
+      // birth frame (`birthTime × fps`). Without a clip the current
+      // pose overrides are reused for every birth — an explicit
+      // documented approximation (exact for static scenes).
+      let birthOverrides: PoseOverrideMap | undefined
+      let memoKey = `${emitter.parentId}|rest`
+      if (clip !== undefined && fps !== null) {
+        const birthFrame = atTimeSeconds * fps
+        memoKey = `${emitter.parentId}|${birthFrame}`
+        birthOverrides = overridesByBirthFrame.get(birthFrame)
+        if (birthOverrides === undefined) {
+          // 1.17 (C1): birth poses sample the composed pipeline
+          // (nested → base → layers → constraints) like every other
+          // sampled consumer.
+          birthOverrides = clipPoseOverrides(document, clip, birthFrame)
+          overridesByBirthFrame.set(birthFrame, birthOverrides)
+        }
+      } else {
+        birthOverrides = poseOverrides
+      }
+      const memoized = poseMemo.get(memoKey)
+      if (memoized !== undefined) return memoized
+      const matrix = createNodeWorldMatrix(node, document, birthOverrides, groupsById)
+      const pose = seededParticlePoseFromWorldMatrix(matrix)
+      poseMemo.set(memoKey, pose)
+      return pose
+    }
+
+    let cameraPosition: { x: number; y: number; z: number } | undefined
+    let cameraWorld: THREE.Vector3 | null = null
+    let cameraRight: THREE.Vector3 | null = null
+    let cameraUp: THREE.Vector3 | null = null
+    if (this.seededParticleCamera !== null) {
+      this.seededParticleCamera.updateMatrixWorld(true)
+      cameraWorld = new THREE.Vector3()
+      this.seededParticleCamera.getWorldPosition(cameraWorld)
+      cameraPosition = { x: cameraWorld.x, y: cameraWorld.y, z: cameraWorld.z }
+      const elements = this.seededParticleCamera.matrixWorld.elements
+      cameraRight = new THREE.Vector3(elements[0]!, elements[1]!, elements[2]!).normalize()
+      cameraUp = new THREE.Vector3(elements[4]!, elements[5]!, elements[6]!).normalize()
+    }
+
+    const resolvedFog = resolveOrderedFog(
+      (document.presentation?.orderedFog ?? null) as never,
+    )
+
+    const sceneDepthAtCentre = (
+      particle: SeededParticleBaseInfo,
+    ): number | null => {
+      if (cameraPosition === undefined || cameraWorld === null) return null
+      if (this.seededDepthProvider !== null) {
+        try {
+          return this.seededDepthProvider(particle, cameraPosition)
+        } catch {
+          return null
+        }
+      }
+      // CPU reference (headless-acceptable): centre ray + 4 footprint
+      // tiles at ±35% of sprite size along camera right/up, reduced by
+      // min-footprint. The GPU half-res depth-target wiring is the
+      // documented deferred surface (evidence 3.22): no safe render-
+      // target hook exists in this host's render loop today, and a
+      // per-corner fragment sample would reintroduce halo bands.
+      const centre = new THREE.Vector3(
+        particle.worldPosition[0],
+        particle.worldPosition[1],
+        particle.worldPosition[2],
+      )
+      const depths: Array<number | null> = [this.seededCpuRayDepth(cameraWorld, centre)]
+      if (cameraRight !== null && cameraUp !== null && particle.sizeMeters > 0) {
+        const offset = particle.sizeMeters * 0.35
+        for (const axis of [cameraRight, cameraUp]) {
+          for (const sign of [1, -1] as const) {
+            const point = centre.clone().addScaledVector(axis, sign * offset)
+            depths.push(this.seededCpuRayDepth(cameraWorld, point))
+          }
+        }
+      }
+      return seededParticleMinFootprintDepth(depths)
+    }
+
+    const orderedThresholdAt = resolvedFog === null
+      ? undefined
+      : (particle: SeededParticleBaseInfo): number => {
+          const world = {
+            x: particle.worldPosition[0],
+            y: particle.worldPosition[1],
+            z: particle.worldPosition[2],
+          }
+          if (resolvedFog.anchor === 'screen') {
+            if (this.seededParticleCamera !== null && this.seededScreenHeight > 0) {
+              const projected = new THREE.Vector3(world.x, world.y, world.z).project(
+                this.seededParticleCamera,
+              )
+              const aspect =
+                typeof (this.seededParticleCamera as THREE.PerspectiveCamera).aspect === 'number' &&
+                (this.seededParticleCamera as THREE.PerspectiveCamera).aspect > 0
+                  ? (this.seededParticleCamera as THREE.PerspectiveCamera).aspect
+                  : 1
+              const height = this.seededScreenHeight
+              const cell = orderedFogScreenCell({
+                logicalPixelX: (projected.x * 0.5 + 0.5) * height * aspect,
+                logicalPixelYTopLeft: (1 - (projected.y * 0.5 + 0.5)) * height,
+                cellPx: resolvedFog.cellPx,
+                driftX: resolvedFog.driftX,
+                driftY: resolvedFog.driftY,
+                timeSeconds,
+              })
+              return orderedFogBayerThreshold(cell)
+            }
+            return orderedFogBayerThreshold(
+              orderedFogWorldCell({
+                worldPosition: world,
+                worldNormal: { x: 0, y: 1, z: 0 },
+                worldCellSize: resolvedFog.worldCellSize,
+                driftX: resolvedFog.driftX,
+                driftY: resolvedFog.driftY,
+                timeSeconds,
+              }),
+            )
+          }
+          return orderedFogBayerThreshold(
+            orderedFogWorldCell({
+              worldPosition: world,
+              worldNormal: { x: 0, y: 1, z: 0 },
+              worldCellSize: resolvedFog.worldCellSize,
+              driftX: resolvedFog.driftX,
+              driftY: resolvedFog.driftY,
+              timeSeconds,
+            }),
+          )
+        }
+
+    const pool = evaluateSeededParticlePool({
+      plan,
+      timeSeconds,
+      getEmitterPoseAt,
+      cameraPosition,
+      sceneDepthAtCentre: cameraPosition === undefined ? undefined : sceneDepthAtCentre,
+      orderedThresholdAt,
+      orderedFog: resolvedFog,
+    })
+    this.lastSeededParticlePool = pool
+
+    this.ensureSeededParticleMesh()
+    const attributes = this.seededAttributes!
+    const positionArray = attributes.positions.array as Float32Array
+    const colorArray = attributes.colors.array as Float32Array
+    const sizeAlphaArray = attributes.sizeAlpha.array as Float32Array
+    for (let index = 0; index < pool.particles.length; index += 1) {
+      const particle = pool.particles[index]!
+      // Fog-alpha semantics: R06 transmittance attenuates the
+      // premultiplied colour only (before glow); alphaOrdered is
+      // unchanged by fog. No resolved fog / no camera = factor 1.
+      let transmittance = 1
+      if (resolvedFog !== null && cameraPosition !== undefined && cameraWorld !== null) {
+        const direction = {
+          x: particle.worldPosition[0] - cameraPosition.x,
+          y: particle.worldPosition[1] - cameraPosition.y,
+          z: particle.worldPosition[2] - cameraPosition.z,
+        }
+        const distance = Math.hypot(direction.x, direction.y, direction.z)
+        if (distance > 0) {
+          transmittance = evaluateOrderedFogRay({
+            fog: resolvedFog,
+            camera: cameraPosition,
+            direction,
+            depth: distance,
+          }).transmittance
+        }
+      }
+      positionArray[index * 3] = particle.worldPosition[0]
+      positionArray[index * 3 + 1] = particle.worldPosition[1]
+      positionArray[index * 3 + 2] = particle.worldPosition[2]
+      colorArray[index * 3] = particle.colorLinear[0]! * transmittance
+      colorArray[index * 3 + 1] = particle.colorLinear[1]! * transmittance
+      colorArray[index * 3 + 2] = particle.colorLinear[2]! * transmittance
+      sizeAlphaArray[index * 2] = particle.sizeMeters
+      // Single ownership: CPU alphaOrdered consumed verbatim.
+      sizeAlphaArray[index * 2 + 1] = particle.alphaOrdered
+    }
+    attributes.positions.needsUpdate = true
+    attributes.colors.needsUpdate = true
+    attributes.sizeAlpha.needsUpdate = true
+    this.seededParticleGeometry!.instanceCount = pool.liveCount
+    this.seededParticleMesh!.visible = pool.liveCount > 0
+    if (cameraRight !== null && cameraUp !== null && this.seededParticleMaterial !== null) {
+      ;(this.seededParticleMaterial.uniforms.uCameraRight!.value as THREE.Vector3).copy(cameraRight)
+      ;(this.seededParticleMaterial.uniforms.uCameraUp!.value as THREE.Vector3).copy(cameraUp)
+    }
   }
 
   /** Toggle the R11 edge-outline overlay; rebuilt on the next sync. */
@@ -4318,11 +5777,39 @@ export class DocumentScene {
   sync(
     document: ProjectDocument,
     poseOverrides?: PoseOverrideMap,
+    lightSample?: DocumentSceneLightSample,
   ): void {
     // Shared resolved lighting rig (M08): presentation lights re-resolve
     // on every sync into the shared shader uniforms, so viewport and
-    // physical-turntable captures relight identically.
-    this.lighting.setRig(resolveLightingRig(document.presentation))
+    // physical-turntable captures relight identically. R05 wiring: the
+    // persisted presentation cinematic tone (absent = null = legacy
+    // branch verbatim) rides the same rig option. R06 wiring
+    // (lowpoly-modler-5pss.3.17): the persisted ordered-fog record rides
+    // alongside it the same way. Ortho limitation: the shader fog depth
+    // is the Euclidean camera-to-surface distance, exact for
+    // perspective; orthographic view depth is not yet branched in the
+    // shader (see evidence 3.17).
+    this.pushLightingRig(
+      this.resolveSceneLightingRig(document, poseOverrides, lightSample) ??
+        resolveLightingRig(document.presentation, {
+          cinematicTone: document.presentation?.cinematicTone ?? null,
+          orderedFog: document.presentation?.orderedFog ?? null,
+          // R07 wiring (fallback path: no typed lamps / no sample):
+          // unlit banks resolve here; lamp-bound shafts have no slot
+          // source on this path and drop at resolve, as designed.
+          localFog: document.presentation?.localFogVolumes ?? null,
+          // R09 wiring (fallback path): the authored contact-AO
+          // record rides the same rig; the field refresh below
+          // re-resolves with the sampled grid's capabilities.
+          contactAO: (document.presentation?.contactAO ?? null) as unknown as
+            | ViewportContactAORecord
+            | null,
+          contactAOCapabilities: {
+            depthAvailable: this.contactAODepthGridProvider !== null,
+            bakeAvailable: false,
+          },
+        }),
+    )
     // One shared parent lookup per scene update (4yi.4): previously
     // every part rebuilt the group map inside createPartWorldMatrix.
     const groupsById = buildGroupLookup(document)
@@ -4477,6 +5964,18 @@ export class DocumentScene {
     }
     this.refreshPartBoundsCache(boundsChangedPartIds)
     this.refreshRaycastBounds(raycastRootsChanged, boundsChangedPartIds)
+    // R10 wiring: refresh the seeded-particle pool for this frame
+    // (committed config merged with clip/overlay lanes; pose-at-birth
+    // sampling inside). Clears any preview override.
+    this.seededPreviewActive = false
+    this.seededParticleContext = { document, poseOverrides, sample: lightSample }
+    this.refreshSeededParticles()
+    // R09 wiring: per-frame contact-AO field refresh for this frame
+    // (committed config merged with clip/overlay lanes; CPU field
+    // from this frame's provider grid — no cross-frame cache).
+    this.contactAOPreviewActive = false
+    this.contactAOContext = { document, poseOverrides, sample: lightSample }
+    this.refreshContactAO()
     this.rememberPoseInputs(groupsById, poseOverrides)
     // Acknowledge binding changes only after every part has settled:
     // a throw mid-sync leaves both pending sets intact for the retry.
@@ -4622,7 +6121,18 @@ export class DocumentScene {
   applyPose(
     document: ProjectDocument,
     poseOverrides?: PoseOverrideMap,
+    lightSample?: DocumentSceneLightSample,
   ): void {
+    // R04: pose playback re-evaluates typed lamps over the sampled
+    // poses (a parented lamp follows its parent); documents without
+    // typed lamps resolve null and keep the last pushed rig untouched.
+    const rig = this.resolveSceneLightingRig(document, poseOverrides, lightSample)
+    if (rig !== null) {
+      // R07 wiring: per-frame re-resolve + re-push, so animated lamp
+      // aim/range and local-fog lanes move the snapshot-packed
+      // shader shaft every pose frame (see resolveSceneLightingRig).
+      this.pushLightingRig(rig)
+    }
     let changed = false
     const groupsById = buildGroupLookup(document)
     const parentCache = createParentWorldMatrixCache(groupsById, poseOverrides)
@@ -4696,6 +6206,18 @@ export class DocumentScene {
     this.refreshInstanceBounds()
     this.refreshPartBoundsCache(boundsChangedPartIds)
     this.refreshRaycastBounds(false, boundsChangedPartIds)
+    // R10 wiring: refresh the seeded-particle pool for this frame
+    // (committed config merged with clip/overlay lanes; pose-at-birth
+    // sampling inside). Clears any preview override.
+    this.seededPreviewActive = false
+    this.seededParticleContext = { document, poseOverrides, sample: lightSample }
+    this.refreshSeededParticles()
+    // R09 wiring: per-frame contact-AO field refresh for this frame
+    // (committed config merged with clip/overlay lanes; CPU field
+    // from this frame's provider grid — no cross-frame cache).
+    this.contactAOPreviewActive = false
+    this.contactAOContext = { document, poseOverrides, sample: lightSample }
+    this.refreshContactAO()
     this.rememberPoseInputs(groupsById, poseOverrides)
   }
 
@@ -4719,9 +6241,43 @@ export class DocumentScene {
       disposeObjectTree(child)
     }
     this.outlineInputs = { enabled: false, entries: [] }
+    // R10 wiring: particle mesh/geometry/material owned by this scene.
+    if (this.seededParticleMesh !== null) {
+      this.seededParticleMesh.removeFromParent()
+      this.seededParticleMesh = null
+    }
+    this.seededParticleGeometry?.dispose()
+    this.seededParticleGeometry = null
+    this.seededParticleMaterial?.dispose()
+    this.seededParticleMaterial = null
+    this.seededAttributes = null
+    this.particleRoot.clear()
+    this.seededParticleContext = null
+    this.lastSeededParticlesConfig = null
+    this.lastSeededParticlePlan = null
+    this.lastSeededParticlePool = null
+    this.seededParticleCamera = null
+    this.seededDepthProvider = null
+    this.seededPreviewActive = false
+    this.seededPreviewConfig = null
+    // R09 wiring: contact-AO field texture + context owned here.
+    this.contactAOFieldTexture?.dispose()
+    this.contactAOFieldTexture = null
+    this.contactAOContext = null
+    this.lastContactAOConfig = null
+    this.lastContactAOPlan = null
+    this.lastContactAODiagnostics = []
+    this.lastContactAOField = null
+    this.contactAOCamera = null
+    this.contactAODepthGridProvider = null
+    this.contactAOPreviewActive = false
+    this.contactAOPreviewConfig = null
+    this.lastPushedRig = null
     this.skinCache.dispose()
     this.skinInvalidPartIds = []
     this.lightingFrameCache = null
+    this.lastEvaluatedLightRig = null
+    this.lastSpotShadowPlanKey = null
     this.poseSnapshot = null
     this.partWorldBounds.clear()
     this.raycastRootEntries = []

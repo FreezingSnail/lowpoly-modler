@@ -36,6 +36,65 @@
  * independently of the sun's quantised factor. Absent grain keeps the legacy
  * path above verbatim.
  *
+ * Cinematic tone (R05, opt-in): when a cinematic record is resolved
+ * into the rig (`uCinematicActive`), the fragment branch instead
+ * accumulates ambient + continuous directional + local irradiance in
+ * linear space and applies black point / shadow floor / exposure /
+ * shoulder plus ordered band quantization once on the total (see
+ * `cinematicTone.ts` for the curve, the independent-vs-legacy
+ * local-coupling decision, and per-material overrides). Absent record
+ * (the default) leaves every legacy/grain computation and the final
+ * legacy colour expression verbatim in the inactive output (the
+ * cinematic uniforms/branch are always compiled into the program).
+ *
+ * Spotlight shadows (R08, opt-in): when a resolved spot carries
+ * `shadowEnabled` (R01 record / R02 lane), the rig resolves one bounded
+ * shadow plan (`spotShadow.ts`: one shadowed spot at 512², slope bias,
+ * strength, PCF softness) and the typed-spot term is multiplied by the
+ * sampled depth visibility. The depth texture itself is rendered and
+ * bound by the host (`setSpotShadowTexture`); until then — or with no
+ * shadow lamp at all — the factor is exactly 1.0 and the legacy/R03
+ * output is unchanged. No plan ever drops a light: over-budget shadow
+ * spots simply render unshadowed and are reported in the plan report.
+ *
+ * Ordered fog (R06, opt-in): when a fog record is resolved into the
+ * rig (`uOrderedFogActive`), the finished lit colour is composed
+ * with analytic distance + height fog at an ordered coverage
+ * (continuous↔ordered mixed by strength, 4x4 Bayer on logical-pixel
+ * or world-projected cells; see `orderedFog.ts` for the interval,
+ * transmittance, alpha/background policies and DPR handling). The
+ * fogged colour/alpha replace the legacy values only inside that
+ * gated branch, after R05 tone and before display conversion, so
+ * distant emission attenuates before glow extraction. Absent fog
+ * leaves the final colour expression and alpha verbatim (uniforms
+ * and GLSL are always compiled in, R05/R08 pattern). Empty depth
+ * has no surface fragments, so the `'sky'` background policy is a
+ * host background-pass concern (CPU/GLSL helpers in `orderedFog.ts`).
+ *
+ * Local fog banks and spotlight shafts (R07, opt-in): when a bounded
+ * local-volume plan is resolved into the rig (`uLocalFogActive`;
+ * `localFogVolumes.ts`: at most four box/sphere/cone volumes, eight
+ * marched samples per ray with analytic fallback), the finished lit
+ * colour is composed with depth-clipped bank extinction/inscatter
+ * and lamp-cone-gated shaft scattering (R08 shadow visibility reused,
+ * never re-queried) after the R06 branch and before display
+ * conversion. Absent local fog leaves the final colour expression
+ * and alpha verbatim (uniforms/GLSL always compiled in, R06 pattern).
+ *
+ * Contact shadows / ambient occlusion (R09, opt-in, 3.25 wiring):
+ * when a contact/AO plan is resolved into the rig
+ * (`uContactAOActive`; `contactAO.ts`), the composed ambient factor
+ * (screen CPU field texture composed with the baked alias by
+ * minimum, per-source enable flags) multiplies the ambient term
+ * only — in both the legacy `litVec` and the cinematic irradiance —
+ * and per-slot contact factors multiply each affected light's
+ * diffuse term only (typed loop via the anchored transform, legacy
+ * points, one directional scalar). Emissive and specular stay
+ * verbatim. The screen walk itself is CPU-per-frame (host field
+ * texture, `NearestFilter`); there is no GPU-walk parity claim
+ * until the half-res depth/normal target lands (evidence 3.25).
+ * Absent plan leaves every term exactly as before.
+ *
  * Grain pitch (D03): the lattice spacing adapts to the rendered size of one
  * logical pixel so the saved `cellPx` targets that many logical pixels at
  * matched depth and orientation, at any zoom or device pixel ratio. A shared
@@ -63,10 +122,123 @@ import {
   type GrainRecord,
   type ProjectPresentation,
 } from '../editor/document'
+import type { TypedLightRecord } from '../editor/typedLights'
+import {
+  MAX_LOCAL_LIGHT_SLOTS,
+  MAX_TYPED_DIRECTIONAL_SLOTS,
+  TYPED_LIGHT_GLSL,
+  TYPED_LIGHT_MAIN_GLSL,
+  TYPED_LIGHT_SHADER_KIND,
+  resolveTypedLights,
+  type ResolvedTypedDirectionalLight,
+  type ResolvedTypedLocalLight,
+  type ResolveTypedLightsOptions,
+  type TypedLightResolutionReport,
+} from './typedLightShading'
+import {
+  CINEMATIC_TONE_GLSL,
+  DEFAULT_CINEMATIC_TONE,
+  resolveCinematicTone,
+  type CinematicMaterialOverride,
+  type CinematicToneRecord,
+  type ResolvedCinematicTone,
+} from './cinematicTone'
+import {
+  SPOT_SHADOW_DEFAULT_BIAS_SCALE,
+  SPOT_SHADOW_DEFAULT_BASE_BIAS_METERS,
+  SPOT_SHADOW_DEFAULT_NEAR_METERS,
+  SPOT_SHADOW_DEFAULT_NORMAL_BIAS_SCALE,
+  SPOT_SHADOW_DEFAULT_SOFTNESS,
+  SPOT_SHADOW_GLSL,
+  SPOT_SHADOW_MAX_RADIUS_TEXELS,
+  applySpotShadowToTypedGlsl,
+  resolveSpotShadowPlan,
+  spotShadowBiasUniform,
+  spotShadowParamsUniform,
+  type ResolvedSpotShadowPlan,
+  type SpotShadowResolveOptions,
+} from './spotShadow'
+import {
+  ORDERED_FOG_GLSL,
+  orderedFogUniformPack,
+  resolveOrderedFog,
+  type OrderedFogRecord,
+  type ResolvedOrderedFog,
+} from './orderedFog'
+import {
+  LOCAL_FOG_GLSL,
+  LOCAL_FOG_LEVELS_DEFAULT,
+  LOCAL_FOG_LEVELS_MAX,
+  LOCAL_FOG_LEVELS_MIN,
+  LOCAL_FOG_MAX_SAMPLES_PER_RAY,
+  LOCAL_FOG_ORDERED_STRENGTH_DEFAULT,
+  MAX_LOCAL_FOG_VOLUMES,
+  localFogUniformPack,
+  resolveLocalFogPlan,
+  type LocalFogUniformPack,
+  type LocalFogVolumesConfig,
+  type ResolvedLocalFogPlan,
+} from './localFogVolumes'
+import {
+  SEEDED_PARTICLE_GLSL,
+  SEEDED_PARTICLE_LEVELS_DEFAULT,
+  SEEDED_PARTICLE_LEVELS_MAX,
+  SEEDED_PARTICLE_LEVELS_MIN,
+  SEEDED_PARTICLE_ORDERED_STRENGTH_DEFAULT,
+  MAX_LIVE_SEEDED_PARTICLES,
+  resolveSeededParticlePlan,
+  seededParticlesShaderBudget,
+  type ResolvedSeededParticlePlan,
+  type SeededParticlesConfig,
+} from './seededParticles'
+import {
+  CONTACT_AO_GLSL,
+  DEFAULT_CONTACT_AO,
+  applyContactAOToTypedGlsl,
+  contactAOParamsUniformA,
+  contactAOParamsUniformB,
+  contactAOShaderBudget,
+  resolveContactAO,
+  type ContactAOCapabilities,
+  type ContactAOMaterialOverride,
+  type ContactAORecord,
+  type ResolvedContactAOPlan,
+} from './contactAO'
+
+export type {
+  ResolvedTypedDirectionalLight,
+  ResolvedTypedLocalLight,
+  TypedLightResolutionReport,
+} from './typedLightShading'
 
 /** Marker kept in the fragment source so browser checks can identify the program. */
 export const DITHERED_LIGHTING_SHADER_MARKER =
   'LOWPOLY_DITHERED_LIGHTING_ACTIVE'
+
+/**
+ * R10 wiring shader-budget fold-in: the seeded-particle uniform cost
+ * (2 vectors) declared beside the local-fog uniforms in this host.
+ * There is no central host uniform-ceiling validator to fold into
+ * today (same status as the R06/R07 budgets — see evidence 3.22);
+ * this export is the folded-in accounting surface tests pin against
+ * `seededParticlesShaderBudget()`.
+ */
+export function ditheredLightingSeededParticleUniformVectors(): number {
+  return seededParticlesShaderBudget().uniformVectors
+}
+
+/**
+ * R09 wiring shader-budget fold-in: the contact/AO uniform cost
+ * (2 vectors per `contactAOShaderBudget`, plus the per-slot contact
+ * factor arrays declared beside the R08 spot-shadow uniforms) folded
+ * into this host. There is still no central host uniform-ceiling
+ * validator to fold into (same status as the R06/R07/R10 budgets —
+ * see evidence 3.25); this export is the folded-in accounting surface
+ * tests pin against `contactAOShaderBudget()`.
+ */
+export function ditheredLightingContactAOUniformVectors(): number {
+  return contactAOShaderBudget().uniformVectors
+}
 
 /**
  * Fixed world-space key direction; roughly matches the old key light. The
@@ -768,6 +940,111 @@ export interface ResolvedLightingRig {
    * logical pixels via the D03 frame octave selection.
    */
   grain: GrainRecord | null
+  /**
+   * R03 typed local lights (point/spot/rectangular) resolved to world
+   * slots within the shared eight-slot budget (legacy points first).
+   * Optional only so hand-built/pre-R03 rig literals stay valid;
+   * `resolveLightingRig` always sets it (empty = legacy behaviour).
+   */
+  typedLights?: ResolvedTypedLocalLight[]
+  /** R03 typed global directional lights (bounded separate pool). */
+  typedDirectionals?: ResolvedTypedDirectionalLight[]
+  /** R03 accounting: dropped/unresolved/disabled typed records. */
+  typedLightReport?: TypedLightResolutionReport
+  /**
+   * R05 cinematic tone record, or `null` (legacy path). Optional only
+   * so hand-built/pre-R05 rig literals stay valid; `resolveLightingRig`
+   * always sets it (`null` unless `options.cinematicTone` is given).
+   */
+  cinematicTone?: ResolvedCinematicTone | null
+  /**
+   * R08 bounded spotlight-shadow plan, or `null` (legacy path). Optional
+   * only so hand-built/pre-R08 rig literals stay valid;
+   * `resolveLightingRig` always sets it (null unless a slotted spot has
+   * `shadowEnabled` with positive weight in the effective records).
+   */
+  spotShadow?: ResolvedSpotShadowPlan | null
+  /**
+   * R06 ordered-fog record, or `null` (legacy path). Optional only so
+   * hand-built/pre-R06 rig literals stay valid; `resolveLightingRig`
+   * always sets it (`null` unless `options.orderedFog` is given).
+   * Persistence in `ProjectPresentation.orderedFog` is the document
+   * owner's wiring step (see evidence 3.6); until then callers pass
+   * the record through the options bag, mirroring the R05 plan.
+   */
+  orderedFog?: ResolvedOrderedFog | null
+  /**
+   * R07 bounded local fog plan (≤4 volumes), or `null` (legacy path).
+   * Optional only so hand-built/pre-R07 rig literals stay valid;
+   * `resolveLightingRig` always sets it (`null` unless
+   * `options.localFog` is given and resolves at least one volume).
+   * Shaft geometry is resolved from the rig's evaluated typed locals
+   * (R02 worldRecords path), so animated aim/range/intensity follow
+   * the shared rig with no extra keys. Persistence landed in R07
+   * wiring (3.20): `ProjectPresentation.localFogVolumes`, format 40.
+   */
+  localFog?: ResolvedLocalFogPlan | null
+  /**
+   * R09 contact/AO resolved plan, or `null` (legacy path). Optional
+   * only so hand-built/pre-R09 rig literals stay valid;
+   * `resolveLightingRig` always sets it (`null` unless
+   * `options.contactAO` is given and resolves). Persistence landed in
+   * R09 wiring (3.25): `ProjectPresentation.contactAO`, format 42.
+   * The screen-AO factor field texture itself is host state bound via
+   * `setContactAOFieldTexture` (the R08 depth-texture pattern): a
+   * plan with no texture bound samples screen factor exactly 1.
+   */
+  contactAO?: ResolvedContactAOPlan | null
+}
+
+/** Extra inputs for {@link resolveLightingRig} typed-light resolution. */
+export interface ResolveLightingRigOptions extends ResolveTypedLightsOptions {
+  /** R01 typed records (`document.lights`); absent = legacy rig only. */
+  typedLights?: readonly TypedLightRecord[]
+  /**
+   * R05 cinematic tone record; absent/null = legacy shading exactly.
+   * Persistence in `ProjectPresentation` is the document owner's
+   * wiring step (see cinematicTone.ts); until then callers pass the
+   * record here, mirroring how R03 typed records ride this options bag.
+   */
+  cinematicTone?: CinematicToneRecord | null
+  /**
+   * R08 shadow options (softness/penumbra, atlas size, bias scales,
+   * near plane). Shadow flags themselves come from the effective typed
+   * records (`typedLights`, e.g. R02 `worldRecords`); absent typed
+   * records resolve to no shadow plan — the legacy path.
+   */
+  spotShadow?: SpotShadowResolveOptions
+  /**
+   * R06 ordered-fog record; absent/null = legacy shading exactly.
+   * Consumes the presentation record the 3.13 pattern established
+   * (document-side shape mirrors `OrderedFogRecord`); the wiring
+   * owner passes `presentation.orderedFog` here once persistence
+   * lands (see evidence 3.6).
+   */
+  orderedFog?: OrderedFogRecord | null
+  /**
+   * R07 local fog volumes config; absent/null = legacy shading exactly.
+   * Lamp-bound shafts resolve against this rig's typed locals unless
+   * `localFogLamps` supplies pre-evaluated slots (R02 worldRecords).
+   * Callers pass the persisted `ProjectPresentation.localFogVolumes`
+   * record here (R07 wiring, 3.20; formatVersion 40).
+   */
+  localFog?: LocalFogVolumesConfig | null
+  /** Pre-evaluated spot slots for shaft resolution; default = rig locals. */
+  localFogLamps?: readonly ResolvedTypedLocalLight[]
+  /**
+   * R09 contact/AO record (or a pre-resolved plan); absent/null =
+   * legacy shading exactly. Callers pass the persisted
+   * `ProjectPresentation.contactAO` record here (R09 wiring, 3.25;
+   * formatVersion 42). Hosts that cannot supply this frame's
+   * depth/normal field pass `contactAOCapabilities.depthAvailable:
+   * false` so the plan degrades to the named baked-only/unavailable
+   * tiers instead of claiming screen AO.
+   */
+  contactAO?: ContactAORecord | ResolvedContactAOPlan | null
+  /** Host capability claims for contact/AO resolution (see above). */
+  contactAOCapabilities?: ContactAOCapabilities
 }
 
 function srgbBytesToLinear(
@@ -782,9 +1059,18 @@ function srgbBytesToLinear(
   return [converted.r, converted.g, converted.b]
 }
 
-/** Resolve the shared lighting rig from project presentation (M08). */
+/**
+ * Resolve the shared lighting rig from project presentation (M08),
+ * plus opt-in R03 typed lights when `options.typedLights` is given.
+ * Legacy-only calls (no typed records) resolve exactly as before:
+ * `typedLights`/`typedDirectionals` empty and the report accounting
+ * for zero records. Parented typed lights need
+ * `options.worldMatrixForNodeId` (R02 supplies sampled poses);
+ * unresolved parents are reported, not guessed.
+ */
 export function resolveLightingRig(
   presentation: ProjectPresentation | undefined,
+  options: ResolveLightingRigOptions = {},
 ): ResolvedLightingRig {
   const legacyDirection = new THREE.Vector3(...DITHER_LIGHT_DIRECTION).normalize()
   const ambient = presentation?.ambient
@@ -803,6 +1089,19 @@ export function resolveLightingRig(
       lightDirection = [direction.x, direction.y, direction.z]
     }
   }
+  const legacyPointLights = (presentation?.pointLights ?? [])
+    .slice(0, MAX_POINT_LIGHTS)
+    .map((light) => ({
+      id: light.id,
+      color: srgbBytesToLinear(light.color),
+      position: [light.position.x, light.position.y, light.position.z] as [number, number, number],
+      intensity: light.intensity,
+      range: light.range,
+    }))
+  const typed = resolveTypedLights(options.typedLights ?? [], {
+    ...options,
+    legacyPointCount: legacyPointLights.length,
+  })
   return {
     ambientColor: ambient === undefined ? [1, 1, 1] : srgbBytesToLinear(ambient.color),
     ambientIntensity: ambient?.intensity ?? 0,
@@ -811,15 +1110,46 @@ export function resolveLightingRig(
     directionalIntensity: directional?.intensity ?? 1,
     lightDirection,
     ambientFloor: ambient === undefined ? DITHER_AMBIENT_FLOOR : 0,
-    pointLights: (presentation?.pointLights ?? [])
-      .slice(0, MAX_POINT_LIGHTS)
-      .map((light) => ({
-        id: light.id,
-        color: srgbBytesToLinear(light.color),
-        position: [light.position.x, light.position.y, light.position.z] as [number, number, number],
-        intensity: light.intensity,
-        range: light.range,
-      })),
+    pointLights: legacyPointLights,
+    typedLights: [...typed.locals],
+    typedDirectionals: [...typed.directionals],
+    typedLightReport: typed.report,
+    // R05: absent cinematic record resolves null — inactive-branch
+    // output stays verbatim (uniforms/GLSL always compiled).
+    cinematicTone: resolveCinematicTone(options.cinematicTone),
+    // R08: shadow flags ride the same effective records as the typed
+    // slots (R02 worldRecords when the caller sampled a frame); no
+    // shadow spot resolves null and the shader factor stays exactly 1.
+    spotShadow: resolveSpotShadowPlan(
+      typed.locals,
+      options.typedLights ?? [],
+      options.spotShadow ?? {},
+    ).plan,
+    // R06: absent fog record resolves null — inactive-branch output
+    // stays verbatim (uniforms/GLSL always compiled).
+    orderedFog: resolveOrderedFog(options.orderedFog),
+    // R07: absent/disabled/unresolvable local fog resolves null —
+    // inactive-branch output stays verbatim (uniforms/GLSL always
+    // compiled). Shaft geometry reads the evaluated typed locals
+    // resolved above (or caller-supplied pre-evaluated slots), so
+    // animated aim/range/intensity follow the shared rig.
+    localFog: resolveLocalFogPlan(
+      options.localFog,
+      options.localFogLamps ?? typed.locals,
+    ).plan,
+    // R09: absent/disabled contact AO resolves null — inactive-branch
+    // output stays verbatim (uniforms/GLSL always compiled). A
+    // pre-resolved plan passes through; an authored record resolves
+    // against the host capabilities (default: capable tier).
+    contactAO:
+      options.contactAO === null || options.contactAO === undefined
+        ? null
+        : 'resolved' in options.contactAO && 'tier' in options.contactAO
+          ? (options.contactAO as ResolvedContactAOPlan)
+          : resolveContactAO(
+              options.contactAO as ContactAORecord,
+              options.contactAOCapabilities ?? {},
+            ).plan,
     // L05: 'camera' only with an authored directional record (P02
     // persistence requires one); a stray space without a direction
     // resolves to the legacy world basis rather than relighting the
@@ -945,6 +1275,19 @@ export interface DitheredLightingState {
   readonly uPointColors: { value: THREE.Color[] }
   readonly uPointPositions: { value: THREE.Vector3[] }
   readonly uPointParams: { value: THREE.Vector2[] }
+  /** R03 bounded typed local slots; params = (intensity, range, a, b). */
+  readonly uTypedColors: { value: THREE.Color[] }
+  readonly uTypedPositions: { value: THREE.Vector3[] }
+  readonly uTypedDirections: { value: THREE.Vector3[] }
+  readonly uTypedRights: { value: THREE.Vector3[] }
+  readonly uTypedUps: { value: THREE.Vector3[] }
+  readonly uTypedParams: { value: THREE.Vector4[] }
+  /** R03 per-slot (kind code, rect mode 0=center/1=samples, 0, 0). */
+  readonly uTypedMeta: { value: THREE.Vector4[] }
+  /** R03 bounded typed directional pool. */
+  readonly uTypedDirColors: { value: THREE.Color[] }
+  readonly uTypedDirDirections: { value: THREE.Vector3[] }
+  readonly uTypedDirParams: { value: THREE.Vector2[] }
   /** D02 shared grain profile uniforms; active = 1 only with an authored profile. */
   readonly uGrainProfileActive: { value: number }
   readonly uGrainBands: { value: number }
@@ -959,14 +1302,247 @@ export interface DitheredLightingState {
   readonly uGrainLogicalHeight: { value: number }
   readonly uGrainOrthographic: { value: number }
   readonly uGrainFrameValid: { value: number }
+  /**
+   * R05 shared cinematic-tone uniforms. Inactive (0) by default and
+   * whenever the rig carries no cinematic record — the legacy branch
+   * then runs verbatim. Anchor codes: 0 = rest, 1 = screen; coupling
+   * codes: 0 = independent (cinematic default), 1 = legacy.
+   */
+  readonly uCinematicActive: { value: number }
+  readonly uCinematicBlackPoint: { value: number }
+  readonly uCinematicShadowFloor: { value: number }
+  readonly uCinematicExposure: { value: number }
+  readonly uCinematicShoulder: { value: number }
+  readonly uCinematicBands: { value: number }
+  readonly uCinematicStrength: { value: number }
+  readonly uCinematicCellPx: { value: number }
+  readonly uCinematicRestCellSize: { value: number }
+  readonly uCinematicAnchor: { value: number }
+  readonly uCinematicLocalCoupling: { value: number }
+  /**
+   * Logical viewport height for the screen anchor's top-left flip;
+   * 0 = unflipped fallback until a caller pushes a height (the
+   * grain-frame wiring point, see `setCinematicScreenHeight`).
+   */
+  readonly uCinematicScreenHeight: { value: number }
+  /**
+   * R08 shared spot-shadow uniforms. Inactive (0) by default and
+   * whenever no plan is resolved or no depth texture is bound — the
+   * typed-spot factor then stays exactly 1.0 (legacy/R03 output).
+   * Params packing: (near, far, tanOuter, 1/atlasSize); bias packing:
+   * (biasScale, normalBiasScale, baseBiasMeters, radiusTexels).
+   */
+  readonly uSpotShadowMap: { value: THREE.Texture | null }
+  readonly uSpotShadowActive: { value: number }
+  readonly uSpotShadowSlot: { value: number }
+  readonly uSpotShadowStrength: { value: number }
+  readonly uSpotShadowParams: { value: THREE.Vector4 }
+  readonly uSpotShadowBias: { value: THREE.Vector4 }
+  /**
+   * R06 shared ordered-fog uniforms. Inactive (0) by default and
+   * whenever the rig carries no fog record — the legacy final colour
+   * and alpha then run verbatim. Packing: tint = linear colour ×
+   * scattering; A = (density, heightDensity, clear, far|1e9);
+   * B = (levels, orderedStrength, cellPx, worldCellSize);
+   * C = (referenceHeight, heightScale, scattering, skyDistance).
+   * Anchor/policy codes: anchor 0 = screen / 1 = world; alpha policy
+   * 0 = preserve / 1 = coverage; background policy 0 = clear / 1 = sky.
+   * Screen height and pixel ratio are host frame state (logical
+   * units, DPR-correct from the start — the R05 screen-anchor DPR
+   * caveat does not apply here); time is explicit timeline seconds.
+   */
+  readonly uOrderedFogActive: { value: number }
+  readonly uOrderedFogTint: { value: THREE.Color }
+  readonly uOrderedFogParamsA: { value: THREE.Vector4 }
+  readonly uOrderedFogParamsB: { value: THREE.Vector4 }
+  readonly uOrderedFogParamsC: { value: THREE.Vector4 }
+  readonly uOrderedFogDrift: { value: THREE.Vector2 }
+  readonly uOrderedFogAnchor: { value: number }
+  readonly uOrderedFogAlphaPolicy: { value: number }
+  readonly uOrderedFogBackground: { value: number }
+  readonly uOrderedFogScreenHeight: { value: number }
+  readonly uOrderedFogPixelRatio: { value: number }
+  readonly uOrderedFogTime: { value: number }
+  /**
+   * R07 shared local-fog uniforms. Inactive (0) by default and
+   * whenever the rig carries no local-fog plan — the legacy/R06
+   * final colour and alpha then run verbatim. Packing (per volume,
+   * arrays of {@link MAX_LOCAL_FOG_VOLUMES}): centerDensity =
+   * (center.xyz, density); axisSoftness = (axis.xyz, softness);
+   * shape = box half-extents | sphere radius | cone (range, cosOuter,
+   * tanOuter); quat = box orientation; tintKind = (tint × scattering
+   * [× lamp intensity for lamp-tinted shafts], kind code); noiseLampSlot
+   * = (noiseScale, noiseAmount, lampBound, lampSlot); driftRange =
+   * (drift.xyz, lampRange); lampCos = (cosInner, cosOuter, 0, 0);
+   * lampPosition/lampDirection snapshots for the cone×shadow gate.
+   * ParamsA = (maxSamples, analyticTierFlag, levels, orderedStrength).
+   * Screen height/pixel ratio/time are host frame state (logical
+   * units; explicit timeline seconds, never wall clock).
+   */
+  readonly uLocalFogActive: { value: number }
+  readonly uLocalFogCount: { value: number }
+  readonly uLocalFogParamsA: { value: THREE.Vector4 }
+  readonly uLocalFogCenterDensity: { value: THREE.Vector4[] }
+  readonly uLocalFogAxisSoftness: { value: THREE.Vector4[] }
+  readonly uLocalFogShape: { value: THREE.Vector4[] }
+  readonly uLocalFogQuat: { value: THREE.Vector4[] }
+  readonly uLocalFogTintKind: { value: THREE.Vector4[] }
+  readonly uLocalFogNoiseLampSlot: { value: THREE.Vector4[] }
+  readonly uLocalFogDriftRange: { value: THREE.Vector4[] }
+  readonly uLocalFogLampCos: { value: THREE.Vector4[] }
+  readonly uLocalFogLampPosition: { value: THREE.Vector3[] }
+  readonly uLocalFogLampDirection: { value: THREE.Vector3[] }
+  readonly uLocalFogScreenHeight: { value: number }
+  readonly uLocalFogPixelRatio: { value: number }
+  readonly uLocalFogTime: { value: number }
+  /**
+   * R10 wiring: seeded-particle shared scalars (2 uniform vectors per
+   * `seededParticlesShaderBudget`, folded in here): params =
+   * (active, integer levels [2,32], orderedStrength [0,1],
+   * maxLiveParticles [0,1024]); frame = (explicit timeSeconds,
+   * logical screenHeight, pixelRatio, 0). Declarations only in the
+   * surface shader — no surface particle branch ever reads them in
+   * `main`; the separate particle material in `sceneObjects.ts` is
+   * the consumer (CPU `alphaOrdered` single ownership).
+   */
+  readonly uSeededParticlesParams: { value: THREE.Vector4 }
+  readonly uSeededParticlesFrame: { value: THREE.Vector4 }
+  /**
+   * R09 shared contact/AO uniforms. Inactive (0) by default and
+   * whenever no plan is resolved (or the tier is unavailable) —
+   * every factor then stays exactly 1.0 and the legacy/R05 output is
+   * byte-identical. Packing: paramsA = (radiusMeters,
+   * contactRadiusMeters, horizonBias, contactSoftness); paramsB =
+   * (aoStrength, ambientStrength, edgeTolerance, edgeSlope) — see
+   * `contactAOParamsUniformA/B`. The screen factor field is a
+   * host-bound half-res `NearestFilter` texture (CPU field per
+   * frame, R09 wiring pin — no GPU walk claim): `uContactAOFieldSize`
+   * is its texel size, `uContactAOViewportSize` the device-pixel
+   * viewport the shader divides `gl_FragCoord` by. Per-slot contact
+   * factors are host-computed aggregates (typed locals, legacy
+   * points, one directional scalar); per-material enable/weights are
+   * material-local uniforms (defaults 1/1/1), mirroring R05.
+   */
+  readonly uContactAOActive: { value: number }
+  readonly uContactAOParamsA: { value: THREE.Vector4 }
+  readonly uContactAOParamsB: { value: THREE.Vector4 }
+  readonly uContactAOScreenEnabled: { value: number }
+  readonly uContactAOBakedEnabled: { value: number }
+  readonly uContactAOFieldTex: { value: THREE.Texture | null }
+  readonly uContactAOFieldSize: { value: THREE.Vector2 }
+  readonly uContactAOViewportSize: { value: THREE.Vector2 }
+  readonly uContactAOBakedFactor: { value: number }
+  readonly uContactAOContactFactors: { value: number[] }
+  readonly uContactAOPointContactFactors: { value: number[] }
+  readonly uContactAODirectionalContact: { value: number }
   setEnabled(enabled: boolean): void
   /** Toggle the 7t3.2 continuous-light comparison override (uniform only). */
   setContinuousEnabled(enabled: boolean): void
   setRig(rig: ResolvedLightingRig): void
   /** Push one resolved frame (D03) into the shared uniforms; no allocation of materials. */
   setGrainFrame(frame: GrainFrame): void
+  /** R05: set/clear the cinematic tone record (uniforms only, shared). */
+  setCinematicTone(record: CinematicToneRecord | ResolvedCinematicTone | null): void
+  /** R05: logical screen height for top-left screen cells; sanitized. */
+  setCinematicScreenHeight(logicalHeight: number): void
+  /** R08: set/clear the shadow plan (rig-less host/preview path; scalar writes only). */
+  setSpotShadowPlan(plan: ResolvedSpotShadowPlan | null): void
+  /**
+   * R08: bind/clear the rendered depth texture. The host renders depth
+   * whenever the plan cache key changes (see `spotShadowCacheKey`),
+   * uploads it, then binds it here; with no texture the plan samples
+   * fully lit (graceful fallback) instead of reading a stale map.
+   */
+  setSpotShadowTexture(texture: THREE.Texture | null): void
+  /** R06: set/clear the ordered-fog record (uniforms only, shared). */
+  setOrderedFog(record: OrderedFogRecord | ResolvedOrderedFog | null): void
+  /** R06: logical screen height for top-left screen cells; sanitized. */
+  setOrderedFogScreenHeight(logicalHeight: number): void
+  /** R06: device/logical pixel ratio for screen cells; sanitized, default 1. */
+  setOrderedFogPixelRatio(pixelRatio: number): void
+  /** R06: explicit timeline time in seconds for fog drift; sanitized. */
+  setOrderedFogTime(timeSeconds: number): void
+  /**
+   * R07: set/clear the local fog plan (uniforms only, shared). Accepts
+   * an authored config (resolved against `lamps`, or the rig's last
+   * typed locals) or a pre-resolved plan. Scalar/array writes only;
+   * host frame state (height/ratio/time) survives the call.
+   */
+  setLocalFog(
+    record: LocalFogVolumesConfig | ResolvedLocalFogPlan | null,
+    lamps?: readonly ResolvedTypedLocalLight[],
+  ): void
+  /** R07: logical screen height for top-left screen cells; sanitized. */
+  setLocalFogScreenHeight(logicalHeight: number): void
+  /** R07: device/logical pixel ratio for screen cells; sanitized, default 1. */
+  setLocalFogPixelRatio(pixelRatio: number): void
+  /** R07: explicit timeline time in seconds for noise drift; sanitized. */
+  setLocalFogTime(timeSeconds: number): void
+  /**
+   * R10 wiring: set/clear the seeded-particle plan scalars (uniforms
+   * only, shared; 2 uniform vectors — see `seededParticlesShaderBudget`).
+   * Accepts an authored config (resolved) or a pre-resolved plan;
+   * null/disabled always means inactive. Particles themselves are a
+   * separate instanced material in `sceneObjects.ts` — this surface
+   * shader never gains a particle branch; these uniforms only mirror
+   * the plan's ordered levels/strength and frame state for inspection
+   * and the separate material's shared-state setters pattern.
+   */
+  setSeededParticles(
+    record: SeededParticlesConfig | ResolvedSeededParticlePlan | null,
+  ): void
+  /** R10: logical screen height for seeded-particle cells; sanitized. */
+  setSeededParticlesScreenHeight(logicalHeight: number): void
+  /** R10: device/logical pixel ratio for seeded-particle cells; sanitized, default 1. */
+  setSeededParticlesPixelRatio(pixelRatio: number): void
+  /** R10: explicit timeline time in seconds for seeded particles; sanitized. */
+  setSeededParticlesTime(timeSeconds: number): void
+  /**
+   * R09: set/clear the contact/AO plan (uniforms only, shared).
+   * Accepts an authored record (resolved against
+   * `capabilities`, default capable tier) or a pre-resolved plan;
+   * null/disabled/unavailable always means inactive (every factor
+   * exactly 1). The field texture and per-slot factors are host
+   * frame state and survive the call.
+   */
+  setContactAO(
+    record: ContactAORecord | ResolvedContactAOPlan | null,
+    capabilities?: ContactAOCapabilities,
+  ): void
+  /**
+   * R09: bind/clear the half-res CPU screen-AO factor field texture
+   * (`.r` = strength-applied factor, `NearestFilter` — bilinear
+   * upsampling across depth cliffs is forbidden, see evidence
+   * 3.9/3.25). Null clears to screen factor exactly 1.
+   */
+  setContactAOFieldTexture(
+    texture: THREE.Texture | null,
+    width?: number,
+    height?: number,
+  ): void
+  /**
+   * R09: device-pixel viewport size the field is sampled against
+   * (`gl_FragCoord` divisor); sanitized, 0 = no field sampling.
+   */
+  setContactAOViewportSize(width: number, height: number): void
+  /**
+   * R09: host-computed per-frame contact factors — typed-local slots,
+   * legacy point slots, directional scalar (each clamped [0, 1];
+   * absent entries read as 1 = unaffected). Defaults all 1.
+   */
+  setContactAOContactFactors(factors: {
+    readonly typed?: readonly number[]
+    readonly points?: readonly number[]
+    readonly directional?: number
+  }): void
+  /** Live R08 shadow-owner light id, or null when nothing casts. */
+  spotShadowLightId(): string | null
   /** Live point-light ids in slot order (M09 reconciliation). */
   pointLightIds(): string[]
+  /** Live typed local-light ids in slot order (R03). */
+  typedLightIds(): string[]
+  /** Live typed directional ids in slot order (R03). */
+  typedDirectionalLightIds(): string[]
 }
 
 export function createDitheredLightingState(
@@ -992,6 +1568,350 @@ export function createDitheredLightingState(
     { length: MAX_POINT_LIGHTS },
     () => new THREE.Vector2(),
   )
+  // R03 typed slots: fixed arrays allocated once (like M09 points);
+  // setRig rewrites them in place, zeroing unused slots.
+  const typedSlotIds: Array<string | null> = Array.from(
+    { length: MAX_LOCAL_LIGHT_SLOTS },
+    () => null,
+  )
+  const uTypedColors = Array.from(
+    { length: MAX_LOCAL_LIGHT_SLOTS },
+    () => new THREE.Color(0, 0, 0),
+  )
+  const uTypedPositions = Array.from(
+    { length: MAX_LOCAL_LIGHT_SLOTS },
+    () => new THREE.Vector3(),
+  )
+  const uTypedDirections = Array.from(
+    { length: MAX_LOCAL_LIGHT_SLOTS },
+    () => new THREE.Vector3(0, 0, -1),
+  )
+  const uTypedRights = Array.from(
+    { length: MAX_LOCAL_LIGHT_SLOTS },
+    () => new THREE.Vector3(),
+  )
+  const uTypedUps = Array.from(
+    { length: MAX_LOCAL_LIGHT_SLOTS },
+    () => new THREE.Vector3(),
+  )
+  const uTypedParams = Array.from(
+    { length: MAX_LOCAL_LIGHT_SLOTS },
+    () => new THREE.Vector4(),
+  )
+  const uTypedMeta = Array.from(
+    { length: MAX_LOCAL_LIGHT_SLOTS },
+    () => new THREE.Vector4(),
+  )
+  const typedDirSlotIds: Array<string | null> = Array.from(
+    { length: MAX_TYPED_DIRECTIONAL_SLOTS },
+    () => null,
+  )
+  const uTypedDirColors = Array.from(
+    { length: MAX_TYPED_DIRECTIONAL_SLOTS },
+    () => new THREE.Color(0, 0, 0),
+  )
+  const uTypedDirDirections = Array.from(
+    { length: MAX_TYPED_DIRECTIONAL_SLOTS },
+    () => new THREE.Vector3(0, 0, -1),
+  )
+  const uTypedDirParams = Array.from(
+    { length: MAX_TYPED_DIRECTIONAL_SLOTS },
+    () => new THREE.Vector2(),
+  )
+  // R05 shared cinematic-tone uniforms: allocated once, rewritten in
+  // place by setRig/setCinematicTone. Defaults are inactive with the
+  // documented default record values, so creating materials before
+  // any cinematic rig exists is exactly the legacy program.
+  const uCinematicActive = { value: 0 }
+  const uCinematicBlackPoint = { value: DEFAULT_CINEMATIC_TONE.blackPoint }
+  const uCinematicShadowFloor = { value: DEFAULT_CINEMATIC_TONE.shadowFloor }
+  const uCinematicExposure = { value: DEFAULT_CINEMATIC_TONE.exposure }
+  const uCinematicShoulder = { value: DEFAULT_CINEMATIC_TONE.shoulder }
+  const uCinematicBands = { value: DEFAULT_CINEMATIC_TONE.bands }
+  const uCinematicStrength = { value: DEFAULT_CINEMATIC_TONE.strength }
+  const uCinematicCellPx = { value: DEFAULT_CINEMATIC_TONE.cellPx }
+  const uCinematicRestCellSize = { value: DEFAULT_CINEMATIC_TONE.restCellSize }
+  const uCinematicAnchor = { value: 0 }
+  const uCinematicLocalCoupling = { value: 0 }
+  const uCinematicScreenHeight = { value: 0 }
+  const writeCinematicUniforms = (tone: ResolvedCinematicTone | null): void => {
+    const resolved = tone ?? DEFAULT_CINEMATIC_TONE
+    uCinematicActive.value = tone === null ? 0 : 1
+    uCinematicBlackPoint.value = resolved.blackPoint
+    uCinematicShadowFloor.value = resolved.shadowFloor
+    uCinematicExposure.value = resolved.exposure
+    uCinematicShoulder.value = resolved.shoulder
+    uCinematicBands.value = resolved.bands
+    uCinematicStrength.value = resolved.strength
+    uCinematicCellPx.value = resolved.cellPx
+    uCinematicRestCellSize.value = resolved.restCellSize
+    uCinematicAnchor.value = resolved.anchor === 'screen' ? 1 : 0
+    uCinematicLocalCoupling.value = resolved.localCoupling === 'legacy' ? 1 : 0
+  }
+  // R08 shared spot-shadow uniforms: allocated once, rewritten in place
+  // by setRig/setSpotShadowPlan. Defaults are inactive (slot -1, no
+  // texture) with the documented default bias/softness values.
+  const uSpotShadowMap: { value: THREE.Texture | null } = { value: null }
+  const uSpotShadowActive = { value: 0 }
+  const uSpotShadowSlot = { value: -1 }
+  const uSpotShadowStrength = { value: 1 }
+  const uSpotShadowParams = {
+    value: new THREE.Vector4(SPOT_SHADOW_DEFAULT_NEAR_METERS, 1, 0, 1 / 512),
+  }
+  const uSpotShadowBias = {
+    value: new THREE.Vector4(
+      SPOT_SHADOW_DEFAULT_BIAS_SCALE,
+      SPOT_SHADOW_DEFAULT_NORMAL_BIAS_SCALE,
+      SPOT_SHADOW_DEFAULT_BASE_BIAS_METERS,
+      SPOT_SHADOW_DEFAULT_SOFTNESS * SPOT_SHADOW_MAX_RADIUS_TEXELS,
+    ),
+  }
+  let spotShadowTextureBound = false
+  let liveSpotShadowPlan: ResolvedSpotShadowPlan | null = null
+  const writeSpotShadowUniforms = (plan: ResolvedSpotShadowPlan | null): void => {
+    liveSpotShadowPlan = plan
+    uSpotShadowActive.value = plan !== null && spotShadowTextureBound ? 1 : 0
+    uSpotShadowSlot.value = plan?.slotIndex ?? -1
+    uSpotShadowStrength.value = plan?.sampling.strength ?? 1
+    if (plan !== null) {
+      uSpotShadowParams.value.set(...spotShadowParamsUniform(plan))
+      uSpotShadowBias.value.set(...spotShadowBiasUniform(plan))
+    }
+  }
+  // R06 shared ordered-fog uniforms: allocated once, rewritten in
+  // place by setRig/setOrderedFog. Defaults are inactive with the
+  // documented default record values (inactive pack), so creating
+  // materials before any fog rig exists is exactly the legacy
+  // program. Screen height 0 = unflipped fallback until a caller
+  // pushes a logical height; pixel ratio defaults to 1.
+  const uOrderedFogActive = { value: 0 }
+  const defaultFogPack = orderedFogUniformPack(null)
+  const uOrderedFogTint = { value: new THREE.Color(...defaultFogPack.tint) }
+  const uOrderedFogParamsA = { value: new THREE.Vector4(...defaultFogPack.paramsA) }
+  const uOrderedFogParamsB = { value: new THREE.Vector4(...defaultFogPack.paramsB) }
+  const uOrderedFogParamsC = { value: new THREE.Vector4(...defaultFogPack.paramsC) }
+  const uOrderedFogDrift = { value: new THREE.Vector2(...defaultFogPack.drift) }
+  const uOrderedFogAnchor = { value: defaultFogPack.anchor }
+  const uOrderedFogAlphaPolicy = { value: defaultFogPack.alphaPolicy }
+  const uOrderedFogBackground = { value: defaultFogPack.backgroundPolicy }
+  const uOrderedFogScreenHeight = { value: 0 }
+  const uOrderedFogPixelRatio = { value: 1 }
+  const uOrderedFogTime = { value: 0 }
+  const writeOrderedFogUniforms = (fog: ResolvedOrderedFog | null): void => {
+    const pack = orderedFogUniformPack(fog)
+    uOrderedFogActive.value = pack.active
+    uOrderedFogTint.value.setRGB(...pack.tint)
+    uOrderedFogParamsA.value.set(...pack.paramsA)
+    uOrderedFogParamsB.value.set(...pack.paramsB)
+    uOrderedFogParamsC.value.set(...pack.paramsC)
+    uOrderedFogDrift.value.set(...pack.drift)
+    uOrderedFogAnchor.value = pack.anchor
+    uOrderedFogAlphaPolicy.value = pack.alphaPolicy
+    uOrderedFogBackground.value = pack.backgroundPolicy
+  }
+  // R07 shared local-fog uniforms: allocated once (fixed 4-volume
+  // arrays), rewritten in place by setRig/setLocalFog. Defaults are
+  // inactive with the documented default pack, so creating materials
+  // before any local-fog rig exists is exactly the legacy program.
+  // Screen height 0 = unflipped fallback; pixel ratio defaults to 1;
+  // time 0 = undrifted noise (explicit timeline seconds only).
+  const uLocalFogActive = { value: 0 }
+  const uLocalFogCount = { value: 0 }
+  const uLocalFogParamsA = {
+    value: new THREE.Vector4(8, 0, 4, 0.9),
+  }
+  const uLocalFogCenterDensity = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector4(0, 0, 0, 0),
+  )
+  const uLocalFogAxisSoftness = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector4(0, 0, 0, 0),
+  )
+  const uLocalFogShape = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector4(0, 0, 0, 0),
+  )
+  const uLocalFogQuat = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector4(0, 0, 0, 1),
+  )
+  const uLocalFogTintKind = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector4(0, 0, 0, 0),
+  )
+  const uLocalFogNoiseLampSlot = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector4(1.5, 0.35, 0, -1),
+  )
+  const uLocalFogDriftRange = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector4(0, 0, 0, 0),
+  )
+  const uLocalFogLampCos = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector4(1, 1, 0, 0),
+  )
+  const uLocalFogLampPosition = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector3(0, 0, 0),
+  )
+  const uLocalFogLampDirection = Array.from(
+    { length: MAX_LOCAL_FOG_VOLUMES },
+    () => new THREE.Vector3(0, 0, -1),
+  )
+  const uLocalFogScreenHeight = { value: 0 }
+  const uLocalFogPixelRatio = { value: 1 }
+  const uLocalFogTime = { value: 0 }
+  // R10 wiring: seeded-particle shared scalars (exactly the 2 uniform
+  // vectors `seededParticlesShaderBudget()` declares, folded into this
+  // host's uniform set). Defaults inactive with library defaults, so
+  // materials created before any particle rig exist are unchanged.
+  const uSeededParticlesParams = {
+    value: new THREE.Vector4(
+      0,
+      SEEDED_PARTICLE_LEVELS_DEFAULT,
+      SEEDED_PARTICLE_ORDERED_STRENGTH_DEFAULT,
+      MAX_LIVE_SEEDED_PARTICLES,
+    ),
+  }
+  const uSeededParticlesFrame = { value: new THREE.Vector4(0, 0, 1, 0) }
+  const writeSeededParticlesUniforms = (
+    plan: ResolvedSeededParticlePlan | null,
+  ): void => {
+    // Hand-built plan clamp passthrough (R10 wiring minor): clamp
+    // levels to integer [2, 32], strength to [0, 1] and the live
+    // budget to integer [0, 1024] so a hand-built plan reaching this
+    // writer via `setSeededParticles` can never diverge from the CPU
+    // evaluator clamps. Non-finite reads as library defaults.
+    const levels = Number.isFinite(plan?.levels)
+      ? Math.min(
+          SEEDED_PARTICLE_LEVELS_MAX,
+          Math.max(SEEDED_PARTICLE_LEVELS_MIN, Math.round(plan!.levels)),
+        )
+      : SEEDED_PARTICLE_LEVELS_DEFAULT
+    const strength = Number.isFinite(plan?.orderedStrength)
+      ? Math.min(1, Math.max(0, plan!.orderedStrength))
+      : SEEDED_PARTICLE_ORDERED_STRENGTH_DEFAULT
+    const maxLive = Number.isFinite(plan?.maxLiveParticles)
+      ? Math.min(
+          MAX_LIVE_SEEDED_PARTICLES,
+          Math.max(0, Math.round(plan!.maxLiveParticles)),
+        )
+      : MAX_LIVE_SEEDED_PARTICLES
+    uSeededParticlesParams.value.set(
+      plan === null ? 0 : 1,
+      levels,
+      strength,
+      maxLive,
+    )
+  }
+  // R09 shared contact/AO uniforms: allocated once (fixed slot
+  // arrays), rewritten in place by setRig/setContactAO. Defaults are
+  // inactive with the documented default pack and every factor
+  // exactly 1, so materials created before any contact-AO rig exist
+  // are unchanged. The field texture/viewport size and per-slot
+  // factors are host frame state (like the R08 depth texture) and
+  // survive plan writes; a new plan must rebind them per frame.
+  const uContactAOActive = { value: 0 }
+  const uContactAOParamsA = {
+    value: new THREE.Vector4(...contactAOParamsUniformA(DEFAULT_CONTACT_AO)),
+  }
+  const uContactAOParamsB = {
+    value: new THREE.Vector4(...contactAOParamsUniformB(DEFAULT_CONTACT_AO)),
+  }
+  const uContactAOScreenEnabled = { value: 0 }
+  const uContactAOBakedEnabled = { value: 0 }
+  const uContactAOFieldTex: { value: THREE.Texture | null } = { value: null }
+  const uContactAOFieldSize = { value: new THREE.Vector2(0, 0) }
+  const uContactAOViewportSize = { value: new THREE.Vector2(0, 0) }
+  const uContactAOBakedFactor = { value: 1 }
+  const uContactAOContactFactors: number[] = Array.from(
+    { length: MAX_LOCAL_LIGHT_SLOTS },
+    () => 1,
+  )
+  const uContactAOPointContactFactors: number[] = Array.from(
+    { length: MAX_POINT_LIGHTS },
+    () => 1,
+  )
+  const uContactAODirectionalContact = { value: 1 }
+  const writeContactAOUniforms = (plan: ResolvedContactAOPlan | null): void => {
+    const active = plan !== null && plan.tier !== 'contact-ao-unavailable'
+    uContactAOActive.value = active ? 1 : 0
+    // F1 shader flags: screen sampling only on screen tiers; the
+    // baked alias only when the resolved record enables it (the
+    // per-vertex baked attribute itself is host plumbing deferred
+    // with the GPU target — the scalar baked factor defaults to 1).
+    uContactAOScreenEnabled.value =
+      active && (plan!.tier === 'contact-ao-full' || plan!.tier === 'contact-ao-half-res')
+        ? 1
+        : 0
+    uContactAOBakedEnabled.value =
+      active && plan!.resolved.bakeEnabled ? 1 : 0
+    if (plan !== null) {
+      uContactAOParamsA.value.set(...contactAOParamsUniformA(plan.resolved))
+      uContactAOParamsB.value.set(...contactAOParamsUniformB(plan.resolved))
+    }
+  }
+  // Typed slot index by light id from the last rig/setter lamps, for
+  // the GLSL shadow gate (slot compare only; positions ride snapshots).
+  let localFogLampSlotById: ReadonlyMap<string, number> = new Map()
+  let localFogLamps: readonly ResolvedTypedLocalLight[] = []
+  const writeLocalFogUniforms = (plan: ResolvedLocalFogPlan | null): void => {
+    const pack: LocalFogUniformPack = localFogUniformPack(plan, {
+      lampSlotByLightId: localFogLampSlotById,
+    })
+    uLocalFogActive.value = pack.active
+    uLocalFogCount.value = pack.count
+    // Hand-built plan clamp passthrough (R07 wiring review minor):
+    // resolved plans already clamp in `resolveLocalFogPlan`, but a
+    // hand-built `ResolvedLocalFogPlan` reaches this writer verbatim
+    // via `setRig` / the `setLocalFog` resolved-plan passthrough.
+    // Clamp the packed controls here so the shader can never diverge
+    // from the CPU clamps: marched samples ≤ the 8-step GLSL loop
+    // cap (integer), levels integer [2, 32] (the
+    // `orderedFogMixedCoverage` clamp the CPU path applies), and
+    // ordered strength [0, 1]. Non-finite values read as the library
+    // defaults, matching resolve-time fallbacks. Note the shader aim
+    // is snapshot-packed: lamp position/direction/range/cos packed
+    // below are the resolve-time snapshot, so animated aim/shafts
+    // follow only when the rig is re-resolved and re-pushed per
+    // frame (`DocumentScene.sync`/`applyPose` do this); the CPU
+    // evaluator instead reads the live lamp context slot.
+    const clampedSamples = Number.isFinite(pack.paramsA[0]!)
+      ? Math.min(
+          LOCAL_FOG_MAX_SAMPLES_PER_RAY,
+          Math.max(0, Math.round(pack.paramsA[0]!)),
+        )
+      : LOCAL_FOG_MAX_SAMPLES_PER_RAY
+    const clampedLevels = Number.isFinite(pack.paramsA[2]!)
+      ? Math.min(
+          LOCAL_FOG_LEVELS_MAX,
+          Math.max(LOCAL_FOG_LEVELS_MIN, Math.round(pack.paramsA[2]!)),
+        )
+      : LOCAL_FOG_LEVELS_DEFAULT
+    const clampedStrength = Number.isFinite(pack.paramsA[3]!)
+      ? Math.min(1, Math.max(0, pack.paramsA[3]!))
+      : LOCAL_FOG_ORDERED_STRENGTH_DEFAULT
+    uLocalFogParamsA.value.set(
+      clampedSamples,
+      pack.paramsA[1]!,
+      clampedLevels,
+      clampedStrength,
+    )
+    for (let i = 0; i < MAX_LOCAL_FOG_VOLUMES; i++) {
+      uLocalFogCenterDensity[i]!.set(...pack.centerDensity[i]!)
+      uLocalFogAxisSoftness[i]!.set(...pack.axisSoftness[i]!)
+      uLocalFogShape[i]!.set(...pack.shape[i]!)
+      uLocalFogQuat[i]!.set(...pack.quat[i]!)
+      uLocalFogTintKind[i]!.set(...pack.tintKind[i]!)
+      uLocalFogNoiseLampSlot[i]!.set(...pack.noiseLampSlot[i]!)
+      uLocalFogDriftRange[i]!.set(...pack.driftRange[i]!)
+      uLocalFogLampCos[i]!.set(...pack.lampCos[i]!)
+      uLocalFogLampPosition[i]!.set(...pack.lampPosition[i]!)
+      uLocalFogLampDirection[i]!.set(...pack.lampDirection[i]!)
+    }
+  }
   const state: DitheredLightingState = {
     uDitherEnabled: { value: enabled ? 1 : 0 },
     uContinuousLighting: { value: 0 },
@@ -1005,6 +1925,16 @@ export function createDitheredLightingState(
     uPointColors: { value: uPointColors },
     uPointPositions: { value: uPointPositions },
     uPointParams: { value: uPointParams },
+    uTypedColors: { value: uTypedColors },
+    uTypedPositions: { value: uTypedPositions },
+    uTypedDirections: { value: uTypedDirections },
+    uTypedRights: { value: uTypedRights },
+    uTypedUps: { value: uTypedUps },
+    uTypedParams: { value: uTypedParams },
+    uTypedMeta: { value: uTypedMeta },
+    uTypedDirColors: { value: uTypedDirColors },
+    uTypedDirDirections: { value: uTypedDirDirections },
+    uTypedDirParams: { value: uTypedDirParams },
     uGrainProfileActive: { value: 0 },
     uGrainBands: { value: DITHER_BAND_COUNT },
     uGrainStrength: { value: 1 },
@@ -1013,6 +1943,66 @@ export function createDitheredLightingState(
     uGrainLogicalHeight: { value: INVALID_GRAIN_FRAME.logicalHeight },
     uGrainOrthographic: { value: 0 },
     uGrainFrameValid: { value: 0 },
+    uCinematicActive,
+    uCinematicBlackPoint,
+    uCinematicShadowFloor,
+    uCinematicExposure,
+    uCinematicShoulder,
+    uCinematicBands,
+    uCinematicStrength,
+    uCinematicCellPx,
+    uCinematicRestCellSize,
+    uCinematicAnchor,
+    uCinematicLocalCoupling,
+    uCinematicScreenHeight,
+    uSpotShadowMap,
+    uSpotShadowActive,
+    uSpotShadowSlot,
+    uSpotShadowStrength,
+    uSpotShadowParams,
+    uSpotShadowBias,
+    uOrderedFogActive,
+    uOrderedFogTint,
+    uOrderedFogParamsA,
+    uOrderedFogParamsB,
+    uOrderedFogParamsC,
+    uOrderedFogDrift,
+    uOrderedFogAnchor,
+    uOrderedFogAlphaPolicy,
+    uOrderedFogBackground,
+    uOrderedFogScreenHeight,
+    uOrderedFogPixelRatio,
+    uOrderedFogTime,
+    uLocalFogActive,
+    uLocalFogCount,
+    uLocalFogParamsA,
+    uLocalFogCenterDensity: { value: uLocalFogCenterDensity },
+    uLocalFogAxisSoftness: { value: uLocalFogAxisSoftness },
+    uLocalFogShape: { value: uLocalFogShape },
+    uLocalFogQuat: { value: uLocalFogQuat },
+    uLocalFogTintKind: { value: uLocalFogTintKind },
+    uLocalFogNoiseLampSlot: { value: uLocalFogNoiseLampSlot },
+    uLocalFogDriftRange: { value: uLocalFogDriftRange },
+    uLocalFogLampCos: { value: uLocalFogLampCos },
+    uLocalFogLampPosition: { value: uLocalFogLampPosition },
+    uLocalFogLampDirection: { value: uLocalFogLampDirection },
+    uLocalFogScreenHeight,
+    uLocalFogPixelRatio,
+    uLocalFogTime,
+    uSeededParticlesParams,
+    uSeededParticlesFrame,
+    uContactAOActive,
+    uContactAOParamsA,
+    uContactAOParamsB,
+    uContactAOScreenEnabled,
+    uContactAOBakedEnabled,
+    uContactAOFieldTex,
+    uContactAOFieldSize,
+    uContactAOViewportSize,
+    uContactAOBakedFactor,
+    uContactAOContactFactors: { value: uContactAOContactFactors },
+    uContactAOPointContactFactors: { value: uContactAOPointContactFactors },
+    uContactAODirectionalContact,
     setEnabled(next: boolean): void {
       this.uDitherEnabled.value = next ? 1 : 0
     },
@@ -1044,6 +2034,34 @@ export function createDitheredLightingState(
         grain === null ? 1 : grainStrengthValue(grain.strength)
       this.uGrainCellPx.value =
         grain === null ? GRAIN_CELL_PX_DEFAULT : grainCellPxValue(grain.cellPx)
+      // R05: cinematic uniforms ride the rig (committed syncs and P03
+      // previews alike); a rig without a record deactivates the branch
+      // and restores the legacy final colour exactly.
+      writeCinematicUniforms(rig.cinematicTone ?? null)
+      // R08: shadow plan rides the rig the same way. Depth texture
+      // binding is host state (re-rendered on cache-key change), so a
+      // new plan with no texture bound stays inactive = lit fallback.
+      writeSpotShadowUniforms(rig.spotShadow ?? null)
+      // R06: fog uniforms ride the rig the same way; a rig without a
+      // record deactivates the branch and restores the legacy final
+      // colour/alpha exactly. Host frame state (screen height, pixel
+      // ratio, timeline time) is not rig state and survives setRig.
+      writeOrderedFogUniforms(rig.orderedFog ?? null)
+      // R07: local-fog uniforms ride the rig the same way; a rig
+      // without a plan deactivates the branch and restores the
+      // legacy/R06 final colour/alpha exactly. Lamp slot indices for
+      // the GLSL shadow gate come from this rig's typed locals (slot
+      // order); host frame state (height, ratio, time) survives setRig.
+      localFogLamps = rig.typedLights ?? []
+      localFogLampSlotById = new Map(
+        localFogLamps.map((light, index) => [light.id, index] as const),
+      )
+      writeLocalFogUniforms(rig.localFog ?? null)
+      // R09: contact/AO uniforms ride the rig the same way; a rig
+      // without a plan deactivates every factor to exactly 1. Field
+      // texture / viewport size / per-slot factors are host frame
+      // state (rebound per sampled frame) and are NOT cleared here.
+      writeContactAOUniforms(rig.contactAO ?? null)
       // M09 reconcile by id.
       const incoming = rig.pointLights.slice(0, MAX_POINT_LIGHTS)
       const incomingIds = new Set(incoming.map((light) => light.id))
@@ -1066,6 +2084,64 @@ export function createDitheredLightingState(
         uPointColors[slot].setRGB(...light.color)
         uPointPositions[slot].set(...light.position)
         uPointParams[slot].set(light.intensity, light.range)
+      }
+      // R03 typed slots: written positionally from the resolved rig
+      // (authored order, already budget-checked by the resolver);
+      // rigs without typed fields (pre-R03 literals) zero every slot,
+      // restoring the exact legacy shader behaviour.
+      const typedLocals = (rig.typedLights ?? []).slice(0, MAX_LOCAL_LIGHT_SLOTS)
+      for (let slot = 0; slot < MAX_LOCAL_LIGHT_SLOTS; slot++) {
+        const light = typedLocals[slot]
+        if (light === undefined) {
+          typedSlotIds[slot] = null
+          uTypedColors[slot]!.setRGB(0, 0, 0)
+          uTypedPositions[slot]!.set(0, 0, 0)
+          uTypedParams[slot]!.set(0, 0, 0, 0)
+          uTypedMeta[slot]!.set(TYPED_LIGHT_SHADER_KIND.off, 0, 0, 0)
+          continue
+        }
+        typedSlotIds[slot] = light.id
+        uTypedColors[slot]!.setRGB(...light.color)
+        uTypedPositions[slot]!.set(...light.position)
+        uTypedDirections[slot]!.set(...light.direction)
+        uTypedRights[slot]!.set(...light.right)
+        uTypedUps[slot]!.set(...light.up)
+        const kindCode =
+          light.kind === 'point'
+            ? TYPED_LIGHT_SHADER_KIND.point
+            : light.kind === 'spot'
+              ? TYPED_LIGHT_SHADER_KIND.spot
+              : TYPED_LIGHT_SHADER_KIND.rectangular
+        const ab =
+          light.kind === 'spot'
+            ? [light.cosInner ?? 1, light.cosOuter ?? 1]
+            : light.kind === 'rectangular'
+              ? [(light.width ?? 0) / 2, (light.height ?? 0) / 2]
+              : [0, 0]
+        uTypedParams[slot]!.set(light.intensity, light.range, ab[0]!, ab[1]!)
+        uTypedMeta[slot]!.set(
+          kindCode,
+          light.kind === 'rectangular' && light.rectApproximation !== 'center' ? 1 : 0,
+          0,
+          0,
+        )
+      }
+      const typedDirs = (rig.typedDirectionals ?? []).slice(
+        0,
+        MAX_TYPED_DIRECTIONAL_SLOTS,
+      )
+      for (let slot = 0; slot < MAX_TYPED_DIRECTIONAL_SLOTS; slot++) {
+        const light = typedDirs[slot]
+        if (light === undefined) {
+          typedDirSlotIds[slot] = null
+          uTypedDirColors[slot]!.setRGB(0, 0, 0)
+          uTypedDirParams[slot]!.set(0, 0)
+          continue
+        }
+        typedDirSlotIds[slot] = light.id
+        uTypedDirColors[slot]!.setRGB(...light.color)
+        uTypedDirDirections[slot]!.set(...light.direction)
+        uTypedDirParams[slot]!.set(light.intensity, 0)
       }
     },
     setGrainFrame(frame: GrainFrame): void {
@@ -1091,8 +2167,215 @@ export function createDitheredLightingState(
       this.uGrainOrthographic.value = frame.orthographic === true ? 1 : 0
       this.uGrainFrameValid.value = valid ? 1 : 0
     },
+    setCinematicTone(record: CinematicToneRecord | ResolvedCinematicTone | null): void {
+      // R05 rig-less setter (previews/inspection): resolves through the
+      // same sanitizer as the rig path, so null/disabled always means
+      // the inactive legacy branch. Scalar writes only.
+      writeCinematicUniforms(resolveCinematicTone(record))
+    },
+    setCinematicScreenHeight(logicalHeight: number): void {
+      this.uCinematicScreenHeight.value =
+        Number.isFinite(logicalHeight) && logicalHeight >= 1 ? logicalHeight : 0
+    },
+    setSpotShadowPlan(plan: ResolvedSpotShadowPlan | null): void {
+      writeSpotShadowUniforms(plan)
+    },
+    setSpotShadowTexture(texture: THREE.Texture | null): void {
+      uSpotShadowMap.value = texture
+      spotShadowTextureBound = texture !== null
+      writeSpotShadowUniforms(liveSpotShadowPlan)
+    },
+    spotShadowLightId(): string | null {
+      return liveSpotShadowPlan?.lightId ?? null
+    },
+    setOrderedFog(record: OrderedFogRecord | ResolvedOrderedFog | null): void {
+      // R06 rig-less setter (previews/inspection): resolves through
+      // the same sanitizer as the rig path, so null/disabled always
+      // means the inactive legacy branch. Scalar writes only.
+      writeOrderedFogUniforms(resolveOrderedFog(record))
+    },
+    setOrderedFogScreenHeight(logicalHeight: number): void {
+      this.uOrderedFogScreenHeight.value =
+        Number.isFinite(logicalHeight) && logicalHeight >= 1 ? logicalHeight : 0
+    },
+    setOrderedFogPixelRatio(pixelRatio: number): void {
+      this.uOrderedFogPixelRatio.value =
+        Number.isFinite(pixelRatio) && pixelRatio > 0
+          ? Math.min(16, Math.max(0.05, pixelRatio))
+          : 1
+    },
+    setOrderedFogTime(timeSeconds: number): void {
+      this.uOrderedFogTime.value = Number.isFinite(timeSeconds)
+        ? Math.min(1e6, Math.max(-1e6, timeSeconds))
+        : 0
+    },
+    setLocalFog(
+      record: LocalFogVolumesConfig | ResolvedLocalFogPlan | null,
+      lamps?: readonly ResolvedTypedLocalLight[],
+    ): void {
+      // R07 rig-less setter (previews/inspection): an authored config
+      // resolves through the same sanitizer as the rig path (against
+      // the supplied lamps, else the last rig's typed locals), a
+      // pre-resolved plan passes through verbatim, and null/disabled
+      // always means the inactive legacy branch. Array/scalar writes
+      // only into the shared uniforms.
+      if (lamps !== undefined) {
+        localFogLamps = lamps
+        localFogLampSlotById = new Map(
+          lamps.map((light, index) => [light.id, index] as const),
+        )
+      }
+      // Discriminator (documented): resolved volumes carry tuple
+      // `center` arrays; authored records carry object centers (or
+      // none). A config whose `volumes` is merely an array must never
+      // be mistaken for a resolved plan.
+      const maybePlanVolumes = (record as ResolvedLocalFogPlan | null)?.volumes
+      const isResolvedPlan =
+        Array.isArray(maybePlanVolumes) &&
+        maybePlanVolumes.length > 0 &&
+        maybePlanVolumes.every((v) => Array.isArray(v.center))
+      const plan: ResolvedLocalFogPlan | null =
+        record === null
+          ? null
+          : isResolvedPlan
+            ? (record as ResolvedLocalFogPlan)
+            : resolveLocalFogPlan(
+                record as LocalFogVolumesConfig,
+                localFogLamps,
+              ).plan
+      writeLocalFogUniforms(plan)
+    },
+    setLocalFogScreenHeight(logicalHeight: number): void {
+      this.uLocalFogScreenHeight.value =
+        Number.isFinite(logicalHeight) && logicalHeight >= 1 ? logicalHeight : 0
+    },
+    setLocalFogPixelRatio(pixelRatio: number): void {
+      this.uLocalFogPixelRatio.value =
+        Number.isFinite(pixelRatio) && pixelRatio > 0
+          ? Math.min(16, Math.max(0.05, pixelRatio))
+          : 1
+    },
+    setLocalFogTime(timeSeconds: number): void {
+      this.uLocalFogTime.value = Number.isFinite(timeSeconds)
+        ? Math.min(1e6, Math.max(-1e6, timeSeconds))
+        : 0
+    },
+    setSeededParticles(
+      record: SeededParticlesConfig | ResolvedSeededParticlePlan | null,
+    ): void {
+      // R10 rig-less setter: an authored config resolves through the
+      // same sanitizer as the pool evaluator; a pre-resolved plan
+      // passes through (clamped in `writeSeededParticlesUniforms`);
+      // null/disabled always means inactive. Frame state survives.
+      const maybePlanEmitters = (
+        record as ResolvedSeededParticlePlan | null
+      )?.emitters
+      const isResolvedPlan =
+        Array.isArray(maybePlanEmitters) &&
+        maybePlanEmitters.length > 0 &&
+        maybePlanEmitters.every(
+          (e) => Array.isArray((e as { position?: unknown }).position),
+        )
+      const plan: ResolvedSeededParticlePlan | null =
+        record === null
+          ? null
+          : isResolvedPlan
+            ? (record as ResolvedSeededParticlePlan)
+            : resolveSeededParticlePlan(
+                record as SeededParticlesConfig,
+              ).plan
+      writeSeededParticlesUniforms(plan)
+    },
+    setSeededParticlesScreenHeight(logicalHeight: number): void {
+      this.uSeededParticlesFrame.value.y =
+        Number.isFinite(logicalHeight) && logicalHeight >= 1
+          ? logicalHeight
+          : 0
+    },
+    setSeededParticlesPixelRatio(pixelRatio: number): void {
+      this.uSeededParticlesFrame.value.z =
+        Number.isFinite(pixelRatio) && pixelRatio > 0
+          ? Math.min(16, Math.max(0.05, pixelRatio))
+          : 1
+    },
+    setSeededParticlesTime(timeSeconds: number): void {
+      this.uSeededParticlesFrame.value.x = Number.isFinite(timeSeconds)
+        ? Math.min(1e6, Math.max(-1e6, timeSeconds))
+        : 0
+    },
+    setContactAO(
+      record: ContactAORecord | ResolvedContactAOPlan | null,
+      capabilities?: ContactAOCapabilities,
+    ): void {
+      // R09 rig-less setter: an authored record resolves through the
+      // same sanitizer as the rig path; a pre-resolved plan passes
+      // through; null/disabled/unavailable always means inactive.
+      const plan: ResolvedContactAOPlan | null =
+        record === null
+          ? null
+          : 'resolved' in record && 'tier' in record
+            ? record
+            : resolveContactAO(record, capabilities ?? {}).plan
+      writeContactAOUniforms(plan)
+    },
+    setContactAOFieldTexture(
+      texture: THREE.Texture | null,
+      width?: number,
+      height?: number,
+    ): void {
+      uContactAOFieldTex.value = texture
+      const w =
+        texture !== null && width !== undefined && Number.isFinite(width) && width > 0
+          ? Math.floor(width)
+          : texture !== null
+            ? Math.floor(
+                (texture.image as { width?: number } | null)?.width ?? 0,
+              )
+            : 0
+      const h =
+        texture !== null && height !== undefined && Number.isFinite(height) && height > 0
+          ? Math.floor(height)
+          : texture !== null
+            ? Math.floor(
+                (texture.image as { height?: number } | null)?.height ?? 0,
+              )
+            : 0
+      uContactAOFieldSize.value.set(
+        Number.isFinite(w) && w > 0 ? w : 0,
+        Number.isFinite(h) && h > 0 ? h : 0,
+      )
+    },
+    setContactAOViewportSize(width: number, height: number): void {
+      uContactAOViewportSize.value.set(
+        Number.isFinite(width) && width > 0 ? width : 0,
+        Number.isFinite(height) && height > 0 ? height : 0,
+      )
+    },
+    setContactAOContactFactors(factors: {
+      readonly typed?: readonly number[]
+      readonly points?: readonly number[]
+      readonly directional?: number
+    }): void {
+      const clampFactor = (value: number | undefined): number =>
+        value === undefined || !Number.isFinite(value)
+          ? 1
+          : Math.min(1, Math.max(0, value))
+      for (let i = 0; i < uContactAOContactFactors.length; i++) {
+        uContactAOContactFactors[i] = clampFactor(factors.typed?.[i])
+      }
+      for (let i = 0; i < uContactAOPointContactFactors.length; i++) {
+        uContactAOPointContactFactors[i] = clampFactor(factors.points?.[i])
+      }
+      uContactAODirectionalContact.value = clampFactor(factors.directional)
+    },
     pointLightIds(): string[] {
       return pointSlotIds.filter((id): id is string => id !== null)
+    },
+    typedLightIds(): string[] {
+      return typedSlotIds.filter((id): id is string => id !== null)
+    },
+    typedDirectionalLightIds(): string[] {
+      return typedDirSlotIds.filter((id): id is string => id !== null)
     },
   }
   return state
@@ -1186,6 +2469,23 @@ ${VERTEX_SNAP_GLSL}
 }
 `
 
+// R08: typed-spot GLSL with the shadow-visibility factor wired in
+// (typedLightShading.ts is read-only for this bead; the anchored
+// transform is pinned by tests and falls back to the verbatim R03
+// loop — spots unshadowed — if the anchors ever move).
+const TYPED_LIGHT_MAIN_WITH_SPOT_SHADOW_GLSL = applySpotShadowToTypedGlsl(
+  TYPED_LIGHT_MAIN_GLSL,
+).glsl
+
+// R09 wiring: per-slot contact factors on the typed diffuse terms,
+// composed AFTER the R08 spot-shadow transform (the contact helper
+// accepts the post-shadow spot anchor; specular stays verbatim).
+// Falls back to the un-contacted loop if an anchor ever moves —
+// pinned by tests so an upstream edit fails loudly in CI.
+const TYPED_LIGHT_MAIN_WITH_CONTACT_GLSL = applyContactAOToTypedGlsl(
+  TYPED_LIGHT_MAIN_WITH_SPOT_SHADOW_GLSL,
+).glsl
+
 const FRAGMENT_SHADER = /* glsl */ `
 #define ${DITHERED_LIGHTING_SHADER_MARKER} 1
 
@@ -1228,6 +2528,119 @@ uniform float uNormalStrength;
 uniform vec3 uPointColors[${MAX_POINT_LIGHTS}];
 uniform vec3 uPointPositions[${MAX_POINT_LIGHTS}];
 uniform vec2 uPointParams[${MAX_POINT_LIGHTS}];
+// R03 bounded typed locals: params=(intensity,range,cosInner|halfW,cosOuter|halfH),
+// meta=(kind code, rect mode). Directionals use their own small pool.
+uniform vec3 uTypedColors[${MAX_LOCAL_LIGHT_SLOTS}];
+uniform vec3 uTypedPositions[${MAX_LOCAL_LIGHT_SLOTS}];
+uniform vec3 uTypedDirections[${MAX_LOCAL_LIGHT_SLOTS}];
+uniform vec3 uTypedRights[${MAX_LOCAL_LIGHT_SLOTS}];
+uniform vec3 uTypedUps[${MAX_LOCAL_LIGHT_SLOTS}];
+uniform vec4 uTypedParams[${MAX_LOCAL_LIGHT_SLOTS}];
+uniform vec4 uTypedMeta[${MAX_LOCAL_LIGHT_SLOTS}];
+uniform vec3 uTypedDirColors[${MAX_TYPED_DIRECTIONAL_SLOTS}];
+uniform vec3 uTypedDirDirections[${MAX_TYPED_DIRECTIONAL_SLOTS}];
+uniform vec2 uTypedDirParams[${MAX_TYPED_DIRECTIONAL_SLOTS}];
+// R08 bounded spotlight shadow (one slot at 512²): depth map plus
+// slot/strength gates; params=(near,far,tanOuter,1/atlasSize),
+// bias=(biasScale,normalBiasScale,baseBiasMeters,radiusTexels).
+uniform sampler2D uSpotShadowMap;
+uniform float uSpotShadowActive;
+uniform int uSpotShadowSlot;
+uniform float uSpotShadowStrength;
+uniform vec4 uSpotShadowParams;
+uniform vec4 uSpotShadowBias;
+// R05 shared cinematic tone (active only with an authored record) +
+// per-material overrides (emissive bypass default 1, isolation
+// default 0, band/strength sentinels 0 / -1 = inherit scene record).
+uniform float uCinematicActive;
+uniform float uCinematicBlackPoint;
+uniform float uCinematicShadowFloor;
+uniform float uCinematicExposure;
+uniform float uCinematicShoulder;
+uniform float uCinematicBands;
+uniform float uCinematicStrength;
+uniform float uCinematicCellPx;
+uniform float uCinematicRestCellSize;
+uniform float uCinematicAnchor;
+uniform float uCinematicLocalCoupling;
+uniform float uCinematicScreenHeight;
+uniform float uCinematicEmissiveBypass;
+uniform float uCinematicLocalIsolation;
+uniform float uCinematicMatBands;
+uniform float uCinematicMatStrength;
+// R06 shared ordered fog (active only with an authored record):
+// tint (linear x scattering), A=(density,heightDensity,clear,far),
+// B=(levels,orderedStrength,cellPx,worldCellSize),
+// C=(referenceHeight,heightScale,scattering,skyDistance), plus
+// drift, anchor/policy codes and host frame state (logical screen
+// height, pixel ratio, explicit timeline time).
+uniform float uOrderedFogActive;
+uniform vec3 uOrderedFogTint;
+uniform vec4 uOrderedFogParamsA;
+uniform vec4 uOrderedFogParamsB;
+uniform vec4 uOrderedFogParamsC;
+uniform vec2 uOrderedFogDrift;
+uniform float uOrderedFogAnchor;
+uniform float uOrderedFogAlphaPolicy;
+uniform float uOrderedFogBackground;
+uniform float uOrderedFogScreenHeight;
+uniform float uOrderedFogPixelRatio;
+uniform float uOrderedFogTime;
+// R07 shared local fog (active only with a resolved plan, at most
+// four volumes): per-volume center/density, axis/softness, shape,
+// box quaternion, tint×scattering/kind, noise/lamp slot, drift/lamp
+// range, lamp cosines, lamp snapshots; paramsA=(maxSamples,
+// analyticFlag, levels, orderedStrength). Screen height, pixel
+// ratio and explicit timeline time are host frame state.
+uniform float uLocalFogActive;
+uniform float uLocalFogCount;
+uniform vec4 uLocalFogParamsA;
+uniform vec4 uLocalFogCenterDensity[${MAX_LOCAL_FOG_VOLUMES}];
+uniform vec4 uLocalFogAxisSoftness[${MAX_LOCAL_FOG_VOLUMES}];
+uniform vec4 uLocalFogShape[${MAX_LOCAL_FOG_VOLUMES}];
+uniform vec4 uLocalFogQuat[${MAX_LOCAL_FOG_VOLUMES}];
+uniform vec4 uLocalFogTintKind[${MAX_LOCAL_FOG_VOLUMES}];
+uniform vec4 uLocalFogNoiseLampSlot[${MAX_LOCAL_FOG_VOLUMES}];
+uniform vec4 uLocalFogDriftRange[${MAX_LOCAL_FOG_VOLUMES}];
+uniform vec4 uLocalFogLampCos[${MAX_LOCAL_FOG_VOLUMES}];
+uniform vec3 uLocalFogLampPosition[${MAX_LOCAL_FOG_VOLUMES}];
+uniform vec3 uLocalFogLampDirection[${MAX_LOCAL_FOG_VOLUMES}];
+uniform float uLocalFogScreenHeight;
+uniform float uLocalFogPixelRatio;
+uniform float uLocalFogTime;
+// R10 wiring: seeded-particle shared scalars (2 uniform vectors folded
+// into the host budget; see seededParticlesShaderBudget). params =
+// (active, integer levels, orderedStrength, maxLiveParticles);
+// frame = (explicit timeSeconds, logical screenHeight, pixelRatio, 0).
+// DECLARATIONS ONLY here: main below never branches on particles --
+// particles are transparent instanced geometry rendered by a separate
+// material after the opaque pass, before glow (sceneObjects.ts).
+uniform vec4 uSeededParticlesParams;
+uniform vec4 uSeededParticlesFrame;
+// R09 shared contact/AO (opt-in): paramsA=(radius,contactRadius,
+// horizonBias,contactSoftness), paramsB=(aoStrength,ambientStrength,
+// edgeTolerance,edgeSlopeAllowance) per contactAOParamsUniformA/B;
+// per-source enable flags (F1); the half-res CPU factor field
+// (NearestFilter only — bilinear across depth cliffs forbidden),
+// its texel size and the device-pixel viewport divisor; the scalar
+// baked factor (per-vertex attribute deferred, defaults 1); per-slot
+// contact factors (typed locals, legacy points, directional scalar,
+// 1 = unaffected). Per-material enable/weights default 1/1/1.
+uniform float uContactAOActive;
+uniform vec4 uContactAOParamsA;
+uniform vec4 uContactAOParamsB;
+uniform float uContactAOScreenEnabled;
+uniform float uContactAOBakedEnabled;
+uniform sampler2D uContactAOFieldTex;
+uniform vec2 uContactAOFieldSize;
+uniform vec2 uContactAOViewportSize;
+uniform float uContactAOBakedFactor;
+uniform float uContactAOContactFactors[${MAX_LOCAL_LIGHT_SLOTS}];
+uniform float uContactAOPointContactFactors[${MAX_POINT_LIGHTS}];
+uniform float uContactAODirectionalContact;
+uniform float uContactAOMaterialEnabled;
+uniform float uContactAOMaterialAmbientWeight;
+uniform float uContactAOMaterialBakeWeight;
 
 #ifdef USE_MAP
 uniform sampler2D uMap;
@@ -1298,6 +2711,13 @@ float grainLevelFactor(
   return mix(continuous, quantized, fade);
 }
 
+${TYPED_LIGHT_GLSL}
+${SPOT_SHADOW_GLSL}
+${CINEMATIC_TONE_GLSL}
+${ORDERED_FOG_GLSL}
+${LOCAL_FOG_GLSL}
+${SEEDED_PARTICLE_GLSL}
+${CONTACT_AO_GLSL}
 void main() {
   // L05: a world direction is transformed into view space exactly
   // once (mat3(viewMatrix) ignores translation, so pan/zoom never
@@ -1365,6 +2785,12 @@ void main() {
   // projected rest coordinates travel per raster pixel — the grazing fade input.
   vec3 restDerivDx = dFdx(vRestPosition);
   vec3 restDerivDy = dFdy(vRestPosition);
+  // R06: world-position derivatives for the world-anchor footprint
+  // fade, computed unconditionally with the rest derivatives above
+  // (derivatives inside the later uniform branch would be legal but
+  // this keeps one pattern; inactive fog ignores them).
+  vec3 fogDerivDx = dFdx(vWorldPosition);
+  vec3 fogDerivDy = dFdy(vWorldPosition);
 
   float bands = max(uBandCount, 2.0);
   vec2 ditherCell;
@@ -1498,11 +2924,37 @@ void main() {
   vec3 specColor = mix(vec3(1.0), diffuseColor.rgb, 0.85);
   vec3 physicalSpec = specColor * (spec * uMetallic * 1.2);
 
+  // R09 contact/AO (opt-in, linear step 2 before R05 tone): the
+  // composed ambient factor multiplies the AMBIENT term only — the
+  // screen alias samples the host-bound half-res CPU factor field
+  // (NearestFilter texel reads; no field bound or no viewport size
+  // pushed => screen factor exactly 1), the baked alias is the
+  // scalar host factor (per-vertex attribute deferred). Per-source
+  // enable flags gate each alias (F1); both inactive => exactly 1
+  // and this whole block is a no-op multiply. Emissive/specular are
+  // never touched here (litFinalColor below stays verbatim).
+  float contactAOAmbientFactor = 1.0;
+  if (uContactAOActive > 0.5 && uContactAOMaterialEnabled > 0.5) {
+    float contactAOScreenFactor = 1.0;
+    if (uContactAOFieldSize.x > 0.5 && uContactAOViewportSize.x > 0.5) {
+      vec2 contactAOFieldUv = clamp(
+        gl_FragCoord.xy / uContactAOViewportSize, 0.0, 1.0);
+      contactAOScreenFactor = texture2D(uContactAOFieldTex, contactAOFieldUv).r;
+    }
+    contactAOAmbientFactor = contactAOComposeAmbientFactor(
+      contactAOScreenFactor, uContactAOBakedFactor,
+      uContactAOParamsB.y * clamp(uContactAOMaterialAmbientWeight, 0.0, 1.0),
+      uContactAOParamsB.y * clamp(uContactAOMaterialBakeWeight, 0.0, 1.0),
+      uContactAOScreenEnabled, uContactAOBakedEnabled);
+  }
+
   // M08 resolved rig: directional colour/intensity scales the banded
   // term, ambient adds its own term. Legacy defaults (white x1, ambient
-  // intensity 0) reproduce the pre-M08 output exactly.
-  vec3 litVec = uDirectionalColor * uDirectionalIntensity * factor
-    + uAmbientColor * uAmbientIntensity;
+  // intensity 0) reproduce the pre-M08 output exactly. R09: the
+  // directional term additionally takes the scalar directional
+  // contact factor (default 1 = unaffected); AO touches ambient only.
+  vec3 litVec = uDirectionalColor * uDirectionalIntensity * factor * contactAODirectionalFactor()
+    + uAmbientColor * uAmbientIntensity * contactAOAmbientFactor;
 
   // M09 point lights: linear falloff to zero at range, Lambert term.
   // Zero-intensity slots (the absent/legacy case) contribute exactly 0.
@@ -1521,7 +2973,12 @@ void main() {
       vec3 lightDirWorld = dist > 0.000001 ? toLight / dist : vec3(0.0, 1.0, 0.0);
       vec3 lightDir = normalize(mat3(viewMatrix) * lightDirWorld);
       float ndl = clamp(dot(surfaceNormal, lightDir), 0.0, 1.0);
-      pointLightVec += uPointColors[i] * intensity * attenuation * ndl;
+      // R09: legacy point slots take their own per-slot contact
+      // factor (1 = unaffected; specular untouched — points have none here).
+      float contactAOPointFactor = uContactAOActive > 0.5
+        ? mix(1.0, clamp(uContactAOPointContactFactors[i], 0.0, 1.0), clamp(uContactAOMaterialEnabled, 0.0, 1.0))
+        : 1.0;
+      pointLightVec += uPointColors[i] * intensity * attenuation * ndl * contactAOPointFactor;
     }
   }
   // D02: on opted-in profiles point diffuse accumulates independently of
@@ -1535,7 +2992,235 @@ void main() {
     pointCoupling = 1.0;
   }
   litVec += pointLightVec * pointCoupling;
-  gl_FragColor = vec4(diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + uEmissive, effAlpha);
+  // R08: world-space surface normal for spot-shadow slope bias — the
+  // transpose of the view rotation applied to the view-space normal
+  // (column dots), computed once before the typed loop. Inactive
+  // shadows ignore it; R03 math is otherwise untouched.
+  vec3 spotShadowWorldNormal = vec3(
+    dot(viewMatrix[0].xyz, surfaceNormal),
+    dot(viewMatrix[1].xyz, surfaceNormal),
+    dot(viewMatrix[2].xyz, surfaceNormal));
+${TYPED_LIGHT_MAIN_WITH_CONTACT_GLSL}
+  litVec += typedLightVec;
+  vec3 litFinalColor = diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + typedSpecVec + uEmissive;
+  // R05 cinematic branch (opt-in): linear accumulation of ambient +
+  // continuous directional + locals, then tone curve + ordered band
+  // quantization once on the total (cinematicTone.ts). Coupling:
+  // independent (default) accumulates legacy points raw; legacy mode
+  // reuses the historical pointCoupling factor for legacy points
+  // only (typed locals stay raw, as R03 shipped them). Per-material
+  // isolation drops local diffuse (above) and gates typed-local
+  // specular out below, keeping typed-directional specular;
+  // emission bypasses after tone by default. Specular stays
+  // post-quantization, matching the legacy split.
+  // Inactive: litFinalColor above is the verbatim legacy result.
+  if (uCinematicActive > 0.5) {
+    // R09: same ambient-only AO factor as the legacy path (computed
+    // once above, before tone — AO is linear step 2, tone step 3;
+    // never quantize AO separately) and the scalar directional
+    // contact factor on the directional term only.
+    vec3 cineIrradiance = uAmbientColor * uAmbientIntensity * contactAOAmbientFactor
+      + uDirectionalColor * uDirectionalIntensity * lambert * contactAODirectionalFactor();
+    if (uCinematicLocalIsolation < 0.5) {
+      float cinePointFactor = uCinematicLocalCoupling > 0.5 ? pointCoupling : 1.0;
+      cineIrradiance += pointLightVec * cinePointFactor + typedLightVec;
+    }
+    float cineThreshold;
+    if (uCinematicAnchor > 0.5) {
+      float cinePixelY = uCinematicScreenHeight > 0.5
+        ? (uCinematicScreenHeight - gl_FragCoord.y)
+        : gl_FragCoord.y;
+      vec2 cineCell = floor(vec2(gl_FragCoord.x, cinePixelY) / clamp(uCinematicCellPx, 1.0, 16.0));
+      cineThreshold = cinematicBayer4(cineCell);
+    } else {
+      vec3 cineRestNormal = vRestGeometricNormal;
+      if (dot(cineRestNormal, cineRestNormal) < 1e-6) {
+        cineRestNormal = vec3(0.0, 0.0, 1.0);
+      }
+      vec3 cineNormalAbs = abs(normalize(cineRestNormal));
+      vec2 cineProjected;
+      if (cineNormalAbs.x >= cineNormalAbs.y && cineNormalAbs.x >= cineNormalAbs.z) {
+        cineProjected = vRestPosition.zy;
+      } else if (cineNormalAbs.y >= cineNormalAbs.z) {
+        cineProjected = vRestPosition.xz;
+      } else {
+        cineProjected = vRestPosition.xy;
+      }
+      float cineSpacing = uCinematicRestCellSize > 0.0 ? uCinematicRestCellSize : (1.0 / 64.0);
+      cineThreshold = cinematicBayer4(floor(cineProjected / cineSpacing));
+    }
+    float cineBands = uCinematicMatBands > 0.5
+      ? clamp(uCinematicMatBands, 2.0, 32.0)
+      : uCinematicBands;
+    float cineStrength = uCinematicMatStrength >= 0.0
+      ? clamp(uCinematicMatStrength, 0.0, 1.0)
+      : uCinematicStrength;
+    vec3 cineToned = cinematicToneQuantize(
+      cineIrradiance, cineThreshold,
+      uCinematicBlackPoint, uCinematicShadowFloor, uCinematicExposure, uCinematicShoulder,
+      cineBands, cineStrength
+    );
+    vec3 cineEmissive = uCinematicEmissiveBypass > 0.5
+      ? uEmissive
+      : vec3(
+          cinematicToneCurve(uEmissive.r, uCinematicBlackPoint, uCinematicShadowFloor, uCinematicExposure, uCinematicShoulder),
+          cinematicToneCurve(uEmissive.g, uCinematicBlackPoint, uCinematicShadowFloor, uCinematicExposure, uCinematicShoulder),
+          cinematicToneCurve(uEmissive.b, uCinematicBlackPoint, uCinematicShadowFloor, uCinematicExposure, uCinematicShoulder)
+        );
+    // R05 repair: typedSpecVec mixes typed-local and typed-directional
+    // specular (one accumulator in the R03 GLSL). Under local-light
+    // isolation the local part must be gated out while the
+    // directional part stays, so recompute the directional-only sum
+    // here (same formula/guards as the typed directional loop;
+    // four bounded slots). Not isolated: typedSpecVec verbatim.
+    // Diffuse gating above is unchanged by this split.
+    vec3 cineTypedSpecVec = typedSpecVec;
+    if (uCinematicLocalIsolation > 0.5) {
+      cineTypedSpecVec = vec3(0.0);
+      for (int cineDirI = 0; cineDirI < ${MAX_TYPED_DIRECTIONAL_SLOTS}; cineDirI++) {
+        float cineDirIntensity = uTypedDirParams[cineDirI].x;
+        if (cineDirIntensity > 0.0) {
+          vec3 cineDirLightDir = normalize(-(mat3(viewMatrix) * uTypedDirDirections[cineDirI]));
+          float cineDirNdl = clamp(dot(surfaceNormal, cineDirLightDir), 0.0, 1.0);
+          if (cineDirNdl > 0.0) {
+            vec3 cineDirHv = cineDirLightDir + viewDir;
+            float cineDirHl = length(cineDirHv);
+            if (cineDirHl > 0.000001 && uMetallic > 0.0) {
+              float cineDirSp = pow(max(dot(surfaceNormal, cineDirHv / cineDirHl), 0.0), shininess);
+              cineTypedSpecVec += specColor * (cineDirSp * uMetallic * 1.2)
+                * uTypedDirColors[cineDirI] * cineDirIntensity;
+            }
+          }
+        }
+      }
+    }
+    litFinalColor = diffuseColor.rgb * physicalDiffuseScale * cineToned
+      + physicalSpec * uDirectionalIntensity + cineTypedSpecVec + cineEmissive;
+  }
+  // R06 ordered-fog branch (opt-in): analytic distance + height
+  // transmittance along the camera ray, ordered coverage from the
+  // anchor cell (screen: logical pixels via gl_FragCoord/pixelRatio
+  // flipped by the logical height, top-left origin; world: dominant-
+  // normal plane projection with footprint fade), composed in
+  // premultiplied space under the alpha policy. Runs after R05 tone
+  // and emission (distant emission attenuates before glow) and
+  // before display conversion. Inactive: litFinalColor/effAlpha
+  // above are the verbatim legacy/R05 result. Empty depth never
+  // reaches this branch (no fragments); the sky background policy
+  // belongs to the host background pass (orderedFog.ts).
+  if (uOrderedFogActive > 0.5) {
+    vec3 fogToSurface = vWorldPosition - cameraPosition;
+    float fogDepth = length(fogToSurface);
+    vec3 fogDir = fogDepth > 1e-9 ? fogToSurface / fogDepth : vec3(0.0, 1.0, 0.0);
+    float fogStrength = clamp(uOrderedFogParamsB.y, 0.0, 1.0);
+    vec2 fogCell;
+    if (uOrderedFogAnchor > 0.5) {
+      // Unperturbed attribute normal (not the normal-mapped lighting
+      // normal) reconstructed to world space with the same transpose
+      // pattern as spotShadowWorldNormal above, so plane selection
+      // cannot wobble with tangent-space detail.
+      vec3 fogViewNormal = normalize(vViewNormal);
+      if (!gl_FrontFacing) {
+        fogViewNormal = -fogViewNormal;
+      }
+      vec3 fogWorldNormal = vec3(
+        dot(viewMatrix[0].xyz, fogViewNormal),
+        dot(viewMatrix[1].xyz, fogViewNormal),
+        dot(viewMatrix[2].xyz, fogViewNormal));
+      if (dot(fogWorldNormal, fogWorldNormal) < 1e-6) {
+        fogWorldNormal = vec3(0.0, 0.0, 1.0);
+      }
+      vec3 fogNormalAbs = abs(normalize(fogWorldNormal));
+      vec2 fogProjected;
+      vec2 fogProjDerivX;
+      vec2 fogProjDerivY;
+      if (fogNormalAbs.x >= fogNormalAbs.y && fogNormalAbs.x >= fogNormalAbs.z) {
+        fogProjected = vWorldPosition.zy;
+        fogProjDerivX = fogDerivDx.zy;
+        fogProjDerivY = fogDerivDy.zy;
+      } else if (fogNormalAbs.y >= fogNormalAbs.z) {
+        fogProjected = vWorldPosition.xz;
+        fogProjDerivX = fogDerivDx.xz;
+        fogProjDerivY = fogDerivDy.xz;
+      } else {
+        fogProjected = vWorldPosition.xy;
+        fogProjDerivX = fogDerivDx.xy;
+        fogProjDerivY = fogDerivDy.xy;
+      }
+      vec2 fogPlane = fogProjected - uOrderedFogDrift * uOrderedFogTime;
+      float fogWorldCell = clamp(uOrderedFogParamsB.w, 1e-6, 10.0);
+      fogCell = floor(fogPlane / fogWorldCell) + vec2(1.0, 2.0);
+      float fogFootprint = sqrt(abs(
+        fogProjDerivX.x * fogProjDerivY.y - fogProjDerivX.y * fogProjDerivY.x
+      ));
+      float fogPixelsPerCell = fogFootprint > 1e-12 ? fogWorldCell / fogFootprint : 1e9;
+      fogStrength *= smoothstep(1.0, 2.0, fogPixelsPerCell);
+    } else {
+      float fogPixelRatio = clamp(uOrderedFogPixelRatio, 0.05, 16.0);
+      vec2 fogLogical = gl_FragCoord.xy / fogPixelRatio;
+      float fogLogicalY = uOrderedFogScreenHeight > 0.5
+        ? (uOrderedFogScreenHeight - fogLogical.y)
+        : fogLogical.y;
+      vec2 fogPlane = vec2(fogLogical.x, fogLogicalY) - uOrderedFogDrift * uOrderedFogTime;
+      fogCell = floor(fogPlane / clamp(uOrderedFogParamsB.z, 1.0, 16.0)) + vec2(1.0, 2.0);
+    }
+    float fogThreshold = orderedFogBayer4(fogCell);
+    vec4 fogEval = orderedFogEvaluate(
+      fogDepth, cameraPosition.y, fogDir.y,
+      uOrderedFogParamsA.x, uOrderedFogParamsA.y, uOrderedFogParamsA.z, uOrderedFogParamsA.w,
+      uOrderedFogParamsC.x, uOrderedFogParamsC.y,
+      uOrderedFogParamsC.w, uOrderedFogBackground
+    );
+    float fogCoverage = orderedFogMixedCoverage(
+      fogEval.y, uOrderedFogParamsB.x, fogThreshold, fogStrength
+    );
+    vec4 fogPremultIn = vec4(litFinalColor * effAlpha, effAlpha);
+    vec4 fogPremultOut = orderedFogCompositePremultiplied(
+      fogPremultIn, uOrderedFogTint, fogCoverage, uOrderedFogAlphaPolicy
+    );
+    litFinalColor = fogPremultOut.a > 1e-9
+      ? fogPremultOut.rgb / fogPremultOut.a
+      : uOrderedFogTint;
+    effAlpha = fogPremultOut.a;
+  }
+  // R07 local-fog branch (opt-in): depth-clipped bank/shaft march
+  // along the camera ray (localFogEvaluateRay: at most the packed
+  // sample budget, analytic midpoint fallback when exhausted or the
+  // tier is analytic; lamp-bound sources gate by evaluated cone ×
+  // R08 shadow visibility, exactly 0 outside the cone/behind an
+  // occluder). Ordered coverage reuses the R06 mixed-coverage helper
+  // on a logical-screen Bayer cell (R06 cell size when R06 is active,
+  // else 2px; the CPU path accepts world-cell thresholds too — see
+  // localFogVolumes.ts). Composition is premultiplied with alpha
+  // preserved. Inactive: litFinalColor/effAlpha above are the
+  // verbatim legacy/R05/R06 result.
+  if (uLocalFogActive > 0.5) {
+    vec3 lfToSurface = vWorldPosition - cameraPosition;
+    float lfDepth = length(lfToSurface);
+    vec3 lfDir = lfDepth > 1e-9 ? lfToSurface / lfDepth : vec3(0.0, 1.0, 0.0);
+    float lfRatio = clamp(uLocalFogPixelRatio, 0.05, 16.0);
+    vec2 lfLogical = gl_FragCoord.xy / lfRatio;
+    float lfLogicalY = uLocalFogScreenHeight > 0.5
+      ? (uLocalFogScreenHeight - lfLogical.y)
+      : lfLogical.y;
+    float lfCellPx = uOrderedFogActive > 0.5
+      ? clamp(uOrderedFogParamsB.z, 1.0, 16.0)
+      : 2.0;
+    vec2 lfCell = floor(vec2(lfLogical.x, lfLogicalY) / lfCellPx) + vec2(1.0, 2.0);
+    float lfThreshold = orderedFogBayer4(lfCell);
+    vec4 lfEval = localFogEvaluateRay(
+      cameraPosition, lfDir, 0.0, lfDepth, uLocalFogTime);
+    float lfContinuous = clamp(1.0 - lfEval.x, 0.0, 1.0);
+    float lfMixed = orderedFogMixedCoverage(
+      lfContinuous, uLocalFogParamsA.z, lfThreshold, uLocalFogParamsA.w);
+    float lfScale = lfContinuous > 1e-9 ? lfMixed / lfContinuous : 0.0;
+    vec3 lfPremult = litFinalColor * effAlpha * (1.0 - lfMixed)
+      + lfEval.yzw * lfScale * effAlpha;
+    litFinalColor = effAlpha > 1e-9
+      ? lfPremult / effAlpha
+      : lfEval.yzw * lfScale;
+  }
+  gl_FragColor = vec4(litFinalColor, effAlpha);
 
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -1579,6 +3264,21 @@ export interface DitheredLightingMaterialOptions {
    * binds a private identity rest transform.
    */
   restTransform?: RestTransformUniforms
+  /**
+   * R05 per-material cinematic overrides (emissive bypass default
+   * true, local-light isolation default false, bands/strength
+   * inherit the scene record). Only read when the shared cinematic
+   * branch is active; omitted binds the documented defaults.
+   */
+  cinematic?: CinematicMaterialOverride
+  /**
+   * R09 per-material contact/AO overrides (enabled default true,
+   * weights default 1). Only read when the shared contact/AO branch
+   * is active; omitted binds the documented defaults. Host feeding
+   * from overlay material lanes is deferred (same status as the
+   * cinematic override above — see evidence 3.25).
+   */
+  contactAO?: ContactAOMaterialOverride
 }
 
 function readTexturePixelSize(texture: THREE.Texture | null): THREE.Vector2 {
@@ -1614,6 +3314,88 @@ export function createDitheredLightingMaterial(
     uPointColors: options.lighting.uPointColors,
     uPointPositions: options.lighting.uPointPositions,
     uPointParams: options.lighting.uPointParams,
+    uTypedColors: options.lighting.uTypedColors,
+    uTypedPositions: options.lighting.uTypedPositions,
+    uTypedDirections: options.lighting.uTypedDirections,
+    uTypedRights: options.lighting.uTypedRights,
+    uTypedUps: options.lighting.uTypedUps,
+    uTypedParams: options.lighting.uTypedParams,
+    uTypedMeta: options.lighting.uTypedMeta,
+    uTypedDirColors: options.lighting.uTypedDirColors,
+    uTypedDirDirections: options.lighting.uTypedDirDirections,
+    uTypedDirParams: options.lighting.uTypedDirParams,
+    // R08 shared shadow uniforms (same objects for every material).
+    uSpotShadowMap: options.lighting.uSpotShadowMap,
+    uSpotShadowActive: options.lighting.uSpotShadowActive,
+    uSpotShadowSlot: options.lighting.uSpotShadowSlot,
+    uSpotShadowStrength: options.lighting.uSpotShadowStrength,
+    uSpotShadowParams: options.lighting.uSpotShadowParams,
+    uSpotShadowBias: options.lighting.uSpotShadowBias,
+    // R06 shared fog uniforms (same objects for every material).
+    uOrderedFogActive: options.lighting.uOrderedFogActive,
+    uOrderedFogTint: options.lighting.uOrderedFogTint,
+    uOrderedFogParamsA: options.lighting.uOrderedFogParamsA,
+    uOrderedFogParamsB: options.lighting.uOrderedFogParamsB,
+    uOrderedFogParamsC: options.lighting.uOrderedFogParamsC,
+    uOrderedFogDrift: options.lighting.uOrderedFogDrift,
+    uOrderedFogAnchor: options.lighting.uOrderedFogAnchor,
+    uOrderedFogAlphaPolicy: options.lighting.uOrderedFogAlphaPolicy,
+    uOrderedFogBackground: options.lighting.uOrderedFogBackground,
+    uOrderedFogScreenHeight: options.lighting.uOrderedFogScreenHeight,
+    uOrderedFogPixelRatio: options.lighting.uOrderedFogPixelRatio,
+    uOrderedFogTime: options.lighting.uOrderedFogTime,
+    // R07 shared local-fog uniforms (same objects for every material).
+    uLocalFogActive: options.lighting.uLocalFogActive,
+    uLocalFogCount: options.lighting.uLocalFogCount,
+    uLocalFogParamsA: options.lighting.uLocalFogParamsA,
+    uLocalFogCenterDensity: options.lighting.uLocalFogCenterDensity,
+    uLocalFogAxisSoftness: options.lighting.uLocalFogAxisSoftness,
+    uLocalFogShape: options.lighting.uLocalFogShape,
+    uLocalFogQuat: options.lighting.uLocalFogQuat,
+    uLocalFogTintKind: options.lighting.uLocalFogTintKind,
+    uLocalFogNoiseLampSlot: options.lighting.uLocalFogNoiseLampSlot,
+    uLocalFogDriftRange: options.lighting.uLocalFogDriftRange,
+    uLocalFogLampCos: options.lighting.uLocalFogLampCos,
+    uLocalFogLampPosition: options.lighting.uLocalFogLampPosition,
+    uLocalFogLampDirection: options.lighting.uLocalFogLampDirection,
+    uLocalFogScreenHeight: options.lighting.uLocalFogScreenHeight,
+    uLocalFogPixelRatio: options.lighting.uLocalFogPixelRatio,
+    uLocalFogTime: options.lighting.uLocalFogTime,
+    // R10 shared seeded-particle scalars (same objects; declarations
+    // only in this surface program — no particle branch in `main`).
+    uSeededParticlesParams: options.lighting.uSeededParticlesParams,
+    uSeededParticlesFrame: options.lighting.uSeededParticlesFrame,
+    // R09 shared contact/AO uniforms (same objects for every material)
+    // + per-material overrides resolved once at build (defaults 1).
+    uContactAOActive: options.lighting.uContactAOActive,
+    uContactAOParamsA: options.lighting.uContactAOParamsA,
+    uContactAOParamsB: options.lighting.uContactAOParamsB,
+    uContactAOScreenEnabled: options.lighting.uContactAOScreenEnabled,
+    uContactAOBakedEnabled: options.lighting.uContactAOBakedEnabled,
+    uContactAOFieldTex: options.lighting.uContactAOFieldTex,
+    uContactAOFieldSize: options.lighting.uContactAOFieldSize,
+    uContactAOViewportSize: options.lighting.uContactAOViewportSize,
+    uContactAOBakedFactor: options.lighting.uContactAOBakedFactor,
+    uContactAOContactFactors: options.lighting.uContactAOContactFactors,
+    uContactAOPointContactFactors: options.lighting.uContactAOPointContactFactors,
+    uContactAODirectionalContact: options.lighting.uContactAODirectionalContact,
+    uContactAOMaterialEnabled: {
+      value: options.contactAO?.enabled === false ? 0 : 1,
+    },
+    uContactAOMaterialAmbientWeight: {
+      value:
+        options.contactAO?.ambientWeight !== undefined &&
+        Number.isFinite(options.contactAO.ambientWeight)
+          ? Math.min(1, Math.max(0, options.contactAO.ambientWeight))
+          : 1,
+    },
+    uContactAOMaterialBakeWeight: {
+      value:
+        options.contactAO?.bakeWeight !== undefined &&
+        Number.isFinite(options.contactAO.bakeWeight)
+          ? Math.min(1, Math.max(0, options.contactAO.bakeWeight))
+          : 1,
+    },
     uNormalStrength: {
       value:
         typeof options.normalStrength === 'number' &&
@@ -1644,6 +3426,41 @@ export function createDitheredLightingMaterial(
     uGrainLogicalHeight: options.lighting.uGrainLogicalHeight,
     uGrainOrthographic: options.lighting.uGrainOrthographic,
     uGrainFrameValid: options.lighting.uGrainFrameValid,
+    // R05 shared tone uniforms (same objects for every material) +
+    // per-material overrides resolved once at build (sentinels:
+    // MatBands 0 / MatStrength -1 inherit the scene record).
+    uCinematicActive: options.lighting.uCinematicActive,
+    uCinematicBlackPoint: options.lighting.uCinematicBlackPoint,
+    uCinematicShadowFloor: options.lighting.uCinematicShadowFloor,
+    uCinematicExposure: options.lighting.uCinematicExposure,
+    uCinematicShoulder: options.lighting.uCinematicShoulder,
+    uCinematicBands: options.lighting.uCinematicBands,
+    uCinematicStrength: options.lighting.uCinematicStrength,
+    uCinematicCellPx: options.lighting.uCinematicCellPx,
+    uCinematicRestCellSize: options.lighting.uCinematicRestCellSize,
+    uCinematicAnchor: options.lighting.uCinematicAnchor,
+    uCinematicLocalCoupling: options.lighting.uCinematicLocalCoupling,
+    uCinematicScreenHeight: options.lighting.uCinematicScreenHeight,
+    uCinematicEmissiveBypass: {
+      value: options.cinematic?.emissiveBypass === false ? 0 : 1,
+    },
+    uCinematicLocalIsolation: {
+      value: options.cinematic?.localLightIsolation === true ? 1 : 0,
+    },
+    uCinematicMatBands: {
+      value:
+        options.cinematic?.bands !== undefined &&
+        Number.isFinite(options.cinematic.bands)
+          ? Math.min(32, Math.max(2, Math.round(options.cinematic.bands)))
+          : 0,
+    },
+    uCinematicMatStrength: {
+      value:
+        options.cinematic?.strength !== undefined &&
+        Number.isFinite(options.cinematic.strength)
+          ? Math.min(1, Math.max(0, options.cinematic.strength))
+          : -1,
+    },
     uRestMatrix: restTransform.uRestMatrix,
     uRestNormalMatrix: restTransform.uRestNormalMatrix,
     uTextureSize: { value: readTexturePixelSize(options.texture) },

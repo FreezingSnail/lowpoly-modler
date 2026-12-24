@@ -15,6 +15,11 @@
  * world position IS the numeric position regardless of model groups or
  * camera projection: `setProxyWorldPosition` removes any parent
  * transform, `proxyWorldPosition` reads the world matrix back.
+ *
+ * R04 repair: evaluated typed spot cones (outer + inner wireframe
+ * boundaries from the light rig evaluation) draw in this same
+ * editor-only overlay group — parented lamps cone from their posed
+ * apex/direction, and captures (fresh scenes) never see the overlay.
  */
 
 import * as THREE from 'three'
@@ -263,6 +268,13 @@ export interface PointLightGizmoSyncInput {
   lights: readonly PointLightRecord[]
   selectedId: string | null | undefined
   helpersVisible?: boolean
+  /**
+   * R04: evaluated typed spot cones (apex/direction/angles/range from
+   * the light rig evaluation). Omitted/empty hides all cone meshes;
+   * cones live in this editor-only overlay group, never in
+   * `DocumentScene.root`, so captures (fresh scenes) never see them.
+   */
+  typedSpots?: readonly TypedSpotConeInput[]
   /** Preview position for the selected point (drag sample); null = committed. */
   previewPosition?: Vec3 | null
   /** Move the proxy to the committed/preview position (false while dragging). */
@@ -272,6 +284,16 @@ export interface PointLightGizmoSyncInput {
 export interface PointLightGizmoSyncResult {
   selectedId: string | null
   gizmoVisible: boolean
+}
+
+/** One evaluated spot cone to draw (world apex + unit direction). */
+export interface TypedSpotConeInput {
+  id: string
+  apex: Vec3
+  direction: Vec3
+  outerAngleDegrees: number
+  innerAngleDegrees?: number
+  range: number
 }
 
 /**
@@ -308,6 +330,35 @@ export class PointLightGizmoOverlay {
     opacity: 0.35,
   })
   private readonly markerMeshes = new Map<string, THREE.Mesh>()
+  // R04 cone geometry: unit open cone, apex at the origin opening
+  // toward local -Y (base circle radius 1 at y = -1). Per-spot object
+  // scale (radiusAtRange, range, radiusAtRange) + orientation -Y ->
+  // evaluated direction reproduces the exact cone; shared arrays.
+  private readonly coneGeometry = (() => {
+    const geometry = new THREE.CylinderGeometry(0, 1, 1, 24, 1, true)
+    geometry.translate(0, -0.5, 0)
+    return geometry
+  })()
+  private readonly coneMaterial = new THREE.MeshBasicMaterial({
+    color: 0xffc857,
+    wireframe: true,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.35,
+    side: THREE.DoubleSide,
+  })
+  private readonly coneInnerMaterial = new THREE.MeshBasicMaterial({
+    color: 0xffc857,
+    wireframe: true,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.18,
+    side: THREE.DoubleSide,
+  })
+  private readonly coneMeshes = new Map<
+    string,
+    { outer: THREE.Mesh; inner: THREE.Mesh | null }
+  >()
   private disposed = false
 
   constructor() {
@@ -333,7 +384,9 @@ export class PointLightGizmoOverlay {
     const hidden: PointLightGizmoSyncResult = { selectedId: null, gizmoVisible: false }
     if (this.disposed) return hidden
     const selectedId = resolveSelectedPointLightId(input.lights, input.selectedId)
-    const visible = input.helpersVisible !== false && input.lights.length > 0
+    const visible =
+      input.helpersVisible !== false &&
+      (input.lights.length > 0 || (input.typedSpots?.length ?? 0) > 0)
     this.group.visible = visible
     // Markers reconcile even while hidden (group invisible), so counts
     // stay stable across helper toggles; picking checks visibility.
@@ -366,6 +419,8 @@ export class PointLightGizmoOverlay {
       mesh.visible = true
     }
 
+    this.syncTypedSpotCones(input.typedSpots ?? [], visible)
+
     const preview = input.previewPosition ?? null
     const showRange =
       visible &&
@@ -384,6 +439,102 @@ export class PointLightGizmoOverlay {
       setProxyWorldPosition(this.proxy, preview ?? selectedLight.position)
     }
     return { selectedId, gizmoVisible: visible && selectedId !== null }
+  }
+
+  /**
+   * R04: reconcile evaluated spot cone meshes (outer always, inner
+   * when a valid smaller cone exists). Invalid rows (non-finite apex/
+   * direction, non-positive range, outer outside (0, 90)) draw nothing.
+   * Cones are non-pickable wireframes in this editor-only group.
+   */
+  private syncTypedSpotCones(
+    spots: readonly TypedSpotConeInput[],
+    groupVisible: boolean,
+  ): void {
+    const liveIds = new Set<string>()
+    for (const spot of spots) {
+      if (
+        !isFiniteVec3(spot.apex) ||
+        !isFiniteVec3(spot.direction) ||
+        !Number.isFinite(spot.range) ||
+        spot.range <= 0 ||
+        !Number.isFinite(spot.outerAngleDegrees) ||
+        spot.outerAngleDegrees <= 0 ||
+        spot.outerAngleDegrees >= 90
+      ) {
+        continue
+      }
+      const direction = new THREE.Vector3(
+        spot.direction.x,
+        spot.direction.y,
+        spot.direction.z,
+      )
+      if (direction.lengthSq() <= 1e-12) continue
+      direction.normalize()
+      liveIds.add(spot.id)
+      let entry = this.coneMeshes.get(spot.id)
+      if (entry === undefined) {
+        const outer = new THREE.Mesh(this.coneGeometry, this.coneMaterial)
+        outer.name = `TypedSpotCone-${spot.id}`
+        outer.renderOrder = 11
+        outer.userData.typedLampId = spot.id
+        outer.raycast = (): void => undefined
+        this.group.add(outer)
+        entry = { outer, inner: null }
+        this.coneMeshes.set(spot.id, entry)
+      }
+      const place = (
+        mesh: THREE.Mesh,
+        angleDegrees: number,
+      ): void => {
+        const radius =
+          Math.tan((angleDegrees * Math.PI) / 180) * spot.range
+        mesh.position.set(spot.apex.x, spot.apex.y, spot.apex.z)
+        mesh.quaternion.setFromUnitVectors(
+          new THREE.Vector3(0, -1, 0),
+          direction,
+        )
+        mesh.scale.set(radius, spot.range, radius)
+        mesh.visible = groupVisible
+      }
+      place(entry.outer, spot.outerAngleDegrees)
+      const innerAngle = spot.innerAngleDegrees
+      if (
+        innerAngle !== undefined &&
+        Number.isFinite(innerAngle) &&
+        innerAngle > 0 &&
+        innerAngle < spot.outerAngleDegrees
+      ) {
+        if (entry.inner === null) {
+          const inner = new THREE.Mesh(
+            this.coneGeometry,
+            this.coneInnerMaterial,
+          )
+          inner.name = `TypedSpotCone-${spot.id}-inner`
+          inner.renderOrder = 11
+          inner.userData.typedLampId = spot.id
+          inner.raycast = (): void => undefined
+          this.group.add(inner)
+          entry.inner = inner
+        }
+        place(entry.inner, innerAngle)
+      } else if (entry.inner !== null) {
+        this.group.remove(entry.inner)
+        entry.inner = null
+      }
+    }
+    for (const [id, entry] of [...this.coneMeshes]) {
+      if (!liveIds.has(id)) {
+        this.group.remove(entry.outer)
+        if (entry.inner !== null) this.group.remove(entry.inner)
+        this.coneMeshes.delete(id)
+      }
+    }
+  }
+
+  /** Cone mesh ids currently drawn (outer boundaries), insertion order. */
+  typedSpotConeIds(): string[] {
+    return [...this.coneMeshes.keys()]
   }
 
   /** Point id for a marker hit (walks parents), else null. */
@@ -422,12 +573,16 @@ export class PointLightGizmoOverlay {
     // Shared resources also owned directly (range sphere may be detached).
     geometries.add(this.markerGeometry)
     geometries.add(this.rangeGeometry)
+    geometries.add(this.coneGeometry)
     materials.add(this.markerMaterial)
     materials.add(this.markerSelectedMaterial)
     materials.add(this.rangeMaterial)
+    materials.add(this.coneMaterial)
+    materials.add(this.coneInnerMaterial)
     for (const g of geometries) g.dispose()
     for (const m of materials) m.dispose()
     this.markerMeshes.clear()
+    this.coneMeshes.clear()
     this.group.clear()
     this.group.visible = false
   }

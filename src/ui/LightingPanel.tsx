@@ -2,7 +2,10 @@
  * Accessible lighting panel (P01), continuous-edit gestures (P03).
  *
  * One disclosure consolidating the former toolbar Light group, glow and
- * the dithered-lighting toggle. Sections: Shading, Sun, Ambient, Points.
+ * the dithered-lighting toggle. Sections: Shading, Sun, Ambient, Points,
+ * plus the opt-in Cinematic lamps (R04), Local fog (R07, 3.21),
+ * Cinematic tone (R05, 3.14) and Seeded particles (R10, 3.24) sections
+ * rendered only when their props are supplied.
  * Open state is local to this component (transient, never persisted);
  * committed values are controlled by App via `patchPresentation`.
  * Escape closes the panel and returns focus to the disclosure toggle.
@@ -61,8 +64,12 @@ import {
   type KeyboardEvent,
 } from 'react'
 import type {
+  CinematicToneRecord,
+  ContactAORecord,
   GrainRecord,
+  LocalFogVolumesConfig,
   ProjectPresentationPatch,
+  SeededParticlesConfig,
 } from '../editor/document'
 import {
   GRAIN_BANDS_RANGE,
@@ -70,7 +77,11 @@ import {
   GRAIN_STRENGTH_PERCENT_RANGE,
   LIGHT_RIG_PRESET_IDS,
   SHADING_LOOK_PRESET_IDS,
+  TYPED_LAMP_PRESET_IDS,
+  activeLocalTypedLampCount,
   addPointLightPatch,
+  buildTypedLampPatch,
+  canAddTypedLamp,
   ambientLightPatch,
   canAddPointLight,
   directionalLightPatch,
@@ -93,19 +104,37 @@ import {
   resolveLightRig,
   resolveShadingLook,
   rgbToHex,
+  seededParticleFieldPlaceholder,
   shadingLookPatch,
   toggleGlowPatch,
   updatePointLightPatch,
   updatePointLightPositionPatch,
+  typedLampConePreview,
   withoutPointLightDrafts,
+  withoutTypedLampDrafts,
   type LightRigId,
+  type LocalFogConfigControlPatch,
+  type LocalFogVolumeControlPatch,
+  type CinematicToneControlPatch,
+  type ContactAOControlPatch,
+  type SeededParticleEmitterControlPatch,
+  type SeededParticleEmitterNumberField,
+  type SeededParticlesConfigControlPatch,
   type LightRigPresetId,
   type LightingControlValues,
   type LightingPanelDisclosureState,
   type PointLightPlacementContext,
   type ShadingLookId,
   type ShadingLookPresetId,
+  type TypedLampControlPatch,
+  type TypedLampCreateInput,
+  type TypedLampInspectionDisplayRow,
 } from './lightingControls'
+import {
+  MAX_LOCAL_LIGHT_SLOTS,
+  type TypedLightKind,
+  type TypedLightRecord,
+} from '../editor/typedLights'
 import {
   parseLightGestureNumber,
   type LightGestureController,
@@ -178,6 +207,107 @@ export interface LightingPanelProps {
    */
   selectedPointLightId?: string | null
   onSelectedPointLightChange?: (id: string | null) => void
+  /**
+   * Typed cinematic lamps (R04, opt-in section). Rendered only when
+   * `typedLights` is supplied (even empty); omitting it keeps the
+   * legacy panel byte-identical. Callbacks are optional: without them
+   * the section is a read-only sampled display. Hosts commit through
+   * the same pure transitions as the DSL (`lampAuthoring.ts`), one
+   * undo step per discrete edit.
+   */
+  typedLights?: readonly TypedLightRecord[]
+  /** Parent/aim node choices for attach/aim selects (id + label). */
+  lampNodeOptions?: readonly { id: string; label: string }[]
+  /** Sampled readback rows (world direction/slot/fallback) by lamp id. */
+  lampInspectionRows?: readonly TypedLampInspectionDisplayRow[]
+  onCreateTypedLamp?: (input: TypedLampCreateInput) => void
+  onPatchTypedLamp?: (lampId: string, patch: TypedLampControlPatch) => void
+  onAttachTypedLamp?: (lampId: string, parentNodeId: string | null) => void
+  onAimTypedLamp?: (lampId: string, targetNodeId: string | null) => void
+  onRemoveTypedLamp?: (lampId: string) => void
+  onConvertLegacyTypedLamp?: (legacyId: string, kind: 'point' | 'spot') => void
+  /**
+   * Sampled slot accounting for the section header (R04 repair): when
+   * supplied, the header shows EVALUATED counts (keyed enabled lanes
+   * applied at the sample); otherwise it shows authored counts.
+   */
+  lampInspectionSummary?: {
+    localSlotsUsed: number
+    localSlotCapacity: number
+    legacyPointCount: number
+  } | null
+  /** Active animation clip id for light-lane keying (null = no clip). */
+  lampActiveClipId?: string | null
+  /** Current sample frame for light-lane keying. */
+  lampSampleFrame?: number
+  /** Key one light-lane property at the active sample (host commits). */
+  onKeyTypedLamp?: (
+    lampId: string,
+    property: string,
+    value: number | boolean | readonly [number, number, number],
+  ) => void
+  /**
+   * Authored local fog volumes (R07, opt-in section). Rendered only
+   * when `localFogVolumes` is supplied (even null = no config yet);
+   * omitting it keeps the legacy panel byte-identical. Callbacks are
+   * optional: without them the section is a read-only display. Hosts
+   * recompute the whole-config patch from the current document
+   * inside their session apply (one undo step, stale-safe) via the
+   * `lightingControls` builders.
+   */
+  localFogVolumes?: LocalFogVolumesConfig | null
+  onPatchLocalFogVolume?: (
+    volumeId: string,
+    patch: LocalFogVolumeControlPatch,
+  ) => void
+  onPatchLocalFogConfig?: (patch: LocalFogConfigControlPatch) => void
+  /**
+   * Authored cinematic tone record (R05, opt-in section). Rendered
+   * only when `cinematicTone` is supplied (even null = no record yet;
+   * the first field edit creates one); omitting it keeps the legacy
+   * panel byte-identical. `onPatchCinematicTone` receives one-field
+   * changes (hosts recompute the whole-record patch from the current
+   * document inside their session apply, one undo step, stale-safe)
+   * or `null` to clear the record. Without the callback the section
+   * is a read-only display.
+   */
+  cinematicTone?: CinematicToneRecord | null
+  onPatchCinematicTone?: (
+    patch: CinematicToneControlPatch | null,
+  ) => void
+  /**
+   * Authored seeded-particles config (R10, opt-in section). Rendered
+   * only when `seededParticles` is supplied (even null = no config
+   * yet); omitting it keeps the legacy panel byte-identical. The
+   * section edits the enabled flag, preset and numeric fields of
+   * emitters that already exist — emitter creation/removal and
+   * geometry/parent binding stay DSL-only. Callbacks are optional:
+   * without them the section is a read-only display. Hosts recompute
+   * the whole-config patch from the current document inside their
+   * session apply (one undo step, stale-safe) via the
+   * `lightingControls` builders.
+   */
+  seededParticles?: SeededParticlesConfig | null
+  onPatchSeededParticleEmitter?: (
+    emitterId: string,
+    patch: SeededParticleEmitterControlPatch,
+  ) => void
+  onPatchSeededParticlesConfig?: (
+    patch: SeededParticlesConfigControlPatch,
+  ) => void
+  /**
+   * Authored contact-AO record (R09, opt-in section). Rendered only
+   * when `contactAO` is supplied (even null = no record yet);
+   * omitting it keeps the legacy panel byte-identical. The section
+   * edits the master/screen/contact/bake toggles and the radius +
+   * strength fields; bake badges/action stay deferred (evidence
+   * 3.25). Callback optional: without it the section is read-only.
+   * Hosts recompute the whole-record patch via the
+   * `lightingControls` builders (App threading is the filed
+   * follow-up in evidence 3.25 — App.tsx is outside this bead).
+   */
+  contactAO?: ContactAORecord | null
+  onPatchContactAO?: (patch: ContactAOControlPatch | null) => void
 }
 
 const LIGHT_RIG_LABELS: Record<LightRigId, string> = {
@@ -279,6 +409,29 @@ export default function LightingPanel({
   selectedPointLightId,
   onSelectedPointLightChange,
   directionSpace,
+  typedLights,
+  lampNodeOptions,
+  lampInspectionRows,
+  onCreateTypedLamp,
+  onPatchTypedLamp,
+  onAttachTypedLamp,
+  onAimTypedLamp,
+  onRemoveTypedLamp,
+  onConvertLegacyTypedLamp,
+  lampInspectionSummary,
+  lampActiveClipId,
+  lampSampleFrame,
+  onKeyTypedLamp,
+  localFogVolumes,
+  onPatchLocalFogVolume,
+  onPatchLocalFogConfig,
+  cinematicTone,
+  onPatchCinematicTone,
+  seededParticles,
+  onPatchSeededParticleEmitter,
+  onPatchSeededParticlesConfig,
+  contactAO,
+  onPatchContactAO,
 }: LightingPanelProps) {
   // L05 basis: the saved direction vector is interpreted in this
   // basis everywhere below (XYZ fields and SunControl angles edit the
@@ -330,6 +483,81 @@ export default function LightingPanel({
       onSelectedPointLightChange?.(id)
     }
   }
+  // R04 typed-lamp section session state (never persisted): selected
+  // lamp for the row highlight and the parent chosen for new lamps.
+  const [sessionSelectedTypedLampId, setSessionSelectedTypedLampId] =
+    useState<string | null>(null)
+  const [newTypedLampParentId, setNewTypedLampParentId] = useState('')
+  const showTypedLamps = typedLights !== undefined
+  const showLocalFog = localFogVolumes !== undefined
+  const showCinematicTone = cinematicTone !== undefined
+  const showSeededParticles = seededParticles !== undefined
+  const showContactAO = contactAO !== undefined
+  const contactAODisabled = disabled || onPatchContactAO === undefined
+  // Contact-AO numeric fields (minimal section): radii + strengths in
+  // record order; placeholders are the library defaults.
+  const contactAONumberFields: ReadonlyArray<{
+    field: 'radiusMeters' | 'contactRadiusMeters' | 'aoStrength' | 'ambientStrength'
+    slug: string
+    label: string
+    min: number
+    max: number
+    step: number
+    placeholder: string
+  }> = [
+    { field: 'radiusMeters', slug: 'radius-meters', label: 'radius (m)', min: 0, max: 5, step: 0.05, placeholder: '0.5' },
+    { field: 'contactRadiusMeters', slug: 'contact-radius-meters', label: 'contact radius (m)', min: 0, max: 2, step: 0.05, placeholder: '0.2' },
+    { field: 'aoStrength', slug: 'ao-strength', label: 'AO strength', min: 0, max: 1, step: 0.05, placeholder: '1' },
+    { field: 'ambientStrength', slug: 'ambient-strength', label: 'ambient strength', min: 0, max: 1, step: 0.05, placeholder: '1' },
+  ]
+  // Seeded-particle numeric emitter fields in record order; ranges are
+  // the document domains (the builders re-validate before patching).
+  const seededParticleNumberFields: ReadonlyArray<{
+    field: SeededParticleEmitterNumberField
+    slug: string
+    label: string
+    min: number
+    max: number
+    step: number
+  }> = [
+    { field: 'spawnRate', slug: 'spawn-rate', label: 'spawn rate', min: 0, max: 256, step: 1 },
+    { field: 'lifetimeSeconds', slug: 'lifetime', label: 'lifetime', min: 0, max: 30, step: 0.1 },
+    { field: 'drag', slug: 'drag', label: 'drag', min: 0, max: 20, step: 0.05 },
+    { field: 'peakAlpha', slug: 'peak-alpha', label: 'peak alpha', min: 0, max: 1, step: 0.05 },
+    { field: 'startSize', slug: 'start-size', label: 'start size', min: 0, max: 100, step: 0.01 },
+    { field: 'endSize', slug: 'end-size', label: 'end size', min: 0, max: 100, step: 0.01 },
+  ]
+  const cinematicToneDisabled =
+    disabled || onPatchCinematicTone === undefined
+  // Cinematic tone numeric fields in record order; placeholders are
+  // the library defaults (`DEFAULT_CINEMATIC_TONE` in
+  // `viewport/cinematicTone.ts`).
+  const cinematicToneNumberFields: ReadonlyArray<{
+    field:
+      | 'blackPoint'
+      | 'shadowFloor'
+      | 'exposure'
+      | 'shoulder'
+      | 'bands'
+      | 'strength'
+      | 'cellPx'
+      | 'restCellSize'
+    slug: string
+    label: string
+    min: number
+    max: number
+    step: number
+    placeholder: string
+  }> = [
+    { field: 'blackPoint', slug: 'black-point', label: 'black point', min: 0, max: 0.999, step: 0.01, placeholder: '0' },
+    { field: 'shadowFloor', slug: 'shadow-floor', label: 'shadow floor', min: 0, max: 1, step: 0.05, placeholder: '0' },
+    { field: 'exposure', slug: 'exposure', label: 'exposure', min: 0, max: 32, step: 0.1, placeholder: '1' },
+    { field: 'shoulder', slug: 'shoulder', label: 'shoulder', min: 0, max: 1, step: 0.05, placeholder: '1' },
+    { field: 'bands', slug: 'bands', label: 'bands', min: 2, max: 32, step: 1, placeholder: '8' },
+    { field: 'strength', slug: 'strength', label: 'strength', min: 0, max: 1, step: 0.05, placeholder: '1' },
+    { field: 'cellPx', slug: 'cell-px', label: 'cell size', min: 1, max: 16, step: 1, placeholder: '2' },
+    { field: 'restCellSize', slug: 'rest-cell-size', label: 'rest cell size', min: 0, max: 10, step: 0.01, placeholder: '0.015625' },
+  ]
   const gestureTokenRef = useRef<LightGestureToken | null>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
   // Containing block for the absolute panel; measured on open/resize so
@@ -546,6 +774,17 @@ export default function LightingPanel({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [values.pointLights, effectiveSelectedPointLightId])
+
+  // R04: a removed typed lamp can never stay selected (mirrors L04).
+  useEffect(() => {
+    if (
+      sessionSelectedTypedLampId !== null &&
+      typedLights !== undefined &&
+      !typedLights.some((light) => light.id === sessionSelectedTypedLampId)
+    ) {
+      setSessionSelectedTypedLampId(null)
+    }
+  }, [typedLights, sessionSelectedTypedLampId])
 
   const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isLightingPanelEscapeKey(event.key)) {
@@ -1344,6 +1583,795 @@ export default function LightingPanel({
               + Point
             </button>
           </fieldset>
+
+          {showTypedLamps && (
+            <fieldset className="lighting-panel-section">
+              <legend>Cinematic lamps</legend>
+              <span data-typed-lamp-slots="">
+                {lampInspectionSummary != null
+                  ? `${lampInspectionSummary.localSlotsUsed}/${lampInspectionSummary.localSlotCapacity} local slots (sampled, ${lampInspectionSummary.legacyPointCount} legacy)`
+                  : `${values.pointLights.length + activeLocalTypedLampCount(typedLights)}/${MAX_LOCAL_LIGHT_SLOTS} local slots (authored)`}
+              </span>
+              {typedLights.map((lamp) => {
+                const sampled = lampInspectionRows?.find(
+                  (row) => row.id === lamp.id,
+                )
+                const cone = typedLampConePreview(lamp)
+                const patchWith = (changes: TypedLampControlPatch): void => {
+                  const patch = buildTypedLampPatch(lamp, changes)
+                  if (patch !== null) onPatchTypedLamp?.(lamp.id, patch)
+                }
+                const controlDisabled = disabled || onPatchTypedLamp === undefined
+                return (
+                  <span
+                    key={lamp.id}
+                    className="lighting-point-row"
+                    data-typed-lamp={lamp.id}
+                    data-typed-lamp-kind={lamp.kind}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={sessionSelectedTypedLampId === lamp.id}
+                      aria-label={`Select typed lamp ${lamp.id}`}
+                      data-typed-lamp-select={lamp.id}
+                      disabled={disabled}
+                      onClick={() =>
+                        setSessionSelectedTypedLampId(
+                          sessionSelectedTypedLampId === lamp.id ? null : lamp.id,
+                        )
+                      }
+                    >
+                      Select
+                    </button>
+                    <span data-typed-lamp-name={lamp.id}>
+                      {lamp.name ?? lamp.id}
+                    </span>
+                    <button
+                      type="button"
+                      aria-pressed={lamp.enabled}
+                      aria-label={`Typed lamp ${lamp.id} enabled`}
+                      data-typed-lamp-enabled={lamp.id}
+                      disabled={controlDisabled}
+                      onClick={() => patchWith({ enabled: !lamp.enabled })}
+                    >
+                      On
+                    </button>
+                    <input
+                      type="color"
+                      aria-label={`Typed lamp ${lamp.id} color`}
+                      data-typed-lamp-color={lamp.id}
+                      disabled={controlDisabled}
+                      value={rgbToHex(lamp.color)}
+                      onChange={(event) => {
+                        const rgb = hexToRgb(event.target.value)
+                        if (rgb !== null) patchWith({ color: rgb })
+                      }}
+                    />
+                    <input
+                      type="number"
+                      aria-label={`Typed lamp ${lamp.id} intensity`}
+                      data-typed-lamp-intensity={lamp.id}
+                      min={0}
+                      step={0.1}
+                      disabled={controlDisabled}
+                      value={lamp.intensity}
+                      onChange={(event) => {
+                        const intensity = parseLightGestureNumber(event.target.value)
+                        if (intensity !== null) patchWith({ intensity })
+                      }}
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Key intensity for typed lamp ${lamp.id}`}
+                      data-typed-lamp-key-intensity={lamp.id}
+                      disabled={
+                        disabled ||
+                        onKeyTypedLamp === undefined ||
+                        lampActiveClipId == null ||
+                        lampSampleFrame === undefined
+                      }
+                      onClick={() =>
+                        onKeyTypedLamp?.(lamp.id, 'intensity', lamp.intensity)
+                      }
+                    >
+                      Key
+                    </button>
+                    {lamp.kind !== 'directional' && (
+                      <input
+                        type="number"
+                        aria-label={`Typed lamp ${lamp.id} range`}
+                        data-typed-lamp-range={lamp.id}
+                        min={0}
+                        step={0.5}
+                        disabled={controlDisabled}
+                        value={lamp.range}
+                        onChange={(event) => {
+                          const range = parseLightGestureNumber(event.target.value)
+                          if (range !== null) patchWith({ range })
+                        }}
+                      />
+                    )}
+                    {lamp.kind === 'spot' && (
+                      <>
+                        <input
+                          type="number"
+                          aria-label={`Typed lamp ${lamp.id} inner angle`}
+                          data-typed-lamp-inner={lamp.id}
+                          min={0}
+                          max={89.999}
+                          step={1}
+                          disabled={controlDisabled}
+                          value={lamp.innerAngleDegrees}
+                          onChange={(event) => {
+                            const innerAngleDegrees = parseLightGestureNumber(
+                              event.target.value,
+                            )
+                            if (innerAngleDegrees !== null) {
+                              patchWith({ innerAngleDegrees })
+                            }
+                          }}
+                        />
+                        <input
+                          type="number"
+                          aria-label={`Typed lamp ${lamp.id} outer angle`}
+                          data-typed-lamp-outer={lamp.id}
+                          min={0}
+                          max={89.999}
+                          step={1}
+                          disabled={controlDisabled}
+                          value={lamp.outerAngleDegrees}
+                          onChange={(event) => {
+                            const outerAngleDegrees = parseLightGestureNumber(
+                              event.target.value,
+                            )
+                            if (outerAngleDegrees !== null) {
+                              patchWith({ outerAngleDegrees })
+                            }
+                          }}
+                        />
+                        {cone !== null && (
+                          <span
+                            data-typed-lamp-cone-preview={lamp.id}
+                            data-cone-radius-at-range={String(cone.radiusAtRange)}
+                            data-cone-inner-radius-at-range={String(
+                              cone.innerRadiusAtRange,
+                            )}
+                            data-cone-range={String(cone.range)}
+                          >
+                            cone r={cone.radiusAtRange.toFixed(2)} (inner{' '}
+                            {cone.innerRadiusAtRange.toFixed(2)}) @ {cone.range}m
+                          </span>
+                        )}
+                      </>
+                    )}
+                    {lamp.kind === 'rectangular' && (
+                      <>
+                        <input
+                          type="number"
+                          aria-label={`Typed lamp ${lamp.id} width`}
+                          data-typed-lamp-width={lamp.id}
+                          min={0}
+                          step={0.5}
+                          disabled={controlDisabled}
+                          value={lamp.width}
+                          onChange={(event) => {
+                            const width = parseLightGestureNumber(event.target.value)
+                            if (width !== null) patchWith({ width })
+                          }}
+                        />
+                        <input
+                          type="number"
+                          aria-label={`Typed lamp ${lamp.id} height`}
+                          data-typed-lamp-height={lamp.id}
+                          min={0}
+                          step={0.5}
+                          disabled={controlDisabled}
+                          value={lamp.height}
+                          onChange={(event) => {
+                            const height = parseLightGestureNumber(event.target.value)
+                            if (height !== null) patchWith({ height })
+                          }}
+                        />
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      aria-pressed={lamp.shadowEnabled ?? false}
+                      aria-label={`Typed lamp ${lamp.id} shadow`}
+                      data-typed-lamp-shadow={lamp.id}
+                      disabled={controlDisabled}
+                      onClick={() =>
+                        patchWith({ shadowEnabled: !(lamp.shadowEnabled ?? false) })
+                      }
+                    >
+                      Shadow
+                    </button>
+                    <input
+                      type="number"
+                      aria-label={`Typed lamp ${lamp.id} shadow weight`}
+                      data-typed-lamp-shadow-weight={lamp.id}
+                      min={0}
+                      max={1}
+                      step={0.1}
+                      disabled={controlDisabled}
+                      value={lamp.shadowWeight ?? ''}
+                      placeholder="full"
+                      onChange={(event) => {
+                        const shadowWeight = parseLightGestureNumber(event.target.value)
+                        if (shadowWeight !== null) patchWith({ shadowWeight })
+                      }}
+                    />
+                    <select
+                      aria-label={`Typed lamp ${lamp.id} preset patch`}
+                      data-typed-lamp-preset={lamp.id}
+                      disabled={controlDisabled}
+                      value=""
+                      onChange={(event) => {
+                        if (event.target.value !== '') {
+                          patchWith({ preset: event.target.value })
+                        }
+                      }}
+                    >
+                      <option value="">Named patch…</option>
+                      {TYPED_LAMP_PRESET_IDS.map((preset) => (
+                        <option key={preset} value={preset}>
+                          {preset}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label={`Typed lamp ${lamp.id} parent`}
+                      data-typed-lamp-parent={lamp.id}
+                      disabled={disabled || onAttachTypedLamp === undefined}
+                      value={lamp.parentNodeId ?? ''}
+                      onChange={(event) =>
+                        onAttachTypedLamp?.(
+                          lamp.id,
+                          event.target.value === '' ? null : event.target.value,
+                        )
+                      }
+                    >
+                      <option value="">World</option>
+                      {(lampNodeOptions ?? []).map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label={`Typed lamp ${lamp.id} aim target`}
+                      data-typed-lamp-aim={lamp.id}
+                      disabled={disabled || onAimTypedLamp === undefined}
+                      value={lamp.aimTargetNodeId ?? ''}
+                      onChange={(event) =>
+                        onAimTypedLamp?.(
+                          lamp.id,
+                          event.target.value === '' ? null : event.target.value,
+                        )
+                      }
+                    >
+                      <option value="">Free rotation</option>
+                      {(lampNodeOptions ?? []).map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    {sampled !== undefined && (
+                      <span data-typed-lamp-sampled={lamp.id}>
+                        dir{' '}
+                        {sampled.direction === null
+                          ? 'unresolved'
+                          : `${sampled.direction.x.toFixed(2)},${sampled.direction.y.toFixed(2)},${sampled.direction.z.toFixed(2)}`}{' '}
+                        slot{' '}
+                        {sampled.localSlotIndex !== null
+                          ? String(sampled.localSlotIndex)
+                          : sampled.directionalSlotIndex !== null
+                            ? `dir-${sampled.directionalSlotIndex}`
+                            : 'none'}
+                        {sampled.aiming ? ' aiming' : ''}
+                        {sampled.fallbackCodes.length > 0
+                          ? ` fallback ${sampled.fallbackCodes.join(',')}`
+                          : ''}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Remove typed lamp ${lamp.id}`}
+                      data-typed-lamp-remove={lamp.id}
+                      disabled={disabled || onRemoveTypedLamp === undefined}
+                      onClick={() => {
+                        setDrafts((current) =>
+                          withoutTypedLampDrafts(current, lamp.id),
+                        )
+                        if (sessionSelectedTypedLampId === lamp.id) {
+                          setSessionSelectedTypedLampId(null)
+                        }
+                        onRemoveTypedLamp?.(lamp.id)
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                )
+              })}
+              <span className="lighting-point-row">
+                <select
+                  aria-label="New typed lamp parent"
+                  data-typed-lamp-new-parent=""
+                  disabled={disabled || onCreateTypedLamp === undefined}
+                  value={newTypedLampParentId}
+                  onChange={(event) => setNewTypedLampParentId(event.target.value)}
+                >
+                  <option value="">World</option>
+                  {(lampNodeOptions ?? []).map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                {(
+                  [
+                    ['spot', '+ Searchlight'],
+                    ['point', '+ Lantern'],
+                    ['directional', '+ Directional'],
+                    ['rectangular', '+ Panel'],
+                  ] as readonly (readonly [TypedLightKind, string])[]
+                ).map(([kind, label]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    data-typed-lamp-add={kind}
+                    disabled={
+                      disabled ||
+                      onCreateTypedLamp === undefined ||
+                      !canAddTypedLamp(
+                        typedLights,
+                        values.pointLights.length,
+                        kind,
+                      )
+                    }
+                    onClick={() =>
+                      onCreateTypedLamp?.({
+                        kind,
+                        parentNodeId:
+                          newTypedLampParentId === '' ? null : newTypedLampParentId,
+                      })
+                    }
+                  >
+                    {label}
+                  </button>
+                ))}
+              </span>
+              {values.pointLights.map((light) => (
+                <span key={light.id} className="lighting-point-row">
+                  <span data-typed-lamp-legacy={light.id}>{light.id}</span>
+                  {(['point', 'spot'] as const).map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      aria-label={`Convert legacy light ${light.id} to typed ${kind}`}
+                      data-typed-lamp-convert={light.id}
+                      data-typed-lamp-convert-kind={kind}
+                      disabled={disabled || onConvertLegacyTypedLamp === undefined}
+                      onClick={() => onConvertLegacyTypedLamp?.(light.id, kind)}
+                    >
+                      Convert {kind}
+                    </button>
+                  ))}
+                </span>
+              ))}
+            </fieldset>
+          )}
+
+          {showLocalFog && (
+            <fieldset className="lighting-panel-section">
+              <legend>Local fog</legend>
+              {localFogVolumes == null ? (
+                <span data-local-fog-empty="">No local fog volumes</span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={localFogVolumes.enabled ?? true}
+                    aria-label="Local fog volumes enabled"
+                    data-local-fog-enabled=""
+                    disabled={disabled || onPatchLocalFogConfig === undefined}
+                    onClick={() =>
+                      onPatchLocalFogConfig?.({
+                        enabled: !(localFogVolumes.enabled ?? true),
+                      })
+                    }
+                  >
+                    On
+                  </button>
+                  {(localFogVolumes.volumes ?? []).map((volume) => {
+                    const patchVolume = (
+                      changes: LocalFogVolumeControlPatch,
+                    ): void => {
+                      onPatchLocalFogVolume?.(volume.id, changes)
+                    }
+                    const controlDisabled =
+                      disabled || onPatchLocalFogVolume === undefined
+                    return (
+                      <span
+                        key={volume.id}
+                        className="lighting-point-row"
+                        data-local-fog-volume={volume.id}
+                        data-local-fog-kind={volume.kind}
+                      >
+                        <span data-local-fog-volume-name={volume.id}>
+                          {volume.id}
+                        </span>
+                        <button
+                          type="button"
+                          aria-pressed={volume.enabled ?? true}
+                          aria-label={`Local fog volume ${volume.id} enabled`}
+                          data-local-fog-volume-enabled={volume.id}
+                          disabled={controlDisabled}
+                          onClick={() =>
+                            patchVolume({ enabled: !(volume.enabled ?? true) })
+                          }
+                        >
+                          On
+                        </button>
+                        <input
+                          type="number"
+                          aria-label={`Local fog volume ${volume.id} density`}
+                          data-local-fog-density={volume.id}
+                          min={0}
+                          max={4}
+                          step={0.01}
+                          disabled={controlDisabled}
+                          value={volume.density ?? ''}
+                          placeholder="0.08"
+                          onChange={(event) => {
+                            const density = parseLightGestureNumber(
+                              event.target.value,
+                            )
+                            if (density !== null) patchVolume({ density })
+                          }}
+                        />
+                        <input
+                          type="number"
+                          aria-label={`Local fog volume ${volume.id} softness`}
+                          data-local-fog-softness={volume.id}
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          disabled={controlDisabled}
+                          value={volume.softness ?? ''}
+                          placeholder="0.25"
+                          onChange={(event) => {
+                            const softness = parseLightGestureNumber(
+                              event.target.value,
+                            )
+                            if (softness !== null) patchVolume({ softness })
+                          }}
+                        />
+                        {volume.kind === 'cone' && (
+                          <input
+                            type="number"
+                            aria-label={`Local fog volume ${volume.id} range`}
+                            data-local-fog-range={volume.id}
+                            min={0}
+                            step={0.5}
+                            disabled={controlDisabled}
+                            value={volume.range ?? ''}
+                            placeholder={
+                              volume.lightId ? 'lamp range' : undefined
+                            }
+                            onChange={(event) => {
+                              const range = parseLightGestureNumber(
+                                event.target.value,
+                              )
+                              if (range !== null) patchVolume({ range })
+                            }}
+                          />
+                        )}
+                      </span>
+                    )
+                  })}
+                </>
+              )}
+            </fieldset>
+          )}
+
+          {showCinematicTone && (
+            <fieldset className="lighting-panel-section">
+              <legend>Cinematic tone</legend>
+              <button
+                type="button"
+                aria-pressed={cinematicTone?.enabled ?? true}
+                aria-label="Cinematic tone enabled"
+                data-cinematic-tone-enabled=""
+                disabled={cinematicToneDisabled}
+                onClick={() =>
+                  onPatchCinematicTone?.({
+                    enabled: !(cinematicTone?.enabled ?? true),
+                  })
+                }
+              >
+                On
+              </button>
+              {cinematicTone != null && (
+                <button
+                  type="button"
+                  aria-label="Clear cinematic tone"
+                  data-cinematic-tone-clear=""
+                  disabled={cinematicToneDisabled}
+                  onClick={() => onPatchCinematicTone?.(null)}
+                >
+                  Clear
+                </button>
+              )}
+              {cinematicToneNumberFields.map((field) => (
+                <input
+                  key={field.slug}
+                  type="number"
+                  aria-label={`Cinematic tone ${field.label}`}
+                  data-cinematic-tone={field.slug}
+                  min={field.min}
+                  max={field.max}
+                  step={field.step}
+                  disabled={cinematicToneDisabled}
+                  value={cinematicTone?.[field.field] ?? ''}
+                  placeholder={field.placeholder}
+                  onChange={(event) => {
+                    const parsed = parseLightGestureNumber(
+                      event.target.value,
+                    )
+                    if (parsed !== null) {
+                      const changes: CinematicToneControlPatch = {}
+                      ;(changes as Record<string, number>)[field.field] =
+                        parsed
+                      onPatchCinematicTone?.(changes)
+                    }
+                  }}
+                />
+              ))}
+              <select
+                aria-label="Cinematic tone cell anchoring"
+                data-cinematic-tone-anchor=""
+                disabled={cinematicToneDisabled}
+                value={cinematicTone?.anchor ?? 'rest'}
+                onChange={(event) =>
+                  onPatchCinematicTone?.({
+                    anchor: event.target.value as 'rest' | 'screen',
+                  })
+                }
+              >
+                <option value="rest">rest</option>
+                <option value="screen">screen</option>
+              </select>
+              <select
+                aria-label="Cinematic tone local-light coupling"
+                data-cinematic-tone-local-coupling=""
+                disabled={cinematicToneDisabled}
+                value={cinematicTone?.localCoupling ?? 'independent'}
+                onChange={(event) =>
+                  onPatchCinematicTone?.({
+                    localCoupling: event.target.value as
+                      | 'independent'
+                      | 'legacy',
+                  })
+                }
+              >
+                <option value="independent">independent</option>
+                <option value="legacy">legacy</option>
+              </select>
+            </fieldset>
+          )}
+
+          {showSeededParticles && (
+            <fieldset className="lighting-panel-section">
+              <legend>Seeded particles</legend>
+              {seededParticles == null ? (
+                <span data-seeded-particles-empty="">
+                  No seeded particle emitters
+                </span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={seededParticles.enabled ?? true}
+                    aria-label="Seeded particles enabled"
+                    data-seeded-particles-enabled=""
+                    disabled={disabled || onPatchSeededParticlesConfig === undefined}
+                    onClick={() =>
+                      onPatchSeededParticlesConfig?.({
+                        enabled: !(seededParticles.enabled ?? true),
+                      })
+                    }
+                  >
+                    On
+                  </button>
+                  {(seededParticles.emitters ?? []).map((emitter) => {
+                    const patchEmitter = (
+                      changes: SeededParticleEmitterControlPatch,
+                    ): void => {
+                      onPatchSeededParticleEmitter?.(emitter.id, changes)
+                    }
+                    const controlDisabled =
+                      disabled || onPatchSeededParticleEmitter === undefined
+                    return (
+                      <span
+                        key={emitter.id}
+                        className="lighting-point-row"
+                        data-seeded-particle-emitter={emitter.id}
+                      >
+                        <span data-seeded-particle-name={emitter.id}>
+                          {emitter.id}
+                        </span>
+                        <button
+                          type="button"
+                          aria-pressed={emitter.enabled ?? true}
+                          aria-label={`Seeded particle emitter ${emitter.id} enabled`}
+                          data-seeded-particle-enabled={emitter.id}
+                          disabled={controlDisabled}
+                          onClick={() =>
+                            patchEmitter({ enabled: !(emitter.enabled ?? true) })
+                          }
+                        >
+                          On
+                        </button>
+                        <select
+                          aria-label={`Seeded particle emitter ${emitter.id} preset`}
+                          data-seeded-particle-preset={emitter.id}
+                          disabled={controlDisabled}
+                          value={emitter.preset ?? ''}
+                          onChange={(event) => {
+                            const preset = event.target.value
+                            if (
+                              preset === 'dust' ||
+                              preset === 'exhaust' ||
+                              preset === 'haze'
+                            ) {
+                              patchEmitter({ preset })
+                            }
+                          }}
+                        >
+                          <option value="">custom</option>
+                          <option value="dust">dust</option>
+                          <option value="exhaust">exhaust</option>
+                          <option value="haze">haze</option>
+                        </select>
+                        {seededParticleNumberFields.map((field) => (
+                          <input
+                            key={field.slug}
+                            type="number"
+                            aria-label={`Seeded particle emitter ${emitter.id} ${field.label}`}
+                            data-seeded-particle-field={emitter.id}
+                            data-seeded-particle-kind={field.slug}
+                            min={field.min}
+                            max={field.max}
+                            step={field.step}
+                            disabled={controlDisabled}
+                            value={emitter[field.field] ?? ''}
+                            placeholder={seededParticleFieldPlaceholder(
+                              emitter,
+                              field.field,
+                            )}
+                            onChange={(event) => {
+                              const parsed = parseLightGestureNumber(
+                                event.target.value,
+                              )
+                              if (parsed !== null) {
+                                const changes: SeededParticleEmitterControlPatch =
+                                  {}
+                                ;(changes as Record<string, number>)[
+                                  field.field
+                                ] = parsed
+                                patchEmitter(changes)
+                              }
+                            }}
+                          />
+                        ))}
+                      </span>
+                    )
+                  })}
+                </>
+              )}
+            </fieldset>
+          )}
+
+          {showContactAO && (
+            <fieldset className="lighting-panel-section">
+              <legend>Ambient occlusion</legend>
+              <button
+                type="button"
+                aria-pressed={contactAO?.enabled ?? true}
+                aria-label="Ambient occlusion enabled"
+                data-contact-ao-enabled=""
+                disabled={contactAODisabled}
+                onClick={() =>
+                  onPatchContactAO?.({
+                    enabled: !(contactAO?.enabled ?? true),
+                  })
+                }
+              >
+                On
+              </button>
+              {contactAO != null && (
+                <button
+                  type="button"
+                  aria-label="Clear ambient occlusion"
+                  data-contact-ao-clear=""
+                  disabled={contactAODisabled}
+                  onClick={() => onPatchContactAO?.(null)}
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                aria-pressed={contactAO?.screenEnabled ?? true}
+                aria-label="Ambient occlusion screen-space AO"
+                data-contact-ao-screen-enabled=""
+                disabled={contactAODisabled}
+                onClick={() =>
+                  onPatchContactAO?.({
+                    screenEnabled: !(contactAO?.screenEnabled ?? true),
+                  })
+                }
+              >
+                Screen AO
+              </button>
+              <button
+                type="button"
+                aria-pressed={contactAO?.contactEnabled ?? true}
+                aria-label="Ambient occlusion contact shadows"
+                data-contact-ao-contact-enabled=""
+                disabled={contactAODisabled}
+                onClick={() =>
+                  onPatchContactAO?.({
+                    contactEnabled: !(contactAO?.contactEnabled ?? true),
+                  })
+                }
+              >
+                Contact shadows
+              </button>
+              <button
+                type="button"
+                aria-pressed={contactAO?.bakeEnabled ?? false}
+                aria-label="Ambient occlusion baked vertex occlusion"
+                data-contact-ao-bake-enabled=""
+                disabled={contactAODisabled}
+                onClick={() =>
+                  onPatchContactAO?.({
+                    bakeEnabled: !(contactAO?.bakeEnabled ?? false),
+                  })
+                }
+              >
+                Baked occlusion
+              </button>
+              {contactAONumberFields.map((field) => (
+                <input
+                  key={field.slug}
+                  type="number"
+                  aria-label={`Ambient occlusion ${field.label}`}
+                  data-contact-ao={field.slug}
+                  min={field.min}
+                  max={field.max}
+                  step={field.step}
+                  disabled={contactAODisabled}
+                  value={contactAO?.[field.field] ?? ''}
+                  placeholder={field.placeholder}
+                  onChange={(event) => {
+                    const parsed = parseLightGestureNumber(
+                      event.target.value,
+                    )
+                    if (parsed !== null) {
+                      const changes: ContactAOControlPatch = {}
+                      ;(changes as Record<string, number>)[field.field] =
+                        parsed
+                      onPatchContactAO?.(changes)
+                    }
+                  }}
+                />
+              ))}
+            </fieldset>
+          )}
         </div>
       )}
     </div>

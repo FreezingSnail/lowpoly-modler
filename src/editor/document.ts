@@ -8,6 +8,30 @@
  */
 
 import { validateAnimationClips } from './animationClipValidation'
+import { LIGHT_PROPERTY_REGISTRY } from './lightEvaluation'
+import { createOrderedFogPropertyRegistry } from '../viewport/orderedFog'
+import { createLocalFogPropertyRegistry } from '../viewport/localFogVolumes'
+import { createContactAOPropertyRegistry } from '../viewport/contactAO'
+
+/**
+ * Clip-lane registry at this validation boundary (A5 + R07 wiring,
+ * lowpoly-modler-5pss.3.21; R09 wiring, 3.25): built-ins plus R02
+ * light/project lanes plus the R06 ordered-fog project lanes plus
+ * the R07 local-fog lanes (per-volume `vfx` + project tier) plus the
+ * R09 contact-AO project/material lanes, so atmosphere cues
+ * authored through the cinematic planner validate like lamp lanes
+ * do and persisted local-fog/contact-AO lanes round-trip.
+ * Cinematic-tone extension lanes keep their pre-existing rejection
+ * here. The ordered-fog/local-fog/contact-AO modules import only
+ * the property-lane contract (type-only back-references to this
+ * module; their typed-light import is type-only too), so this
+ * composition stays acyclic.
+ */
+const DOCUMENT_CLIP_PROPERTY_REGISTRY = createContactAOPropertyRegistry(
+  createLocalFogPropertyRegistry(
+    createOrderedFogPropertyRegistry(LIGHT_PROPERTY_REGISTRY),
+  ),
+)
 import type { AnimationClip } from './animationTypes'
 import {
   cloneSharedRig,
@@ -19,8 +43,200 @@ import {
   validatePartSkinRecords,
   type PartSkinRecord,
 } from './partSkin'
+import {
+  cloneTypedLights,
+  validateTypedLightRecords,
+  type TypedLightRecord,
+} from './typedLights'
+import {
+  cloneBezierPathRecord,
+  remapBezierRouteNodeIds,
+  validateBezierPathRecord,
+  type BezierPathRecord,
+} from './bezierRoutes'
+import {
+  clonePathConstraintRecord,
+  pathConstraintReferencedNodeIds,
+  remapPathConstraintNodeIds,
+  validatePathConstraintRecords,
+  type PathConstraintRecord,
+} from './pathConstraints'
+import {
+  MAX_CAMERA_RIGS,
+  cameraRigReferencedNodeIds,
+  cloneCameraRigRecord,
+  diagnoseCameraRigOwnership,
+  remapCameraRigIds,
+  validateCameraRigRecord,
+  type CameraRigRecord,
+} from './cameraRigs'
+// Type-only: the binding planner's record shape is the single source of
+// truth for curved-armor recipe params (runtime cycle via annularRecipe
+// would otherwise form; this import is erased).
+import type { CurvedArmorBinding } from './procedural/curvedArmorBinding'
 
 export type { PartSkinRecord } from './partSkin'
+export type {
+  DirectionalTypedLight,
+  PointTypedLight,
+  RectangularTypedLight,
+  SpotTypedLight,
+  TypedLightBase,
+  TypedLightKind,
+  TypedLightRecord,
+} from './typedLights'
+export {
+  MAX_LOCAL_LIGHT_SLOTS,
+  MAX_TYPED_LIGHTS,
+  cloneTypedLight,
+  convertLegacyPointLightToTyped,
+  pruneTypedLightsForDeletedNodes,
+  typedLightsEqual,
+} from './typedLights'
+export { cloneTypedLights, validateTypedLightRecords }
+export type { BezierPathRecord, PathConstraintRecord, CameraRigRecord }
+
+/** Deep-clone a route collection list (1.17 persistence). */
+export function cloneBezierRoutes(
+  routes: readonly BezierPathRecord[],
+): BezierPathRecord[] {
+  return routes.map((route) => cloneBezierPathRecord(route))
+}
+
+/** Deep-clone a path-constraint collection list (1.17 persistence). */
+export function clonePathConstraints(
+  records: readonly PathConstraintRecord[],
+): PathConstraintRecord[] {
+  return records.map((record) => clonePathConstraintRecord(record))
+}
+
+/** Deep-clone a camera-rig collection list (1.17 persistence). */
+export function cloneCameraRigs(records: readonly CameraRigRecord[]): CameraRigRecord[] {
+  return records.map((record) => cloneCameraRigRecord(record))
+}
+
+/**
+ * Remap every node reference across the M08–M10 collections (route
+ * parents, constraint subjects/anchors/targets, rig subjects/nodes)
+ * through `remap` — the clone lifecycle for node-id remapping (1.17).
+ * Absent fields stay absent; the input is never mutated.
+ */
+export function remapDocumentCinematicNodeIds(
+  document: ProjectDocument,
+  remap: ReadonlyMap<string, string>,
+): ProjectDocument {
+  return {
+    ...document,
+    ...(document.bezierRoutes === undefined
+      ? {}
+      : {
+          bezierRoutes: document.bezierRoutes.map((route) =>
+            remapBezierRouteNodeIds(route, remap),
+          ),
+        }),
+    ...(document.pathConstraints === undefined
+      ? {}
+      : {
+          pathConstraints: document.pathConstraints.map((record) =>
+            remapPathConstraintNodeIds(record, remap),
+          ),
+        }),
+    ...(document.cameraRigs === undefined
+      ? {}
+      : {
+          cameraRigs: document.cameraRigs.map((record) =>
+            remapCameraRigIds(record, { nodeIds: remap }),
+          ),
+        }),
+  }
+}
+
+/**
+ * Scrub M08–M10 records that reference deleted nodes (1.17): local
+ * routes whose parent died drop first, cascading to constraints and
+ * rigs that referenced those routes; constraints/rigs referencing a
+ * deleted node drop next. Fields that become empty are omitted
+ * (legacy bytes). Callers that do NOT prune get the refuse behaviour
+ * instead: validation/preflight reject the dangling references coded.
+ */
+export function pruneDocumentCinematicRecordsForDeletedNodes(
+  document: ProjectDocument,
+  deletedNodeIds: ReadonlySet<string> | readonly string[],
+): ProjectDocument {
+  const deleted = deletedNodeIds instanceof Set
+    ? deletedNodeIds
+    : new Set(deletedNodeIds)
+  if (deleted.size === 0) return document
+  const droppedRouteIds = new Set<string>()
+  const routes = (document.bezierRoutes ?? []).filter((route) => {
+    if (route.parentId !== undefined && deleted.has(route.parentId)) {
+      droppedRouteIds.add(route.id)
+      return false
+    }
+    return true
+  })
+  const constraints = (document.pathConstraints ?? []).filter((record) => {
+    if (
+      record.pathRouteId !== undefined
+      && droppedRouteIds.has(record.pathRouteId)
+    ) {
+      return false
+    }
+    return !pathConstraintReferencedNodeIds(record).some((id) => deleted.has(id))
+  })
+  const rigs = (document.cameraRigs ?? []).filter((record) => {
+    if (cameraRigReferencedNodeIds(record).some((id) => deleted.has(id))) {
+      return false
+    }
+    const routeRefs: string[] = []
+    if (record.position.kind === 'path') routeRefs.push(record.position.routeId)
+    if (record.aim.kind === 'path-tangent') routeRefs.push(record.aim.routeId)
+    return !routeRefs.some((id) => droppedRouteIds.has(id))
+  })
+  const result: ProjectDocument = { ...document }
+  if (document.bezierRoutes !== undefined) {
+    if (routes.length === 0) delete result.bezierRoutes
+    else result.bezierRoutes = cloneBezierRoutes(routes)
+  }
+  if (document.pathConstraints !== undefined) {
+    if (constraints.length === 0) delete result.pathConstraints
+    else result.pathConstraints = clonePathConstraints(constraints)
+  }
+  if (document.cameraRigs !== undefined) {
+    if (rigs.length === 0) delete result.cameraRigs
+    else result.cameraRigs = cloneCameraRigs(rigs)
+  }
+  return result
+}
+
+/**
+ * Scrub clip-scoped M09/M10 records for a deleted clip (1.17 repair R3):
+ * constraints and rigs whose `clipId` names the deleted clip drop in the
+ * same edit; unscoped records stay (they resolve against any clip).
+ * Emptied fields are omitted, mirroring node-delete pruning, so the
+ * resulting document still validates.
+ */
+export function pruneDocumentCinematicRecordsForDeletedClip(
+  document: ProjectDocument,
+  clipId: string,
+): ProjectDocument {
+  const result: ProjectDocument = { ...document }
+  if (document.pathConstraints !== undefined) {
+    const kept = document.pathConstraints.filter((record) => record.clipId !== clipId)
+    if (kept.length === 0) delete result.pathConstraints
+    else if (kept.length !== document.pathConstraints.length) {
+      result.pathConstraints = clonePathConstraints(kept)
+    }
+  }
+  if (document.cameraRigs !== undefined) {
+    const kept = document.cameraRigs.filter((record) => record.clipId !== clipId)
+    if (kept.length === 0) delete result.cameraRigs
+    else if (kept.length !== document.cameraRigs.length) {
+      result.cameraRigs = cloneCameraRigs(kept)
+    }
+  }
+  return result
+}
 
 export const DOCUMENT_VERSION = 1
 
@@ -630,6 +846,7 @@ export interface PartRecord extends NodeRecord {
 /** Versioned generator families that may own editable geometry. */
 export const PROCEDURAL_RECIPE_KINDS = [
   'annular-sector',
+  'curved-armor',
   'longitudinal-loft',
   'paired-control-surfaces',
   'radial-assembly',
@@ -641,8 +858,10 @@ export const ANNULAR_RECIPE_VERSION = 1
 export const LONGITUDINAL_LOFT_RECIPE_VERSION = 1
 export const PAIRED_CONTROL_SURFACES_RECIPE_VERSION = 1
 export const RADIAL_ASSEMBLY_RECIPE_VERSION = 1
+export const CURVED_ARMOR_RECIPE_VERSION = 1
 export const PROCEDURAL_RECIPE_VERSIONS = {
   'annular-sector': ANNULAR_RECIPE_VERSION,
+  'curved-armor': CURVED_ARMOR_RECIPE_VERSION,
   'longitudinal-loft': LONGITUDINAL_LOFT_RECIPE_VERSION,
   'paired-control-surfaces': PAIRED_CONTROL_SURFACES_RECIPE_VERSION,
   'radial-assembly': RADIAL_ASSEMBLY_RECIPE_VERSION,
@@ -913,9 +1132,41 @@ export interface RadialAssemblyRecipeRecord {
   signature: string
 }
 
+/**
+ * Declarative curved-armor parameters (G4): the saved bindings that
+ * attach ordinary editable child parts to editable support parts.
+ * The binding record shape is defined by the planner in
+ * `procedural/curvedArmorBinding.ts` (imported type-only above); each
+ * binding carries its saved face anchor, signed clearance, pinned
+ * offset/twist and last generated placement, so a reloaded document
+ * reflows identically.
+ */
+export interface CurvedArmorRecipeParams {
+  bindings: CurvedArmorBinding[]
+}
+
+/** Support/child ownership of one persisted curved-armor recipe. */
+export interface CurvedArmorOwnership {
+  /** Distinct support part ids referenced by the bindings, sorted. */
+  supportIds: string[]
+  /** Owned child part ids, in binding order. */
+  childIds: string[]
+}
+
+/** One persisted curved-armor binding set (G4). */
+export interface CurvedArmorRecipeRecord {
+  kind: 'curved-armor'
+  version: typeof CURVED_ARMOR_RECIPE_VERSION
+  params: CurvedArmorRecipeParams
+  ownership: CurvedArmorOwnership
+  /** FNV-1a 64-bit hexadecimal digest of the last applied reflow plan. */
+  signature: string
+}
+
 /** Any persisted recipe record. */
 export type ProceduralRecipeRecord =
   | AnnularRecipeRecord
+  | CurvedArmorRecipeRecord
   | LongitudinalLoftRecipeRecord
   | PairedControlSurfacesRecipeRecord
   | RadialAssemblyRecipeRecord
@@ -974,6 +1225,9 @@ function cloneLongitudinalLoftRecipe(
 export function cloneProceduralRecipe(
   recipe: ProceduralRecipeRecord,
 ): ProceduralRecipeRecord {
+  if (recipe.kind === 'curved-armor') {
+    return cloneCurvedArmorRecipe(recipe)
+  }
   if (recipe.kind === 'radial-assembly') {
     return cloneRadialAssemblyRecipe(recipe)
   }
@@ -1116,6 +1370,60 @@ function cloneRadialAssemblyRecipe(
           ...(node.appearance === undefined ? {} : { appearance: node.appearance }),
         })),
       })),
+    },
+    signature: recipe.signature,
+  }
+}
+
+/** Deep-copy one curved-armor binding record (anchor/cylinder/placement cloned). */
+function cloneCurvedArmorBinding(binding: CurvedArmorBinding): CurvedArmorBinding {
+  const placement = binding.lastGeneratedPlacement
+  return {
+    ...binding,
+    offset: { ...binding.offset },
+    childScale: { ...binding.childScale },
+    initialTangent: { ...binding.initialTangent },
+    anchor: {
+      ...binding.anchor,
+      vertexIds: [...binding.anchor.vertexIds] as [string, string, string],
+      barycentric: [...binding.anchor.barycentric] as [number, number, number],
+      initialNormal: { ...binding.anchor.initialNormal },
+    },
+    ...(binding.cylinder === undefined
+      ? {}
+      : { cylinder: { ...binding.cylinder, centre: { ...binding.cylinder.centre } } }),
+    ...(binding.dependsOnBindingIds === undefined
+      ? {}
+      : { dependsOnBindingIds: [...binding.dependsOnBindingIds] }),
+    ...(placement === undefined
+      ? {}
+      : {
+          lastGeneratedPlacement: {
+            ...placement,
+            position: { ...placement.position },
+            rotation: { ...placement.rotation },
+            scale: { ...placement.scale },
+            supportPoint: { ...placement.supportPoint },
+            worldPoint: { ...placement.worldPoint },
+            tangent: { ...placement.tangent },
+            normal: { ...placement.normal },
+            bitangent: { ...placement.bitangent },
+          },
+        }),
+  }
+}
+
+/** Deep-copy one curved-armor recipe record. */
+function cloneCurvedArmorRecipe(
+  recipe: CurvedArmorRecipeRecord,
+): CurvedArmorRecipeRecord {
+  return {
+    kind: 'curved-armor',
+    version: recipe.version,
+    params: { bindings: recipe.params.bindings.map(cloneCurvedArmorBinding) },
+    ownership: {
+      supportIds: [...recipe.ownership.supportIds],
+      childIds: [...recipe.ownership.childIds],
     },
     signature: recipe.signature,
   }
@@ -1612,6 +1920,827 @@ export interface GrainRecord {
 /** Short alias for {@link GrainRecord} (design P). */
 export type Grain = GrainRecord
 
+/**
+ * Authored cinematic tone record (R05 wiring, lowpoly-modler-5pss.3.13;
+ * library semantics in `src/viewport/cinematicTone.ts`). Absent on a
+ * presentation means the legacy shading path exactly; present (and not
+ * `enabled: false`) activates the opt-in tone curve + ordered band
+ * quantization on the linearly accumulated irradiance. Every field is
+ * optional and falls back to the library defaults at resolve time;
+ * ranges here are the same domains `resolveCinematicTone` clamps to,
+ * enforced strictly at document/manifest validation. The shape is
+ * structurally identical to the viewport `CinematicToneRecord` so the
+ * persisted record passes straight into `resolveLightingRig` — this
+ * document-side copy keeps `document.ts` renderer-independent (the
+ * viewport module owns the GLSL/CPU math, this module owns the
+ * persisted shape). Requires formatVersion 37.
+ */
+export interface CinematicToneRecord {
+  /** Absent/`true` = active when the record is present; `false` = off. */
+  enabled?: boolean
+  /** Input black point in toned units, finite in [0, 0.999]. */
+  blackPoint?: number
+  /** Output lifted floor for zero irradiance, finite in [0, 1]. */
+  shadowFloor?: number
+  /** Midtone exposure multiplier applied before the shoulder, finite in [0, 32]. */
+  exposure?: number
+  /** Highlight shoulder strength, finite in [0, 1]. */
+  shoulder?: number
+  /** Quantization band count including the top band, integer in [2, 32]. */
+  bands?: number
+  /** Ordered-threshold strength, finite in [0, 1]. */
+  strength?: number
+  /** Screen-anchor cell size in logical pixels, finite in [1, 16]. */
+  cellPx?: number
+  /** Rest-anchor cell size in world meters, finite in (0, 10]. */
+  restCellSize?: number
+  /** Cell anchoring; absent = `'rest'`. */
+  anchor?: 'rest' | 'screen'
+  /** Local-light coupling; absent = `'independent'`. */
+  localCoupling?: 'independent' | 'legacy'
+}
+
+/** Deep-copy one cinematic tone record (present fields only, canonical order). */
+export function cloneCinematicToneRecord(
+  record: CinematicToneRecord,
+): CinematicToneRecord {
+  return {
+    ...(record.enabled === undefined ? {} : { enabled: record.enabled }),
+    ...(record.blackPoint === undefined ? {} : { blackPoint: record.blackPoint }),
+    ...(record.shadowFloor === undefined ? {} : { shadowFloor: record.shadowFloor }),
+    ...(record.exposure === undefined ? {} : { exposure: record.exposure }),
+    ...(record.shoulder === undefined ? {} : { shoulder: record.shoulder }),
+    ...(record.bands === undefined ? {} : { bands: record.bands }),
+    ...(record.strength === undefined ? {} : { strength: record.strength }),
+    ...(record.cellPx === undefined ? {} : { cellPx: record.cellPx }),
+    ...(record.restCellSize === undefined
+      ? {}
+      : { restCellSize: record.restCellSize }),
+    ...(record.anchor === undefined ? {} : { anchor: record.anchor }),
+    ...(record.localCoupling === undefined
+      ? {}
+      : { localCoupling: record.localCoupling }),
+  }
+}
+
+function cinematicToneEqual(
+  a: CinematicToneRecord | undefined,
+  b: CinematicToneRecord | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return (
+    a.enabled === b.enabled &&
+    a.blackPoint === b.blackPoint &&
+    a.shadowFloor === b.shadowFloor &&
+    a.exposure === b.exposure &&
+    a.shoulder === b.shoulder &&
+    a.bands === b.bands &&
+    a.strength === b.strength &&
+    a.cellPx === b.cellPx &&
+    a.restCellSize === b.restCellSize &&
+    a.anchor === b.anchor &&
+    a.localCoupling === b.localCoupling
+  )
+}
+
+/**
+ * Authored ordered-fog record (R06 wiring, lowpoly-modler-5pss.3.17;
+ * library semantics in `src/viewport/orderedFog.ts`). Absent on a
+ * presentation means the legacy shading path exactly; present (and
+ * not `enabled: false`) activates deterministic dithered distance +
+ * height fog after the cinematic branch. Every field is optional and
+ * falls back to the library defaults at resolve time; ranges here are
+ * the same domains `resolveOrderedFog` clamps to, enforced strictly
+ * at document/manifest validation. The shape is structurally
+ * identical to the viewport `OrderedFogRecord` so the persisted record
+ * passes straight into `resolveLightingRig` — this document-side copy
+ * keeps `document.ts` renderer-independent. Requires formatVersion 39.
+ * Coupled pair: authored `farDistance < clearDistance` (both present)
+ * rejects strictly at `presentation.orderedFog.farDistance`; the
+ * resolver clamp covers lane-sampled crossings instead.
+ */
+export interface OrderedFogRecord {
+  /** Absent/`true` = active when the record is present; `false` = off. */
+  enabled?: boolean
+  /** Constant density in 1/meters, finite in [0, 4]; default 0.04. */
+  density?: number
+  /** Height-layer density at/below the reference height, 1/meters, finite in [0, 4]; default 0. */
+  heightDensity?: number
+  /** Fog starts after this ray distance in meters, finite in [0, 1e6]; default 0. */
+  clearDistance?: number
+  /** Saturation distance in meters, finite in [0, 1e6]; absent = unbounded. Must be >= `clearDistance` when both are present. */
+  farDistance?: number
+  /** Empty-depth (sky) evaluation distance in meters, finite in (0, 1e6]; default far, else 100. */
+  skyDistance?: number
+  /** Ordered coverage levels including 0 and 1, integer in [2, 32]; default 4. */
+  levels?: number
+  /** Continuous↔ordered mix, finite in [0, 1]; default 0.9. */
+  orderedStrength?: number
+  /** Screen-anchor cell size in logical pixels, finite in [1, 16]; default 2. */
+  cellPx?: number
+  /** World-anchor cell size in meters, finite in (0, 10]; default 1/64. */
+  worldCellSize?: number
+  /** Cell anchoring; absent = `'screen'`. */
+  anchor?: 'screen' | 'world'
+  /** Fog tint as sRGB bytes [r,g,b] each an integer in [0, 255]; default neutral grey 128. */
+  tint?: readonly [number, number, number]
+  /** Inscattering multiplier on the tint, finite in [0, 4]; default 1. */
+  scattering?: number
+  /** Height-layer reference height in meters, finite in [-1e6, 1e6]; default 0. */
+  referenceHeight?: number
+  /** Height-layer exponential scale in meters, finite in (0, 1000]; default 5. */
+  heightScale?: number
+  /** Cell-plane drift in plane units/second, finite in [-100, 100]; default 0. */
+  driftX?: number
+  /** Cell-plane drift Y in plane units/second, finite in [-100, 100]; default 0. */
+  driftY?: number
+  /** Surface alpha policy; absent = `'preserve'`. */
+  alphaPolicy?: 'preserve' | 'coverage'
+  /** Empty-depth policy; absent = `'clear'`. */
+  backgroundPolicy?: 'clear' | 'sky'
+}
+
+/** Deep-copy one ordered-fog record (present fields only, canonical order). */
+export function cloneOrderedFogRecord(
+  record: OrderedFogRecord,
+): OrderedFogRecord {
+  return {
+    ...(record.enabled === undefined ? {} : { enabled: record.enabled }),
+    ...(record.density === undefined ? {} : { density: record.density }),
+    ...(record.heightDensity === undefined
+      ? {}
+      : { heightDensity: record.heightDensity }),
+    ...(record.clearDistance === undefined
+      ? {}
+      : { clearDistance: record.clearDistance }),
+    ...(record.farDistance === undefined
+      ? {}
+      : { farDistance: record.farDistance }),
+    ...(record.skyDistance === undefined
+      ? {}
+      : { skyDistance: record.skyDistance }),
+    ...(record.levels === undefined ? {} : { levels: record.levels }),
+    ...(record.orderedStrength === undefined
+      ? {}
+      : { orderedStrength: record.orderedStrength }),
+    ...(record.cellPx === undefined ? {} : { cellPx: record.cellPx }),
+    ...(record.worldCellSize === undefined
+      ? {}
+      : { worldCellSize: record.worldCellSize }),
+    ...(record.anchor === undefined ? {} : { anchor: record.anchor }),
+    ...(record.tint === undefined
+      ? {}
+      : { tint: [...record.tint] as [number, number, number] }),
+    ...(record.scattering === undefined
+      ? {}
+      : { scattering: record.scattering }),
+    ...(record.referenceHeight === undefined
+      ? {}
+      : { referenceHeight: record.referenceHeight }),
+    ...(record.heightScale === undefined
+      ? {}
+      : { heightScale: record.heightScale }),
+    ...(record.driftX === undefined ? {} : { driftX: record.driftX }),
+    ...(record.driftY === undefined ? {} : { driftY: record.driftY }),
+    ...(record.alphaPolicy === undefined
+      ? {}
+      : { alphaPolicy: record.alphaPolicy }),
+    ...(record.backgroundPolicy === undefined
+      ? {}
+      : { backgroundPolicy: record.backgroundPolicy }),
+  }
+}
+
+function orderedFogEqual(
+  a: OrderedFogRecord | undefined,
+  b: OrderedFogRecord | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return (
+    a.enabled === b.enabled &&
+    a.density === b.density &&
+    a.heightDensity === b.heightDensity &&
+    a.clearDistance === b.clearDistance &&
+    a.farDistance === b.farDistance &&
+    a.skyDistance === b.skyDistance &&
+    a.levels === b.levels &&
+    a.orderedStrength === b.orderedStrength &&
+    a.cellPx === b.cellPx &&
+    a.worldCellSize === b.worldCellSize &&
+    a.anchor === b.anchor &&
+    ((a.tint === undefined && b.tint === undefined) ||
+      (a.tint !== undefined &&
+        b.tint !== undefined &&
+        a.tint[0] === b.tint[0] &&
+        a.tint[1] === b.tint[1] &&
+        a.tint[2] === b.tint[2])) &&
+    a.scattering === b.scattering &&
+    a.referenceHeight === b.referenceHeight &&
+    a.heightScale === b.heightScale &&
+    a.driftX === b.driftX &&
+    a.driftY === b.driftY &&
+    a.alphaPolicy === b.alphaPolicy &&
+    a.backgroundPolicy === b.backgroundPolicy
+  )
+}
+
+/**
+ * Maximum accepted local fog volumes (R07 budget; mirrors the viewport
+ * ceiling in `src/viewport/localFogVolumes.ts`). Authored documents are
+ * bounded strictly at validation; the resolver keeps its own drop-and-
+ * report guard for lane-sampled configs.
+ */
+export const MAX_LOCAL_FOG_VOLUMES = 4
+
+/**
+ * Authored local fog bank / spotlight shaft record (R07 wiring,
+ * lowpoly-modler-5pss.3.20; library semantics in
+ * `src/viewport/localFogVolumes.ts`). Absent on a presentation (or the
+ * config absent/disabled, or no volume accepted) means the legacy/R06
+ * shading path exactly; present volumes activate bounded (≤4) marched
+ * or analytic depth-clipped banks, and a cone volume bound to an
+ * evaluated spot (`lightId`) is a shaft whose apex/axis/range/angles
+ * follow the shared evaluated rig. Every field except `id`/`kind` is
+ * optional and falls back per-field at resolve time; ranges here are
+ * the same domains `resolveLocalFogPlan` clamps to, enforced strictly
+ * at document/manifest validation at
+ * `presentation.localFogVolumes[.volumes[i]].<field>`. The shape is
+ * structurally identical to the viewport `LocalFogVolumeRecord` so the
+ * persisted record passes straight into `resolveLightingRig` — this
+ * document-side copy keeps `document.ts` renderer-independent.
+ * Requires formatVersion 40. Geometry coupling: a box requires
+ * `center` + `halfExtents`, a sphere `center` + `radius`, and a
+ * standalone cone (no `lightId`) `apex` (or `center` alias) +
+ * `direction` + `range`; a shaft cone may omit apex/direction/range
+ * (they inherit the bound lamp; an authored `range` truncates).
+ */
+export interface LocalFogVolumeRecord {
+  /** Unique non-empty volume id (lane target for `vfx` local-fog lanes). */
+  id: string
+  /** Volume kind: oriented box, sphere, or cone (standalone or lamp shaft). */
+  kind: 'box' | 'sphere' | 'cone'
+  /** Absent/`true` = active when listed; `false` drops with a report entry. */
+  enabled?: boolean
+  /** Peak extinction density in 1/meters, finite in [0, 4]; default 0.08. */
+  density?: number
+  /** Boundary taper fraction, finite in [0, 1]; default 0.25. 0 = hard edge. */
+  softness?: number
+  /** Inscatter tint as sRGB bytes [r,g,b] each an integer in [0, 255]; default neutral grey (lamp colour for shafts). */
+  tint?: readonly [number, number, number]
+  /** Inscatter multiplier on the tint, finite in [0, 4]; default 1. */
+  scattering?: number
+  /** World noise feature size in meters, finite in (0, 100]; default 1.5. */
+  noiseScale?: number
+  /** Noise modulation depth, finite in [0, 1]; default 0.35. 0 = uniform density. */
+  noiseAmount?: number
+  /** World-anchored noise drift in meters/second, finite in [-100, 100]; default 0. */
+  driftX?: number
+  driftY?: number
+  driftZ?: number
+  /** Box/sphere centre in meters; cone apex alias. */
+  center?: Vec3
+  /** Box half-extents in meters, each finite and > 0. */
+  halfExtents?: Vec3
+  /** Box orientation quaternion XYZW (nonzero finite); absent = world axes. */
+  rotation?: Quaternion
+  /** Sphere radius in meters, finite in (0, 1000000]. */
+  radius?: number
+  /** Cone apex in meters (canonical cone origin; `center` is an alias). */
+  apex?: Vec3
+  /** Cone axis (finite nonzero vector; normalised at resolve). */
+  direction?: Vec3
+  /** Standalone cone outer half-angle in degrees, finite in [0, 90); default 25. Ignored for shafts (lamp angle). */
+  outerAngleDegrees?: number
+  /** Cone length in meters, finite in (0, 1000000]; for shafts, an optional truncation below the lamp range. */
+  range?: number
+  /** Evaluated spot id this volume binds to (shaft / lamp-lit bank); absent/null = unlit bank. When present it must name an evaluated spot at resolve time. */
+  lightId?: string | null
+}
+
+/**
+ * Authored local-fog config (R07 wiring): the presentation-adjacent
+ * record persisted as `presentation.localFogVolumes`, following the
+ * R06 `orderedFog` pattern. When the config is present, `volumes`
+ * must hold 1..{@link MAX_LOCAL_FOG_VOLUMES} records with unique
+ * non-empty ids (strict validation; resolve-time budget enforcement
+ * stays as the lane-side guard). Absent config (or `enabled: false`,
+ * or no accepted volumes) resolves to no plan — the legacy path.
+ * Requires formatVersion 40.
+ */
+export interface LocalFogVolumesConfig {
+  /** Absent/`true` = active when the config is present; `false` = off. */
+  enabled?: boolean
+  /** Authored banks/shafts in authored order; 1..4 when the config is present. */
+  volumes?: LocalFogVolumeRecord[]
+  /** Marched steps per ray, integer in [0, 8]; default 8. 0 = analytic only. */
+  maxSamplesPerRay?: number
+  /** Integration tier; absent = `'marched'`. */
+  tier?: 'marched' | 'analytic'
+  /** Ordered coverage levels (when no R06 record supplies them), integer in [2, 32]; default 4. */
+  levels?: number
+  /** Continuous↔ordered mix (when no R06 record supplies it), finite in [0, 1]; default 0.9. */
+  orderedStrength?: number
+}
+
+/** Deep-copy one local fog volume record (present fields only, canonical order). */
+export function cloneLocalFogVolumeRecord(
+  record: LocalFogVolumeRecord,
+): LocalFogVolumeRecord {
+  return {
+    id: record.id,
+    kind: record.kind,
+    ...(record.enabled === undefined ? {} : { enabled: record.enabled }),
+    ...(record.density === undefined ? {} : { density: record.density }),
+    ...(record.softness === undefined ? {} : { softness: record.softness }),
+    ...(record.tint === undefined
+      ? {}
+      : { tint: [...record.tint] as [number, number, number] }),
+    ...(record.scattering === undefined ? {} : { scattering: record.scattering }),
+    ...(record.noiseScale === undefined ? {} : { noiseScale: record.noiseScale }),
+    ...(record.noiseAmount === undefined ? {} : { noiseAmount: record.noiseAmount }),
+    ...(record.driftX === undefined ? {} : { driftX: record.driftX }),
+    ...(record.driftY === undefined ? {} : { driftY: record.driftY }),
+    ...(record.driftZ === undefined ? {} : { driftZ: record.driftZ }),
+    ...(record.center === undefined ? {} : { center: { ...record.center } }),
+    ...(record.halfExtents === undefined
+      ? {}
+      : { halfExtents: { ...record.halfExtents } }),
+    ...(record.rotation === undefined ? {} : { rotation: { ...record.rotation } }),
+    ...(record.radius === undefined ? {} : { radius: record.radius }),
+    ...(record.apex === undefined ? {} : { apex: { ...record.apex } }),
+    ...(record.direction === undefined ? {} : { direction: { ...record.direction } }),
+    ...(record.outerAngleDegrees === undefined
+      ? {}
+      : { outerAngleDegrees: record.outerAngleDegrees }),
+    ...(record.range === undefined ? {} : { range: record.range }),
+    ...(record.lightId === undefined ? {} : { lightId: record.lightId }),
+  }
+}
+
+/** Deep-copy a whole local-fog config (volumes cloned; caller arrays never aliased). */
+export function cloneLocalFogVolumesConfig(
+  config: LocalFogVolumesConfig,
+): LocalFogVolumesConfig {
+  return {
+    ...(config.enabled === undefined ? {} : { enabled: config.enabled }),
+    ...(config.volumes === undefined
+      ? {}
+      : { volumes: config.volumes.map(cloneLocalFogVolumeRecord) }),
+    ...(config.maxSamplesPerRay === undefined
+      ? {}
+      : { maxSamplesPerRay: config.maxSamplesPerRay }),
+    ...(config.tier === undefined ? {} : { tier: config.tier }),
+    ...(config.levels === undefined ? {} : { levels: config.levels }),
+    ...(config.orderedStrength === undefined
+      ? {}
+      : { orderedStrength: config.orderedStrength }),
+  }
+}
+
+function vec3RecordEqual(
+  a: Vec3 | undefined,
+  b: Vec3 | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return a.x === b.x && a.y === b.y && a.z === b.z
+}
+
+function localFogVolumeEqual(
+  a: LocalFogVolumeRecord,
+  b: LocalFogVolumeRecord,
+): boolean {
+  return (
+    a.id === b.id &&
+    a.kind === b.kind &&
+    a.enabled === b.enabled &&
+    a.density === b.density &&
+    a.softness === b.softness &&
+    ((a.tint === undefined && b.tint === undefined) ||
+      (a.tint !== undefined &&
+        b.tint !== undefined &&
+        a.tint[0] === b.tint[0] &&
+        a.tint[1] === b.tint[1] &&
+        a.tint[2] === b.tint[2])) &&
+    a.scattering === b.scattering &&
+    a.noiseScale === b.noiseScale &&
+    a.noiseAmount === b.noiseAmount &&
+    a.driftX === b.driftX &&
+    a.driftY === b.driftY &&
+    a.driftZ === b.driftZ &&
+    vec3RecordEqual(a.center, b.center) &&
+    vec3RecordEqual(a.halfExtents, b.halfExtents) &&
+    ((a.rotation === undefined && b.rotation === undefined) ||
+      (a.rotation !== undefined &&
+        b.rotation !== undefined &&
+        a.rotation.x === b.rotation.x &&
+        a.rotation.y === b.rotation.y &&
+        a.rotation.z === b.rotation.z &&
+        a.rotation.w === b.rotation.w)) &&
+    a.radius === b.radius &&
+    vec3RecordEqual(a.apex, b.apex) &&
+    vec3RecordEqual(a.direction, b.direction) &&
+    a.outerAngleDegrees === b.outerAngleDegrees &&
+    a.range === b.range &&
+    a.lightId === b.lightId
+  )
+}
+
+function localFogVolumesEqual(
+  a: LocalFogVolumesConfig | undefined,
+  b: LocalFogVolumesConfig | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return (
+    a.enabled === b.enabled &&
+    ((a.volumes === undefined && b.volumes === undefined) ||
+      (a.volumes !== undefined &&
+        b.volumes !== undefined &&
+        a.volumes.length === b.volumes.length &&
+        a.volumes.every((volume, index) =>
+          localFogVolumeEqual(volume, b.volumes![index]!),
+        ))) &&
+    a.maxSamplesPerRay === b.maxSamplesPerRay &&
+    a.tier === b.tier &&
+    a.levels === b.levels &&
+    a.orderedStrength === b.orderedStrength
+  )
+}
+
+/**
+ * Maximum accepted seeded-particle emitters (R10 wiring budget;
+ * mirrors the bounded-population discipline of
+ * `src/viewport/seededParticles.ts`, whose live-particle ceiling is
+ * 1024). Authored documents are bounded strictly at validation; the
+ * resolver keeps its own drop-and-report guard for lane-sampled
+ * configs. Decision (3.22): 32 authored emitters — well above any
+ * preset scene's needs, far below an unbounded authored list.
+ */
+export const MAX_SEEDED_PARTICLE_EMITTERS = 32
+
+export type SeededParticlePresetKind = 'dust' | 'exhaust' | 'haze'
+export type SeededParticleShape = 'point' | 'sphere' | 'box'
+
+/**
+ * Authored seeded-particle emitter record (R10 wiring,
+ * lowpoly-modler-5pss.3.22; library semantics in
+ * `src/viewport/seededParticles.ts`). Structurally identical to the
+ * viewport `SeededParticleEmitterRecord` so the persisted record
+ * passes straight into `resolveSeededParticlePlan` — this
+ * document-side copy keeps `document.ts` renderer-independent.
+ * Every field except `id` is optional and falls back per-field to the
+ * named preset (or the custom defaults) at resolve time. Ranges here
+ * are the same domains `resolveSeededParticlePlan` clamps to,
+ * enforced strictly at document/manifest validation at
+ * `presentation.seededParticles[.emitters[i]].<field>`.
+ * Requires formatVersion 41.
+ */
+export interface SeededParticleEmitterRecord {
+  /** Unique non-empty emitter id (lane target for `vfx` seeded-particle lanes). */
+  id: string
+  preset?: SeededParticlePresetKind
+  /** Absent/`true` = active when listed; `false` drops with a report entry. */
+  enabled?: boolean
+  /** Parent node id for pose-at-birth evaluation; absent/null = world-fixed. */
+  parentId?: string | null
+  /** Emitter-local origin offset in meters; default origin. */
+  position?: Vec3
+  /** Emitter-local orientation quaternion XYZW; absent = identity. */
+  rotation?: Quaternion
+  /** Spawn volume shape; default `'point'`. */
+  shape?: SeededParticleShape
+  /** Sphere spawn radius in meters, finite in (0, 1000000]; default 0.5. */
+  radius?: number
+  /** Box spawn half-extents in meters, each finite and > 0; default 0.5³. */
+  halfExtents?: Vec3
+  /** Births per second, finite in [0, 256]; 0 = emitter cutoff. */
+  spawnRate?: number
+  /** Base particle lifetime in seconds, finite in [0, 30]; 0 = cutoff. */
+  lifetimeSeconds?: number
+  /** Per-particle lifetime jitter fraction, finite in [0, 0.9]; default 0.35. */
+  lifetimeJitter?: number
+  /** Spawn velocity in emitter-local m/s, each component finite in [-1000, 1000]. */
+  velocity?: Vec3
+  /** Random spawn-velocity jitter magnitude in m/s, finite in [0, 100]; default 0.1. */
+  velocityJitter?: number
+  /** Exponential drag coefficient in 1/s, finite in [0, 20]; default 0.5. */
+  drag?: number
+  /** Constant world acceleration in m/s², each component finite in [-1000, 1000]. */
+  acceleration?: Vec3
+  /** Birth/wobble drift amplitude in meters, finite in [0, 10]; default 0. */
+  wobbleAmplitude?: number
+  /** Wobble frequency in radians/second, finite in [0, 20]; default 1. */
+  wobbleFrequency?: number
+  /** Sprite diameter at birth in meters, finite in (0, 100]. */
+  startSize?: number
+  /** Sprite diameter at end of life in meters, finite in (0, 100]. */
+  endSize?: number
+  /** Per-particle size jitter fraction, finite in [0, 1]; default 0.4. */
+  sizeJitter?: number
+  /** Peak sprite alpha, finite in [0, 1]. */
+  peakAlpha?: number
+  /** Alpha fade-in as a fraction of lifetime, finite in [0, 0.9]; default 0.15. */
+  alphaFadeIn?: number
+  /** Alpha fade-out as a fraction of lifetime, finite in [0, 0.9]; default 0.25. */
+  alphaFadeOut?: number
+  /** Sprite tint as sRGB bytes [r,g,b] each an integer in [0, 255]; default neutral grey. */
+  tint?: readonly [number, number, number]
+  /** Colour multiplier (emissive haze puffs exceed 1), finite in [0, 8]; default 1. */
+  emissiveIntensity?: number
+  /** Soft-intersection band in meters, finite in [0, 10]; default 0.25. 0 = hard. */
+  softDistance?: number
+  /** Camera near-fade distance in meters, finite in [0, 100]; default 0 (off). */
+  nearFadeDistance?: number
+  /** Deterministic uint32 seed for every draw of this emitter; default 1. */
+  seed?: number
+  /** Timeline seconds of birth index 0, finite in [-1000000, 1000000]; default 0. */
+  startTimeSeconds?: number
+}
+
+/**
+ * Authored seeded-particle config (R10 wiring): the
+ * presentation-adjacent record persisted as
+ * `presentation.seededParticles`, following the R06 `orderedFog` /
+ * R07 `localFogVolumes` pattern. When the config is present,
+ * `emitters` must hold 1..{@link MAX_SEEDED_PARTICLE_EMITTERS} records
+ * with unique non-empty ids (strict validation; resolve-time budget
+ * enforcement stays as the lane-side guard). Absent config (or
+ * `enabled: false`, or no accepted emitters) resolves to no plan —
+ * the legacy path. Requires formatVersion 41.
+ */
+export interface SeededParticlesConfig {
+  /** Absent/`true` = active when the config is present; `false` = off. */
+  enabled?: boolean
+  /** Authored emitters in authored order; budget allocated in this order. */
+  emitters?: SeededParticleEmitterRecord[]
+  /** Live-particle budget, integer in [0, 1024]; default 1024. */
+  maxLiveParticles?: number
+  /** Ordered coverage levels (when no R06 record supplies them), integer in [2, 32]; default 4. */
+  levels?: number
+  /** Continuous↔ordered mix (when no R06 record supplies it), finite in [0, 1]; default 0.9. */
+  orderedStrength?: number
+}
+
+/** Deep-copy one seeded-particle emitter record (present fields only, canonical order). */
+export function cloneSeededParticleEmitterRecord(
+  record: SeededParticleEmitterRecord,
+): SeededParticleEmitterRecord {
+  return {
+    id: record.id,
+    ...(record.preset === undefined ? {} : { preset: record.preset }),
+    ...(record.enabled === undefined ? {} : { enabled: record.enabled }),
+    ...(record.parentId === undefined ? {} : { parentId: record.parentId }),
+    ...(record.position === undefined ? {} : { position: { ...record.position } }),
+    ...(record.rotation === undefined ? {} : { rotation: { ...record.rotation } }),
+    ...(record.shape === undefined ? {} : { shape: record.shape }),
+    ...(record.radius === undefined ? {} : { radius: record.radius }),
+    ...(record.halfExtents === undefined
+      ? {}
+      : { halfExtents: { ...record.halfExtents } }),
+    ...(record.spawnRate === undefined ? {} : { spawnRate: record.spawnRate }),
+    ...(record.lifetimeSeconds === undefined
+      ? {}
+      : { lifetimeSeconds: record.lifetimeSeconds }),
+    ...(record.lifetimeJitter === undefined
+      ? {}
+      : { lifetimeJitter: record.lifetimeJitter }),
+    ...(record.velocity === undefined ? {} : { velocity: { ...record.velocity } }),
+    ...(record.velocityJitter === undefined
+      ? {}
+      : { velocityJitter: record.velocityJitter }),
+    ...(record.drag === undefined ? {} : { drag: record.drag }),
+    ...(record.acceleration === undefined
+      ? {}
+      : { acceleration: { ...record.acceleration } }),
+    ...(record.wobbleAmplitude === undefined
+      ? {}
+      : { wobbleAmplitude: record.wobbleAmplitude }),
+    ...(record.wobbleFrequency === undefined
+      ? {}
+      : { wobbleFrequency: record.wobbleFrequency }),
+    ...(record.startSize === undefined ? {} : { startSize: record.startSize }),
+    ...(record.endSize === undefined ? {} : { endSize: record.endSize }),
+    ...(record.sizeJitter === undefined ? {} : { sizeJitter: record.sizeJitter }),
+    ...(record.peakAlpha === undefined ? {} : { peakAlpha: record.peakAlpha }),
+    ...(record.alphaFadeIn === undefined ? {} : { alphaFadeIn: record.alphaFadeIn }),
+    ...(record.alphaFadeOut === undefined ? {} : { alphaFadeOut: record.alphaFadeOut }),
+    ...(record.tint === undefined
+      ? {}
+      : { tint: [...record.tint] as [number, number, number] }),
+    ...(record.emissiveIntensity === undefined
+      ? {}
+      : { emissiveIntensity: record.emissiveIntensity }),
+    ...(record.softDistance === undefined ? {} : { softDistance: record.softDistance }),
+    ...(record.nearFadeDistance === undefined
+      ? {}
+      : { nearFadeDistance: record.nearFadeDistance }),
+    ...(record.seed === undefined ? {} : { seed: record.seed }),
+    ...(record.startTimeSeconds === undefined
+      ? {}
+      : { startTimeSeconds: record.startTimeSeconds }),
+  }
+}
+
+/** Deep-copy a whole seeded-particles config (emitters cloned; caller arrays never aliased). */
+export function cloneSeededParticlesConfig(
+  config: SeededParticlesConfig,
+): SeededParticlesConfig {
+  return {
+    ...(config.enabled === undefined ? {} : { enabled: config.enabled }),
+    ...(config.emitters === undefined
+      ? {}
+      : { emitters: config.emitters.map(cloneSeededParticleEmitterRecord) }),
+    ...(config.maxLiveParticles === undefined
+      ? {}
+      : { maxLiveParticles: config.maxLiveParticles }),
+    ...(config.levels === undefined ? {} : { levels: config.levels }),
+    ...(config.orderedStrength === undefined
+      ? {}
+      : { orderedStrength: config.orderedStrength }),
+  }
+}
+
+function seededParticleEmitterEqual(
+  a: SeededParticleEmitterRecord,
+  b: SeededParticleEmitterRecord,
+): boolean {
+  return (
+    a.id === b.id &&
+    a.preset === b.preset &&
+    a.enabled === b.enabled &&
+    a.parentId === b.parentId &&
+    vec3RecordEqual(a.position, b.position) &&
+    ((a.rotation === undefined && b.rotation === undefined) ||
+      (a.rotation !== undefined &&
+        b.rotation !== undefined &&
+        a.rotation.x === b.rotation.x &&
+        a.rotation.y === b.rotation.y &&
+        a.rotation.z === b.rotation.z &&
+        a.rotation.w === b.rotation.w)) &&
+    a.shape === b.shape &&
+    a.radius === b.radius &&
+    vec3RecordEqual(a.halfExtents, b.halfExtents) &&
+    a.spawnRate === b.spawnRate &&
+    a.lifetimeSeconds === b.lifetimeSeconds &&
+    a.lifetimeJitter === b.lifetimeJitter &&
+    vec3RecordEqual(a.velocity, b.velocity) &&
+    a.velocityJitter === b.velocityJitter &&
+    a.drag === b.drag &&
+    vec3RecordEqual(a.acceleration, b.acceleration) &&
+    a.wobbleAmplitude === b.wobbleAmplitude &&
+    a.wobbleFrequency === b.wobbleFrequency &&
+    a.startSize === b.startSize &&
+    a.endSize === b.endSize &&
+    a.sizeJitter === b.sizeJitter &&
+    a.peakAlpha === b.peakAlpha &&
+    a.alphaFadeIn === b.alphaFadeIn &&
+    a.alphaFadeOut === b.alphaFadeOut &&
+    ((a.tint === undefined && b.tint === undefined) ||
+      (a.tint !== undefined &&
+        b.tint !== undefined &&
+        a.tint[0] === b.tint[0] &&
+        a.tint[1] === b.tint[1] &&
+        a.tint[2] === b.tint[2])) &&
+    a.emissiveIntensity === b.emissiveIntensity &&
+    a.softDistance === b.softDistance &&
+    a.nearFadeDistance === b.nearFadeDistance &&
+    a.seed === b.seed &&
+    a.startTimeSeconds === b.startTimeSeconds
+  )
+}
+
+function seededParticlesEqual(
+  a: SeededParticlesConfig | undefined,
+  b: SeededParticlesConfig | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return (
+    a.enabled === b.enabled &&
+    ((a.emitters === undefined && b.emitters === undefined) ||
+      (a.emitters !== undefined &&
+        b.emitters !== undefined &&
+        a.emitters.length === b.emitters.length &&
+        a.emitters.every((emitter, index) =>
+          seededParticleEmitterEqual(emitter, b.emitters![index]!),
+        ))) &&
+    a.maxLiveParticles === b.maxLiveParticles &&
+    a.levels === b.levels &&
+    a.orderedStrength === b.orderedStrength
+  )
+}
+
+/**
+ * Authored contact-shadow / ambient-occlusion record (R09 wiring,
+ * lowpoly-modler-5pss.3.25; library semantics in
+ * `src/viewport/contactAO.ts`). Structurally identical to the
+ * viewport `ContactAORecord` so the persisted record passes straight
+ * into `resolveContactAO` — this document-side copy keeps
+ * `document.ts` renderer-independent. Every field is optional and
+ * falls back per-field at resolve time; ranges here are the same
+ * domains the resolver clamps to, enforced strictly at
+ * document/manifest validation at `presentation.contactAO.<field>`
+ * (unknown keys reject). Requires formatVersion 42.
+ *
+ * Bake persistence decision (explicit, evidence 3.25): baked vertex
+ * occlusion is **derived, not persisted** at format 42 — the bake is
+ * a pure function of geometry + options, and consume-time validation
+ * recomputes its version key from current geometry. Persisting baked
+ * factors as a payload is a format-43 decision, recorded in evidence
+ * 3.9 §1 and 3.25.
+ */
+export interface ContactAORecord {
+  /** Absent/`true` = active when the record is present; `false` = off. */
+  enabled?: boolean
+  /** Screen-space AO + contact horizon walks; default true. */
+  screenEnabled?: boolean
+  /** Directional contact factor (needs screen depth); default true. */
+  contactEnabled?: boolean
+  /** Consume per-vertex baked occlusion when a bake is present; default false. */
+  bakeEnabled?: boolean
+  /** SSAO horizon radius in meters, finite in (0, 5]; default 0.5. */
+  radiusMeters?: number
+  /** Contact-shadow walk radius in meters, finite in (0, 2]; default 0.2. */
+  contactRadiusMeters?: number
+  /** Screen-AO strength applied by the field functions, finite in [0, 1]; default 1. */
+  aoStrength?: number
+  /** Weight with which the composed AO factor modulates ambient, finite in [0, 1]; default 1. */
+  ambientStrength?: number
+  /** Crevice strength applied at bake time, finite in [0, 1]; default 1. */
+  creviceStrength?: number
+  /** Contact strength applied by the contact walk, finite in [0, 1]; default 1. */
+  contactStrength?: number
+  /** Horizon bias subtracted in sin space, finite in [0, 0.9]; default 0.05. */
+  horizonBias?: number
+  /** Contact visibility softness in sin units, finite in (0, 1]; default 0.35. */
+  contactSoftness?: number
+  /** Depth-cliff tolerance in meters, finite in [0, 2]; default 0.05. */
+  edgeToleranceMeters?: number
+  /** Depth-cliff slope allowance (Δdepth per lateral meter), finite in [0, 20]; default 3. */
+  edgeSlopeAllowance?: number
+  /** Horizon direction count, integer in [4, 16]; default 8. */
+  directionCount?: number
+  /** Samples per horizon direction, integer in [1, 8]; default 4. */
+  stepsPerDirection?: number
+  /** Host depth/normal target scale, finite in [0.1, 1]; default 0.5 (half-res). */
+  resolutionScale?: number
+}
+
+/** Deep-copy one authored contact/AO record (present fields only, canonical order). */
+export function cloneContactAORecord(record: ContactAORecord): ContactAORecord {
+  return {
+    ...(record.enabled === undefined ? {} : { enabled: record.enabled }),
+    ...(record.screenEnabled === undefined ? {} : { screenEnabled: record.screenEnabled }),
+    ...(record.contactEnabled === undefined ? {} : { contactEnabled: record.contactEnabled }),
+    ...(record.bakeEnabled === undefined ? {} : { bakeEnabled: record.bakeEnabled }),
+    ...(record.radiusMeters === undefined ? {} : { radiusMeters: record.radiusMeters }),
+    ...(record.contactRadiusMeters === undefined
+      ? {}
+      : { contactRadiusMeters: record.contactRadiusMeters }),
+    ...(record.aoStrength === undefined ? {} : { aoStrength: record.aoStrength }),
+    ...(record.ambientStrength === undefined ? {} : { ambientStrength: record.ambientStrength }),
+    ...(record.creviceStrength === undefined ? {} : { creviceStrength: record.creviceStrength }),
+    ...(record.contactStrength === undefined ? {} : { contactStrength: record.contactStrength }),
+    ...(record.horizonBias === undefined ? {} : { horizonBias: record.horizonBias }),
+    ...(record.contactSoftness === undefined ? {} : { contactSoftness: record.contactSoftness }),
+    ...(record.edgeToleranceMeters === undefined
+      ? {}
+      : { edgeToleranceMeters: record.edgeToleranceMeters }),
+    ...(record.edgeSlopeAllowance === undefined
+      ? {}
+      : { edgeSlopeAllowance: record.edgeSlopeAllowance }),
+    ...(record.directionCount === undefined ? {} : { directionCount: record.directionCount }),
+    ...(record.stepsPerDirection === undefined
+      ? {}
+      : { stepsPerDirection: record.stepsPerDirection }),
+    ...(record.resolutionScale === undefined ? {} : { resolutionScale: record.resolutionScale }),
+  }
+}
+
+function contactAOEqual(
+  a: ContactAORecord | undefined,
+  b: ContactAORecord | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return (
+    a.enabled === b.enabled &&
+    a.screenEnabled === b.screenEnabled &&
+    a.contactEnabled === b.contactEnabled &&
+    a.bakeEnabled === b.bakeEnabled &&
+    a.radiusMeters === b.radiusMeters &&
+    a.contactRadiusMeters === b.contactRadiusMeters &&
+    a.aoStrength === b.aoStrength &&
+    a.ambientStrength === b.ambientStrength &&
+    a.creviceStrength === b.creviceStrength &&
+    a.contactStrength === b.contactStrength &&
+    a.horizonBias === b.horizonBias &&
+    a.contactSoftness === b.contactSoftness &&
+    a.edgeToleranceMeters === b.edgeToleranceMeters &&
+    a.edgeSlopeAllowance === b.edgeSlopeAllowance &&
+    a.directionCount === b.directionCount &&
+    a.stepsPerDirection === b.stepsPerDirection &&
+    a.resolutionScale === b.resolutionScale
+  )
+}
+
 export interface ProjectPresentation {
   /** Opaque RGB clear color [r,g,b] 0-255, or explicit transparency. */
   background?: readonly [number, number, number] | 'transparent'
@@ -1622,6 +2751,37 @@ export interface ProjectPresentation {
    * when dithered lighting is enabled. Requires formatVersion 23.
    */
   grain?: GrainRecord
+  /**
+   * Authored cinematic tone record (R05, formatVersion 37); absent =
+   * legacy shading path exactly, present-but-`enabled:false` = authored
+   * but inactive. See {@link CinematicToneRecord}.
+   */
+  cinematicTone?: CinematicToneRecord
+  /**
+   * Authored ordered-fog record (R06, formatVersion 39); absent =
+   * legacy shading path exactly, present-but-`enabled:false` = authored
+   * but inactive. See {@link OrderedFogRecord}.
+   */
+  orderedFog?: OrderedFogRecord
+  /**
+   * Authored local-fog banks/shafts config (R07, formatVersion 40);
+   * absent = legacy/R06 shading path exactly, present-but-`enabled:false`
+   * = authored but inactive. See {@link LocalFogVolumesConfig}.
+   */
+  localFogVolumes?: LocalFogVolumesConfig
+  /**
+   * Authored seeded-particle emitters config (R10, formatVersion 41);
+   * absent = legacy shading path exactly, present-but-`enabled:false`
+   * = authored but inactive. See {@link SeededParticlesConfig}.
+   */
+  seededParticles?: SeededParticlesConfig
+  /**
+   * Authored contact-shadow / ambient-occlusion record (R09,
+   * formatVersion 42); absent = legacy shading path exactly,
+   * present-but-`enabled:false` = authored but inactive. See
+   * {@link ContactAORecord}.
+   */
+  contactAO?: ContactAORecord
   /**
    * Directional light space (P02). Only `'camera'` is ever stored;
    * absence means world space and patch input `'world'` canonicalizes
@@ -1783,6 +2943,36 @@ export interface ProjectDocument {
    * document invalid.
    */
   recipes?: ProceduralRecipeRecord[]
+  /**
+   * Opt-in typed cinematic light records (R01, format v36): stable
+   * point/spot/directional/rectangular emitters with parent bindings.
+   * Omitted in older projects and until a light is authored — absence
+   * means no typed lights and legacy `presentation.pointLights` keep
+   * their exact slots (loading never auto-migrates them). See
+   * `typedLights.ts`.
+   */
+  lights?: TypedLightRecord[]
+  /**
+   * Reusable Bézier route records (M08, format v45 — the SHARED M07–M10
+   * gate): geometry plus optional distance curve, referenced by path
+   * constraints (`pathRouteId`) and camera rigs (path drivers). Omitted
+   * in older projects and until a route is authored — absence means no
+   * routes and legacy bytes stay identical. See `bezierRoutes.ts`.
+   */
+  bezierRoutes?: BezierPathRecord[]
+  /**
+   * Path / look-at / socket / surface constraint records (M09, format
+   * v45): one active writer per subject, optionally scoped to one clip
+   * via the record's `clipId`. Omitted in older projects and until a
+   * constraint is authored. See `pathConstraints.ts`.
+   */
+  pathConstraints?: PathConstraintRecord[]
+  /**
+   * Editable cinematic camera rig sources (M10, format v45): saved
+   * camera + channel drivers, optionally clip-scoped. Omitted in older
+   * projects and until a rig is authored. See `cameraRigs.ts`.
+   */
+  cameraRigs?: CameraRigRecord[]
 }
 
 export interface CreateProjectOptions {
@@ -1802,6 +2992,14 @@ export interface CreateProjectOptions {
   presentation?: ProjectPresentation
   instanceLinks?: InstanceLinkRecord[]
   recipes?: ProceduralRecipeRecord[]
+  /** Typed cinematic lights (R01); omitted means none (legacy rig only). */
+  lights?: TypedLightRecord[]
+  /** Bézier routes (M08, v45); omitted means none. */
+  bezierRoutes?: BezierPathRecord[]
+  /** Path constraints (M09, v45); omitted means none. */
+  pathConstraints?: PathConstraintRecord[]
+  /** Camera rigs (M10, v45); omitted means none. */
+  cameraRigs?: CameraRigRecord[]
 }
 
 export interface CreateNodeOptions {
@@ -1887,6 +3085,18 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     ...(options.recipes === undefined
       ? {}
       : { recipes: cloneProceduralRecipes(options.recipes) }),
+    ...(options.lights === undefined
+      ? {}
+      : { lights: cloneTypedLights(options.lights) }),
+    ...(options.bezierRoutes === undefined
+      ? {}
+      : { bezierRoutes: cloneBezierRoutes(options.bezierRoutes) }),
+    ...(options.pathConstraints === undefined
+      ? {}
+      : { pathConstraints: clonePathConstraints(options.pathConstraints) }),
+    ...(options.cameraRigs === undefined
+      ? {}
+      : { cameraRigs: cloneCameraRigs(options.cameraRigs) }),
   }
 }
 
@@ -1915,6 +3125,29 @@ export function cloneProjectPresentation(
             bands: presentation.grain.bands,
           },
         }),
+    ...(presentation.cinematicTone === undefined
+      ? {}
+      : { cinematicTone: cloneCinematicToneRecord(presentation.cinematicTone) }),
+    ...(presentation.orderedFog === undefined
+      ? {}
+      : { orderedFog: cloneOrderedFogRecord(presentation.orderedFog) }),
+    ...(presentation.localFogVolumes === undefined
+      ? {}
+      : {
+          localFogVolumes: cloneLocalFogVolumesConfig(
+            presentation.localFogVolumes,
+          ),
+        }),
+    ...(presentation.seededParticles === undefined
+      ? {}
+      : {
+          seededParticles: cloneSeededParticlesConfig(
+            presentation.seededParticles,
+          ),
+        }),
+    ...(presentation.contactAO === undefined
+      ? {}
+      : { contactAO: cloneContactAORecord(presentation.contactAO) }),
     ...(presentation.directionSpace === undefined
       ? {}
       : { directionSpace: presentation.directionSpace }),
@@ -2032,6 +3265,31 @@ export interface ProjectPresentationPatch {
   /** Complete grain record (P02); null clears it (never forces enabled). */
   grain?: GrainRecord | null
   /**
+   * Complete cinematic tone record (R05 wiring); null clears it back
+   * to the legacy path (never forces `enabled`).
+   */
+  cinematicTone?: CinematicToneRecord | null
+  /**
+   * Complete ordered-fog record (R06 wiring); null clears it back
+   * to the legacy path (never forces `enabled`).
+   */
+  orderedFog?: OrderedFogRecord | null
+  /**
+   * Complete local-fog config (R07 wiring); null clears it back
+   * to the legacy/R06 path (never forces `enabled`).
+   */
+  localFogVolumes?: LocalFogVolumesConfig | null
+  /**
+   * Complete seeded-particles config (R10 wiring); null clears it back
+   * to the legacy path (never forces `enabled`).
+   */
+  seededParticles?: SeededParticlesConfig | null
+  /**
+   * Complete contact/AO record (R09 wiring); null clears it back
+   * to the legacy path (never forces `enabled`).
+   */
+  contactAO?: ContactAORecord | null
+  /**
    * Directional space patch (P02): `'camera'` stores camera space,
    * `'world'`/`null` canonicalize to absent (world). Clearing
    * `directional` also clears the space unless this patch supplies a
@@ -2082,6 +3340,46 @@ export function patchProjectPresentation(
         strength: grain.strength,
         bands: grain.bands,
       }
+    }
+  }
+  if ('cinematicTone' in patch) {
+    const cinematicTone = patch.cinematicTone
+    if (cinematicTone === null || cinematicTone === undefined) {
+      delete next.cinematicTone
+    } else {
+      next.cinematicTone = cloneCinematicToneRecord(cinematicTone)
+    }
+  }
+  if ('orderedFog' in patch) {
+    const orderedFog = patch.orderedFog
+    if (orderedFog === null || orderedFog === undefined) {
+      delete next.orderedFog
+    } else {
+      next.orderedFog = cloneOrderedFogRecord(orderedFog)
+    }
+  }
+  if ('localFogVolumes' in patch) {
+    const localFogVolumes = patch.localFogVolumes
+    if (localFogVolumes === null || localFogVolumes === undefined) {
+      delete next.localFogVolumes
+    } else {
+      next.localFogVolumes = cloneLocalFogVolumesConfig(localFogVolumes)
+    }
+  }
+  if ('seededParticles' in patch) {
+    const seededParticles = patch.seededParticles
+    if (seededParticles === null || seededParticles === undefined) {
+      delete next.seededParticles
+    } else {
+      next.seededParticles = cloneSeededParticlesConfig(seededParticles)
+    }
+  }
+  if ('contactAO' in patch) {
+    const contactAO = patch.contactAO
+    if (contactAO === null || contactAO === undefined) {
+      delete next.contactAO
+    } else {
+      next.contactAO = cloneContactAORecord(contactAO)
     }
   }
   if ('antialias' in patch) {
@@ -2167,6 +3465,11 @@ export function patchProjectPresentation(
     next.background === current?.background &&
     next.ditheredLighting === current?.ditheredLighting &&
     grainEqual(next.grain, current?.grain) &&
+    cinematicToneEqual(next.cinematicTone, current?.cinematicTone) &&
+    orderedFogEqual(next.orderedFog, current?.orderedFog) &&
+    localFogVolumesEqual(next.localFogVolumes, current?.localFogVolumes) &&
+    seededParticlesEqual(next.seededParticles, current?.seededParticles) &&
+    contactAOEqual(next.contactAO, current?.contactAO) &&
     next.directionSpace === current?.directionSpace &&
     next.antialias === current?.antialias &&
     next.outlines === current?.outlines &&
@@ -2181,6 +3484,11 @@ export function patchProjectPresentation(
     next.background === undefined &&
     next.ditheredLighting === undefined &&
     next.grain === undefined &&
+    next.cinematicTone === undefined &&
+    next.orderedFog === undefined &&
+    next.localFogVolumes === undefined &&
+    next.seededParticles === undefined &&
+    next.contactAO === undefined &&
     next.directionSpace === undefined &&
     next.antialias === undefined &&
     next.outlines === undefined &&
@@ -3957,6 +5265,340 @@ function validateRadialAssemblyOwnership(
   }
 }
 
+function validateCurvedArmorFinite(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+  message: string,
+): void {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    pushIssue(issues, path, message)
+  }
+}
+
+function validateCurvedArmorPlacement(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a generated placement object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    switch (key) {
+      case 'childId':
+      case 'bindingId':
+      case 'position':
+      case 'rotation':
+      case 'scale':
+      case 'supportPoint':
+      case 'worldPoint':
+      case 'tangent':
+      case 'normal':
+      case 'bitangent':
+      case 'facetId':
+      case 'clearance':
+      case 'thetaUnwrapped':
+      case 'preservedManualEdit':
+        break
+      default:
+        pushIssue(issues, `${path}.${key}`, `unknown placement field "${key}"`)
+    }
+  }
+  validateId(value.childId, `${path}.childId`, issues)
+  validateId(value.bindingId, `${path}.bindingId`, issues)
+  validateId(value.facetId, `${path}.facetId`, issues)
+  for (const field of ['position', 'scale', 'supportPoint', 'worldPoint', 'tangent', 'normal', 'bitangent'] as const) {
+    validateVec3(value[field], `${path}.${field}`, issues)
+  }
+  validateQuaternion(value.rotation, `${path}.rotation`, issues)
+  validateCurvedArmorFinite(value.clearance, `${path}.clearance`, issues, 'expected a finite clearance number')
+  if (value.thetaUnwrapped !== undefined) {
+    validateCurvedArmorFinite(value.thetaUnwrapped, `${path}.thetaUnwrapped`, issues, 'expected a finite thetaUnwrapped number')
+  }
+  if (value.preservedManualEdit !== undefined && typeof value.preservedManualEdit !== 'boolean') {
+    pushIssue(issues, `${path}.preservedManualEdit`, 'expected a boolean')
+  }
+}
+
+/** Validate the saved binding set of one curved-armor recipe (G4). */
+function validateCurvedArmorRecipeParams(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected a curved-armor params object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'bindings') {
+      pushIssue(issues, `${path}.${key}`, `unknown curved-armor field "${key}"`)
+    }
+  }
+  if (!Array.isArray(value.bindings)) {
+    pushIssue(issues, `${path}.bindings`, 'expected an array of curved-armor bindings')
+    return
+  }
+  if (value.bindings.length === 0) {
+    pushIssue(issues, `${path}.bindings`, 'expected at least one curved-armor binding')
+  }
+  if (value.bindings.length > 256) {
+    pushIssue(issues, `${path}.bindings`, 'expected at most 256 curved-armor bindings')
+  }
+  const seenBindingIds = new Set<string>()
+  const seenChildIds = new Set<string>()
+  value.bindings.forEach((binding, bindingIndex) => {
+    const bindingPath = `${path}.bindings[${bindingIndex}]`
+    if (!isRecord(binding)) {
+      pushIssue(issues, bindingPath, 'expected a curved-armor binding object')
+      return
+    }
+    for (const key of Object.keys(binding)) {
+      switch (key) {
+        case 'version':
+        case 'id':
+        case 'childId':
+        case 'supportId':
+        case 'kind':
+        case 'anchor':
+        case 'clearance':
+        case 'offset':
+        case 'twistDegrees':
+        case 'childScale':
+        case 'initialTangent':
+        case 'cylinder':
+        case 'order':
+        case 'dependsOnBindingIds':
+        case 'strictAnchorPositions':
+        case 'lastGeneratedPlacement':
+        case 'manualPinAwaitingReflow':
+          break
+        default:
+          pushIssue(issues, `${bindingPath}.${key}`, `unknown binding field "${key}"`)
+      }
+    }
+    if (binding.version !== CURVED_ARMOR_RECIPE_VERSION) {
+      pushIssue(issues, `${bindingPath}.version`, `expected curved-armor binding version ${CURVED_ARMOR_RECIPE_VERSION}`)
+    }
+    if (validateId(binding.id, `${bindingPath}.id`, issues)) {
+      if (seenBindingIds.has(binding.id)) {
+        pushIssue(issues, `${bindingPath}.id`, `duplicate binding id "${binding.id}"`)
+      }
+      seenBindingIds.add(binding.id)
+    }
+    if (validateId(binding.childId, `${bindingPath}.childId`, issues)) {
+      if (seenChildIds.has(binding.childId)) {
+        pushIssue(issues, `${bindingPath}.childId`, `duplicate bound child id "${binding.childId}"`)
+      }
+      seenChildIds.add(binding.childId)
+    }
+    validateId(binding.supportId, `${bindingPath}.supportId`, issues)
+    if (binding.kind !== 'face' && binding.kind !== 'cylinder') {
+      pushIssue(issues, `${bindingPath}.kind`, 'expected "face" or "cylinder"')
+    }
+    validateCurvedArmorFinite(binding.clearance, `${bindingPath}.clearance`, issues, 'expected a finite clearance number')
+    validateVec3(binding.offset, `${bindingPath}.offset`, issues)
+    validateCurvedArmorFinite(binding.twistDegrees, `${bindingPath}.twistDegrees`, issues, 'expected a finite twistDegrees number')
+    validateVec3(binding.childScale, `${bindingPath}.childScale`, issues)
+    validateVec3(binding.initialTangent, `${bindingPath}.initialTangent`, issues)
+    if (!Number.isSafeInteger(binding.order)) {
+      pushIssue(issues, `${bindingPath}.order`, 'expected a safe integer order')
+    }
+    // Saved face anchor.
+    const anchor = binding.anchor
+    if (!isRecord(anchor)) {
+      pushIssue(issues, `${bindingPath}.anchor`, 'expected a saved face anchor object')
+    } else {
+      for (const key of Object.keys(anchor)) {
+        switch (key) {
+          case 'supportId':
+          case 'faceId':
+          case 'vertexIds':
+          case 'triangleIndex':
+          case 'barycentric':
+          case 'initialNormal':
+          case 'topologyDigest':
+          case 'anchorPositionDigest':
+            break
+          default:
+            pushIssue(issues, `${bindingPath}.anchor.${key}`, `unknown anchor field "${key}"`)
+        }
+      }
+      if (anchor.supportId !== binding.supportId) {
+        pushIssue(issues, `${bindingPath}.anchor.supportId`, 'expected the anchor supportId to match the binding supportId')
+      }
+      validateId(anchor.faceId, `${bindingPath}.anchor.faceId`, issues)
+      if (!Array.isArray(anchor.vertexIds) || anchor.vertexIds.length !== 3) {
+        pushIssue(issues, `${bindingPath}.anchor.vertexIds`, 'expected exactly 3 anchor vertex ids')
+      } else {
+        const seen = new Set<string>()
+        anchor.vertexIds.forEach((vertexId, vertexIndex) => {
+          const vertexPath = `${bindingPath}.anchor.vertexIds[${vertexIndex}]`
+          if (validateId(vertexId, vertexPath, issues)) {
+            if (seen.has(vertexId)) {
+              pushIssue(issues, vertexPath, `duplicate anchor vertex id "${vertexId}"`)
+            }
+            seen.add(vertexId)
+          }
+        })
+      }
+      if (typeof anchor.triangleIndex !== 'number' || !Number.isSafeInteger(anchor.triangleIndex) || anchor.triangleIndex < 0) {
+        pushIssue(issues, `${bindingPath}.anchor.triangleIndex`, 'expected a non-negative safe integer')
+      }
+      if (!Array.isArray(anchor.barycentric) || anchor.barycentric.length !== 3) {
+        pushIssue(issues, `${bindingPath}.anchor.barycentric`, 'expected exactly 3 barycentric weights')
+      } else {
+        let sum = 0
+        anchor.barycentric.forEach((weight, weightIndex) => {
+          validateCurvedArmorFinite(weight, `${bindingPath}.anchor.barycentric[${weightIndex}]`, issues, 'expected a finite barycentric weight')
+          if (typeof weight === 'number' && Number.isFinite(weight)) {
+            sum += weight
+            if (weight < -1e-6) {
+              pushIssue(issues, `${bindingPath}.anchor.barycentric[${weightIndex}]`, 'expected barycentric weights >= 0')
+            }
+          }
+        })
+        if (Math.abs(sum - 1) > 1e-6) {
+          pushIssue(issues, `${bindingPath}.anchor.barycentric`, 'expected barycentric weights to sum to 1')
+        }
+      }
+      validateVec3(anchor.initialNormal, `${bindingPath}.anchor.initialNormal`, issues)
+      for (const digest of ['topologyDigest', 'anchorPositionDigest'] as const) {
+        if (typeof anchor[digest] !== 'string' || !RECIPE_SIGNATURE_PATTERN.test(anchor[digest] as string)) {
+          pushIssue(issues, `${bindingPath}.anchor.${digest}`, 'expected a 16-character lowercase hexadecimal signature')
+        }
+      }
+    }
+    // Cylinder wrap parameters gate on kind.
+    if (binding.kind === 'cylinder') {
+      const cylinder = binding.cylinder
+      if (!isRecord(cylinder)) {
+        pushIssue(issues, `${bindingPath}.cylinder`, 'expected cylinder parameters for a cylinder binding')
+      } else {
+        for (const key of Object.keys(cylinder)) {
+          if (key !== 'axis' && key !== 'centre' && key !== 'theta' && key !== 'axialNormalized' && key !== 'seamIndex') {
+            pushIssue(issues, `${bindingPath}.cylinder.${key}`, `unknown cylinder field "${key}"`)
+          }
+        }
+        if (cylinder.axis !== 'y') {
+          pushIssue(issues, `${bindingPath}.cylinder.axis`, 'expected the Y cylinder axis')
+        }
+        if (!isRecord(cylinder.centre)) {
+          pushIssue(issues, `${bindingPath}.cylinder.centre`, 'expected a cylinder centre object')
+        } else {
+          validateCurvedArmorFinite(cylinder.centre.x, `${bindingPath}.cylinder.centre.x`, issues, 'expected a finite centre x')
+          validateCurvedArmorFinite(cylinder.centre.z, `${bindingPath}.cylinder.centre.z`, issues, 'expected a finite centre z')
+        }
+        validateCurvedArmorFinite(cylinder.theta, `${bindingPath}.cylinder.theta`, issues, 'expected a finite theta number')
+        if (
+          typeof cylinder.axialNormalized !== 'number' ||
+          !Number.isFinite(cylinder.axialNormalized) ||
+          cylinder.axialNormalized < 0 ||
+          cylinder.axialNormalized > 1
+        ) {
+          pushIssue(issues, `${bindingPath}.cylinder.axialNormalized`, 'expected axialNormalized in [0, 1]')
+        }
+        if (cylinder.seamIndex !== undefined && (typeof cylinder.seamIndex !== 'number' || !Number.isSafeInteger(cylinder.seamIndex) || cylinder.seamIndex < 0)) {
+          pushIssue(issues, `${bindingPath}.cylinder.seamIndex`, 'expected a non-negative safe integer seamIndex')
+        }
+      }
+    } else if (binding.kind === 'face' && binding.cylinder !== undefined) {
+      pushIssue(issues, `${bindingPath}.cylinder`, 'face bindings must not carry cylinder parameters')
+    }
+    if (binding.dependsOnBindingIds !== undefined) {
+      if (!Array.isArray(binding.dependsOnBindingIds)) {
+        pushIssue(issues, `${bindingPath}.dependsOnBindingIds`, 'expected an array of binding ids')
+      } else {
+        binding.dependsOnBindingIds.forEach((depId, depIndex) => {
+          validateId(depId, `${bindingPath}.dependsOnBindingIds[${depIndex}]`, issues)
+        })
+      }
+    }
+    for (const flag of ['strictAnchorPositions', 'manualPinAwaitingReflow'] as const) {
+      if (binding[flag] !== undefined && typeof binding[flag] !== 'boolean') {
+        pushIssue(issues, `${bindingPath}.${flag}`, 'expected a boolean')
+      }
+    }
+    if (binding.lastGeneratedPlacement !== undefined) {
+      validateCurvedArmorPlacement(binding.lastGeneratedPlacement, `${bindingPath}.lastGeneratedPlacement`, issues)
+    }
+  })
+}
+
+/** Validate support/child ownership against the recipe bindings (G4). */
+function validateCurvedArmorOwnership(
+  value: unknown,
+  path: string,
+  issues: ValidationIssue[],
+  params: unknown,
+): void {
+  if (!isRecord(value)) {
+    pushIssue(issues, path, 'expected an ownership object')
+    return
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'supportIds' && key !== 'childIds') {
+      pushIssue(issues, `${path}.${key}`, `unknown ownership field "${key}"`)
+    }
+  }
+  const readIds = (field: 'supportIds' | 'childIds'): string[] | null => {
+    const ids = value[field]
+    if (!Array.isArray(ids)) {
+      pushIssue(issues, `${path}.${field}`, 'expected an array of ids')
+      return null
+    }
+    const seen = new Set<string>()
+    let valid = true
+    ids.forEach((id, idIndex) => {
+      const idPath = `${path}.${field}[${idIndex}]`
+      if (!validateId(id, idPath, issues)) {
+        valid = false
+        return
+      }
+      if (seen.has(id)) {
+        pushIssue(issues, idPath, `duplicate owned id "${id}"`)
+        valid = false
+      }
+      seen.add(id)
+    })
+    return valid ? (ids as string[]) : null
+  }
+  const supportIds = readIds('supportIds')
+  const childIds = readIds('childIds')
+  const bindings =
+    isRecord(params) && Array.isArray(params.bindings)
+      ? params.bindings.filter(isRecord)
+      : []
+  if (bindings.length > 0) {
+    const expectedChildIds = bindings
+      .map((binding) => binding.childId)
+      .filter((id): id is string => typeof id === 'string')
+    if (
+      childIds !== null &&
+      (childIds.length !== expectedChildIds.length ||
+        childIds.some((id, index) => id !== expectedChildIds[index]))
+    ) {
+      pushIssue(issues, `${path}.childIds`, 'expected owned child ids to match the binding child ids in order')
+    }
+    const expectedSupportIds = [
+      ...new Set(
+        bindings
+          .map((binding) => binding.supportId)
+          .filter((id): id is string => typeof id === 'string'),
+      ),
+    ].sort()
+    if (
+      supportIds !== null &&
+      (supportIds.length !== expectedSupportIds.length ||
+        supportIds.some((id, index) => id !== expectedSupportIds[index]))
+    ) {
+      pushIssue(issues, `${path}.supportIds`, 'expected owned support ids to be the sorted distinct binding support ids')
+    }
+  }
+}
+
 /**
  * Validate the opt-in procedural recipe array without touching any part.
  * Shared by the document validator and the manifest codec so malformed
@@ -3976,6 +5618,7 @@ export function validateProceduralRecipeRecords(
   }
   const recipePartIds = new Set<string>()
   const recipeSourceGroupIds = new Set<string>()
+  const curvedArmorChildIds = new Set<string>()
   value.forEach((recipe, index) => {
     const recipePath = `${path}[${index}]`
     if (!isRecord(recipe)) {
@@ -3984,6 +5627,7 @@ export function validateProceduralRecipeRecords(
     }
     const isRadial = recipe.kind === 'radial-assembly'
     const isPaired = recipe.kind === 'paired-control-surfaces'
+    const isCurvedArmor = recipe.kind === 'curved-armor'
     for (const key of Object.keys(recipe)) {
       const allowed =
         key === 'kind' ||
@@ -3991,7 +5635,11 @@ export function validateProceduralRecipeRecords(
         key === 'params' ||
         key === 'ownership' ||
         key === 'signature' ||
-        (isRadial || isPaired ? key === 'sourceGroupId' : key === 'partId')
+        (isRadial || isPaired
+          ? key === 'sourceGroupId'
+          : isCurvedArmor
+            ? false
+            : key === 'partId')
       if (!allowed) {
         pushIssue(issues, `${recipePath}.${key}`, `unknown procedural recipe field "${key}"`)
       }
@@ -4036,6 +5684,44 @@ export function validateProceduralRecipeRecords(
           `expected radial assembly recipe version ${RADIAL_ASSEMBLY_RECIPE_VERSION}`,
         )
       }
+    } else if (kind === 'curved-armor') {
+      if (recipe.version !== CURVED_ARMOR_RECIPE_VERSION) {
+        pushIssue(
+          issues,
+          `${recipePath}.version`,
+          `expected curved armor recipe version ${CURVED_ARMOR_RECIPE_VERSION}`,
+        )
+      }
+    }
+    if (kind === 'curved-armor') {
+      validateCurvedArmorRecipeParams(recipe.params, `${recipePath}.params`, issues)
+      validateCurvedArmorOwnership(recipe.ownership, `${recipePath}.ownership`, issues, recipe.params)
+      if (isRecord(recipe.params) && Array.isArray(recipe.params.bindings)) {
+        recipe.params.bindings.forEach((binding, bindingIndex) => {
+          if (!isRecord(binding) || typeof binding.childId !== 'string') {
+            return
+          }
+          if (curvedArmorChildIds.has(binding.childId)) {
+            pushIssue(
+              issues,
+              `${recipePath}.params.bindings[${bindingIndex}].childId`,
+              `duplicate curved-armor owned child "${binding.childId}" across recipes`,
+            )
+          }
+          curvedArmorChildIds.add(binding.childId)
+        })
+      }
+      if (
+        typeof recipe.signature !== 'string' ||
+        !RECIPE_SIGNATURE_PATTERN.test(recipe.signature)
+      ) {
+        pushIssue(
+          issues,
+          `${recipePath}.signature`,
+          'expected a 16-character lowercase hexadecimal signature',
+        )
+      }
+      return
     }
     if (kind === 'radial-assembly') {
       if (validateId(recipe.sourceGroupId, `${recipePath}.sourceGroupId`, issues)) {
@@ -4523,6 +6209,874 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
               `${grainPath}.bands`,
               'expected an integer grain band count in [2, 16]',
             )
+          }
+        }
+      }
+      if (presentation.cinematicTone !== undefined) {
+        const tonePath = `${presentationPath}.cinematicTone`
+        if (!isRecord(presentation.cinematicTone)) {
+          pushIssue(issues, tonePath, 'expected a cinematic tone object')
+        } else {
+          const tone = presentation.cinematicTone
+          if (tone.enabled !== undefined && typeof tone.enabled !== 'boolean') {
+            pushIssue(
+              issues,
+              `${tonePath}.enabled`,
+              'expected a boolean enabled flag',
+            )
+          }
+          const numericRanges = [
+            ['blackPoint', 0, 0.999, 'input black point'],
+            ['shadowFloor', 0, 1, 'shadow floor'],
+            ['exposure', 0, 32, 'exposure'],
+            ['shoulder', 0, 1, 'shoulder'],
+            ['strength', 0, 1, 'strength'],
+            ['cellPx', 1, 16, 'cell size'],
+          ] as const
+          for (const [field, min, max, label] of numericRanges) {
+            const value = tone[field]
+            if (
+              value !== undefined &&
+              (typeof value !== 'number' ||
+                !Number.isFinite(value) ||
+                value < min ||
+                value > max)
+            ) {
+              pushIssue(
+                issues,
+                `${tonePath}.${field}`,
+                `expected a finite cinematic ${label} in [${min}, ${max}]`,
+              )
+            }
+          }
+          if (
+            tone.bands !== undefined &&
+            (typeof tone.bands !== 'number' ||
+              !Number.isSafeInteger(tone.bands) ||
+              tone.bands < 2 ||
+              tone.bands > 32)
+          ) {
+            pushIssue(
+              issues,
+              `${tonePath}.bands`,
+              'expected an integer cinematic band count in [2, 32]',
+            )
+          }
+          if (
+            tone.restCellSize !== undefined &&
+            (typeof tone.restCellSize !== 'number' ||
+              !Number.isFinite(tone.restCellSize) ||
+              tone.restCellSize <= 0 ||
+              tone.restCellSize > 10)
+          ) {
+            pushIssue(
+              issues,
+              `${tonePath}.restCellSize`,
+              'expected a finite cinematic rest cell size in (0, 10]',
+            )
+          }
+          if (
+            tone.anchor !== undefined &&
+            tone.anchor !== 'rest' &&
+            tone.anchor !== 'screen'
+          ) {
+            pushIssue(
+              issues,
+              `${tonePath}.anchor`,
+              'expected "rest" or "screen" cinematic cell anchoring',
+            )
+          }
+          if (
+            tone.localCoupling !== undefined &&
+            tone.localCoupling !== 'independent' &&
+            tone.localCoupling !== 'legacy'
+          ) {
+            pushIssue(
+              issues,
+              `${tonePath}.localCoupling`,
+              'expected "independent" or "legacy" cinematic local-light coupling',
+            )
+          }
+        }
+      }
+      if (presentation.orderedFog !== undefined) {
+        const fogPath = `${presentationPath}.orderedFog`
+        if (!isRecord(presentation.orderedFog)) {
+          pushIssue(issues, fogPath, 'expected an ordered fog object')
+        } else {
+          const fog = presentation.orderedFog
+          if (fog.enabled !== undefined && typeof fog.enabled !== 'boolean') {
+            pushIssue(
+              issues,
+              `${fogPath}.enabled`,
+              'expected a boolean enabled flag',
+            )
+          }
+          const numericRanges = [
+            ['density', 0, 4, 'density'],
+            ['heightDensity', 0, 4, 'height density'],
+            ['clearDistance', 0, 1e6, 'clear distance'],
+            ['farDistance', 0, 1e6, 'far distance'],
+            ['orderedStrength', 0, 1, 'ordered strength'],
+            ['cellPx', 1, 16, 'cell size'],
+            ['scattering', 0, 4, 'scattering'],
+            ['referenceHeight', -1e6, 1e6, 'reference height'],
+            ['driftX', -100, 100, 'drift X'],
+            ['driftY', -100, 100, 'drift Y'],
+          ] as const
+          for (const [field, min, max, label] of numericRanges) {
+            const value = fog[field]
+            if (
+              value !== undefined &&
+              (typeof value !== 'number' ||
+                !Number.isFinite(value) ||
+                value < min ||
+                value > max)
+            ) {
+              pushIssue(
+                issues,
+                `${fogPath}.${field}`,
+                `expected a finite ordered fog ${label} in [${min}, ${max}]`,
+              )
+            }
+          }
+          if (
+            fog.skyDistance !== undefined &&
+            (typeof fog.skyDistance !== 'number' ||
+              !Number.isFinite(fog.skyDistance) ||
+              fog.skyDistance <= 0 ||
+              fog.skyDistance > 1e6)
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.skyDistance`,
+              'expected a finite ordered fog sky distance in (0, 1000000]',
+            )
+          }
+          if (
+            fog.levels !== undefined &&
+            (typeof fog.levels !== 'number' ||
+              !Number.isSafeInteger(fog.levels) ||
+              fog.levels < 2 ||
+              fog.levels > 32)
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.levels`,
+              'expected an integer ordered fog level count in [2, 32]',
+            )
+          }
+          if (
+            fog.worldCellSize !== undefined &&
+            (typeof fog.worldCellSize !== 'number' ||
+              !Number.isFinite(fog.worldCellSize) ||
+              fog.worldCellSize <= 0 ||
+              fog.worldCellSize > 10)
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.worldCellSize`,
+              'expected a finite ordered fog world cell size in (0, 10]',
+            )
+          }
+          if (
+            fog.heightScale !== undefined &&
+            (typeof fog.heightScale !== 'number' ||
+              !Number.isFinite(fog.heightScale) ||
+              fog.heightScale <= 0 ||
+              fog.heightScale > 1000)
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.heightScale`,
+              'expected a finite ordered fog height scale in (0, 1000]',
+            )
+          }
+          if (
+            isFiniteNumber(fog.clearDistance) &&
+            isFiniteNumber(fog.farDistance) &&
+            fog.farDistance < fog.clearDistance
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.farDistance`,
+              'expected ordered fog far distance to be at least the clear distance',
+            )
+          }
+          if (fog.tint !== undefined) {
+            if (!Array.isArray(fog.tint) || fog.tint.length !== 3) {
+              pushIssue(
+                issues,
+                `${fogPath}.tint`,
+                'expected an [r, g, b] ordered fog tint triple',
+              )
+            } else {
+              fog.tint.forEach((channel: unknown, index: number) => {
+                if (
+                  typeof channel !== 'number' ||
+                  !Number.isInteger(channel) ||
+                  channel < 0 ||
+                  channel > 255
+                ) {
+                  pushIssue(
+                    issues,
+                    `${fogPath}.tint[${index}]`,
+                    'expected an integer fog tint channel in [0, 255]',
+                  )
+                }
+              })
+            }
+          }
+          if (
+            fog.anchor !== undefined &&
+            fog.anchor !== 'screen' &&
+            fog.anchor !== 'world'
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.anchor`,
+              'expected "screen" or "world" ordered fog anchoring',
+            )
+          }
+          if (
+            fog.alphaPolicy !== undefined &&
+            fog.alphaPolicy !== 'preserve' &&
+            fog.alphaPolicy !== 'coverage'
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.alphaPolicy`,
+              'expected "preserve" or "coverage" ordered fog alpha policy',
+            )
+          }
+          if (
+            fog.backgroundPolicy !== undefined &&
+            fog.backgroundPolicy !== 'clear' &&
+            fog.backgroundPolicy !== 'sky'
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.backgroundPolicy`,
+              'expected "clear" or "sky" ordered fog background policy',
+            )
+          }
+        }
+      }
+      if (presentation.localFogVolumes !== undefined) {
+        const localFogPath = `${presentationPath}.localFogVolumes`
+        if (!isRecord(presentation.localFogVolumes)) {
+          pushIssue(issues, localFogPath, 'expected a local fog volumes object')
+        } else {
+          const config = presentation.localFogVolumes
+          if (config.enabled !== undefined && typeof config.enabled !== 'boolean') {
+            pushIssue(
+              issues,
+              `${localFogPath}.enabled`,
+              'expected a boolean enabled flag',
+            )
+          }
+          if (
+            config.maxSamplesPerRay !== undefined &&
+            (typeof config.maxSamplesPerRay !== 'number' ||
+              !Number.isSafeInteger(config.maxSamplesPerRay) ||
+              config.maxSamplesPerRay < 0 ||
+              config.maxSamplesPerRay > 8)
+          ) {
+            pushIssue(
+              issues,
+              `${localFogPath}.maxSamplesPerRay`,
+              'expected an integer local fog sample budget in [0, 8]',
+            )
+          }
+          if (
+            config.tier !== undefined &&
+            config.tier !== 'marched' &&
+            config.tier !== 'analytic'
+          ) {
+            pushIssue(
+              issues,
+              `${localFogPath}.tier`,
+              'expected "marched" or "analytic" local fog tier',
+            )
+          }
+          if (
+            config.levels !== undefined &&
+            (typeof config.levels !== 'number' ||
+              !Number.isSafeInteger(config.levels) ||
+              config.levels < 2 ||
+              config.levels > 32)
+          ) {
+            pushIssue(
+              issues,
+              `${localFogPath}.levels`,
+              'expected an integer local fog level count in [2, 32]',
+            )
+          }
+          if (
+            config.orderedStrength !== undefined &&
+            (typeof config.orderedStrength !== 'number' ||
+              !Number.isFinite(config.orderedStrength) ||
+              config.orderedStrength < 0 ||
+              config.orderedStrength > 1)
+          ) {
+            pushIssue(
+              issues,
+              `${localFogPath}.orderedStrength`,
+              'expected a finite local fog ordered strength in [0, 1]',
+            )
+          }
+          const volumesPath = `${localFogPath}.volumes`
+          if (config.volumes === undefined) {
+            pushIssue(
+              issues,
+              volumesPath,
+              `expected 1 to ${MAX_LOCAL_FOG_VOLUMES} local fog volumes when the config is present`,
+            )
+          } else if (!Array.isArray(config.volumes)) {
+            pushIssue(issues, volumesPath, 'expected a local fog volumes array')
+          } else {
+            if (
+              config.volumes.length < 1 ||
+              config.volumes.length > MAX_LOCAL_FOG_VOLUMES
+            ) {
+              pushIssue(
+                issues,
+                volumesPath,
+                `expected 1 to ${MAX_LOCAL_FOG_VOLUMES} local fog volumes, received ${config.volumes.length}`,
+              )
+            }
+            const volumeIds = new Set<string>()
+            config.volumes.forEach((volume: unknown, volumeIndex: number) => {
+              const volumePath = `${volumesPath}[${volumeIndex}]`
+              if (!isRecord(volume)) {
+                pushIssue(issues, volumePath, 'expected a local fog volume object')
+                return
+              }
+              if (!isNonEmptyString(volume.id)) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.id`,
+                  'expected a non-empty local fog volume id',
+                )
+              } else if (volumeIds.has(volume.id)) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.id`,
+                  `duplicate local fog volume id "${volume.id}"`,
+                )
+              } else {
+                volumeIds.add(volume.id)
+              }
+              const kind = volume.kind
+              if (kind !== 'box' && kind !== 'sphere' && kind !== 'cone') {
+                pushIssue(
+                  issues,
+                  `${volumePath}.kind`,
+                  'expected "box", "sphere" or "cone" local fog volume kind',
+                )
+              }
+              if (volume.enabled !== undefined && typeof volume.enabled !== 'boolean') {
+                pushIssue(
+                  issues,
+                  `${volumePath}.enabled`,
+                  'expected a boolean enabled flag',
+                )
+              }
+              const volumeRanges = [
+                ['density', 0, 4, 'density'],
+                ['softness', 0, 1, 'softness'],
+                ['scattering', 0, 4, 'scattering'],
+                ['noiseAmount', 0, 1, 'noise amount'],
+                ['driftX', -100, 100, 'drift X'],
+                ['driftY', -100, 100, 'drift Y'],
+                ['driftZ', -100, 100, 'drift Z'],
+              ] as const
+              for (const [field, min, max, label] of volumeRanges) {
+                const value = volume[field]
+                if (
+                  value !== undefined &&
+                  (typeof value !== 'number' ||
+                    !Number.isFinite(value) ||
+                    value < min ||
+                    value > max)
+                ) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.${field}`,
+                    `expected a finite local fog ${label} in [${min}, ${max}]`,
+                  )
+                }
+              }
+              if (
+                volume.noiseScale !== undefined &&
+                (typeof volume.noiseScale !== 'number' ||
+                  !Number.isFinite(volume.noiseScale) ||
+                  volume.noiseScale <= 0 ||
+                  volume.noiseScale > 100)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.noiseScale`,
+                  'expected a finite local fog noise scale in (0, 100]',
+                )
+              }
+              if (
+                volume.outerAngleDegrees !== undefined &&
+                (typeof volume.outerAngleDegrees !== 'number' ||
+                  !Number.isFinite(volume.outerAngleDegrees) ||
+                  volume.outerAngleDegrees < 0 ||
+                  volume.outerAngleDegrees >= 90)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.outerAngleDegrees`,
+                  'expected a finite local fog outer angle in [0, 90)',
+                )
+              }
+              if (
+                volume.radius !== undefined &&
+                (typeof volume.radius !== 'number' ||
+                  !Number.isFinite(volume.radius) ||
+                  volume.radius <= 0 ||
+                  volume.radius > 1e6)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.radius`,
+                  'expected a finite local fog radius in (0, 1000000]',
+                )
+              }
+              if (
+                volume.range !== undefined &&
+                (typeof volume.range !== 'number' ||
+                  !Number.isFinite(volume.range) ||
+                  volume.range <= 0 ||
+                  volume.range > 1e6)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.range`,
+                  'expected a finite local fog range in (0, 1000000]',
+                )
+              }
+              if (volume.tint !== undefined) {
+                if (!Array.isArray(volume.tint) || volume.tint.length !== 3) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.tint`,
+                    'expected an [r, g, b] local fog tint triple',
+                  )
+                } else {
+                  volume.tint.forEach((channel: unknown, channelIndex: number) => {
+                    if (
+                      typeof channel !== 'number' ||
+                      !Number.isInteger(channel) ||
+                      channel < 0 ||
+                      channel > 255
+                    ) {
+                      pushIssue(
+                        issues,
+                        `${volumePath}.tint[${channelIndex}]`,
+                        'expected an integer local fog tint channel in [0, 255]',
+                      )
+                    }
+                  })
+                }
+              }
+              const checkVec3 = (
+                field: 'center' | 'halfExtents' | 'apex' | 'direction',
+                positiveComponents: boolean,
+              ): boolean => {
+                const value = volume[field]
+                if (value === undefined) return false
+                if (!isRecord(value)) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.${field}`,
+                    `expected a finite local fog ${field} { x, y, z } object`,
+                  )
+                  return false
+                }
+                let ok = true
+                for (const axis of ['x', 'y', 'z'] as const) {
+                  const component = value[axis]
+                  if (
+                    typeof component !== 'number' ||
+                    !Number.isFinite(component) ||
+                    (positiveComponents ? !(component > 0) : false)
+                  ) {
+                    pushIssue(
+                      issues,
+                      `${volumePath}.${field}.${axis}`,
+                      positiveComponents
+                        ? `expected a finite positive local fog ${field} ${axis} component`
+                        : `expected a finite local fog ${field} ${axis} component`,
+                    )
+                    ok = false
+                  }
+                }
+                return ok
+              }
+              const hasCenter = checkVec3('center', false)
+              checkVec3('halfExtents', true)
+              const hasApex = checkVec3('apex', false)
+              if (checkVec3('direction', false)) {
+                const direction = volume.direction as {
+                  x: number
+                  y: number
+                  z: number
+                }
+                if (
+                  Math.hypot(direction.x, direction.y, direction.z) <= 1e-12
+                ) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.direction`,
+                    'expected a nonzero local fog cone direction',
+                  )
+                }
+              }
+              if (volume.rotation !== undefined) {
+                if (!isRecord(volume.rotation)) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.rotation`,
+                    'expected a finite local fog rotation quaternion { x, y, z, w }',
+                  )
+                } else {
+                  let rotationOk = true
+                  for (const component of ['x', 'y', 'z', 'w'] as const) {
+                    const value = volume.rotation[component]
+                    if (typeof value !== 'number' || !Number.isFinite(value)) {
+                      pushIssue(
+                        issues,
+                        `${volumePath}.rotation.${component}`,
+                        `expected a finite local fog rotation ${component} component`,
+                      )
+                      rotationOk = false
+                    }
+                  }
+                  if (rotationOk) {
+                    const rotation = volume.rotation as {
+                      x: number
+                      y: number
+                      z: number
+                      w: number
+                    }
+                    if (
+                      Math.hypot(
+                        rotation.x,
+                        rotation.y,
+                        rotation.z,
+                        rotation.w,
+                      ) <= 1e-12
+                    ) {
+                      pushIssue(
+                        issues,
+                        `${volumePath}.rotation`,
+                        'expected a nonzero local fog rotation quaternion',
+                      )
+                    }
+                  }
+                }
+              }
+              if (
+                volume.lightId !== undefined &&
+                volume.lightId !== null &&
+                !isNonEmptyString(volume.lightId)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.lightId`,
+                  'expected a non-empty local fog light id or null',
+                )
+              }
+              // Kind/geometry coupling (authored documents are exact;
+              // lane-sampled crossings keep the resolver clamps).
+              const boundLightId =
+                typeof volume.lightId === 'string' && volume.lightId.length > 0
+                  ? volume.lightId
+                  : null
+              if (kind === 'box') {
+                if (volume.center === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.center`,
+                    'expected a box local fog center',
+                  )
+                }
+                if (volume.halfExtents === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.halfExtents`,
+                    'expected box local fog half-extents',
+                  )
+                }
+              } else if (kind === 'sphere') {
+                if (volume.center === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.center`,
+                    'expected a sphere local fog center',
+                  )
+                }
+                if (volume.radius === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.radius`,
+                    'expected a sphere local fog radius',
+                  )
+                }
+              } else if (kind === 'cone' && boundLightId === null) {
+                if (!hasApex && !hasCenter) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.apex`,
+                    'expected a cone local fog apex (or center alias)',
+                  )
+                }
+                if (volume.direction === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.direction`,
+                    'expected a cone local fog direction',
+                  )
+                }
+                if (volume.range === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.range`,
+                    'expected a cone local fog range',
+                  )
+                }
+              }
+            })
+          }
+        }
+      }
+      if (presentation.seededParticles !== undefined) {
+        const seededPath = `${presentationPath}.seededParticles`
+        if (!isRecord(presentation.seededParticles)) {
+          pushIssue(issues, seededPath, 'expected a seeded particles object')
+        } else {
+          const config = presentation.seededParticles
+          if (config.enabled !== undefined && typeof config.enabled !== 'boolean') {
+            pushIssue(issues, `${seededPath}.enabled`, 'expected a boolean enabled flag')
+          }
+          if (
+            config.maxLiveParticles !== undefined &&
+            (typeof config.maxLiveParticles !== 'number' ||
+              !Number.isSafeInteger(config.maxLiveParticles) ||
+              config.maxLiveParticles < 0 ||
+              config.maxLiveParticles > 1024)
+          ) {
+            pushIssue(issues, `${seededPath}.maxLiveParticles`, 'expected an integer seeded particle live budget in [0, 1024]')
+          }
+          if (
+            config.levels !== undefined &&
+            (typeof config.levels !== 'number' ||
+              !Number.isSafeInteger(config.levels) ||
+              config.levels < 2 ||
+              config.levels > 32)
+          ) {
+            pushIssue(issues, `${seededPath}.levels`, 'expected an integer seeded particle level count in [2, 32]')
+          }
+          if (
+            config.orderedStrength !== undefined &&
+            (typeof config.orderedStrength !== 'number' ||
+              !Number.isFinite(config.orderedStrength) ||
+              config.orderedStrength < 0 ||
+              config.orderedStrength > 1)
+          ) {
+            pushIssue(issues, `${seededPath}.orderedStrength`, 'expected a finite seeded particle ordered strength in [0, 1]')
+          }
+          const emittersPath = `${seededPath}.emitters`
+          if (config.emitters === undefined) {
+            pushIssue(issues, emittersPath, `expected 1 to ${MAX_SEEDED_PARTICLE_EMITTERS} seeded particle emitters when the config is present`)
+          } else if (!Array.isArray(config.emitters)) {
+            pushIssue(issues, emittersPath, 'expected a seeded particle emitters array')
+          } else {
+            if (config.emitters.length < 1 || config.emitters.length > MAX_SEEDED_PARTICLE_EMITTERS) {
+              pushIssue(issues, emittersPath, `expected 1 to ${MAX_SEEDED_PARTICLE_EMITTERS} seeded particle emitters, received ${config.emitters.length}`)
+            }
+            const emitterIds = new Set<string>()
+            config.emitters.forEach((emitter: unknown, emitterIndex: number) => {
+              const emitterPath = `${emittersPath}[${emitterIndex}]`
+              if (!isRecord(emitter)) {
+                pushIssue(issues, emitterPath, 'expected a seeded particle emitter object')
+                return
+              }
+              if (!isNonEmptyString(emitter.id)) {
+                pushIssue(issues, `${emitterPath}.id`, 'expected a non-empty seeded particle emitter id')
+              } else if (emitterIds.has(emitter.id)) {
+                pushIssue(issues, `${emitterPath}.id`, `duplicate seeded particle emitter id "${emitter.id}"`)
+              } else {
+                emitterIds.add(emitter.id)
+              }
+              if (emitter.preset !== undefined && emitter.preset !== 'dust' && emitter.preset !== 'exhaust' && emitter.preset !== 'haze') {
+                pushIssue(issues, `${emitterPath}.preset`, 'expected "dust", "exhaust" or "haze" seeded particle preset')
+              }
+              if (emitter.enabled !== undefined && typeof emitter.enabled !== 'boolean') {
+                pushIssue(issues, `${emitterPath}.enabled`, 'expected a boolean enabled flag')
+              }
+              if (emitter.parentId !== undefined && emitter.parentId !== null && !isNonEmptyString(emitter.parentId)) {
+                pushIssue(issues, `${emitterPath}.parentId`, 'expected a non-empty seeded particle parent id or null')
+              }
+              if (emitter.shape !== undefined && emitter.shape !== 'point' && emitter.shape !== 'sphere' && emitter.shape !== 'box') {
+                pushIssue(issues, `${emitterPath}.shape`, 'expected "point", "sphere" or "box" seeded particle shape')
+              }
+              const emitterRanges = [
+                ['spawnRate', 0, 256, 'spawn rate'],
+                ['lifetimeSeconds', 0, 30, 'lifetime'],
+                ['lifetimeJitter', 0, 0.9, 'lifetime jitter'],
+                ['velocityJitter', 0, 100, 'velocity jitter'],
+                ['drag', 0, 20, 'drag'],
+                ['wobbleAmplitude', 0, 10, 'wobble amplitude'],
+                ['wobbleFrequency', 0, 20, 'wobble frequency'],
+                ['sizeJitter', 0, 1, 'size jitter'],
+                ['peakAlpha', 0, 1, 'peak alpha'],
+                ['alphaFadeIn', 0, 0.9, 'alpha fade-in'],
+                ['alphaFadeOut', 0, 0.9, 'alpha fade-out'],
+                ['emissiveIntensity', 0, 8, 'emissive intensity'],
+                ['softDistance', 0, 10, 'soft distance'],
+                ['nearFadeDistance', 0, 100, 'near fade distance'],
+                ['startTimeSeconds', -1e6, 1e6, 'start time'],
+              ] as const
+              for (const [field, min, max, label] of emitterRanges) {
+                const value = emitter[field]
+                if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+                  pushIssue(issues, `${emitterPath}.${field}`, `expected a finite seeded particle ${label} in [${min}, ${max}]`)
+                }
+              }
+              for (const field of ['startSize', 'endSize'] as const) {
+                const value = emitter[field]
+                if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 100)) {
+                  pushIssue(issues, `${emitterPath}.${field}`, `expected a finite seeded particle ${field} in (0, 100]`)
+                }
+              }
+              if (emitter.radius !== undefined && (typeof emitter.radius !== 'number' || !Number.isFinite(emitter.radius) || emitter.radius <= 0 || emitter.radius > 1e6)) {
+                pushIssue(issues, `${emitterPath}.radius`, 'expected a finite seeded particle radius in (0, 1000000]')
+              }
+              if (emitter.seed !== undefined && (typeof emitter.seed !== 'number' || !Number.isSafeInteger(emitter.seed) || emitter.seed < 0 || emitter.seed > 4294967295)) {
+                pushIssue(issues, `${emitterPath}.seed`, 'expected an integer seeded particle seed in [0, 4294967295]')
+              }
+              if (emitter.tint !== undefined) {
+                if (!Array.isArray(emitter.tint) || emitter.tint.length !== 3) {
+                  pushIssue(issues, `${emitterPath}.tint`, 'expected an [r, g, b] seeded particle tint triple')
+                } else {
+                  emitter.tint.forEach((channel: unknown, channelIndex: number) => {
+                    if (typeof channel !== 'number' || !Number.isInteger(channel) || channel < 0 || channel > 255) {
+                      pushIssue(issues, `${emitterPath}.tint[${channelIndex}]`, 'expected an integer seeded particle tint channel in [0, 255]')
+                    }
+                  })
+                }
+              }
+              const checkVec3 = (field: 'position' | 'halfExtents' | 'velocity' | 'acceleration', positiveComponents: boolean, componentMax?: number): boolean => {
+                const value = emitter[field]
+                if (value === undefined) return false
+                if (!isRecord(value)) {
+                  pushIssue(issues, `${emitterPath}.${field}`, `expected a finite seeded particle ${field} { x, y, z } object`)
+                  return false
+                }
+                let ok = true
+                for (const axis of ['x', 'y', 'z'] as const) {
+                  const component = value[axis]
+                  if (typeof component !== 'number' || !Number.isFinite(component) || (positiveComponents ? !(component > 0) : false) || (componentMax !== undefined && Math.abs(component) > componentMax)) {
+                    pushIssue(issues, `${emitterPath}.${field}.${axis}`, componentMax !== undefined ? `expected a finite seeded particle ${field} ${axis} component in [-${componentMax}, ${componentMax}]` : positiveComponents ? `expected a finite positive seeded particle ${field} ${axis} component` : `expected a finite seeded particle ${field} ${axis} component`)
+                    ok = false
+                  }
+                }
+                return ok
+              }
+              checkVec3('position', false)
+              checkVec3('halfExtents', true)
+              checkVec3('velocity', false, 1000)
+              checkVec3('acceleration', false, 1000)
+              if (emitter.rotation !== undefined) {
+                if (!isRecord(emitter.rotation)) {
+                  pushIssue(issues, `${emitterPath}.rotation`, 'expected a finite seeded particle rotation quaternion { x, y, z, w }')
+                } else {
+                  let rotationOk = true
+                  for (const component of ['x', 'y', 'z', 'w'] as const) {
+                    const value = emitter.rotation[component]
+                    if (typeof value !== 'number' || !Number.isFinite(value)) {
+                      pushIssue(issues, `${emitterPath}.rotation.${component}`, `expected a finite seeded particle rotation ${component} component`)
+                      rotationOk = false
+                    }
+                  }
+                  if (rotationOk) {
+                    const rotation = emitter.rotation as { x: number; y: number; z: number; w: number }
+                    if (Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w) <= 1e-12) {
+                      pushIssue(issues, `${emitterPath}.rotation`, 'expected a nonzero seeded particle rotation quaternion')
+                    }
+                  }
+                }
+              }
+            })
+          }
+        }
+      }
+      if (presentation.contactAO !== undefined) {
+        const contactAOPath = `${presentationPath}.contactAO`
+        if (!isRecord(presentation.contactAO)) {
+          pushIssue(issues, contactAOPath, 'expected a contact AO object')
+        } else {
+          const record = presentation.contactAO
+          const knownFields = new Set([
+            'enabled', 'screenEnabled', 'contactEnabled', 'bakeEnabled',
+            'radiusMeters', 'contactRadiusMeters', 'aoStrength',
+            'ambientStrength', 'creviceStrength', 'contactStrength',
+            'horizonBias', 'contactSoftness', 'edgeToleranceMeters',
+            'edgeSlopeAllowance', 'directionCount', 'stepsPerDirection',
+            'resolutionScale',
+          ])
+          for (const key of Object.keys(record)) {
+            if (!knownFields.has(key)) {
+              pushIssue(issues, `${contactAOPath}.${key}`, `unknown contact AO field "${key}"`)
+            }
+          }
+          for (const field of ['enabled', 'screenEnabled', 'contactEnabled', 'bakeEnabled'] as const) {
+            const value = record[field]
+            if (value !== undefined && typeof value !== 'boolean') {
+              pushIssue(issues, `${contactAOPath}.${field}`, 'expected a boolean enabled flag')
+            }
+          }
+          const exclusiveRanges = [
+            ['radiusMeters', 5, 'radius'],
+            ['contactRadiusMeters', 2, 'contact radius'],
+            ['contactSoftness', 1, 'contact softness'],
+          ] as const
+          for (const [field, max, label] of exclusiveRanges) {
+            const value = record[field]
+            if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > max)) {
+              pushIssue(issues, `${contactAOPath}.${field}`, `expected a finite contact AO ${label} in (0, ${max}]`)
+            }
+          }
+          const inclusiveRanges = [
+            ['aoStrength', 0, 1, 'AO strength'],
+            ['ambientStrength', 0, 1, 'ambient strength'],
+            ['creviceStrength', 0, 1, 'crevice strength'],
+            ['contactStrength', 0, 1, 'contact strength'],
+            ['horizonBias', 0, 0.9, 'horizon bias'],
+            ['edgeToleranceMeters', 0, 2, 'edge tolerance'],
+            ['edgeSlopeAllowance', 0, 20, 'edge slope allowance'],
+            ['resolutionScale', 0.1, 1, 'resolution scale'],
+          ] as const
+          for (const [field, min, max, label] of inclusiveRanges) {
+            const value = record[field]
+            if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+              pushIssue(issues, `${contactAOPath}.${field}`, `expected a finite contact AO ${label} in [${min}, ${max}]`)
+            }
+          }
+          const intRanges = [
+            ['directionCount', 4, 16, 'direction count'],
+            ['stepsPerDirection', 1, 8, 'steps per direction'],
+          ] as const
+          for (const [field, min, max, label] of intRanges) {
+            const value = record[field]
+            if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max)) {
+              pushIssue(issues, `${contactAOPath}.${field}`, `expected an integer contact AO ${label} in [${min}, ${max}]`)
+            }
           }
         }
       }
@@ -5224,6 +7778,45 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
         }
         return
       }
+      if (recipe.kind === 'curved-armor') {
+        const ownership = isRecord(recipe.ownership) ? recipe.ownership : {}
+        const ownedIds: Array<readonly [unknown, string]> = [
+          ...(Array.isArray(ownership.supportIds)
+            ? ownership.supportIds.map(
+                (id, idIndex) => [id, `recipes[${index}].ownership.supportIds[${idIndex}]`] as const,
+              )
+            : []),
+          ...(Array.isArray(ownership.childIds)
+            ? ownership.childIds.map(
+                (id, idIndex) => [id, `recipes[${index}].ownership.childIds[${idIndex}]`] as const,
+              )
+            : []),
+        ]
+        for (const [id, idPath] of ownedIds) {
+          if (isNonEmptyString(id) && !partIds.has(id)) {
+            pushIssue(issues, idPath, `references unknown part "${id}"`)
+          }
+        }
+        const params = isRecord(recipe.params) ? recipe.params : {}
+        if (Array.isArray(params.bindings)) {
+          params.bindings.forEach((binding, bindingIndex) => {
+            if (!isRecord(binding)) {
+              return
+            }
+            for (const field of ['supportId', 'childId'] as const) {
+              const referenced = binding[field]
+              if (isNonEmptyString(referenced) && !partIds.has(referenced)) {
+                pushIssue(
+                  issues,
+                  `recipes[${index}].params.bindings[${bindingIndex}].${field}`,
+                  `references unknown part "${referenced}"`,
+                )
+              }
+            }
+          })
+        }
+        return
+      }
       if (!isNonEmptyString(recipe.partId)) {
         return
       }
@@ -5528,6 +8121,170 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
     })
   }
 
+  // Typed cinematic lights (R01) are optional in older documents
+  // (absence means none and legacy point lights stay untouched); when
+  // present, parent/aim references must resolve against the node ids
+  // collected above, ids must be unique (and must not collide with
+  // surviving legacy point ids), and the enabled local lights must fit
+  // the shared eight-slot budget alongside the legacy points.
+  if (value.lights !== undefined) {
+    const legacyPoints =
+      isRecord(value.presentation) && Array.isArray(value.presentation.pointLights)
+        ? (value.presentation.pointLights as unknown[])
+        : []
+    const legacyPointIds = new Set<string>()
+    for (const point of legacyPoints) {
+      if (isRecord(point) && isNonEmptyString(point.id)) {
+        legacyPointIds.add(point.id)
+      }
+    }
+    validateTypedLightRecords(value.lights, 'lights', issues, {
+      nodeIds,
+      legacyPointLightCount: legacyPoints.length,
+      legacyPointLightIds: legacyPointIds,
+    })
+  }
+
+  // M08–M10 cinematic records (1.17, format v45): optional in older
+  // documents. Structural issues land at exact `bezierRoutes[i]` /
+  // `pathConstraints[i]` / `cameraRigs[i]` paths; cross-references
+  // (route parent, constraint subject/route/anchor, rig camera/clip/
+  // subject/route and duplicate channel owners) resolve against the
+  // document being validated. Dangling references REFUSE (coded at
+  // preflight/resolution too) — they are never retargeted or scrubbed.
+  const cinematicDocView = {
+    parts: Array.isArray(value.parts) ? value.parts : [],
+    groups: Array.isArray(value.groups) ? value.groups : [],
+    clips: Array.isArray(value.clips) ? value.clips : [],
+    cameras: Array.isArray(value.cameras) ? value.cameras : [],
+  } as unknown as ProjectDocument
+  if (value.bezierRoutes !== undefined) {
+    if (!Array.isArray(value.bezierRoutes)) {
+      pushIssue(issues, 'bezierRoutes', 'expected a bezierRoutes array')
+    } else {
+      const routeIds = new Set<string>()
+      value.bezierRoutes.forEach((route: unknown, routeIndex: number) => {
+        const path = `bezierRoutes[${routeIndex}]`
+        for (const message of validateBezierPathRecord(route)) {
+          pushIssue(issues, path, message)
+        }
+        if (isRecord(route) && isNonEmptyString(route.id)) {
+          if (routeIds.has(route.id)) {
+            pushIssue(issues, `${path}.id`, `duplicate bezier route id "${route.id}"`)
+          }
+          routeIds.add(route.id)
+          if (route.space === 'local' && route.parentId !== undefined) {
+            if (!isNonEmptyString(route.parentId) || !nodeIds.has(route.parentId)) {
+              pushIssue(
+                issues,
+                `${path}.parentId`,
+                `local bezier route parent "${String(route.parentId)}" is not in the document`,
+              )
+            }
+          }
+        } else if (isRecord(route)) {
+          pushIssue(issues, `${path}.id`, 'bezier route id must be a nonblank string')
+        }
+      })
+    }
+  }
+  if (value.pathConstraints !== undefined) {
+    if (!Array.isArray(value.pathConstraints)) {
+      pushIssue(issues, 'pathConstraints', 'expected a pathConstraints array')
+    } else {
+      const records = value.pathConstraints as PathConstraintRecord[]
+      const routes = Array.isArray(value.bezierRoutes)
+        ? (value.bezierRoutes as BezierPathRecord[])
+        : []
+      const indexById = new Map<string, number>()
+      records.forEach((record, recordIndex) => {
+        if (isRecord(record) && isNonEmptyString(record.id)) {
+          indexById.set(record.id, recordIndex)
+        }
+      })
+      let constraintIssues: string[] = []
+      try {
+        constraintIssues = validatePathConstraintRecords(
+          records,
+          cinematicDocView,
+          routes,
+        )
+      } catch (error) {
+        constraintIssues = [
+          error instanceof Error ? error.message : String(error),
+        ]
+      }
+      for (const message of constraintIssues) {
+        const match = /^\[([^\]]+)\]\s*/.exec(message)
+        const recordIndex = match === null ? undefined : indexById.get(match[1])
+        pushIssue(
+          issues,
+          recordIndex === undefined
+            ? 'pathConstraints'
+            : `pathConstraints[${recordIndex}]`,
+          message,
+        )
+      }
+    }
+  }
+  if (value.cameraRigs !== undefined) {
+    if (!Array.isArray(value.cameraRigs)) {
+      pushIssue(issues, 'cameraRigs', 'expected a cameraRigs array')
+    } else {
+      const rigs = value.cameraRigs as CameraRigRecord[]
+      if (rigs.length > MAX_CAMERA_RIGS) {
+        pushIssue(
+          issues,
+          'cameraRigs',
+          `camera rigs accept at most ${MAX_CAMERA_RIGS} records; received ${rigs.length}`,
+        )
+      }
+      const routes = Array.isArray(value.bezierRoutes)
+        ? (value.bezierRoutes as BezierPathRecord[])
+        : []
+      const rigIds = new Set<string>()
+      rigs.forEach((rig: unknown, rigIndex: number) => {
+        const path = `cameraRigs[${rigIndex}]`
+        for (const message of validateCameraRigRecord(rig)) {
+          pushIssue(issues, path, message)
+        }
+        if (isRecord(rig) && isNonEmptyString(rig.id)) {
+          if (rigIds.has(rig.id)) {
+            pushIssue(issues, `${path}.id`, `duplicate camera rig id "${rig.id}"`)
+          }
+          rigIds.add(rig.id)
+        }
+      })
+      // Cross-reference / ownership errors only (key-conflict warnings
+      // stay bake-preview material, not archive defects).
+      const structurallySound = rigs.filter(
+        (rig) => validateCameraRigRecord(rig).length === 0,
+      )
+      for (const rig of structurallySound) {
+        const rigIndex = rigs.indexOf(rig)
+        let diagnostics: ReturnType<typeof diagnoseCameraRigOwnership> = []
+        try {
+          diagnostics = diagnoseCameraRigOwnership(cinematicDocView, rig, {
+            routes,
+            peers: structurallySound,
+          })
+        } catch (error) {
+          pushIssue(
+            issues,
+            `cameraRigs[${rigIndex}]`,
+            error instanceof Error ? error.message : String(error),
+          )
+          continue
+        }
+        for (const diagnostic of diagnostics) {
+          if (diagnostic.severity === 'error') {
+            pushIssue(issues, `cameraRigs[${rigIndex}]`, diagnostic.message)
+          }
+        }
+      }
+    }
+  }
+
   issues.push(
     ...validateAnimationClips(
       value.clips,
@@ -5535,6 +8292,12 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
       'clips',
       Array.isArray(value.cameras) ? value.cameras : [],
       Array.isArray(value.textures) ? value.textures : [],
+      Array.isArray(value.materials) ? value.materials : [],
+      // R04 + A5 + R07 (3.21): typed-lamp (`light`), project-global,
+      // ordered-fog and local-fog lanes validate against the composed
+      // registry; cinematic-tone extension lanes keep the
+      // pre-existing rejection at this boundary (see evidence 3.17).
+      DOCUMENT_CLIP_PROPERTY_REGISTRY,
     ),
   )
 

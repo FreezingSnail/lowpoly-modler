@@ -10,12 +10,23 @@
 
 import {
   MAX_POINT_LIGHTS,
+  cloneCinematicToneRecord,
+  cloneLocalFogVolumesConfig,
+  cloneContactAORecord,
+  cloneSeededParticlesConfig,
   type AmbientPresentationLight,
+  type CinematicToneRecord,
+  type ContactAORecord,
   type DirectionalPresentationLight,
   type GrainRecord,
+  type LocalFogVolumeRecord,
+  type LocalFogVolumesConfig,
   type PointLightRecord,
   type ProjectPresentation,
   type ProjectPresentationPatch,
+  type SeededParticleEmitterRecord,
+  type SeededParticlePresetKind,
+  type SeededParticlesConfig,
   type Vec3,
 } from '../editor/document'
 import {
@@ -28,6 +39,17 @@ import {
   normalizeSunDirection,
   type SunDirectionSpace,
 } from './sunDirection'
+import {
+  MAX_LOCAL_LIGHT_SLOTS,
+  MAX_TYPED_LIGHTS,
+  nextTypedLightId,
+  type TypedLightKind,
+  type TypedLightRecord,
+} from '../editor/typedLights'
+import {
+  DEFAULT_SEEDED_PARTICLE_EMITTER,
+  SEEDED_PARTICLE_PRESETS,
+} from '../viewport/seededParticles'
 
 export interface DirectionalControlValues {
   color: readonly [number, number, number]
@@ -160,6 +182,7 @@ export const LIGHTING_PANEL_SECTION_IDS = [
   'sun',
   'ambient',
   'points',
+  'lamps',
 ] as const
 
 export type LightingPanelSectionId =
@@ -961,4 +984,727 @@ export function lightRigResetPatch(
     return null
   }
   return { directional: null, ambient: null, directionSpace: null }
+}
+
+/* ------------------------------------------------------------------ */
+/* Typed cinematic lamps (R04, lowpoly-modler-5pss.3.4). Pure control */
+/* builders behind the panel's Cinematic lamps section: they produce  */
+/* the same patch shapes the DSL `patch-lamp`/`create-lamp` commands  */
+/* consume through `src/editor/lampAuthoring.ts`, so a UI edit and a  */
+/* scripting edit land identical records. Invalid changes build no    */
+/* patch (null), mirroring the legacy point guards above.             */
+/* ------------------------------------------------------------------ */
+
+/** Named lamp patch presets (pinned equal to lampAuthoring's table). */
+export const TYPED_LAMP_PRESET_IDS = [
+  'searchlight',
+  'lantern',
+  'flood',
+  'panel',
+] as const
+
+export type TypedLampPresetId = (typeof TYPED_LAMP_PRESET_IDS)[number]
+
+/** One typed-lamp patch as emitted by the panel (preset or fields). */
+export interface TypedLampControlPatch {
+  preset?: string
+  name?: string
+  enabled?: boolean
+  intensity?: number
+  color?: readonly [number, number, number]
+  range?: number
+  innerAngleDegrees?: number
+  outerAngleDegrees?: number
+  width?: number
+  height?: number
+  shadowEnabled?: boolean
+  shadowWeight?: number
+  aimTargetNodeId?: string | null
+  aimOffset?: Vec3 | null
+}
+
+/** Creation request emitted by the panel's add buttons. */
+export interface TypedLampCreateInput {
+  kind: TypedLightKind
+  name?: string
+  parentNodeId?: string | null
+  color?: readonly [number, number, number]
+  intensity?: number
+  range?: number
+  innerAngleDegrees?: number
+  outerAngleDegrees?: number
+  width?: number
+  height?: number
+  enabled?: boolean
+  shadowEnabled?: boolean
+  shadowWeight?: number
+  aimTargetNodeId?: string | null
+  aimOffset?: Vec3 | null
+}
+
+/** Sampled readback row displayed per lamp (from the `lamps` query). */
+export interface TypedLampInspectionDisplayRow {
+  id: string
+  direction: Vec3 | null
+  worldPosition: Vec3 | null
+  localSlotIndex: number | null
+  directionalSlotIndex: number | null
+  aiming: boolean
+  fallbackCodes: readonly string[]
+}
+
+/** Enabled local (non-directional) typed lamps occupying shared slots. */
+export function activeLocalTypedLampCount(
+  lights: readonly TypedLightRecord[],
+): number {
+  return lights.filter(
+    (light) => light.enabled && light.kind !== 'directional',
+  ).length
+}
+
+/** True while another typed lamp of `kind` may be added within caps. */
+export function canAddTypedLamp(
+  lights: readonly TypedLightRecord[],
+  legacyPointCount: number,
+  kind: TypedLightKind,
+): boolean {
+  if (lights.length >= MAX_TYPED_LIGHTS) return false
+  if (kind === 'directional') return true
+  return legacyPointCount + activeLocalTypedLampCount(lights) < MAX_LOCAL_LIGHT_SLOTS
+}
+
+/** First unused `${kind}-N` typed lamp id for the panel's add flow. */
+export function nextTypedLampControlId(
+  lights: readonly { id: string }[],
+  kind: TypedLightKind,
+): string {
+  return nextTypedLightId(lights, kind)
+}
+
+/** Spot cone validity: 0 <= inner <= outer < 90 degrees, both finite. */
+export function isValidSpotAnglePair(inner: number, outer: number): boolean {
+  return (
+    Number.isFinite(inner) &&
+    Number.isFinite(outer) &&
+    inner >= 0 &&
+    outer >= 0 &&
+    outer < 90 &&
+    inner <= outer
+  )
+}
+
+function isValidLampColorBytes(
+  color: readonly [number, number, number],
+): boolean {
+  return (
+    Array.isArray(color) &&
+    color.length === 3 &&
+    color.every(
+      (channel) =>
+        Number.isSafeInteger(channel) && channel >= 0 && channel <= 255,
+    )
+  )
+}
+
+/**
+ * Validate + normalize one typed-lamp field change against the lamp's
+ * kind. Returns the patch to dispatch, or null when the change is
+ * invalid for this lamp (nonfinite/negative intensity, nonpositive
+ * range/size, broken cone order, out-of-range shadow weight, bad
+ * colour bytes, or a field the kind does not accept).
+ */
+export function buildTypedLampPatch(
+  lamp: TypedLightRecord,
+  changes: TypedLampControlPatch,
+): TypedLampControlPatch | null {
+  const patch: TypedLampControlPatch = {}
+  if (changes.preset !== undefined) {
+    if (!(TYPED_LAMP_PRESET_IDS as readonly string[]).includes(changes.preset)) {
+      return null
+    }
+    patch.preset = changes.preset
+  }
+  if (changes.name !== undefined) {
+    if (typeof changes.name !== 'string' || changes.name.trim().length === 0) {
+      return null
+    }
+    patch.name = changes.name
+  }
+  if (changes.enabled !== undefined) {
+    if (typeof changes.enabled !== 'boolean') return null
+    patch.enabled = changes.enabled
+  }
+  if (changes.intensity !== undefined) {
+    if (!Number.isFinite(changes.intensity) || changes.intensity < 0) return null
+    patch.intensity = changes.intensity
+  }
+  if (changes.color !== undefined) {
+    if (!isValidLampColorBytes(changes.color)) return null
+    patch.color = [...changes.color] as [number, number, number]
+  }
+  if (changes.range !== undefined) {
+    if (lamp.kind === 'directional') return null
+    if (!Number.isFinite(changes.range) || changes.range <= 0) return null
+    patch.range = changes.range
+  }
+  if (changes.innerAngleDegrees !== undefined || changes.outerAngleDegrees !== undefined) {
+    if (lamp.kind !== 'spot') return null
+    const inner = changes.innerAngleDegrees ?? lamp.innerAngleDegrees
+    const outer = changes.outerAngleDegrees ?? lamp.outerAngleDegrees
+    if (!isValidSpotAnglePair(inner, outer)) return null
+    if (changes.innerAngleDegrees !== undefined) {
+      patch.innerAngleDegrees = changes.innerAngleDegrees
+    }
+    if (changes.outerAngleDegrees !== undefined) {
+      patch.outerAngleDegrees = changes.outerAngleDegrees
+    }
+  }
+  if (changes.width !== undefined || changes.height !== undefined) {
+    if (lamp.kind !== 'rectangular') return null
+    if (
+      changes.width !== undefined &&
+      (!Number.isFinite(changes.width) || changes.width <= 0)
+    ) {
+      return null
+    }
+    if (
+      changes.height !== undefined &&
+      (!Number.isFinite(changes.height) || changes.height <= 0)
+    ) {
+      return null
+    }
+    if (changes.width !== undefined) patch.width = changes.width
+    if (changes.height !== undefined) patch.height = changes.height
+  }
+  if (changes.shadowEnabled !== undefined) {
+    if (typeof changes.shadowEnabled !== 'boolean') return null
+    patch.shadowEnabled = changes.shadowEnabled
+  }
+  if (changes.shadowWeight !== undefined) {
+    if (
+      !Number.isFinite(changes.shadowWeight) ||
+      changes.shadowWeight < 0 ||
+      changes.shadowWeight > 1
+    ) {
+      return null
+    }
+    patch.shadowWeight = changes.shadowWeight
+  }
+  if (changes.aimTargetNodeId !== undefined) {
+    patch.aimTargetNodeId = changes.aimTargetNodeId
+  }
+  if (changes.aimOffset !== undefined) {
+    if (changes.aimOffset !== null) {
+      const { x, y, z } = changes.aimOffset
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        return null
+      }
+      patch.aimOffset = { x, y, z }
+    } else {
+      patch.aimOffset = null
+    }
+  }
+  return patch
+}
+
+/** Draft-key prefix owning one typed lamp's local text drafts. */
+export function typedLampDraftKeyPrefix(id: string): string {
+  return `lamp-${id}-`
+}
+
+/** Drafts with every key for typed lamp `id` removed (removal/id reuse). */
+export function withoutTypedLampDrafts(
+  drafts: Readonly<Record<string, string>>,
+  id: string,
+): Record<string, string> {
+  const prefix = typedLampDraftKeyPrefix(id)
+  const next: Record<string, string> = {}
+  for (const [key, value] of Object.entries(drafts)) {
+    if (!key.startsWith(prefix)) next[key] = value
+  }
+  return next
+}
+
+/** Authored cone radii at range for a spot lamp, or null for others. */
+export function typedLampConePreview(
+  lamp: TypedLightRecord,
+): { range: number; radiusAtRange: number; innerRadiusAtRange: number } | null {
+  if (lamp.kind !== 'spot') return null
+  const toRad = (degrees: number): number => (degrees * Math.PI) / 180
+  return {
+    range: lamp.range,
+    radiusAtRange: Math.tan(toRad(lamp.outerAngleDegrees)) * lamp.range,
+    innerRadiusAtRange: Math.tan(toRad(lamp.innerAngleDegrees)) * lamp.range,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Local fog volumes (R07 authoring surface, lowpoly-modler-5pss.3.21) */
+/* ------------------------------------------------------------------ */
+
+/** One local-fog volume field change emitted by the panel. */
+export interface LocalFogVolumeControlPatch {
+  enabled?: boolean
+  density?: number
+  softness?: number
+  range?: number
+}
+
+/** Local-fog config field change emitted by the panel. */
+export interface LocalFogConfigControlPatch {
+  enabled?: boolean
+}
+
+function isFiniteInRange(value: number, min: number, max: number): boolean {
+  return Number.isFinite(value) && value >= min && value <= max
+}
+
+/**
+ * Validate + apply one local-fog volume field change against the
+ * authored config, returning the whole-config presentation patch (the
+ * DSL/document field replaces wholesale) or null when the change is
+ * invalid for this volume (absent config/volume, non-boolean enabled,
+ * density outside [0,4], softness outside [0,1], or range outside
+ * (0,1000000]). The input config is never mutated; callers recompute
+ * against the current document inside their session apply, so a
+ * stale render snapshot can never clobber a concurrent edit.
+ */
+export function buildLocalFogVolumePatch(
+  config: LocalFogVolumesConfig | null | undefined,
+  volumeId: string,
+  changes: LocalFogVolumeControlPatch,
+): ProjectPresentationPatch | null {
+  if (config === null || config === undefined) return null
+  const volumes = config.volumes
+  if (volumes === undefined) return null
+  const index = volumes.findIndex((volume) => volume.id === volumeId)
+  if (index < 0) return null
+  const volume: LocalFogVolumeRecord = { ...volumes[index]! }
+  if (changes.enabled !== undefined) {
+    if (typeof changes.enabled !== 'boolean') return null
+    volume.enabled = changes.enabled
+  }
+  if (changes.density !== undefined) {
+    if (!isFiniteInRange(changes.density, 0, 4)) return null
+    volume.density = changes.density
+  }
+  if (changes.softness !== undefined) {
+    if (!isFiniteInRange(changes.softness, 0, 1)) return null
+    volume.softness = changes.softness
+  }
+  if (changes.range !== undefined) {
+    if (!Number.isFinite(changes.range) || changes.range <= 0 || changes.range > 1e6) return null
+    volume.range = changes.range
+  }
+  const next = cloneLocalFogVolumesConfig(config)
+  next.volumes![index] = volume
+  return { localFogVolumes: next }
+}
+
+/**
+ * Validate + apply one local-fog config field change (currently the
+ * master enabled flag), returning the whole-config presentation
+ * patch or null when invalid/absent. Input is never mutated.
+ */
+export function buildLocalFogConfigPatch(
+  config: LocalFogVolumesConfig | null | undefined,
+  changes: LocalFogConfigControlPatch,
+): ProjectPresentationPatch | null {
+  if (config === null || config === undefined) return null
+  if (changes.enabled !== undefined && typeof changes.enabled !== 'boolean') return null
+  const next = cloneLocalFogVolumesConfig(config)
+  if (changes.enabled !== undefined) next.enabled = changes.enabled
+  return { localFogVolumes: next }
+}
+
+/** Draft-key prefix owning one local fog volume's local text drafts. */
+export function localFogDraftKeyPrefix(id: string): string {
+  return `local-fog-${id}-`
+}
+
+/** Drafts with every key for local fog volume `id` removed. */
+export function withoutLocalFogDrafts(
+  drafts: Readonly<Record<string, string>>,
+  id: string,
+): Record<string, string> {
+  const prefix = localFogDraftKeyPrefix(id)
+  const next: Record<string, string> = {}
+  for (const [key, value] of Object.entries(drafts)) {
+    if (!key.startsWith(prefix)) next[key] = value
+  }
+  return next
+}
+
+/* ------------------------------------------------------------------ */
+/* Cinematic tone (R05 authoring surface, lowpoly-modler-5pss.3.14)    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One cinematic-tone field change emitted by the panel. Domains mirror
+ * the document record exactly: blackPoint [0, 0.999], shadowFloor /
+ * shoulder / strength [0, 1], exposure [0, 32], bands integer [2, 32],
+ * cellPx [1, 16], restCellSize (0, 10], anchor `'rest' | 'screen'`,
+ * localCoupling `'independent' | 'legacy'`.
+ */
+export interface CinematicToneControlPatch {
+  enabled?: boolean
+  blackPoint?: number
+  shadowFloor?: number
+  exposure?: number
+  shoulder?: number
+  bands?: number
+  strength?: number
+  cellPx?: number
+  restCellSize?: number
+  anchor?: 'rest' | 'screen'
+  localCoupling?: 'independent' | 'legacy'
+}
+
+/**
+ * Validate + apply one cinematic-tone field change against the
+ * authored record, returning the whole-record presentation patch (the
+ * DSL/document field replaces wholesale) or null when any supplied
+ * field is outside its document domain. An absent record starts from
+ * `{}` so the panel's first field edit creates the record. The input
+ * record is never mutated; callers recompute against the current
+ * document inside their session apply, so a stale render snapshot can
+ * never clobber a concurrent edit.
+ */
+export function buildCinematicTonePatch(
+  record: CinematicToneRecord | null | undefined,
+  changes: CinematicToneControlPatch,
+): ProjectPresentationPatch | null {
+  const next: CinematicToneRecord =
+    record === null || record === undefined
+      ? {}
+      : cloneCinematicToneRecord(record)
+  if (changes.enabled !== undefined) {
+    if (typeof changes.enabled !== 'boolean') return null
+    next.enabled = changes.enabled
+  }
+  const ranges: Array<
+    readonly ['blackPoint' | 'shadowFloor' | 'exposure' | 'shoulder' | 'strength' | 'cellPx', number, number]
+  > = [
+    ['blackPoint', 0, 0.999],
+    ['shadowFloor', 0, 1],
+    ['exposure', 0, 32],
+    ['shoulder', 0, 1],
+    ['strength', 0, 1],
+    ['cellPx', 1, 16],
+  ]
+  const numericNext = next as unknown as Record<string, number>
+  for (const [field, min, max] of ranges) {
+    const value = changes[field]
+    if (value !== undefined) {
+      if (typeof value !== 'number' || !isFiniteInRange(value, min, max)) {
+        return null
+      }
+      numericNext[field] = value
+    }
+  }
+  if (changes.bands !== undefined) {
+    if (
+      typeof changes.bands !== 'number' ||
+      !Number.isSafeInteger(changes.bands) ||
+      changes.bands < 2 ||
+      changes.bands > 32
+    ) {
+      return null
+    }
+    next.bands = changes.bands
+  }
+  if (changes.restCellSize !== undefined) {
+    if (
+      typeof changes.restCellSize !== 'number' ||
+      !Number.isFinite(changes.restCellSize) ||
+      changes.restCellSize <= 0 ||
+      changes.restCellSize > 10
+    ) {
+      return null
+    }
+    next.restCellSize = changes.restCellSize
+  }
+  if (changes.anchor !== undefined) {
+    if (changes.anchor !== 'rest' && changes.anchor !== 'screen') return null
+    next.anchor = changes.anchor
+  }
+  if (changes.localCoupling !== undefined) {
+    if (
+      changes.localCoupling !== 'independent' &&
+      changes.localCoupling !== 'legacy'
+    ) {
+      return null
+    }
+    next.localCoupling = changes.localCoupling
+  }
+  return { cinematicTone: next }
+}
+
+/* ------------------------------------------------------------------ */
+/* Contact AO (R09 authoring surface, lowpoly-modler-5pss.3.25)       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One contact-AO field change emitted by the panel. Domains mirror
+ * the document record exactly (see `presentation.contactAO` strict
+ * validation): radiusMeters (0, 5], contactRadiusMeters (0, 2],
+ * strengths [0, 1], horizonBias [0, 0.9], contactSoftness (0, 1],
+ * edgeTolerance [0, 2], edgeSlope [0, 20], directionCount int
+ * [4, 16], stepsPerDirection int [1, 8], resolutionScale [0.1, 1].
+ */
+export interface ContactAOControlPatch {
+  enabled?: boolean
+  screenEnabled?: boolean
+  contactEnabled?: boolean
+  bakeEnabled?: boolean
+  radiusMeters?: number
+  contactRadiusMeters?: number
+  aoStrength?: number
+  ambientStrength?: number
+  creviceStrength?: number
+  contactStrength?: number
+  horizonBias?: number
+  contactSoftness?: number
+  edgeToleranceMeters?: number
+  edgeSlopeAllowance?: number
+  directionCount?: number
+  stepsPerDirection?: number
+  resolutionScale?: number
+}
+
+/**
+ * Validate + apply one contact-AO field change against the authored
+ * record, returning the whole-record presentation patch or null when
+ * any supplied field is outside its document domain. An absent
+ * record starts from `{}` (first edit creates it). The input record
+ * is never mutated (callers recompute inside their session apply).
+ */
+export function buildContactAOPatch(
+  record: ContactAORecord | null | undefined,
+  changes: ContactAOControlPatch,
+): ProjectPresentationPatch | null {
+  const next: ContactAORecord =
+    record === null || record === undefined
+      ? {}
+      : cloneContactAORecord(record)
+  for (const field of ['enabled', 'screenEnabled', 'contactEnabled', 'bakeEnabled'] as const) {
+    if (changes[field] !== undefined) {
+      if (typeof changes[field] !== 'boolean') return null
+      next[field] = changes[field]
+    }
+  }
+  const exclusive: Array<readonly ['radiusMeters' | 'contactRadiusMeters' | 'contactSoftness', number, number]> = [
+    ['radiusMeters', 0, 5],
+    ['contactRadiusMeters', 0, 2],
+    ['contactSoftness', 0, 1],
+  ]
+  for (const [field, min, max] of exclusive) {
+    const value = changes[field]
+    if (value !== undefined) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= min || value > max) {
+        return null
+      }
+      next[field] = value
+    }
+  }
+  const inclusive: Array<
+    readonly [
+      'aoStrength' | 'ambientStrength' | 'creviceStrength' | 'contactStrength' | 'horizonBias' | 'edgeToleranceMeters' | 'edgeSlopeAllowance' | 'resolutionScale',
+      number,
+      number,
+    ]
+  > = [
+    ['aoStrength', 0, 1],
+    ['ambientStrength', 0, 1],
+    ['creviceStrength', 0, 1],
+    ['contactStrength', 0, 1],
+    ['horizonBias', 0, 0.9],
+    ['edgeToleranceMeters', 0, 2],
+    ['edgeSlopeAllowance', 0, 20],
+    ['resolutionScale', 0.1, 1],
+  ]
+  for (const [field, min, max] of inclusive) {
+    const value = changes[field]
+    if (value !== undefined) {
+      if (typeof value !== 'number' || !isFiniteInRange(value, min, max)) {
+        return null
+      }
+      next[field] = value
+    }
+  }
+  const ints: Array<readonly ['directionCount' | 'stepsPerDirection', number, number]> = [
+    ['directionCount', 4, 16],
+    ['stepsPerDirection', 1, 8],
+  ]
+  for (const [field, min, max] of ints) {
+    const value = changes[field]
+    if (value !== undefined) {
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+        return null
+      }
+      next[field] = value
+    }
+  }
+  return { contactAO: next }
+}
+
+/* ------------------------------------------------------------------ */
+/* Seeded particles (R10 authoring surface, lowpoly-modler-5pss.3.24)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One seeded-particle emitter field change emitted by the panel.
+ * Domains mirror the document record exactly: preset
+ * `'dust' | 'exhaust' | 'haze'`, spawnRate [0, 256],
+ * lifetimeSeconds [0, 30], drag [0, 20], peakAlpha [0, 1],
+ * startSize / endSize (0, 100].
+ */
+export interface SeededParticleEmitterControlPatch {
+  enabled?: boolean
+  preset?: SeededParticlePresetKind
+  spawnRate?: number
+  lifetimeSeconds?: number
+  drag?: number
+  peakAlpha?: number
+  startSize?: number
+  endSize?: number
+}
+
+/** Seeded-particles config field change emitted by the panel. */
+export interface SeededParticlesConfigControlPatch {
+  enabled?: boolean
+}
+
+/**
+ * Validate + apply one seeded-particle emitter field change against
+ * the authored config, returning the whole-config presentation patch
+ * (the DSL/document field replaces wholesale) or null when the change
+ * is invalid for this emitter (absent config/emitter, non-boolean
+ * enabled, unknown preset, or a numeric field outside its document
+ * domain). The input config is never mutated; callers recompute
+ * against the current document inside their session apply, so a
+ * stale render snapshot can never clobber a concurrent edit.
+ * Emitter *creation* stays DSL-only: the panel edits the fields above
+ * of emitters that already exist.
+ */
+export function buildSeededParticleEmitterPatch(
+  config: SeededParticlesConfig | null | undefined,
+  emitterId: string,
+  changes: SeededParticleEmitterControlPatch,
+): ProjectPresentationPatch | null {
+  if (config === null || config === undefined) return null
+  const emitters = config.emitters
+  if (emitters === undefined) return null
+  const index = emitters.findIndex((emitter) => emitter.id === emitterId)
+  if (index < 0) return null
+  const emitter: SeededParticleEmitterRecord = { ...emitters[index]! }
+  if (changes.enabled !== undefined) {
+    if (typeof changes.enabled !== 'boolean') return null
+    emitter.enabled = changes.enabled
+  }
+  if (changes.preset !== undefined) {
+    if (
+      changes.preset !== 'dust' &&
+      changes.preset !== 'exhaust' &&
+      changes.preset !== 'haze'
+    ) {
+      return null
+    }
+    emitter.preset = changes.preset
+  }
+  const ranges: Array<
+    readonly ['spawnRate' | 'lifetimeSeconds' | 'drag' | 'peakAlpha', number, number]
+  > = [
+    ['spawnRate', 0, 256],
+    ['lifetimeSeconds', 0, 30],
+    ['drag', 0, 20],
+    ['peakAlpha', 0, 1],
+  ]
+  for (const [field, min, max] of ranges) {
+    const value = changes[field]
+    if (value !== undefined) {
+      if (typeof value !== 'number' || !isFiniteInRange(value, min, max)) {
+        return null
+      }
+      emitter[field] = value
+    }
+  }
+  for (const field of ['startSize', 'endSize'] as const) {
+    const value = changes[field]
+    if (value !== undefined) {
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        value <= 0 ||
+        value > 100
+      ) {
+        return null
+      }
+      emitter[field] = value
+    }
+  }
+  const next = cloneSeededParticlesConfig(config)
+  next.emitters![index] = emitter
+  return { seededParticles: next }
+}
+
+/**
+ * Validate + apply one seeded-particles config field change
+ * (currently the master enabled flag), returning the whole-config
+ * presentation patch or null when invalid/absent. Input is never
+ * mutated.
+ */
+export function buildSeededParticlesConfigPatch(
+  config: SeededParticlesConfig | null | undefined,
+  changes: SeededParticlesConfigControlPatch,
+): ProjectPresentationPatch | null {
+  if (config === null || config === undefined) return null
+  if (changes.enabled !== undefined && typeof changes.enabled !== 'boolean') return null
+  const next = cloneSeededParticlesConfig(config)
+  if (changes.enabled !== undefined) next.enabled = changes.enabled
+  return { seededParticles: next }
+}
+
+/** Numeric emitter fields the panel edits (record order). */
+export type SeededParticleEmitterNumberField =
+  | 'spawnRate'
+  | 'lifetimeSeconds'
+  | 'drag'
+  | 'peakAlpha'
+  | 'startSize'
+  | 'endSize'
+
+/**
+ * Placeholder shown for an unset emitter numeric field: the named
+ * preset's value, else the custom-emitter default (the same fallback
+ * `resolveSeededParticlePlan` applies at resolve time).
+ */
+export function seededParticleFieldPlaceholder(
+  emitter: SeededParticleEmitterRecord,
+  field: SeededParticleEmitterNumberField,
+): string {
+  const preset =
+    emitter.preset !== undefined
+      ? SEEDED_PARTICLE_PRESETS[emitter.preset]
+      : DEFAULT_SEEDED_PARTICLE_EMITTER
+  const value = preset[field]
+  return value === undefined ? '' : String(value)
+}
+
+/** Draft-key prefix owning one seeded particle emitter's local text drafts. */
+export function seededParticleDraftKeyPrefix(id: string): string {
+  return `seeded-particle-${id}-`
+}
+
+/** Drafts with every key for seeded particle emitter `id` removed. */
+export function withoutSeededParticleDrafts(
+  drafts: Readonly<Record<string, string>>,
+  id: string,
+): Record<string, string> {
+  const prefix = seededParticleDraftKeyPrefix(id)
+  const next: Record<string, string> = {}
+  for (const [key, value] of Object.entries(drafts)) {
+    if (!key.startsWith(prefix)) next[key] = value
+  }
+  return next
 }

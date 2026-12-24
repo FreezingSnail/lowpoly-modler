@@ -106,8 +106,13 @@ import {
 } from './partTransform'
 import type { NodeLocalTransform } from '../scene/sceneMath'
 import type { MotionReviewSample } from '../editor/animationMotionReview'
-import { DocumentScene } from './sceneObjects'
+import { DocumentScene, type DocumentSceneLightSample } from './sceneObjects'
 import type { PlacementHit } from './propPlacement'
+import {
+  assertNoOverlayLeakage,
+  stripOverlaysForCapture,
+  type DiagnosticOverlayDescriptor,
+} from '../scripting/diagnosticsExposure'
 import {
   DEFAULT_EFFECTIVE_VIEWPORT_DISPLAY,
   ModelDisplayController,
@@ -145,6 +150,8 @@ import {
   type ViewportDisplayState,
 } from '../ui/viewportDisplay'
 import { resolveLightingRig } from './ditheredLighting'
+import { frameToSeconds, tryResolveClipFps } from '../editor/clipClock'
+import { lampConePreview } from '../editor/lampAuthoring'
 import {
   editorRendererCreationOptions,
   resolveEditorAntialias,
@@ -414,6 +421,16 @@ export interface ViewportProps {
    * on-demand intersection check; null clears the highlight.
    */
   intersectionPair?: readonly [string, string] | null
+  /**
+   * G3 editor-only diagnostic overlays (witness markers only). Drawn on a
+   * viewport-only layer OUTSIDE `DocumentScene.root` and outside the
+   * document, so they never enter scene bounds, picks or clean capture —
+   * capture/delivery build their own `DocumentScene` from the document
+   * snapshot and never consume this prop (see the draw effect, which also
+   * runs the explicit `stripOverlaysForCapture` exclusion). Omitted/null
+   * draws nothing.
+   */
+  diagnosticOverlays?: readonly DiagnosticOverlayDescriptor[] | null
   /** Report the face under the pointer so the 2D canvas can mirror it. */
   onHoverFace?: (face: ShapeFaceHit | null) => void
   /** Faces is the default; Edit Points reveals the existing corner targets. */
@@ -1277,6 +1294,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     document: ProjectDocument
     poseOverrides: PoseOverrideMap
     antialiasKey: string
+    /** R04: clip@frame of the last typed-light sample applied ('rest' when none). */
+    lightKey: string
   } | null>(null)
   // A7 modeling-drag preview: explicit baseline + named nodes + absolute pose
   // overrides. Only active while the baseline still identities `props.document`
@@ -1304,6 +1323,23 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       activeTransformPreview.poseOverrides,
     )
   }, [props.poseOverrides, activeTransformPreview])
+
+  // R04: typed-lamp sampling follows the SAME animation sample seam as
+  // pose playback (clip + frame from the host workspace) — light lanes
+  // (R02 registry) evaluate through DocumentScene's clip branch, while
+  // node/material overlays keep their existing consumers untouched.
+  const lightSample: DocumentSceneLightSample | undefined = useMemo(() => {
+    const sample = props.animationSample ?? null
+    if (sample === null) return undefined
+    const clip =
+      props.document.clips.find((candidate) => candidate.id === sample.clipId) ??
+      null
+    return clip === null ? undefined : { clip, frame: sample.frame }
+  }, [props.animationSample?.clipId, props.animationSample?.frame, props.document])
+  const lightSampleKey =
+    lightSample?.clip !== undefined && lightSample.frame !== undefined
+      ? `${lightSample.clip.id}@${lightSample.frame}`
+      : 'rest'
 
   useEffect(() => {
     onSelectRef.current = props.onSelectPart
@@ -1728,6 +1764,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     scene.add(documentScene.root)
     scene.add(documentScene.guidesRoot)
     scene.add(documentScene.outlineRoot)
+    // R10 wiring: seeded-particle pass root (sibling of root; never
+    // bounds/picking/export). Transparent, renders after opaque.
+    scene.add(documentScene.particleRoot)
 
     // vxdf.2 editor-only wireframe overlay + depth occluder. Sibling of the
     // DocumentScene roots: never part of document bounds, picking or export.
@@ -2968,6 +3007,35 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       requestRender()
     }
 
+    // R04: evaluated typed-spot cones for the editor-only gizmo overlay,
+    // straight from the DocumentScene-consumed rig (parented poses included).
+    const typedSpotCones = () => {
+      const rig = documentScene.evaluatedLightRig()
+      if (rig === null) return []
+      const cones: {
+        id: string
+        apex: { x: number; y: number; z: number }
+        direction: { x: number; y: number; z: number }
+        outerAngleDegrees: number
+        innerAngleDegrees: number
+        range: number
+      }[] = []
+      for (const entry of rig.lights) {
+        const cone = lampConePreview(entry)
+        if (cone !== null) {
+          cones.push({
+            id: entry.id,
+            apex: cone.apex,
+            direction: cone.direction,
+            outerAngleDegrees: cone.outerAngleDegrees,
+            innerAngleDegrees: cone.innerAngleDegrees,
+            range: cone.range,
+          })
+        }
+      }
+      return cones
+    }
+
     const syncPointLightGizmo = (): void => {
       const lights = pointLightsRef.current
       if (!pointGizmoEnabledNow()) {
@@ -2984,6 +3052,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           lights,
           selectedId: null,
           helpersVisible: markersVisible,
+          typedSpots: typedSpotCones(),
         })
         pointControls.detach()
         host.dataset.selectedPointLightId = ''
@@ -3008,6 +3077,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           ? proxyWorldPosition(pointOverlay.proxy)
           : null,
         moveProxy: !dragging,
+        typedSpots: typedSpotCones(),
       })
       host.dataset.selectedPointLightId = selectedId
       host.dataset.pointLightGizmo = 'true'
@@ -3042,6 +3112,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
         helpersVisible: true,
         previewPosition: selected?.position ?? null,
         moveProxy: false,
+        typedSpots: typedSpotCones(),
       })
     }
 
@@ -3763,6 +3834,59 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     // inside DocumentScene and no materials are ever allocated here.
     const syncLightingFrame = (): void => {
       documentScene.setLightingFrame(cameraRig.camera, host.clientHeight)
+      // R05 wiring: screen-anchor cells flip by the LOGICAL (CSS)
+      // height, the same height the grain frame uses, never device
+      // pixels. Shader cell sizing is still DPR-1-only until the
+      // pixel-ratio uniform lands (3.16). `setLightingFrame` pushes
+      // it too; this call keeps the push explicit even on a cached
+      // (unchanged) frame.
+      documentScene.setCinematicScreenHeight(host.clientHeight)
+      // R06 wiring: fog screen cells use the same logical height plus
+      // the renderer pixel ratio (device px / ratio = logical px, so
+      // DPR 1/2 agree at the same logical size). Timeline time is the
+      // absolute sampled frame at the clip's authored rate
+      // (`frame / fps` via clipClock); rest/static poses push 0. Never
+      // wall-clock time, so repeated seeks are bit-identical.
+      documentScene.setOrderedFogScreenHeight(host.clientHeight)
+      documentScene.setOrderedFogPixelRatio(renderer.getPixelRatio())
+      // R07 wiring: local-fog screen cells use the same logical
+      // height + pixel ratio, and noise drift uses the same absolute
+      // sampled time (`frame / fps`) pushed below — never wall-clock.
+      documentScene.setLocalFogScreenHeight(host.clientHeight)
+      documentScene.setLocalFogPixelRatio(renderer.getPixelRatio())
+      const sample = animationSampleRef.current
+      const clip =
+        sample === null
+          ? undefined
+          : documentRef.current.clips.find((candidate) => candidate.id === sample.clipId)
+      const fps = clip === undefined ? null : tryResolveClipFps(clip)
+      const timeSeconds =
+        sample !== null && fps !== null && Number.isFinite(sample.frame)
+          ? frameToSeconds(sample.frame, fps)
+          : 0
+      documentScene.setOrderedFogTime(timeSeconds)
+      documentScene.setLocalFogTime(timeSeconds)
+      // R10 wiring: particle frame state — same logical height +
+      // pixel ratio + absolute sample time, plus the live camera for
+      // CPU-reference centre/min-footprint depth and billboarding.
+      // Per-frame pushes re-evaluate the pool (no stale depth across
+      // reverse seeks); never wall-clock.
+      documentScene.setSeededParticlesScreenHeight(host.clientHeight)
+      documentScene.setSeededParticlesPixelRatio(renderer.getPixelRatio())
+      documentScene.setSeededParticlesCamera(cameraRig.camera)
+      documentScene.setSeededParticlesTime(timeSeconds)
+      // R09 wiring: contact-AO frame state — device-pixel viewport
+      // size for the CPU factor-field sample plus the live camera
+      // (contact aggregates read view directions from it). Per-frame
+      // pushes re-evaluate the field when a depth-grid provider is
+      // bound; with none, the plan degrades to the named fallback
+      // tier (factor exactly 1). Never wall-clock; the field itself
+      // is a pure function of the sampled frame's grid.
+      documentScene.setContactAOViewportSize(
+        renderer.domElement.width,
+        renderer.domElement.height,
+      )
+      documentScene.setContactAOCamera(cameraRig.camera)
     }
 
     const syncModelDisplayNow = (): void => {
@@ -6561,6 +6685,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       scene.remove(documentScene.root)
       scene.remove(documentScene.guidesRoot)
       scene.remove(documentScene.outlineRoot)
+      scene.remove(documentScene.particleRoot)
 
       grid.geometry.dispose()
       grid.material.dispose()
@@ -6605,11 +6730,12 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     // them before any structural rebuild so batching never sees ghost flags.
     runtime.restoreXrayMaterials()
     playbackDiagnosticsRef.current?.mark('structuralSync', diagSeq())
-    runtime.documentScene.sync(props.document, effectivePoseOverrides)
+    runtime.documentScene.sync(props.document, effectivePoseOverrides, lightSample)
     structuralPoseRef.current = {
       document: props.document,
       poseOverrides: effectivePoseOverrides,
       antialiasKey,
+      lightKey: lightSampleKey,
     }
     runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
     playbackDiagnosticsRef.current?.mark('bounds', diagSeq())
@@ -6652,18 +6778,22 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       structural !== null &&
       structural.document === props.document &&
       structural.poseOverrides === effectivePoseOverrides &&
-      structural.antialiasKey === antialiasKey
+      structural.antialiasKey === antialiasKey &&
+      structural.lightKey === lightSampleKey
     ) {
       return
     }
 
     playbackDiagnosticsRef.current?.mark('poseSync', diagSeq())
-    runtime.documentScene.applyPose(props.document, effectivePoseOverrides)
+    runtime.documentScene.applyPose(props.document, effectivePoseOverrides, lightSample)
     structuralPoseRef.current = {
       document: props.document,
       poseOverrides: effectivePoseOverrides,
       antialiasKey,
+      lightKey: lightSampleKey,
     }
+    // R04: evaluated spot cones follow the posed rig (editor-only overlay).
+    runtime.syncPointLightGizmo()
     poseSyncCountRef.current += 1
     runtime.cameraRig.setSceneBounds(runtime.documentScene.visibleBounds())
     playbackDiagnosticsRef.current?.mark('bounds', diagSeq())
@@ -6683,7 +6813,8 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     runtime.syncTransform()
     runtime.requestRender()
     // antialiasKey: re-apply poses to a freshly recreated editor surface.
-  }, [effectivePoseOverrides, antialiasKey])
+    // lightSampleKey: keyed light lanes re-sample when only the frame moves.
+  }, [effectivePoseOverrides, antialiasKey, lightSampleKey])
 
   // vxdf.2 viewport display only: reconcile the editor wireframe overlay
   // after structural/pose sync with current visibility, transforms, style and
@@ -6889,6 +7020,75 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     props.hiddenPartIds,
     props.intersectionPair,
     antialiasKey,
+  ])
+
+  // G3 diagnostics overlays (draw only): editor-only witness markers on a
+  // viewport-only group sibling to DocumentScene.root in the EDITOR scene.
+  // Clean capture/delivery never render this scene — they build a fresh
+  // DocumentScene from the document snapshot — and the explicit strip
+  // below proves the capture path receives no overlays by construction.
+  // Tampered overlay flags are rejected (nothing drawn) rather than drawn.
+  useEffect(() => {
+    const overlays = props.diagnosticOverlays ?? []
+    const runtime = runtimeRef.current
+    if (runtime === null || overlays.length === 0) return
+    try {
+      assertNoOverlayLeakage(overlays)
+    } catch {
+      return
+    }
+    if (stripOverlaysForCapture(overlays).length !== 0) return
+    // Phase-2b recheck: frame-gate markers to the current animation
+    // sample. Rest overlays (no clip/frame) show only at rest; clip
+    // overlays show only when the playhead sample is that clip within
+    // half a frame of the overlay's (worst) frame. Hide elsewhere —
+    // a marker must never imply a defect at a pose that was not sampled.
+    const sample = props.animationSample ?? null
+    const overlayMatchesAnimationSample = (overlay: DiagnosticOverlayDescriptor): boolean => {
+      if (overlay.clipId === null || overlay.frame === null) return sample === null
+      return sample !== null
+        && sample.clipId === overlay.clipId
+        && Math.abs(sample.frame - overlay.frame) < 0.5
+    }
+    const group = new THREE.Group()
+    group.name = 'diagnostics-overlays-editor-only'
+    group.userData.editorOnly = true
+    group.visible = resolvedOverlayVisibility.selection
+    const disposables: Array<{ dispose: () => void }> = []
+    for (const overlay of overlays.slice(0, 64)) {
+      if (overlay.witnessPoint === null) continue
+      if (!overlayMatchesAnimationSample(overlay)) continue
+      const geometry = new THREE.SphereGeometry(overlay.selected ? 0.09 : 0.055, 12, 8)
+      const material = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(overlay.color),
+        depthTest: false,
+        transparent: true,
+        opacity: 0.95,
+      })
+      disposables.push(geometry, material)
+      const marker = new THREE.Mesh(geometry, material)
+      marker.name = `diagnostic-overlay:${overlay.eventKey}`
+      marker.userData.editorOnly = true
+      marker.position.set(
+        overlay.witnessPoint.x,
+        overlay.witnessPoint.y,
+        overlay.witnessPoint.z,
+      )
+      marker.renderOrder = 999
+      group.add(marker)
+    }
+    runtime.scene.add(group)
+    runtime.requestRender()
+    return () => {
+      runtime.scene.remove(group)
+      for (const disposable of disposables) disposable.dispose()
+      runtime.requestRender()
+    }
+  }, [
+    props.diagnosticOverlays,
+    resolvedOverlayVisibility.selection,
+    props.animationSample?.clipId,
+    props.animationSample?.frame,
   ])
 
   useImperativeHandle(
@@ -7132,7 +7332,30 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           return
         }
         runtime.documentScene.previewLightingRig(
-          resolveLightingRig(presentation),
+          // R05 wiring: preview the persisted cinematic tone through
+          // the same rig option `DocumentScene.sync` uses committed.
+          // R06 wiring: the persisted ordered fog previews the same way.
+          // R07 wiring: persisted local fog volumes preview the same
+          // way (shafts resolve against this rig's typed locals).
+          resolveLightingRig(presentation, {
+            cinematicTone: presentation?.cinematicTone ?? null,
+            orderedFog: presentation?.orderedFog ?? null,
+            localFog: presentation?.localFogVolumes ?? null,
+            // R09 wiring: persisted contact AO previews the same way
+            // (depth unavailable in this host => named fallback tier).
+            contactAO: (presentation?.contactAO ?? null) as never,
+            contactAOCapabilities: { depthAvailable: false, bakeAvailable: false },
+          }),
+        )
+        // R10 wiring: preview the persisted seeded particles the same
+        // way (separate instanced pass, not a rig option).
+        runtime.documentScene.previewSeededParticles(
+          (presentation?.seededParticles ?? null) as never,
+        )
+        // R09 wiring: preview the persisted contact AO the same way
+        // (separate CPU field refresh, not a rig-only option).
+        runtime.documentScene.previewContactAO(
+          (presentation?.contactAO ?? null) as never,
         )
         runtime.syncPointLightPreview(presentation)
         lightingPreviewCountRef.current += 1
@@ -7198,6 +7421,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       data-selected-face-count={props.selectedFaceIds.length}
       data-selected-corner-count={props.selectedCornerIds.length}
       data-highlight-face-id={props.highlightFace?.faceId ?? ''}
+      data-diagnostic-overlay-count={props.diagnosticOverlays?.length ?? 0}
       data-cut-face-preview-part-id={props.cutFacePreview?.partId ?? ''}
       data-bevel-preview-part-id={props.bevelPreview?.partId ?? ''}
       data-dithered-lighting={props.ditheredLighting ? 'true' : 'false'}

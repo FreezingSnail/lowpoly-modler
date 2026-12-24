@@ -45,6 +45,21 @@ import {
   cloneAnimationClips,
   validateAnimationClips,
 } from '../editor/animationClipValidation'
+import { LIGHT_PROPERTY_REGISTRY } from '../editor/lightEvaluation'
+import { createOrderedFogPropertyRegistry } from '../viewport/orderedFog'
+import { createLocalFogPropertyRegistry } from '../viewport/localFogVolumes'
+import { createContactAOPropertyRegistry } from '../viewport/contactAO'
+
+/**
+ * Mirrors document.ts (A5 + R07 wiring, 3.21; R09 wiring, 3.25):
+ * ordered-fog, local-fog and contact-AO lanes validate at manifest
+ * load against the composed light+fog+local-fog+contact-AO registry.
+ */
+const MANIFEST_CLIP_PROPERTY_REGISTRY = createContactAOPropertyRegistry(
+  createLocalFogPropertyRegistry(
+    createOrderedFogPropertyRegistry(LIGHT_PROPERTY_REGISTRY),
+  ),
+)
 import type { AnimationClip } from '../editor/animationTypes'
 import {
   cloneSharedRig,
@@ -57,6 +72,25 @@ import {
   validatePartSkinRecords,
   type PartSkinRecord,
 } from '../editor/partSkin'
+import {
+  cloneTypedLights,
+  validateTypedLightRecords,
+  type TypedLightRecord,
+} from '../editor/typedLights'
+import {
+  cloneBezierRoutes,
+  cloneCameraRigs,
+  clonePathConstraints,
+  type BezierPathRecord,
+  type CameraRigRecord,
+  type PathConstraintRecord,
+} from '../editor/document'
+import { validateBezierPathRecord } from '../editor/bezierRoutes'
+import { validatePathConstraintRecord } from '../editor/pathConstraints'
+import {
+  MAX_CAMERA_RIGS,
+  validateCameraRigRecord,
+} from '../editor/cameraRigs'
 
 export const PROJECT_FORMAT = 'lowpoly-project'
 
@@ -145,14 +179,75 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * Version 35 adds native persistent skin records (`skins`, S3: per-part
  * weight rows + family stamp + rest snapshot); older versions reject the
  * field explicitly rather than stripping weights, legacy docs stay
- * byte-identical below it.
+ * byte-identical below it. Version 36 adds opt-in typed cinematic light
+ * records (`lights`, R01: stable point/spot/directional/rectangular
+ * emitters with parent bindings, local transforms, aim targets and
+ * shadow flags); older versions omit and reject the field explicitly,
+ * legacy presentation point lights keep their exact slots and are never
+ * auto-migrated on load, so projects without typed lights stay
+ * byte-identical below it. Version 37 adds the optional project
+ * cinematic tone record (`cinematicTone` inside `presentation`, R05
+ * wiring); older versions omit and reject the field explicitly, so
+ * legacy projects stay byte-identical below it. Version 38 adds typed
+ * clip property lanes (`propertyTracks` inside animation clips, M02/M03)
+ * and explicit clip source rates (`fps` inside animation clips, M01);
+ * older versions omit and reject those fields explicitly, so older
+ * readers signal the unsupported required features instead of silently
+ * dropping lanes, and projects without them stay byte-identical below it.
+ * Version 39 adds the optional ordered-fog record (`orderedFog` inside
+ * `presentation`, R06 wiring); older versions omit and reject the field
+ * explicitly, so fogless documents keep their former minimum version and
+ * emit no `orderedFog` key.
+ * Version 40 adds the optional local-fog volumes config
+ * (`localFogVolumes` inside `presentation`, R07 wiring: bounded
+ * depth-clipped banks / spotlight shafts); older versions omit and
+ * reject the field explicitly, so documents without local fog keep
+ * their former minimum version and emit no `localFogVolumes` key.
+ * Version 41 adds the optional seeded-particles config
+ * (`seededParticles` inside `presentation`, R10 wiring: bounded
+ * deterministic dust/exhaust/haze emitters); older versions omit and
+ * reject the field explicitly, so documents without particles keep
+ * their former minimum version and emit no `seededParticles` key.
+ * Version 42 adds the optional contact-AO record (`contactAO` inside
+ * `presentation`, R09 wiring: contact shadows / SSAO-lite / baked
+ * vertex occlusion settings — bakes are derived, not persisted, at
+ * this version; a baked-factor payload is a format-43 decision);
+ * older versions omit and reject the field explicitly, so documents
+ * without contact AO keep their former minimum version and emit no
+ * `contactAO` key.
+ * Version 43 adds optional shot metadata on camera cuts (`id`, `name`
+ * and `groupId` inside `clips[].cameraCuts[]`, M05 wiring: persistent
+ * shot-region identity derived from the cut lane); older versions omit
+ * and reject those subfields explicitly at their exact paths, so
+ * documents with bare legacy cuts keep their v30-era minimum version
+ * and emit no shot-metadata bytes. This version is shared with the
+ * deferred AO baked-factor payload decision above: when that payload
+ * lands it gates at the same 43 rather than taking a new version.
+ * Version 44 adds optional ordered animation layers (`layers` inside
+ * animation clips, M06: weighted override/additive pose and property
+ * layers composed in document order); older versions omit and reject the
+ * field explicitly at its exact path, so older readers signal the
+ * unsupported composition instead of silently dropping layered animation
+ * (the propertyTracks-at-38 precedent), and layerless documents keep
+ * their former minimum version and emit no `layers` bytes.
+ * Version 45 is the SHARED gate for the M07–M10 composition bundle:
+ * nested clip instances (`instances` inside animation clips, M07) land
+ * here first, and the M08 routes (`bezierRoutes`) / M09 constraints
+ * (`pathConstraints`) / M10 rigs (`cameraRigs`) land at the same version
+ * (1.17 wiring; their evidence anticipates one joint bump to 45). The
+ * writer selects the maximum feature version present, so a document
+ * carrying any of those features emits 45 and older versions reject
+ * each field explicitly at its exact path instead of silently dropping
+ * composed animation; documents using none of them keep their former
+ * minimum version and emit no v45 bytes. Taking 45 once, jointly,
+ * avoids burning a version per feature.
  */
-export const PROJECT_FORMAT_VERSION = 35
+export const PROJECT_FORMAT_VERSION = 45
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45
 
 /** Manifest surface layer; source bytes live in the surfaces/ payload. */
 export interface ManifestNormalMapRecord {
@@ -247,6 +342,29 @@ export interface ProjectManifest {
    * ordinary editable geometry.
    */
   recipes?: ProceduralRecipeRecord[]
+  /**
+   * Opt-in typed cinematic light records (R01). Only version 36+
+   * manifests written by this codec carry it; older versions reject the
+   * field explicitly. Absence means no typed lights (legacy presentation
+   * point lights only, never auto-migrated).
+   */
+  lights?: TypedLightRecord[]
+  /**
+   * Bézier route records (M08). Only version 45 manifests written by
+   * this codec carry them (shared M07–M10 gate); older versions reject
+   * the field explicitly. Absence means no routes.
+   */
+  bezierRoutes?: BezierPathRecord[]
+  /**
+   * Path constraint records (M09). Only version 45 manifests carry
+   * them; older versions reject explicitly. Absence means none.
+   */
+  pathConstraints?: PathConstraintRecord[]
+  /**
+   * Camera rig records (M10). Only version 45 manifests carry them;
+   * older versions reject explicitly. Absence means none.
+   */
+  cameraRigs?: CameraRigRecord[]
   /**
    * Imported glTF `asset.extras` source contract. Only version 7 manifests
    * written by this codec carry it; older versions reject the field.
@@ -1058,6 +1176,16 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 32 ||
     formatVersion === 33 ||
     formatVersion === 34 ||
+    formatVersion === 35 ||
+    formatVersion === 36 ||
+    formatVersion === 37 ||
+    formatVersion === 38 ||
+    formatVersion === 39 ||
+    formatVersion === 40 ||
+    formatVersion === 41 ||
+    formatVersion === 42 ||
+    formatVersion === 43 ||
+    formatVersion === 44 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1225,6 +1353,16 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 32 ||
     formatVersion === 33 ||
     formatVersion === 34 ||
+    formatVersion === 35 ||
+    formatVersion === 36 ||
+    formatVersion === 37 ||
+    formatVersion === 38 ||
+    formatVersion === 39 ||
+    formatVersion === 40 ||
+    formatVersion === 41 ||
+    formatVersion === 42 ||
+    formatVersion === 43 ||
+    formatVersion === 44 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1241,6 +1379,10 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
           'clips',
           Array.isArray(value.cameras) ? value.cameras : [],
           Array.isArray(value.textures) ? value.textures : [],
+          Array.isArray(value.materials) ? value.materials : [],
+          // R04 + A5 + R07 (3.21): light/project/fog/local-fog lanes
+          // validate against the composed registry (mirrors document.ts).
+          MANIFEST_CLIP_PROPERTY_REGISTRY,
         ),
       )
       if (knownFormatVersion && formatVersion < 28) {
@@ -1284,6 +1426,80 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
             )
           }
         })
+      }
+      if (knownFormatVersion && formatVersion < 43) {
+        value.clips.forEach((clip, clipIndex) => {
+          if (!isRecord(clip) || !Array.isArray(clip.cameraCuts)) return
+          clip.cameraCuts.forEach((cut, cutIndex) => {
+            if (!isRecord(cut)) return
+            for (const field of ['id', 'name', 'groupId'] as const) {
+              if (cut[field] !== undefined) {
+                pushIssue(
+                  issues,
+                  `clips[${clipIndex}].cameraCuts[${cutIndex}].${field}`,
+                  `shot metadata requires formatVersion 43, received ${formatVersion} (older readers reject shot ids/names/groups rather than silently dropping shot regions)`,
+                )
+              }
+            }
+          })
+        })
+      }
+      if (knownFormatVersion && formatVersion < 38) {
+        value.clips.forEach((clip, clipIndex) => {
+          if (!isRecord(clip)) return
+          if (clip.propertyTracks !== undefined) {
+            pushIssue(
+              issues,
+              `clips[${clipIndex}].propertyTracks`,
+              `clip property tracks require formatVersion 38, received ${formatVersion} (older readers reject property lanes rather than silently dropping animation)`,
+            )
+          }
+          if (clip.fps !== undefined) {
+            pushIssue(
+              issues,
+              `clips[${clipIndex}].fps`,
+              `explicit clip fps requires formatVersion 38, received ${formatVersion} (older readers reject authored clip rates rather than retiming to 24 fps)`,
+            )
+          }
+        })
+      }
+      if (knownFormatVersion && formatVersion < 44) {
+        value.clips.forEach((clip, clipIndex) => {
+          if (!isRecord(clip)) return
+          if (clip.layers !== undefined) {
+            pushIssue(
+              issues,
+              `clips[${clipIndex}].layers`,
+              `animation layers require formatVersion 44, received ${formatVersion} (older readers reject layered animation rather than silently dropping composed layers)`,
+            )
+          }
+        })
+      }
+      // Shared v45 gate (M07–M10 bundle): nested instances, routes,
+      // constraints and rigs land here, and the writer emits the maximum
+      // feature version present (see header).
+      if (knownFormatVersion && formatVersion < 45) {
+        value.clips.forEach((clip, clipIndex) => {
+          if (!isRecord(clip)) return
+          if (clip.instances !== undefined) {
+            pushIssue(
+              issues,
+              `clips[${clipIndex}].instances`,
+              `nested clip instances require formatVersion 45, received ${formatVersion} (older readers reject nested animation rather than silently dropping composed instances)`,
+            )
+          }
+        })
+      }
+    }
+  }
+  if (knownFormatVersion && formatVersion < 45) {
+    for (const field of ['bezierRoutes', 'pathConstraints', 'cameraRigs'] as const) {
+      if (value[field] !== undefined) {
+        pushIssue(
+          issues,
+          field,
+          `${field} require formatVersion 45, received ${formatVersion} (older readers reject composed cinematic animation rather than silently dropping routes/constraints/rigs)`,
+        )
       }
     }
   }
@@ -1333,6 +1549,164 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
       sharedRig: value.sharedRig as SharedRigDefinition | undefined,
       skins: value.skins as PartSkinRecord[],
     }))
+  }
+
+  if (value.lights !== undefined) {
+    if (knownFormatVersion && formatVersion < 36) {
+      pushIssue(
+        issues,
+        'lights',
+        `typed light records require formatVersion 36, received ${formatVersion} (older readers reject typed lights rather than dropping emitters)`,
+      )
+    }
+    const legacyPoints =
+      isRecord(value.presentation) && Array.isArray(value.presentation.pointLights)
+        ? (value.presentation.pointLights as unknown[])
+        : []
+    const legacyPointIds = new Set<string>()
+    for (const point of legacyPoints) {
+      if (isRecord(point) && isNonEmptyString(point.id)) {
+        legacyPointIds.add(point.id)
+      }
+    }
+    validateTypedLightRecords(value.lights, 'lights', issues, {
+      nodeIds,
+      legacyPointLightCount: legacyPoints.length,
+      legacyPointLightIds: legacyPointIds,
+    })
+  }
+
+  // M08–M10 cinematic records (1.17): structural validation at exact
+  // paths plus resolved-reference checks (route ids referenced by
+  // constraints/rigs must exist in `bezierRoutes`; subjects/cameras/
+  // clips must exist). Full ownership/cycle checks run in document
+  // validation on parse.
+  const cinematicRouteIds = new Set<string>()
+  if (value.bezierRoutes !== undefined) {
+    const routes = readArray(value.bezierRoutes, 'bezierRoutes', issues)
+    routes.forEach((route, routeIndex) => {
+      const path = `bezierRoutes[${routeIndex}]`
+      for (const message of validateBezierPathRecord(route)) {
+        pushIssue(issues, path, message)
+      }
+      if (isRecord(route) && isNonEmptyString(route.id)) {
+        if (cinematicRouteIds.has(route.id)) {
+          pushIssue(issues, `${path}.id`, `duplicate bezier route id "${route.id}"`)
+        }
+        cinematicRouteIds.add(route.id)
+        if (
+          route.space === 'local'
+          && route.parentId !== undefined
+          && (!isNonEmptyString(route.parentId) || !nodeIds.has(route.parentId))
+        ) {
+          pushIssue(
+            issues,
+            `${path}.parentId`,
+            `local bezier route parent "${String(route.parentId)}" is not in the document`,
+          )
+        }
+      }
+    })
+  }
+  if (value.pathConstraints !== undefined) {
+    const records = readArray(value.pathConstraints, 'pathConstraints', issues)
+    records.forEach((record, recordIndex) => {
+      const path = `pathConstraints[${recordIndex}]`
+      for (const message of validatePathConstraintRecord(record)) {
+        pushIssue(issues, path, message)
+      }
+      if (!isRecord(record)) return
+      if (isNonEmptyString(record.subjectId) && !nodeIds.has(record.subjectId)) {
+        pushIssue(
+          issues,
+          `${path}.subjectId`,
+          `path constraint subject "${record.subjectId}" is not in the document`,
+        )
+      }
+      if (
+        isNonEmptyString(record.pathRouteId)
+        && !cinematicRouteIds.has(record.pathRouteId)
+      ) {
+        pushIssue(
+          issues,
+          `${path}.pathRouteId`,
+          `path constraint route "${record.pathRouteId}" is not in the bezierRoutes collection`,
+        )
+      }
+      if (isRecord(record.anchor) && isNonEmptyString(record.anchor.partId) && !nodeIds.has(record.anchor.partId)) {
+        pushIssue(
+          issues,
+          `${path}.anchor.partId`,
+          `path constraint anchor part "${record.anchor.partId}" is not in the document`,
+        )
+      }
+    })
+  }
+  if (value.cameraRigs !== undefined) {
+    const rigs = readArray(value.cameraRigs, 'cameraRigs', issues)
+    if (rigs.length > MAX_CAMERA_RIGS) {
+      pushIssue(
+        issues,
+        'cameraRigs',
+        `camera rigs accept at most ${MAX_CAMERA_RIGS} records; received ${rigs.length}`,
+      )
+    }
+    const cameraIds = new Set<string>()
+    if (Array.isArray(value.cameras)) {
+      for (const camera of value.cameras) {
+        if (isRecord(camera) && isNonEmptyString(camera.id)) cameraIds.add(camera.id)
+      }
+    }
+    const clipIds = new Set<string>()
+    if (Array.isArray(value.clips)) {
+      for (const clip of value.clips) {
+        if (isRecord(clip) && isNonEmptyString(clip.id)) clipIds.add(clip.id)
+      }
+    }
+    const rigIds = new Set<string>()
+    rigs.forEach((rig, rigIndex) => {
+      const path = `cameraRigs[${rigIndex}]`
+      for (const message of validateCameraRigRecord(rig)) {
+        pushIssue(issues, path, message)
+      }
+      if (!isRecord(rig)) return
+      if (isNonEmptyString(rig.id)) {
+        if (rigIds.has(rig.id)) {
+          pushIssue(issues, `${path}.id`, `duplicate camera rig id "${rig.id}"`)
+        }
+        rigIds.add(rig.id)
+      }
+      if (isNonEmptyString(rig.cameraId) && !cameraIds.has(rig.cameraId)) {
+        pushIssue(
+          issues,
+          `${path}.cameraId`,
+          `camera rig camera "${rig.cameraId}" is not in the document`,
+        )
+      }
+      if (isNonEmptyString(rig.clipId) && !clipIds.has(rig.clipId)) {
+        pushIssue(
+          issues,
+          `${path}.clipId`,
+          `camera rig clip "${rig.clipId}" is not in the document`,
+        )
+      }
+      const position = isRecord(rig.position) ? rig.position : null
+      if (position?.kind === 'path' && isNonEmptyString(position.routeId) && !cinematicRouteIds.has(position.routeId)) {
+        pushIssue(
+          issues,
+          `${path}.position.routeId`,
+          `camera rig route "${position.routeId}" is not in the bezierRoutes collection`,
+        )
+      }
+      const aim = isRecord(rig.aim) ? rig.aim : null
+      if (aim?.kind === 'path-tangent' && isNonEmptyString(aim.routeId) && !cinematicRouteIds.has(aim.routeId)) {
+        pushIssue(
+          issues,
+          `${path}.aim.routeId`,
+          `camera rig route "${aim.routeId}" is not in the bezierRoutes collection`,
+        )
+      }
+    })
   }
 
   if (value.materials !== undefined) {
@@ -1721,6 +2095,883 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
               `${grainPath}.bands`,
               'expected an integer grain band count in [2, 16]',
             )
+          }
+        }
+      }
+      if (presentation.cinematicTone !== undefined) {
+        const tonePath = 'presentation.cinematicTone'
+        if (knownFormatVersion && formatVersion < 37) {
+          pushIssue(
+            issues,
+            tonePath,
+            `cinematic tone requires formatVersion 37, received ${formatVersion} (older readers reject the tone record rather than dropping to legacy shading)`,
+          )
+        }
+        if (!isRecord(presentation.cinematicTone)) {
+          pushIssue(issues, tonePath, 'expected a cinematic tone object')
+        } else {
+          const tone = presentation.cinematicTone
+          if (tone.enabled !== undefined && typeof tone.enabled !== 'boolean') {
+            pushIssue(
+              issues,
+              `${tonePath}.enabled`,
+              'expected a boolean enabled flag',
+            )
+          }
+          const numericRanges = [
+            ['blackPoint', 0, 0.999],
+            ['shadowFloor', 0, 1],
+            ['exposure', 0, 32],
+            ['shoulder', 0, 1],
+            ['strength', 0, 1],
+            ['cellPx', 1, 16],
+          ] as const
+          for (const [field, min, max] of numericRanges) {
+            const value = tone[field]
+            if (
+              value !== undefined &&
+              (typeof value !== 'number' ||
+                !Number.isFinite(value) ||
+                value < min ||
+                value > max)
+            ) {
+              pushIssue(
+                issues,
+                `${tonePath}.${field}`,
+                `expected a finite cinematic ${field} in [${min}, ${max}]`,
+              )
+            }
+          }
+          if (
+            tone.bands !== undefined &&
+            (typeof tone.bands !== 'number' ||
+              !Number.isSafeInteger(tone.bands) ||
+              tone.bands < 2 ||
+              tone.bands > 32)
+          ) {
+            pushIssue(
+              issues,
+              `${tonePath}.bands`,
+              'expected an integer cinematic band count in [2, 32]',
+            )
+          }
+          if (
+            tone.restCellSize !== undefined &&
+            (typeof tone.restCellSize !== 'number' ||
+              !Number.isFinite(tone.restCellSize) ||
+              tone.restCellSize <= 0 ||
+              tone.restCellSize > 10)
+          ) {
+            pushIssue(
+              issues,
+              `${tonePath}.restCellSize`,
+              'expected a finite cinematic rest cell size in (0, 10]',
+            )
+          }
+          if (
+            tone.anchor !== undefined &&
+            tone.anchor !== 'rest' &&
+            tone.anchor !== 'screen'
+          ) {
+            pushIssue(
+              issues,
+              `${tonePath}.anchor`,
+              'expected "rest" or "screen" cinematic cell anchoring',
+            )
+          }
+          if (
+            tone.localCoupling !== undefined &&
+            tone.localCoupling !== 'independent' &&
+            tone.localCoupling !== 'legacy'
+          ) {
+            pushIssue(
+              issues,
+              `${tonePath}.localCoupling`,
+              'expected "independent" or "legacy" cinematic local-light coupling',
+            )
+          }
+        }
+      }
+      if (presentation.orderedFog !== undefined) {
+        const fogPath = 'presentation.orderedFog'
+        if (knownFormatVersion && formatVersion < 39) {
+          pushIssue(
+            issues,
+            fogPath,
+            `ordered fog requires formatVersion 39, received ${formatVersion} (older readers reject the fog record rather than dropping to legacy shading)`,
+          )
+        }
+        if (!isRecord(presentation.orderedFog)) {
+          pushIssue(issues, fogPath, 'expected an ordered fog object')
+        } else {
+          const fog = presentation.orderedFog
+          if (fog.enabled !== undefined && typeof fog.enabled !== 'boolean') {
+            pushIssue(
+              issues,
+              `${fogPath}.enabled`,
+              'expected a boolean enabled flag',
+            )
+          }
+          const numericRanges = [
+            ['density', 0, 4, 'density'],
+            ['heightDensity', 0, 4, 'height density'],
+            ['clearDistance', 0, 1e6, 'clear distance'],
+            ['farDistance', 0, 1e6, 'far distance'],
+            ['orderedStrength', 0, 1, 'ordered strength'],
+            ['cellPx', 1, 16, 'cell size'],
+            ['scattering', 0, 4, 'scattering'],
+            ['referenceHeight', -1e6, 1e6, 'reference height'],
+            ['driftX', -100, 100, 'drift X'],
+            ['driftY', -100, 100, 'drift Y'],
+          ] as const
+          for (const [field, min, max, label] of numericRanges) {
+            const value = fog[field]
+            if (
+              value !== undefined &&
+              (typeof value !== 'number' ||
+                !Number.isFinite(value) ||
+                value < min ||
+                value > max)
+            ) {
+              pushIssue(
+                issues,
+                `${fogPath}.${field}`,
+                `expected a finite ordered fog ${label} in [${min}, ${max}]`,
+              )
+            }
+          }
+          if (
+            fog.skyDistance !== undefined &&
+            (typeof fog.skyDistance !== 'number' ||
+              !Number.isFinite(fog.skyDistance) ||
+              fog.skyDistance <= 0 ||
+              fog.skyDistance > 1e6)
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.skyDistance`,
+              'expected a finite ordered fog sky distance in (0, 1000000]',
+            )
+          }
+          if (
+            fog.levels !== undefined &&
+            (typeof fog.levels !== 'number' ||
+              !Number.isSafeInteger(fog.levels) ||
+              fog.levels < 2 ||
+              fog.levels > 32)
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.levels`,
+              'expected an integer ordered fog level count in [2, 32]',
+            )
+          }
+          if (
+            fog.worldCellSize !== undefined &&
+            (typeof fog.worldCellSize !== 'number' ||
+              !Number.isFinite(fog.worldCellSize) ||
+              fog.worldCellSize <= 0 ||
+              fog.worldCellSize > 10)
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.worldCellSize`,
+              'expected a finite ordered fog world cell size in (0, 10]',
+            )
+          }
+          if (
+            fog.heightScale !== undefined &&
+            (typeof fog.heightScale !== 'number' ||
+              !Number.isFinite(fog.heightScale) ||
+              fog.heightScale <= 0 ||
+              fog.heightScale > 1000)
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.heightScale`,
+              'expected a finite ordered fog height scale in (0, 1000]',
+            )
+          }
+          if (
+            isFiniteNumber(fog.clearDistance) &&
+            isFiniteNumber(fog.farDistance) &&
+            (fog.farDistance as number) < (fog.clearDistance as number)
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.farDistance`,
+              'expected ordered fog far distance to be at least the clear distance',
+            )
+          }
+          if (fog.tint !== undefined) {
+            if (!Array.isArray(fog.tint) || fog.tint.length !== 3) {
+              pushIssue(
+                issues,
+                `${fogPath}.tint`,
+                'expected an [r, g, b] ordered fog tint triple',
+              )
+            } else {
+              fog.tint.forEach((channel: unknown, index: number) => {
+                if (
+                  typeof channel !== 'number' ||
+                  !Number.isInteger(channel) ||
+                  channel < 0 ||
+                  channel > 255
+                ) {
+                  pushIssue(
+                    issues,
+                    `${fogPath}.tint[${index}]`,
+                    'expected an integer fog tint channel in [0, 255]',
+                  )
+                }
+              })
+            }
+          }
+          if (
+            fog.anchor !== undefined &&
+            fog.anchor !== 'screen' &&
+            fog.anchor !== 'world'
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.anchor`,
+              'expected "screen" or "world" ordered fog anchoring',
+            )
+          }
+          if (
+            fog.alphaPolicy !== undefined &&
+            fog.alphaPolicy !== 'preserve' &&
+            fog.alphaPolicy !== 'coverage'
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.alphaPolicy`,
+              'expected "preserve" or "coverage" ordered fog alpha policy',
+            )
+          }
+          if (
+            fog.backgroundPolicy !== undefined &&
+            fog.backgroundPolicy !== 'clear' &&
+            fog.backgroundPolicy !== 'sky'
+          ) {
+            pushIssue(
+              issues,
+              `${fogPath}.backgroundPolicy`,
+              'expected "clear" or "sky" ordered fog background policy',
+            )
+          }
+        }
+      }
+      if (presentation.localFogVolumes !== undefined) {
+        const localFogPath = 'presentation.localFogVolumes'
+        if (knownFormatVersion && formatVersion < 40) {
+          pushIssue(
+            issues,
+            localFogPath,
+            `local fog volumes require formatVersion 40, received ${formatVersion} (older readers reject the local fog record rather than dropping to legacy shading)`,
+          )
+        }
+        if (!isRecord(presentation.localFogVolumes)) {
+          pushIssue(issues, localFogPath, 'expected a local fog volumes object')
+        } else {
+          const config = presentation.localFogVolumes
+          if (config.enabled !== undefined && typeof config.enabled !== 'boolean') {
+            pushIssue(
+              issues,
+              `${localFogPath}.enabled`,
+              'expected a boolean enabled flag',
+            )
+          }
+          if (
+            config.maxSamplesPerRay !== undefined &&
+            (typeof config.maxSamplesPerRay !== 'number' ||
+              !Number.isSafeInteger(config.maxSamplesPerRay) ||
+              config.maxSamplesPerRay < 0 ||
+              config.maxSamplesPerRay > 8)
+          ) {
+            pushIssue(
+              issues,
+              `${localFogPath}.maxSamplesPerRay`,
+              'expected an integer local fog sample budget in [0, 8]',
+            )
+          }
+          if (
+            config.tier !== undefined &&
+            config.tier !== 'marched' &&
+            config.tier !== 'analytic'
+          ) {
+            pushIssue(
+              issues,
+              `${localFogPath}.tier`,
+              'expected "marched" or "analytic" local fog tier',
+            )
+          }
+          if (
+            config.levels !== undefined &&
+            (typeof config.levels !== 'number' ||
+              !Number.isSafeInteger(config.levels) ||
+              config.levels < 2 ||
+              config.levels > 32)
+          ) {
+            pushIssue(
+              issues,
+              `${localFogPath}.levels`,
+              'expected an integer local fog level count in [2, 32]',
+            )
+          }
+          if (
+            config.orderedStrength !== undefined &&
+            (typeof config.orderedStrength !== 'number' ||
+              !Number.isFinite(config.orderedStrength) ||
+              config.orderedStrength < 0 ||
+              config.orderedStrength > 1)
+          ) {
+            pushIssue(
+              issues,
+              `${localFogPath}.orderedStrength`,
+              'expected a finite local fog ordered strength in [0, 1]',
+            )
+          }
+          const volumesPath = `${localFogPath}.volumes`
+          if (config.volumes === undefined) {
+            pushIssue(
+              issues,
+              volumesPath,
+              'expected 1 to 4 local fog volumes when the config is present',
+            )
+          } else if (!Array.isArray(config.volumes)) {
+            pushIssue(issues, volumesPath, 'expected a local fog volumes array')
+          } else {
+            if (config.volumes.length < 1 || config.volumes.length > 4) {
+              pushIssue(
+                issues,
+                volumesPath,
+                `expected 1 to 4 local fog volumes, received ${config.volumes.length}`,
+              )
+            }
+            const volumeIds = new Set<string>()
+            config.volumes.forEach((volume: unknown, volumeIndex: number) => {
+              const volumePath = `${volumesPath}[${volumeIndex}]`
+              if (!isRecord(volume)) {
+                pushIssue(issues, volumePath, 'expected a local fog volume object')
+                return
+              }
+              if (!isNonEmptyString(volume.id)) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.id`,
+                  'expected a non-empty local fog volume id',
+                )
+              } else if (volumeIds.has(volume.id)) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.id`,
+                  `duplicate local fog volume id "${volume.id}"`,
+                )
+              } else {
+                volumeIds.add(volume.id)
+              }
+              const kind = volume.kind
+              if (kind !== 'box' && kind !== 'sphere' && kind !== 'cone') {
+                pushIssue(
+                  issues,
+                  `${volumePath}.kind`,
+                  'expected "box", "sphere" or "cone" local fog volume kind',
+                )
+              }
+              if (volume.enabled !== undefined && typeof volume.enabled !== 'boolean') {
+                pushIssue(
+                  issues,
+                  `${volumePath}.enabled`,
+                  'expected a boolean enabled flag',
+                )
+              }
+              const volumeRanges = [
+                ['density', 0, 4, 'density'],
+                ['softness', 0, 1, 'softness'],
+                ['scattering', 0, 4, 'scattering'],
+                ['noiseAmount', 0, 1, 'noise amount'],
+                ['driftX', -100, 100, 'drift X'],
+                ['driftY', -100, 100, 'drift Y'],
+                ['driftZ', -100, 100, 'drift Z'],
+              ] as const
+              for (const [field, min, max, label] of volumeRanges) {
+                const value = volume[field]
+                if (
+                  value !== undefined &&
+                  (typeof value !== 'number' ||
+                    !Number.isFinite(value) ||
+                    value < min ||
+                    value > max)
+                ) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.${field}`,
+                    `expected a finite local fog ${label} in [${min}, ${max}]`,
+                  )
+                }
+              }
+              if (
+                volume.noiseScale !== undefined &&
+                (typeof volume.noiseScale !== 'number' ||
+                  !Number.isFinite(volume.noiseScale) ||
+                  volume.noiseScale <= 0 ||
+                  volume.noiseScale > 100)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.noiseScale`,
+                  'expected a finite local fog noise scale in (0, 100]',
+                )
+              }
+              if (
+                volume.outerAngleDegrees !== undefined &&
+                (typeof volume.outerAngleDegrees !== 'number' ||
+                  !Number.isFinite(volume.outerAngleDegrees) ||
+                  volume.outerAngleDegrees < 0 ||
+                  volume.outerAngleDegrees >= 90)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.outerAngleDegrees`,
+                  'expected a finite local fog outer angle in [0, 90)',
+                )
+              }
+              if (
+                volume.radius !== undefined &&
+                (typeof volume.radius !== 'number' ||
+                  !Number.isFinite(volume.radius) ||
+                  volume.radius <= 0 ||
+                  volume.radius > 1e6)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.radius`,
+                  'expected a finite local fog radius in (0, 1000000]',
+                )
+              }
+              if (
+                volume.range !== undefined &&
+                (typeof volume.range !== 'number' ||
+                  !Number.isFinite(volume.range) ||
+                  volume.range <= 0 ||
+                  volume.range > 1e6)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.range`,
+                  'expected a finite local fog range in (0, 1000000]',
+                )
+              }
+              if (volume.tint !== undefined) {
+                if (!Array.isArray(volume.tint) || volume.tint.length !== 3) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.tint`,
+                    'expected an [r, g, b] local fog tint triple',
+                  )
+                } else {
+                  volume.tint.forEach((channel: unknown, channelIndex: number) => {
+                    if (
+                      typeof channel !== 'number' ||
+                      !Number.isInteger(channel) ||
+                      channel < 0 ||
+                      channel > 255
+                    ) {
+                      pushIssue(
+                        issues,
+                        `${volumePath}.tint[${channelIndex}]`,
+                        'expected an integer local fog tint channel in [0, 255]',
+                      )
+                    }
+                  })
+                }
+              }
+              const checkVec3 = (
+                field: 'center' | 'halfExtents' | 'apex' | 'direction',
+                positiveComponents: boolean,
+              ): boolean => {
+                const value = volume[field]
+                if (value === undefined) return false
+                if (!isRecord(value)) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.${field}`,
+                    `expected a finite local fog ${field} { x, y, z } object`,
+                  )
+                  return false
+                }
+                let ok = true
+                for (const axis of ['x', 'y', 'z'] as const) {
+                  const component = value[axis]
+                  if (
+                    typeof component !== 'number' ||
+                    !Number.isFinite(component) ||
+                    (positiveComponents ? !(component > 0) : false)
+                  ) {
+                    pushIssue(
+                      issues,
+                      `${volumePath}.${field}.${axis}`,
+                      positiveComponents
+                        ? `expected a finite positive local fog ${field} ${axis} component`
+                        : `expected a finite local fog ${field} ${axis} component`,
+                    )
+                    ok = false
+                  }
+                }
+                return ok
+              }
+              const hasCenter = checkVec3('center', false)
+              checkVec3('halfExtents', true)
+              const hasApex = checkVec3('apex', false)
+              if (checkVec3('direction', false)) {
+                const direction = volume.direction as {
+                  x: number
+                  y: number
+                  z: number
+                }
+                if (
+                  Math.hypot(direction.x, direction.y, direction.z) <= 1e-12
+                ) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.direction`,
+                    'expected a nonzero local fog cone direction',
+                  )
+                }
+              }
+              if (volume.rotation !== undefined) {
+                if (!isRecord(volume.rotation)) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.rotation`,
+                    'expected a finite local fog rotation quaternion { x, y, z, w }',
+                  )
+                } else {
+                  let rotationOk = true
+                  for (const component of ['x', 'y', 'z', 'w'] as const) {
+                    const value = volume.rotation[component]
+                    if (typeof value !== 'number' || !Number.isFinite(value)) {
+                      pushIssue(
+                        issues,
+                        `${volumePath}.rotation.${component}`,
+                        `expected a finite local fog rotation ${component} component`,
+                      )
+                      rotationOk = false
+                    }
+                  }
+                  if (rotationOk) {
+                    const rotation = volume.rotation as {
+                      x: number
+                      y: number
+                      z: number
+                      w: number
+                    }
+                    if (
+                      Math.hypot(
+                        rotation.x,
+                        rotation.y,
+                        rotation.z,
+                        rotation.w,
+                      ) <= 1e-12
+                    ) {
+                      pushIssue(
+                        issues,
+                        `${volumePath}.rotation`,
+                        'expected a nonzero local fog rotation quaternion',
+                      )
+                    }
+                  }
+                }
+              }
+              if (
+                volume.lightId !== undefined &&
+                volume.lightId !== null &&
+                !isNonEmptyString(volume.lightId)
+              ) {
+                pushIssue(
+                  issues,
+                  `${volumePath}.lightId`,
+                  'expected a non-empty local fog light id or null',
+                )
+              }
+              const boundLightId =
+                typeof volume.lightId === 'string' && volume.lightId.length > 0
+                  ? volume.lightId
+                  : null
+              if (kind === 'box') {
+                if (volume.center === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.center`,
+                    'expected a box local fog center',
+                  )
+                }
+                if (volume.halfExtents === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.halfExtents`,
+                    'expected box local fog half-extents',
+                  )
+                }
+              } else if (kind === 'sphere') {
+                if (volume.center === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.center`,
+                    'expected a sphere local fog center',
+                  )
+                }
+                if (volume.radius === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.radius`,
+                    'expected a sphere local fog radius',
+                  )
+                }
+              } else if (kind === 'cone' && boundLightId === null) {
+                if (!hasApex && !hasCenter) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.apex`,
+                    'expected a cone local fog apex (or center alias)',
+                  )
+                }
+                if (volume.direction === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.direction`,
+                    'expected a cone local fog direction',
+                  )
+                }
+                if (volume.range === undefined) {
+                  pushIssue(
+                    issues,
+                    `${volumePath}.range`,
+                    'expected a cone local fog range',
+                  )
+                }
+              }
+            })
+          }
+        }
+      }
+      if (presentation.seededParticles !== undefined) {
+        const seededPath = 'presentation.seededParticles'
+        if (knownFormatVersion && formatVersion < 41) {
+          pushIssue(
+            issues,
+            seededPath,
+            `seeded particles require formatVersion 41, received ${formatVersion} (older readers reject the seeded particles record rather than dropping to legacy shading)`,
+          )
+        }
+        if (!isRecord(presentation.seededParticles)) {
+          pushIssue(issues, seededPath, 'expected a seeded particles object')
+        } else {
+          const config = presentation.seededParticles
+          if (config.enabled !== undefined && typeof config.enabled !== 'boolean') {
+            pushIssue(issues, `${seededPath}.enabled`, 'expected a boolean enabled flag')
+          }
+          if (config.maxLiveParticles !== undefined && (typeof config.maxLiveParticles !== 'number' || !Number.isSafeInteger(config.maxLiveParticles) || config.maxLiveParticles < 0 || config.maxLiveParticles > 1024)) {
+            pushIssue(issues, `${seededPath}.maxLiveParticles`, 'expected an integer seeded particle live budget in [0, 1024]')
+          }
+          if (config.levels !== undefined && (typeof config.levels !== 'number' || !Number.isSafeInteger(config.levels) || config.levels < 2 || config.levels > 32)) {
+            pushIssue(issues, `${seededPath}.levels`, 'expected an integer seeded particle level count in [2, 32]')
+          }
+          if (config.orderedStrength !== undefined && (typeof config.orderedStrength !== 'number' || !Number.isFinite(config.orderedStrength) || config.orderedStrength < 0 || config.orderedStrength > 1)) {
+            pushIssue(issues, `${seededPath}.orderedStrength`, 'expected a finite seeded particle ordered strength in [0, 1]')
+          }
+          const emittersPath = `${seededPath}.emitters`
+          if (config.emitters === undefined) {
+            pushIssue(issues, emittersPath, 'expected 1 to 32 seeded particle emitters when the config is present')
+          } else if (!Array.isArray(config.emitters)) {
+            pushIssue(issues, emittersPath, 'expected a seeded particle emitters array')
+          } else {
+            if (config.emitters.length < 1 || config.emitters.length > 32) {
+              pushIssue(issues, emittersPath, `expected 1 to 32 seeded particle emitters, received ${config.emitters.length}`)
+            }
+            const emitterIds = new Set<string>()
+            config.emitters.forEach((emitter: unknown, emitterIndex: number) => {
+              const emitterPath = `${emittersPath}[${emitterIndex}]`
+              if (!isRecord(emitter)) {
+                pushIssue(issues, emitterPath, 'expected a seeded particle emitter object')
+                return
+              }
+              if (!isNonEmptyString(emitter.id)) {
+                pushIssue(issues, `${emitterPath}.id`, 'expected a non-empty seeded particle emitter id')
+              } else if (emitterIds.has(emitter.id)) {
+                pushIssue(issues, `${emitterPath}.id`, `duplicate seeded particle emitter id "${emitter.id}"`)
+              } else {
+                emitterIds.add(emitter.id)
+              }
+              if (emitter.preset !== undefined && emitter.preset !== 'dust' && emitter.preset !== 'exhaust' && emitter.preset !== 'haze') {
+                pushIssue(issues, `${emitterPath}.preset`, 'expected "dust", "exhaust" or "haze" seeded particle preset')
+              }
+              if (emitter.enabled !== undefined && typeof emitter.enabled !== 'boolean') {
+                pushIssue(issues, `${emitterPath}.enabled`, 'expected a boolean enabled flag')
+              }
+              if (emitter.parentId !== undefined && emitter.parentId !== null && !isNonEmptyString(emitter.parentId)) {
+                pushIssue(issues, `${emitterPath}.parentId`, 'expected a non-empty seeded particle parent id or null')
+              }
+              if (emitter.shape !== undefined && emitter.shape !== 'point' && emitter.shape !== 'sphere' && emitter.shape !== 'box') {
+                pushIssue(issues, `${emitterPath}.shape`, 'expected "point", "sphere" or "box" seeded particle shape')
+              }
+              const emitterRanges = [
+                ['spawnRate', 0, 256, 'spawn rate'],
+                ['lifetimeSeconds', 0, 30, 'lifetime'],
+                ['lifetimeJitter', 0, 0.9, 'lifetime jitter'],
+                ['velocityJitter', 0, 100, 'velocity jitter'],
+                ['drag', 0, 20, 'drag'],
+                ['wobbleAmplitude', 0, 10, 'wobble amplitude'],
+                ['wobbleFrequency', 0, 20, 'wobble frequency'],
+                ['sizeJitter', 0, 1, 'size jitter'],
+                ['peakAlpha', 0, 1, 'peak alpha'],
+                ['alphaFadeIn', 0, 0.9, 'alpha fade-in'],
+                ['alphaFadeOut', 0, 0.9, 'alpha fade-out'],
+                ['emissiveIntensity', 0, 8, 'emissive intensity'],
+                ['softDistance', 0, 10, 'soft distance'],
+                ['nearFadeDistance', 0, 100, 'near fade distance'],
+                ['startTimeSeconds', -1e6, 1e6, 'start time'],
+              ] as const
+              for (const [field, min, max, label] of emitterRanges) {
+                const value = emitter[field]
+                if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+                  pushIssue(issues, `${emitterPath}.${field}`, `expected a finite seeded particle ${label} in [${min}, ${max}]`)
+                }
+              }
+              for (const field of ['startSize', 'endSize'] as const) {
+                const value = emitter[field]
+                if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 100)) {
+                  pushIssue(issues, `${emitterPath}.${field}`, `expected a finite seeded particle ${field} in (0, 100]`)
+                }
+              }
+              if (emitter.radius !== undefined && (typeof emitter.radius !== 'number' || !Number.isFinite(emitter.radius) || emitter.radius <= 0 || emitter.radius > 1e6)) {
+                pushIssue(issues, `${emitterPath}.radius`, 'expected a finite seeded particle radius in (0, 1000000]')
+              }
+              if (emitter.seed !== undefined && (typeof emitter.seed !== 'number' || !Number.isSafeInteger(emitter.seed) || emitter.seed < 0 || emitter.seed > 4294967295)) {
+                pushIssue(issues, `${emitterPath}.seed`, 'expected an integer seeded particle seed in [0, 4294967295]')
+              }
+              if (emitter.tint !== undefined) {
+                if (!Array.isArray(emitter.tint) || emitter.tint.length !== 3) {
+                  pushIssue(issues, `${emitterPath}.tint`, 'expected an [r, g, b] seeded particle tint triple')
+                } else {
+                  emitter.tint.forEach((channel: unknown, channelIndex: number) => {
+                    if (typeof channel !== 'number' || !Number.isInteger(channel) || channel < 0 || channel > 255) {
+                      pushIssue(issues, `${emitterPath}.tint[${channelIndex}]`, 'expected an integer seeded particle tint channel in [0, 255]')
+                    }
+                  })
+                }
+              }
+              const checkVec3 = (field: 'position' | 'halfExtents' | 'velocity' | 'acceleration', positiveComponents: boolean, componentMax?: number): void => {
+                const value = emitter[field]
+                if (value === undefined) return
+                if (!isRecord(value)) {
+                  pushIssue(issues, `${emitterPath}.${field}`, `expected a finite seeded particle ${field} { x, y, z } object`)
+                  return
+                }
+                for (const axis of ['x', 'y', 'z'] as const) {
+                  const component = value[axis]
+                  if (typeof component !== 'number' || !Number.isFinite(component) || (positiveComponents ? !(component > 0) : false) || (componentMax !== undefined && Math.abs(component) > componentMax)) {
+                    pushIssue(issues, `${emitterPath}.${field}.${axis}`, componentMax !== undefined ? `expected a finite seeded particle ${field} ${axis} component in [-${componentMax}, ${componentMax}]` : positiveComponents ? `expected a finite positive seeded particle ${field} ${axis} component` : `expected a finite seeded particle ${field} ${axis} component`)
+                  }
+                }
+              }
+              checkVec3('position', false)
+              checkVec3('halfExtents', true)
+              checkVec3('velocity', false, 1000)
+              checkVec3('acceleration', false, 1000)
+              if (emitter.rotation !== undefined) {
+                if (!isRecord(emitter.rotation)) {
+                  pushIssue(issues, `${emitterPath}.rotation`, 'expected a finite seeded particle rotation quaternion { x, y, z, w }')
+                } else {
+                  let rotationOk = true
+                  for (const component of ['x', 'y', 'z', 'w'] as const) {
+                    const value = emitter.rotation[component]
+                    if (typeof value !== 'number' || !Number.isFinite(value)) {
+                      pushIssue(issues, `${emitterPath}.rotation.${component}`, `expected a finite seeded particle rotation ${component} component`)
+                      rotationOk = false
+                    }
+                  }
+                  if (rotationOk) {
+                    const rotation = emitter.rotation as { x: number; y: number; z: number; w: number }
+                    if (Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w) <= 1e-12) {
+                      pushIssue(issues, `${emitterPath}.rotation`, 'expected a nonzero seeded particle rotation quaternion')
+                    }
+                  }
+                }
+              }
+            })
+          }
+        }
+      }
+      if (presentation.contactAO !== undefined) {
+        const contactAOPath = 'presentation.contactAO'
+        if (knownFormatVersion && formatVersion < 42) {
+          pushIssue(
+            issues,
+            contactAOPath,
+            `contact AO requires formatVersion 42, received ${formatVersion} (older readers reject the contact AO record rather than dropping to legacy shading)`,
+          )
+        }
+        if (!isRecord(presentation.contactAO)) {
+          pushIssue(issues, contactAOPath, 'expected a contact AO object')
+        } else {
+          const record = presentation.contactAO
+          const knownFields = new Set([
+            'enabled', 'screenEnabled', 'contactEnabled', 'bakeEnabled',
+            'radiusMeters', 'contactRadiusMeters', 'aoStrength',
+            'ambientStrength', 'creviceStrength', 'contactStrength',
+            'horizonBias', 'contactSoftness', 'edgeToleranceMeters',
+            'edgeSlopeAllowance', 'directionCount', 'stepsPerDirection',
+            'resolutionScale',
+          ])
+          for (const key of Object.keys(record)) {
+            if (!knownFields.has(key)) {
+              pushIssue(issues, `${contactAOPath}.${key}`, `unknown contact AO field "${key}"`)
+            }
+          }
+          for (const field of ['enabled', 'screenEnabled', 'contactEnabled', 'bakeEnabled'] as const) {
+            const value = record[field]
+            if (value !== undefined && typeof value !== 'boolean') {
+              pushIssue(issues, `${contactAOPath}.${field}`, 'expected a boolean enabled flag')
+            }
+          }
+          const exclusiveRanges = [
+            ['radiusMeters', 5, 'radius'],
+            ['contactRadiusMeters', 2, 'contact radius'],
+            ['contactSoftness', 1, 'contact softness'],
+          ] as const
+          for (const [field, max, label] of exclusiveRanges) {
+            const value = record[field]
+            if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > max)) {
+              pushIssue(issues, `${contactAOPath}.${field}`, `expected a finite contact AO ${label} in (0, ${max}]`)
+            }
+          }
+          const inclusiveRanges = [
+            ['aoStrength', 0, 1, 'AO strength'],
+            ['ambientStrength', 0, 1, 'ambient strength'],
+            ['creviceStrength', 0, 1, 'crevice strength'],
+            ['contactStrength', 0, 1, 'contact strength'],
+            ['horizonBias', 0, 0.9, 'horizon bias'],
+            ['edgeToleranceMeters', 0, 2, 'edge tolerance'],
+            ['edgeSlopeAllowance', 0, 20, 'edge slope allowance'],
+            ['resolutionScale', 0.1, 1, 'resolution scale'],
+          ] as const
+          for (const [field, min, max, label] of inclusiveRanges) {
+            const value = record[field]
+            if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+              pushIssue(issues, `${contactAOPath}.${field}`, `expected a finite contact AO ${label} in [${min}, ${max}]`)
+            }
+          }
+          const intRanges = [
+            ['directionCount', 4, 16, 'direction count'],
+            ['stepsPerDirection', 1, 8, 'steps per direction'],
+          ] as const
+          for (const [field, min, max, label] of intRanges) {
+            const value = record[field]
+            if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max)) {
+              pushIssue(issues, `${contactAOPath}.${field}`, `expected an integer contact AO ${label} in [${min}, ${max}]`)
+            }
           }
         }
       }
@@ -2337,6 +3588,11 @@ export function serializeProjectManifest(
     (document.presentation.background !== undefined ||
       document.presentation.ditheredLighting !== undefined ||
       document.presentation.grain !== undefined ||
+      document.presentation.cinematicTone !== undefined ||
+      document.presentation.orderedFog !== undefined ||
+      document.presentation.localFogVolumes !== undefined ||
+      document.presentation.seededParticles !== undefined ||
+      document.presentation.contactAO !== undefined ||
       document.presentation.directionSpace !== undefined ||
       document.presentation.antialias !== undefined ||
       document.presentation.outlines !== undefined ||
@@ -2396,7 +3652,71 @@ export function serializeProjectManifest(
 
   const hasSkins = (document.skins?.length ?? 0) > 0
 
-  const formatVersion: ProjectFormatVersion = hasSkins
+  const hasTypedLights = (document.lights?.length ?? 0) > 0
+
+  const hasCinematicTone =
+    document.presentation?.cinematicTone !== undefined
+
+  const hasClipPropertyTracksOrFps = document.clips.some(
+    (clip) =>
+      (clip.propertyTracks?.length ?? 0) > 0 || clip.fps !== undefined,
+  )
+
+  const hasOrderedFog =
+    document.presentation?.orderedFog !== undefined
+
+  const hasLocalFogVolumes =
+    document.presentation?.localFogVolumes !== undefined
+
+  const hasSeededParticles =
+    document.presentation?.seededParticles !== undefined
+
+  const hasContactAO =
+    document.presentation?.contactAO !== undefined
+
+  const hasShotMetadata = document.clips.some((clip) =>
+    (clip.cameraCuts ?? []).some(
+      (cut) =>
+        cut.id !== undefined || cut.name !== undefined || cut.groupId !== undefined,
+    ),
+  )
+
+  const hasAnimationLayers = document.clips.some(
+    (clip) => (clip.layers?.length ?? 0) > 0,
+  )
+
+  const hasNestedInstances = document.clips.some(
+    (clip) => (clip.instances?.length ?? 0) > 0,
+  )
+
+  const hasBezierRoutes = (document.bezierRoutes?.length ?? 0) > 0
+  const hasPathConstraints = (document.pathConstraints?.length ?? 0) > 0
+  const hasCameraRigs = (document.cameraRigs?.length ?? 0) > 0
+
+  const formatVersion: ProjectFormatVersion = hasNestedInstances
+    || hasBezierRoutes
+    || hasPathConstraints
+    || hasCameraRigs
+    ? 45
+    : hasAnimationLayers
+    ? 44
+    : hasShotMetadata
+    ? 43
+    : hasContactAO
+    ? 42
+    : hasSeededParticles
+    ? 41
+    : hasLocalFogVolumes
+    ? 40
+    : hasOrderedFog
+    ? 39
+    : hasClipPropertyTracksOrFps
+    ? 38
+    : hasCinematicTone
+    ? 37
+    : hasTypedLights
+    ? 36
+    : hasSkins
     ? 35
     : hasSkeletalProfile
     ? 34
@@ -2592,6 +3912,18 @@ export function serializeProjectManifest(
     ...(formatVersion >= 35 && (document.skins?.length ?? 0) > 0
       ? { skins: clonePartSkins(document.skins!) }
       : {}),
+    ...(formatVersion >= 36 && (document.lights?.length ?? 0) > 0
+      ? { lights: cloneTypedLights(document.lights!) }
+      : {}),
+    ...(formatVersion >= 45 && (document.bezierRoutes?.length ?? 0) > 0
+      ? { bezierRoutes: cloneBezierRoutes(document.bezierRoutes!) }
+      : {}),
+    ...(formatVersion >= 45 && (document.pathConstraints?.length ?? 0) > 0
+      ? { pathConstraints: clonePathConstraints(document.pathConstraints!) }
+      : {}),
+    ...(formatVersion >= 45 && (document.cameraRigs?.length ?? 0) > 0
+      ? { cameraRigs: cloneCameraRigs(document.cameraRigs!) }
+      : {}),
   }
 }
 
@@ -2767,6 +4099,18 @@ export function parseProjectManifest(
     ...(manifest.formatVersion >= 35 && (manifest.skins?.length ?? 0) > 0
       ? { skins: clonePartSkins(manifest.skins!) }
       : {}),
+    ...(manifest.lights === undefined
+      ? {}
+      : { lights: cloneTypedLights(manifest.lights) }),
+    ...(manifest.bezierRoutes === undefined
+      ? {}
+      : { bezierRoutes: cloneBezierRoutes(manifest.bezierRoutes) }),
+    ...(manifest.pathConstraints === undefined
+      ? {}
+      : { pathConstraints: clonePathConstraints(manifest.pathConstraints) }),
+    ...(manifest.cameraRigs === undefined
+      ? {}
+      : { cameraRigs: cloneCameraRigs(manifest.cameraRigs) }),
   }
 
   const documentIssues = validateProjectDocument(document)

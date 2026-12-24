@@ -35,7 +35,8 @@ import type {
   Vec3,
 } from '../editor/document'
 import { socketOf } from '../editor/document'
-import { resolveClipTracks, sampleClipPose } from '../editor/animationPose'
+import { clipPoseOverrides } from '../editor/animationPose'
+import { pathConstraintsForClip } from '../editor/pathConstraints'
 import { evaluateSharedRigCompatibility } from '../editor/sharedRig'
 import {
   analyzeWorldMatrix,
@@ -753,13 +754,15 @@ export function buildRigDisplayForClip(
     knownTrackIds.add(part.id)
   }
   const tracks = clip.tracks.filter((track) => knownTrackIds.has(track.nodeId))
+  // R4 (1.17 repair): composed sampling over the filtered clip (nested
+  // → filtered base → layers → constraints). The empty guard now also
+  // admits clips whose motion lives only in instances/constraints.
+  const hasComposedMotion = (clip.instances?.length ?? 0) > 0
+    || pathConstraintsForClip(document.pathConstraints ?? [], clip.id).length > 0
   const sampled =
-    tracks.length === 0
+    tracks.length === 0 && !hasComposedMotion
       ? new Map<string, { position: Vec3; rotation: Quaternion; scale?: Vec3 }>()
-      : sampleClipPose(
-          resolveClipTracks(document, { ...clip, tracks }),
-          frame,
-        )
+      : clipPoseOverrides(document, { ...clip, tracks }, frame)
   const poseOverrides = new Map<string, NodePoseOverride>()
   for (const [nodeId, pose] of sampled) {
     poseOverrides.set(nodeId, {

@@ -4,6 +4,7 @@ import { armDocument, boundArmDocument } from '../editor/partSkin.fixture'
 import { partSkinsEqual, skinRecordFor } from '../editor/partSkin'
 import { decodeProjectArchive, encodeProjectArchive } from './projectArchive'
 import {
+  PROJECT_FORMAT_VERSION,
   parseProjectManifest, serializeProjectManifest, validateProjectManifest,
 } from './projectManifest'
 import { ProjectArchiveIncrementalEncoder } from './projectArchiveIncremental'
@@ -55,7 +56,7 @@ describe('skin archive fidelity (S3, format v35)', () => {
     expect(issues.some((i) => i.path === 'skins' && /formatVersion 35/.test(i.message))).toBe(true)
     expect(() => parseProjectManifest(downgraded, () => new Uint8Array(0))).toThrow()
     // From-the-future version is rejected too.
-    const future = { ...manifest, formatVersion: 36 }
+    const future = { ...manifest, formatVersion: PROJECT_FORMAT_VERSION + 1 }
     expect(validateProjectManifest(future).some((i) => /unsupported formatVersion/.test(i.message))).toBe(true)
   })
 

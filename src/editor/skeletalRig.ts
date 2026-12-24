@@ -15,7 +15,7 @@
 import * as THREE from 'three'
 import { QUATERNION_UNIT_TOLERANCE } from './animationClipValidation'
 import type { AnimationClip } from './animationTypes'
-import { resolveClipTracks, sampleClipPose } from './animationPose'
+import { clipPoseOverrides } from './animationPose'
 import type {
   GroupRecord,
   ProjectDocument,
@@ -188,7 +188,9 @@ export function evaluateJointFrames(
   if (options?.clipId !== undefined) {
     const clip = [...document.clips, ...(definition.libraryClips ?? [])].find((c) => c.id === options.clipId)
     if (clip === undefined) throw new Error(`unknown clip "${options.clipId}"`)
-    overrides = new Map(sampleClipPose(resolveClipTracks(document, clip), options?.frame ?? 0)) as PoseOverrideMap
+    // 1.17: composed sampling (nested → base → layers → constraints)
+    // so joint frames follow the same poses as every other consumer.
+    overrides = new Map(clipPoseOverrides(document, clip, options?.frame ?? 0)) as PoseOverrideMap
   }
   const parentBindingByGroup = new Map<string, string | null>()
   if (definition.skeletal) {

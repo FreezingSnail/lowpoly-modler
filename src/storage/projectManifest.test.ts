@@ -16,6 +16,7 @@ import {
 } from '../editor/sharedRig'
 import {
   PROJECT_FORMAT,
+  PROJECT_FORMAT_VERSION,
   ProjectManifestValidationError,
   parseProjectManifest,
   serializeProjectManifest,
@@ -2158,6 +2159,1385 @@ describe('camera animation tracks (FL8.10)', () => {
     parsed.cameras = [{ ...parsed.cameras![0], projection: 'orthographic', orthoHeight: 6 }]
     expect(validateProjectDocument(parsed).map((issue) => issue.path)).toContain(
       'clips[0].cameraTracks[0].keys[0].fovDegrees',
+    )
+  })
+})
+
+describe('cinematic tone presentation (R05 wiring, formatVersion 37)', () => {
+  const tone = {
+    enabled: true,
+    blackPoint: 0.05,
+    shadowFloor: 0.02,
+    exposure: 2.5,
+    shoulder: 0.6,
+    bands: 5,
+    strength: 0.75,
+    cellPx: 3,
+    restCellSize: 0.25,
+    anchor: 'screen' as const,
+    localCoupling: 'legacy' as const,
+  }
+
+  it('round-trips a tone-only document at v37; clearing restores the former minimum', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { cinematicTone: { ...tone } }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(37)
+    expect(manifest.presentation).toEqual({ cinematicTone: tone })
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual({ cinematicTone: tone })
+    // Deep copies at every boundary: no shared tone record.
+    expect(parsed.presentation?.cinematicTone).not.toBe(
+      document.presentation?.cinematicTone,
+    )
+    expect(manifest.presentation?.cinematicTone).not.toBe(
+      document.presentation?.cinematicTone,
+    )
+    parsed.presentation!.cinematicTone!.exposure = 9
+    expect(document.presentation?.cinematicTone?.exposure).toBe(2.5)
+    expect(manifest.presentation?.cinematicTone?.exposure).toBe(2.5)
+
+    const reparsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(serializeProjectManifest(reparsed)).toEqual(manifest)
+
+    const cleared = patchProjectPresentation(reparsed, { cinematicTone: null })
+    expect(cleared.presentation).toBeUndefined()
+    expect(serializeProjectManifest(cleared).formatVersion).toBe(
+      serializeProjectManifest(createRoundTripDocument()).formatVersion,
+    )
+    expect(serializeProjectManifest(cleared).formatVersion).toBeLessThan(37)
+  })
+
+  it('legacy documents stay below v37 with no cinematicTone bytes', () => {
+    const legacy = serializeProjectManifest(createRoundTripDocument())
+    expect(legacy.formatVersion).toBeLessThan(37)
+    expect(JSON.stringify(legacy)).not.toContain('cinematicTone')
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(legacy)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation?.cinematicTone).toBeUndefined()
+    expect(serializeProjectManifest(parsed)).toEqual(legacy)
+  })
+
+  it('tone composes with v36 typed lights at v37 and both round-trip', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { cinematicTone: { ...tone } }
+    document.lights = [
+      {
+        id: 'lamp-point',
+        kind: 'point',
+        parentNodeId: null,
+        position: { x: 0, y: 2, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        enabled: true,
+        intensity: 2,
+        color: [255, 220, 160],
+        range: 8,
+      },
+    ]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(37)
+    expect(manifest.lights).toHaveLength(1)
+    expect(manifest.presentation?.cinematicTone).toEqual(tone)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.lights).toEqual(document.lights)
+    expect(parsed.presentation?.cinematicTone).toEqual(tone)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+
+    // Clearing the tone drops back to exactly the v36 typed-lights form.
+    const toneCleared = patchProjectPresentation(parsed, {
+      cinematicTone: null,
+    })
+    expect(toneCleared.presentation).toBeUndefined()
+    expect(serializeProjectManifest(toneCleared).formatVersion).toBe(36)
+  })
+
+  it('rejects injected cinematicTone below v37 with the exact path', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { cinematicTone: { ...tone } }
+    const base = serializeProjectManifest(document) as unknown as {
+      formatVersion: number
+      presentation: Record<string, unknown>
+    }
+    for (const version of [1, 14, 23, 36]) {
+      const lowered = JSON.parse(JSON.stringify(base)) as typeof base
+      lowered.formatVersion = version
+      const issues = validateProjectManifest(lowered)
+      expect(
+        issues.some(
+          (issue) =>
+            issue.path === 'presentation.cinematicTone' &&
+            issue.message.includes('formatVersion 37'),
+        ),
+      ).toBe(true)
+      expect(() =>
+        parseProjectManifest(lowered, () => signPixels()),
+      ).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('validates tone fields with exact paths at document and manifest level', () => {
+    const cases: Array<[unknown, string]> = [
+      [{ exposure: 33 }, 'presentation.cinematicTone.exposure'],
+      [{ blackPoint: 1 }, 'presentation.cinematicTone.blackPoint'],
+      [{ bands: 2.5 }, 'presentation.cinematicTone.bands'],
+      [{ bands: 33 }, 'presentation.cinematicTone.bands'],
+      [{ cellPx: 17 }, 'presentation.cinematicTone.cellPx'],
+      [{ restCellSize: 0 }, 'presentation.cinematicTone.restCellSize'],
+      [{ anchor: 'world' }, 'presentation.cinematicTone.anchor'],
+      [{ localCoupling: 'coupled' }, 'presentation.cinematicTone.localCoupling'],
+      [{ enabled: 'yes' }, 'presentation.cinematicTone.enabled'],
+      [42, 'presentation.cinematicTone'],
+    ]
+    for (const [badTone, path] of cases) {
+      const document = createRoundTripDocument()
+      document.presentation = {
+        cinematicTone: badTone,
+      } as unknown as NonNullable<ProjectDocument['presentation']>
+      expect(
+        validateProjectDocument(document).map((issue) => issue.path),
+      ).toContain(path)
+
+      const manifest = serializeProjectManifest(
+        (() => {
+          const ok = createRoundTripDocument()
+          ok.presentation = { cinematicTone: { ...tone } }
+          return ok
+        })(),
+      ) as unknown as { presentation: Record<string, unknown> }
+      manifest.presentation.cinematicTone = badTone
+      expect(
+        validateProjectManifest(manifest).map((issue) => issue.path),
+      ).toContain(path)
+    }
+  })
+
+  it('accepts tone boundary values at v37', () => {
+    const document = createRoundTripDocument()
+    document.presentation = {
+      cinematicTone: {
+        blackPoint: 0.999,
+        shadowFloor: 1,
+        exposure: 32,
+        shoulder: 0,
+        bands: 32,
+        strength: 0,
+        cellPx: 16,
+        restCellSize: 10,
+      },
+    }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(37)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation?.cinematicTone).toEqual({
+      blackPoint: 0.999,
+      shadowFloor: 1,
+      exposure: 32,
+      shoulder: 0,
+      bands: 32,
+      strength: 0,
+      cellPx: 16,
+      restCellSize: 10,
+    })
+  })
+})
+
+describe('clip property tracks and fps (M03, formatVersion 38)', () => {
+  function propertyDocument(): ProjectDocument {
+    const document = createRoundTripDocument()
+    document.materials = [
+      { id: 'mat-eye', name: 'Eye', color: [40, 30, 20, 255], emissiveStrength: 0 },
+    ]
+    const part = document.parts[0]
+    if (part.mesh.faces[0]) {
+      part.mesh.faces[0] = { ...part.mesh.faces[0], materialId: 'mat-eye' }
+    }
+    document.clips = [
+      {
+        id: 'clip-awaken',
+        name: 'Awaken',
+        endFrame: 24,
+        fps: 30,
+        loop: false,
+        tracks: [],
+        propertyTracks: [
+          {
+            targetKind: 'material',
+            targetId: 'mat-eye',
+            property: 'emissiveStrength',
+            keys: [
+              { frame: 0, value: 0 },
+              { frame: 24, value: 2.5 },
+            ],
+          },
+          {
+            targetKind: 'node',
+            targetId: part.id,
+            property: 'visible',
+            keys: [{ frame: 12, value: false }],
+          },
+        ],
+      },
+    ]
+    return document
+  }
+
+  it('serializes lanes and fps at v38 and round-trips them exactly', () => {
+    const document = propertyDocument()
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(38)
+    expect(manifest.clips![0].fps).toBe(30)
+    expect(manifest.clips![0].propertyTracks).toHaveLength(2)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.clips[0].fps).toBe(30)
+    expect(parsed.clips[0].propertyTracks).toEqual(document.clips[0].propertyTracks)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('rejects injected propertyTracks/fps below v38 with exact paths (older-reader gate)', () => {
+    const base = serializeProjectManifest(propertyDocument()) as unknown as {
+      formatVersion: number
+      clips: Array<Record<string, unknown>>
+    }
+    for (const version of [24, 36, 37]) {
+      const lowered = JSON.parse(JSON.stringify(base)) as typeof base
+      lowered.formatVersion = version
+      const issues = validateProjectManifest(lowered)
+      expect(issues.some((i) => i.path === 'clips[0].propertyTracks' && i.message.includes('formatVersion 38'))).toBe(true)
+      expect(issues.some((i) => i.path === 'clips[0].fps' && i.message.includes('formatVersion 38'))).toBe(true)
+      expect(() => parseProjectManifest(lowered, () => signPixels())).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('rejects unknown-material lanes at manifest and document load (materials arg wired)', () => {
+    const document = propertyDocument()
+    document.clips[0].propertyTracks = [
+      {
+        targetKind: 'material',
+        targetId: 'mat-missing',
+        property: 'emissiveStrength',
+        keys: [{ frame: 0, value: 1 }],
+      },
+    ]
+    expect(
+      validateProjectDocument(document).some(
+        (i) => i.path === 'clips[0].propertyTracks[0].targetId' && i.message.includes('unknown material'),
+      ),
+    ).toBe(true)
+    const manifest = JSON.parse(
+      JSON.stringify(serializeProjectManifest(propertyDocument())),
+    ) as ProjectManifest
+    manifest.clips![0].propertyTracks = [
+      {
+        targetKind: 'material',
+        targetId: 'mat-missing',
+        property: 'emissiveStrength',
+        keys: [{ frame: 0, value: 1 }],
+      },
+    ]
+    expect(
+      validateProjectManifest(manifest).some(
+        (i) => i.path === 'clips[0].propertyTracks[0].targetId' && i.message.includes('unknown material'),
+      ),
+    ).toBe(true)
+    expect(() => parseProjectManifest(manifest, () => signPixels())).toThrow(ProjectManifestValidationError)
+  })
+
+  it('legacy documents without lanes/fps stay byte-identical below v38', () => {
+    const legacy = serializeProjectManifest(createRoundTripDocument())
+    expect(legacy.formatVersion).toBeLessThan(38)
+    expect(JSON.stringify(legacy)).not.toContain('propertyTracks')
+    const parsed = parseProjectManifest(JSON.parse(JSON.stringify(legacy)), () => signPixels())
+    expect(parsed.clips[0]?.propertyTracks).toBeUndefined()
+    expect(serializeProjectManifest(parsed)).toEqual(legacy)
+  })
+
+  it('fps-only clips also require and serialize at v38', () => {
+    const document = createRoundTripDocument()
+    document.clips = [{ id: 'clip-fps', name: 'Fps', endFrame: 48, fps: 48, loop: false, tracks: [] }]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(38)
+    const parsed = parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels())
+    expect(parsed.clips[0].fps).toBe(48)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+})
+
+describe('ordered fog presentation (R06 wiring, formatVersion 39)', () => {
+  // Fog holds its own gate (v39) even though local fog now holds the
+  // newest (v40, R07 wiring): fog-only documents keep emitting 39, so
+  // the pin is the literal gate version, not the current constant.
+  const FOG_FORMAT_VERSION = 39
+  const fog = {
+    enabled: true,
+    density: 0.06,
+    heightDensity: 0.02,
+    clearDistance: 2,
+    farDistance: 40,
+    skyDistance: 80,
+    levels: 4,
+    orderedStrength: 0.9,
+    cellPx: 2,
+    worldCellSize: 0.25,
+    anchor: 'screen' as const,
+    tint: [128, 140, 160] as [number, number, number],
+    scattering: 1.1,
+    referenceHeight: 0,
+    heightScale: 4,
+    driftX: 0.5,
+    driftY: -0.25,
+    alphaPolicy: 'preserve' as const,
+    backgroundPolicy: 'clear' as const,
+  }
+
+  it('round-trips a fog-only document at v39; clearing restores the former minimum', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { orderedFog: { ...fog, tint: [...fog.tint] as [number, number, number] } }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(FOG_FORMAT_VERSION)
+    expect(manifest.presentation).toEqual({ orderedFog: fog })
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual({ orderedFog: fog })
+    // Deep copies at every boundary: no shared fog record or tint.
+    expect(parsed.presentation?.orderedFog).not.toBe(
+      document.presentation?.orderedFog,
+    )
+    expect(manifest.presentation?.orderedFog).not.toBe(
+      document.presentation?.orderedFog,
+    )
+    parsed.presentation!.orderedFog!.density = 9
+    ;(parsed.presentation!.orderedFog!.tint as [number, number, number])[0] = 3
+    expect(document.presentation?.orderedFog?.density).toBe(0.06)
+    expect(manifest.presentation?.orderedFog?.density).toBe(0.06)
+    expect(document.presentation?.orderedFog?.tint?.[0]).toBe(128)
+
+    const reparsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(serializeProjectManifest(reparsed)).toEqual(manifest)
+
+    const cleared = patchProjectPresentation(reparsed, { orderedFog: null })
+    expect(cleared.presentation).toBeUndefined()
+    expect(serializeProjectManifest(cleared).formatVersion).toBe(
+      serializeProjectManifest(createRoundTripDocument()).formatVersion,
+    )
+    expect(serializeProjectManifest(cleared).formatVersion).toBeLessThan(FOG_FORMAT_VERSION)
+  })
+
+  it('legacy documents stay below v39 with no orderedFog bytes', () => {
+    const legacy = serializeProjectManifest(createRoundTripDocument())
+    expect(legacy.formatVersion).toBeLessThan(FOG_FORMAT_VERSION)
+    expect(JSON.stringify(legacy)).not.toContain('orderedFog')
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(legacy)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation?.orderedFog).toBeUndefined()
+    expect(serializeProjectManifest(parsed)).toEqual(legacy)
+  })
+
+  it('fog composes with v36 typed lights: clearing fog downgrades to exactly 36', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { orderedFog: { ...fog } }
+    document.lights = [
+      {
+        id: 'lamp-point',
+        kind: 'point',
+        parentNodeId: null,
+        position: { x: 0, y: 2, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        enabled: true,
+        intensity: 2,
+        color: [255, 220, 160],
+        range: 8,
+      },
+    ]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(FOG_FORMAT_VERSION)
+    expect(manifest.lights).toHaveLength(1)
+    expect(manifest.presentation?.orderedFog).toEqual(fog)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.lights).toEqual(document.lights)
+    expect(parsed.presentation?.orderedFog).toEqual(fog)
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+
+    const fogCleared = patchProjectPresentation(parsed, { orderedFog: null })
+    expect(fogCleared.presentation).toBeUndefined()
+    expect(serializeProjectManifest(fogCleared).formatVersion).toBe(36)
+  })
+
+  it('fog composes with v37 tone at v39 and clearing fog restores v37', () => {
+    const document = createRoundTripDocument()
+    document.presentation = {
+      cinematicTone: { exposure: 1.5, bands: 4 },
+      orderedFog: { ...fog },
+    }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(FOG_FORMAT_VERSION)
+    expect(manifest.presentation?.orderedFog).toEqual(fog)
+    expect(manifest.presentation?.cinematicTone).toEqual({ exposure: 1.5, bands: 4 })
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+
+    const fogCleared = patchProjectPresentation(parsed, { orderedFog: null })
+    expect(fogCleared.presentation?.orderedFog).toBeUndefined()
+    expect(fogCleared.presentation?.cinematicTone).toEqual({ exposure: 1.5, bands: 4 })
+    expect(serializeProjectManifest(fogCleared).formatVersion).toBe(37)
+  })
+
+  it('rejects injected orderedFog below v39 with the exact path', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { orderedFog: { ...fog } }
+    const base = serializeProjectManifest(document) as unknown as {
+      formatVersion: number
+      presentation: Record<string, unknown>
+    }
+    for (const version of [1, 36, 37, 38]) {
+      const lowered = JSON.parse(JSON.stringify(base)) as typeof base
+      lowered.formatVersion = version
+      const issues = validateProjectManifest(lowered)
+      expect(
+        issues.some(
+          (issue) =>
+            issue.path === 'presentation.orderedFog' &&
+            issue.message.includes('formatVersion 39'),
+        ),
+      ).toBe(true)
+      expect(() =>
+        parseProjectManifest(lowered, () => signPixels()),
+      ).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('validates fog fields with exact paths at document and manifest level', () => {
+    const cases: Array<[unknown, string]> = [
+      [{ density: 5 }, 'presentation.orderedFog.density'],
+      [{ clearDistance: 10, farDistance: 9 }, 'presentation.orderedFog.farDistance'],
+      [{ skyDistance: 0 }, 'presentation.orderedFog.skyDistance'],
+      [{ levels: 2.5 }, 'presentation.orderedFog.levels'],
+      [{ cellPx: 17 }, 'presentation.orderedFog.cellPx'],
+      [{ worldCellSize: 0 }, 'presentation.orderedFog.worldCellSize'],
+      [{ anchor: 'rest' }, 'presentation.orderedFog.anchor'],
+      [{ tint: [0, 256, 0] }, 'presentation.orderedFog.tint[1]'],
+      [{ alphaPolicy: 'bogus' }, 'presentation.orderedFog.alphaPolicy'],
+      [{ backgroundPolicy: 'bogus' }, 'presentation.orderedFog.backgroundPolicy'],
+      [{ enabled: 'yes' }, 'presentation.orderedFog.enabled'],
+      [42, 'presentation.orderedFog'],
+    ]
+    for (const [badFog, path] of cases) {
+      const document = createRoundTripDocument()
+      document.presentation = {
+        orderedFog: badFog,
+      } as unknown as NonNullable<ProjectDocument['presentation']>
+      expect(
+        validateProjectDocument(document).map((issue) => issue.path),
+      ).toContain(path)
+
+      const manifest = serializeProjectManifest(
+        (() => {
+          const ok = createRoundTripDocument()
+          ok.presentation = { orderedFog: { ...fog } }
+          return ok
+        })(),
+      ) as unknown as { presentation: Record<string, unknown> }
+      manifest.presentation.orderedFog = badFog
+      expect(
+        validateProjectManifest(manifest).map((issue) => issue.path),
+      ).toContain(path)
+    }
+  })
+
+  it('accepts fog boundary values at v39', () => {
+    const document = createRoundTripDocument()
+    document.presentation = {
+      orderedFog: {
+        density: 0,
+        heightDensity: 4,
+        clearDistance: 0,
+        farDistance: 0,
+        skyDistance: 1e6,
+        levels: 32,
+        orderedStrength: 0,
+        cellPx: 16,
+        worldCellSize: 10,
+        tint: [0, 255, 128],
+        scattering: 4,
+        referenceHeight: 1e6,
+        heightScale: 1000,
+        driftX: 100,
+        driftY: -100,
+      },
+    }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(FOG_FORMAT_VERSION)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation?.orderedFog).toEqual({
+      density: 0,
+      heightDensity: 4,
+      clearDistance: 0,
+      farDistance: 0,
+      skyDistance: 1e6,
+      levels: 32,
+      orderedStrength: 0,
+      cellPx: 16,
+      worldCellSize: 10,
+      tint: [0, 255, 128],
+      scattering: 4,
+      referenceHeight: 1e6,
+      heightScale: 1000,
+      driftX: 100,
+      driftY: -100,
+    })
+  })
+})
+
+describe('local fog volumes presentation (R07 wiring, formatVersion 40)', () => {
+  const LOCAL_FOG_FORMAT_VERSION = 40
+  const localFog = {
+    enabled: true,
+    volumes: [
+      {
+        id: 'bank-1',
+        kind: 'sphere' as const,
+        density: 0.12,
+        softness: 0.4,
+        tint: [200, 210, 230] as [number, number, number],
+        scattering: 1.2,
+        noiseScale: 2.5,
+        noiseAmount: 0.5,
+        driftX: 0.1,
+        driftY: -0.2,
+        driftZ: 0,
+        center: { x: 1, y: 2, z: 3 },
+        radius: 4,
+        lightId: null,
+      },
+      {
+        id: 'shaft-1',
+        kind: 'cone' as const,
+        density: 0.08,
+        range: 12,
+        lightId: 'beam',
+      },
+    ],
+    maxSamplesPerRay: 6,
+    tier: 'marched' as const,
+    levels: 6,
+    orderedStrength: 0.8,
+  }
+
+  const cloneLocalFog = () =>
+    JSON.parse(JSON.stringify(localFog)) as typeof localFog
+
+  it('round-trips a local-fog-only document at v40; clearing restores the former minimum', () => {
+    // M05/M06 wiring pin update: shot metadata holds 43, animation
+    // layers hold the max (>=43, constant-relative); local-fog-only
+    // documents still emit exactly 40 (asserted below).
+    expect(PROJECT_FORMAT_VERSION).toBeGreaterThanOrEqual(43)
+    const document = createRoundTripDocument()
+    document.presentation = { localFogVolumes: cloneLocalFog() }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(LOCAL_FOG_FORMAT_VERSION)
+    expect(manifest.presentation).toEqual({ localFogVolumes: localFog })
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation).toEqual({ localFogVolumes: localFog })
+    expect(parsed.presentation?.localFogVolumes).not.toBe(
+      document.presentation?.localFogVolumes,
+    )
+    expect(manifest.presentation?.localFogVolumes).not.toBe(
+      document.presentation?.localFogVolumes,
+    )
+    parsed.presentation!.localFogVolumes!.volumes![0]!.density = 9
+    ;(parsed.presentation!.localFogVolumes!.volumes![0]!.tint as [
+      number,
+      number,
+      number,
+    ])[0] = 3
+    parsed.presentation!.localFogVolumes!.volumes![0]!.center!.x = 99
+    expect(
+      document.presentation?.localFogVolumes?.volumes![0]?.density,
+    ).toBe(0.12)
+    expect(manifest.presentation?.localFogVolumes?.volumes![0]?.density).toBe(
+      0.12,
+    )
+    expect(
+      document.presentation?.localFogVolumes?.volumes![0]?.tint?.[0],
+    ).toBe(200)
+    expect(
+      document.presentation?.localFogVolumes?.volumes![0]?.center?.x,
+    ).toBe(1)
+
+    const reparsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(serializeProjectManifest(reparsed)).toEqual(manifest)
+
+    const cleared = patchProjectPresentation(reparsed, {
+      localFogVolumes: null,
+    })
+    expect(cleared.presentation).toBeUndefined()
+    expect(serializeProjectManifest(cleared).formatVersion).toBe(
+      serializeProjectManifest(createRoundTripDocument()).formatVersion,
+    )
+    expect(serializeProjectManifest(cleared).formatVersion).toBeLessThan(
+      LOCAL_FOG_FORMAT_VERSION,
+    )
+  })
+
+  it('round-trips vfx + project local-fog lanes at v40 (3.21 persisted boundary)', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { localFogVolumes: cloneLocalFog() }
+    document.clips = [
+      {
+        id: 'clip-fog',
+        name: 'Fog',
+        endFrame: 24,
+        loop: false,
+        tracks: [],
+        propertyTracks: [
+          {
+            targetKind: 'vfx',
+            targetId: 'bank-1',
+            property: 'localFogDensity',
+            keys: [
+              { frame: 0, value: 0.1 },
+              { frame: 24, value: 0.3 },
+            ],
+          },
+          {
+            targetKind: 'project',
+            targetId: 'project',
+            property: 'localFogTier',
+            keys: [{ frame: 0, value: 'analytic' }],
+          },
+        ],
+      },
+    ]
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(LOCAL_FOG_FORMAT_VERSION)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.clips[0].propertyTracks).toEqual(
+      document.clips[0].propertyTracks,
+    )
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+  })
+
+  it('legacy documents stay below v40 with no localFogVolumes bytes', () => {
+    const legacy = serializeProjectManifest(createRoundTripDocument())
+    expect(legacy.formatVersion).toBeLessThan(LOCAL_FOG_FORMAT_VERSION)
+    expect(JSON.stringify(legacy)).not.toContain('localFogVolumes')
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(legacy)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation?.localFogVolumes).toBeUndefined()
+    expect(serializeProjectManifest(parsed)).toEqual(legacy)
+  })
+
+  it('ladder: 40 (local fog) > 39 (ordered fog) > 38 (lanes) > 37 (tone) > 36 (lights), downgrade-exact on clear', () => {
+    // 40 + fog + lights → clear local fog → 39.
+    const withFog = createRoundTripDocument()
+    withFog.presentation = {
+      orderedFog: { density: 0.06 },
+      localFogVolumes: cloneLocalFog(),
+    }
+    withFog.lights = [
+      {
+        id: 'lamp-point',
+        kind: 'point',
+        parentNodeId: null,
+        position: { x: 0, y: 2, z: 0 },
+        rotation: { x: 0, y: 0, z: 0, w: 1 },
+        enabled: true,
+        intensity: 2,
+        color: [255, 220, 160],
+        range: 8,
+      },
+    ]
+    const manifest40 = serializeProjectManifest(withFog)
+    expect(manifest40.formatVersion).toBe(40)
+    expect(manifest40.presentation?.localFogVolumes).toEqual(localFog)
+    const parsed40 = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest40)),
+      () => signPixels(),
+    )
+    expect(serializeProjectManifest(parsed40)).toEqual(manifest40)
+    const downgraded39 = patchProjectPresentation(parsed40, {
+      localFogVolumes: null,
+    })
+    expect(downgraded39.presentation?.localFogVolumes).toBeUndefined()
+    expect(downgraded39.presentation?.orderedFog).toEqual({ density: 0.06 })
+    expect(serializeProjectManifest(downgraded39).formatVersion).toBe(39)
+    // Clearing ordered fog too → typed lights hold 36 exactly.
+    const downgraded36 = patchProjectPresentation(downgraded39, {
+      orderedFog: null,
+    })
+    expect(serializeProjectManifest(downgraded36).formatVersion).toBe(36)
+
+    // 40 + tone → clear local fog → 37.
+    const withTone = createRoundTripDocument()
+    withTone.presentation = {
+      cinematicTone: { exposure: 1.5, bands: 4 },
+      localFogVolumes: cloneLocalFog(),
+    }
+    expect(serializeProjectManifest(withTone).formatVersion).toBe(40)
+    const parsedTone = parseProjectManifest(
+      JSON.parse(JSON.stringify(serializeProjectManifest(withTone))),
+      () => signPixels(),
+    )
+    const downgraded37 = patchProjectPresentation(parsedTone, {
+      localFogVolumes: null,
+    })
+    expect(downgraded37.presentation?.cinematicTone).toEqual({
+      exposure: 1.5,
+      bands: 4,
+    })
+    expect(serializeProjectManifest(downgraded37).formatVersion).toBe(37)
+
+    // 40 + clip lanes (fps) → clear local fog → 38.
+    const withLanes = createRoundTripDocument()
+    withLanes.presentation = { localFogVolumes: cloneLocalFog() }
+    withLanes.clips = [
+      {
+        id: 'clip-1',
+        name: 'Clip',
+        endFrame: 24,
+        loop: false,
+        tracks: [],
+        fps: 48,
+      },
+    ]
+    expect(serializeProjectManifest(withLanes).formatVersion).toBe(40)
+    const parsedLanes = parseProjectManifest(
+      JSON.parse(JSON.stringify(serializeProjectManifest(withLanes))),
+      () => signPixels(),
+    )
+    const downgraded38 = patchProjectPresentation(parsedLanes, {
+      localFogVolumes: null,
+    })
+    expect(serializeProjectManifest(downgraded38).formatVersion).toBe(38)
+  })
+
+  it('rejects injected localFogVolumes below v40 with the exact path', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { localFogVolumes: cloneLocalFog() }
+    const base = serializeProjectManifest(document) as unknown as {
+      formatVersion: number
+      presentation: Record<string, unknown>
+    }
+    for (const version of [1, 36, 37, 38, 39]) {
+      const lowered = JSON.parse(JSON.stringify(base)) as typeof base
+      lowered.formatVersion = version
+      const issues = validateProjectManifest(lowered)
+      expect(
+        issues.some(
+          (issue) =>
+            issue.path === 'presentation.localFogVolumes' &&
+            issue.message.includes('formatVersion 40'),
+        ),
+      ).toBe(true)
+      expect(() =>
+        parseProjectManifest(lowered, () => signPixels()),
+      ).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('validates local fog fields with exact paths at document and manifest level', () => {
+    const goodVolume = {
+      id: 'bank-1',
+      kind: 'sphere',
+      center: { x: 0, y: 0, z: 0 },
+      radius: 2,
+    }
+    const cases: Array<[unknown, string]> = [
+      [{ volumes: [goodVolume], maxSamplesPerRay: 9 }, 'presentation.localFogVolumes.maxSamplesPerRay'],
+      [{ volumes: [goodVolume], tier: 'fast' }, 'presentation.localFogVolumes.tier'],
+      [{ volumes: [goodVolume], levels: 33 }, 'presentation.localFogVolumes.levels'],
+      [{ volumes: [{ ...goodVolume, density: 5 }] }, 'presentation.localFogVolumes.volumes[0].density'],
+      [{ volumes: [{ ...goodVolume, softness: -1 }] }, 'presentation.localFogVolumes.volumes[0].softness'],
+      [{ volumes: [{ ...goodVolume, tint: [0, 256, 0] }] }, 'presentation.localFogVolumes.volumes[0].tint[1]'],
+      [{ volumes: [{ ...goodVolume, center: { x: Number.NaN, y: 0, z: 0 } }] }, 'presentation.localFogVolumes.volumes[0].center.x'],
+      [{ volumes: [{ ...goodVolume, radius: 0 }] }, 'presentation.localFogVolumes.volumes[0].radius'],
+      [{ volumes: [{ ...goodVolume, lightId: '' }] }, 'presentation.localFogVolumes.volumes[0].lightId'],
+      [
+        { volumes: [{ id: 'c', kind: 'cone', apex: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: -1, z: 0 } }] },
+        'presentation.localFogVolumes.volumes[0].range',
+      ],
+      [
+        { volumes: [{ id: 'b', kind: 'box', center: { x: 0, y: 0, z: 0 }, halfExtents: { x: 1, y: 0, z: 1 } }] },
+        'presentation.localFogVolumes.volumes[0].halfExtents.y',
+      ],
+      [{}, 'presentation.localFogVolumes.volumes'],
+      [42, 'presentation.localFogVolumes'],
+    ]
+    for (const [badConfig, path] of cases) {
+      const document = createRoundTripDocument()
+      document.presentation = {
+        localFogVolumes: badConfig,
+      } as unknown as NonNullable<ProjectDocument['presentation']>
+      expect(
+        validateProjectDocument(document).map((issue) => issue.path),
+      ).toContain(path)
+
+      const manifest = serializeProjectManifest(
+        (() => {
+          const ok = createRoundTripDocument()
+          ok.presentation = { localFogVolumes: cloneLocalFog() }
+          return ok
+        })(),
+      ) as unknown as { presentation: Record<string, unknown> }
+      manifest.presentation.localFogVolumes = badConfig
+      expect(
+        validateProjectManifest(manifest).map((issue) => issue.path),
+      ).toContain(path)
+    }
+  })
+
+  it('accepts local fog boundary values at v40', () => {
+    const document = createRoundTripDocument()
+    document.presentation = {
+      localFogVolumes: {
+        maxSamplesPerRay: 8,
+        tier: 'analytic',
+        levels: 32,
+        orderedStrength: 1,
+        volumes: [
+          {
+            id: 'b',
+            kind: 'sphere',
+            center: { x: -1e6, y: 0, z: 1e6 },
+            radius: 1e6,
+            density: 0,
+            softness: 1,
+            scattering: 4,
+            noiseScale: 100,
+            noiseAmount: 1,
+            driftX: -100,
+            driftY: 100,
+            driftZ: 0,
+            tint: [0, 255, 128],
+            lightId: null,
+          },
+          {
+            id: 's',
+            kind: 'cone',
+            lightId: 'beam',
+            range: 1e6,
+            density: 4,
+            softness: 0,
+          },
+        ],
+      },
+    }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(LOCAL_FOG_FORMAT_VERSION)
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation?.localFogVolumes).toEqual({
+      maxSamplesPerRay: 8,
+      tier: 'analytic',
+      levels: 32,
+      orderedStrength: 1,
+      volumes: [
+        {
+          id: 'b',
+          kind: 'sphere',
+          center: { x: -1e6, y: 0, z: 1e6 },
+          radius: 1e6,
+          density: 0,
+          softness: 1,
+          scattering: 4,
+          noiseScale: 100,
+          noiseAmount: 1,
+          driftX: -100,
+          driftY: 100,
+          driftZ: 0,
+          tint: [0, 255, 128],
+          lightId: null,
+        },
+        {
+          id: 's',
+          kind: 'cone',
+          lightId: 'beam',
+          range: 1e6,
+          density: 4,
+          softness: 0,
+        },
+      ],
+    })
+  })
+})
+
+describe('seeded particles presentation (R10 wiring, formatVersion 41)', () => {
+  const PARTICLES_FORMAT_VERSION = 41
+  const seededParticles = {
+    enabled: true,
+    maxLiveParticles: 256,
+    levels: 4,
+    orderedStrength: 0.9,
+    emitters: [
+      {
+        id: 'dust-1',
+        preset: 'dust' as const,
+        parentId: null,
+        position: { x: 1, y: 2, z: 3 },
+        spawnRate: 10,
+        lifetimeSeconds: 2,
+        tint: [200, 190, 170] as [number, number, number],
+        seed: 7,
+      },
+      { id: 'jet-1', preset: 'exhaust' as const },
+    ],
+  }
+  const cloneSeeded = () =>
+    JSON.parse(JSON.stringify(seededParticles)) as typeof seededParticles
+  const localFogOnly = () => ({
+    volumes: [
+      { id: 'bank-1', kind: 'sphere' as const, center: { x: 0, y: 0, z: 0 }, radius: 2 },
+    ],
+  })
+
+  it('round-trips a particle-only document at v41 (constant-relative)', () => {
+    // M05/M06 wiring pin update: shot metadata holds 43 and the max is
+    // constant-relative (>=43); particle-only documents still emit
+    // exactly 41 (asserted below).
+    expect(PROJECT_FORMAT_VERSION).toBeGreaterThanOrEqual(43)
+    const document = createRoundTripDocument()
+    document.presentation = { seededParticles: cloneSeeded() }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(PARTICLES_FORMAT_VERSION)
+    expect(manifest.presentation).toEqual({ seededParticles })
+    const parsed = parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels())
+    expect(parsed.presentation).toEqual({ seededParticles })
+    expect(parsed.presentation?.seededParticles).not.toBe(document.presentation?.seededParticles)
+    parsed.presentation!.seededParticles!.emitters![0]!.position!.x = 99
+    expect(document.presentation?.seededParticles?.emitters?.[0]?.position?.x).toBe(1)
+    expect(serializeProjectManifest(parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels()))).toEqual(manifest)
+    const cleared = patchProjectPresentation(parsed, { seededParticles: null })
+    expect(cleared.presentation).toBeUndefined()
+    expect(serializeProjectManifest(cleared).formatVersion).toBeLessThan(PARTICLES_FORMAT_VERSION)
+    expect(JSON.stringify(serializeProjectManifest(cleared))).not.toContain('seededParticles')
+  })
+
+  it('legacy documents stay below v41 with no seededParticles bytes', () => {
+    const legacy = serializeProjectManifest(createRoundTripDocument())
+    expect(legacy.formatVersion).toBeLessThan(PARTICLES_FORMAT_VERSION)
+    expect(JSON.stringify(legacy)).not.toContain('seededParticles')
+    const parsed = parseProjectManifest(JSON.parse(JSON.stringify(legacy)), () => signPixels())
+    expect(parsed.presentation?.seededParticles).toBeUndefined()
+    expect(serializeProjectManifest(parsed)).toEqual(legacy)
+  })
+
+  it('ladder: 41 (particles) > 40 (local fog) > 39 (fog) > 38 (lanes) > 37 (tone) > 36 (lights)', () => {
+    const lamp = {
+      id: 'lamp-point', kind: 'point' as const, parentNodeId: null,
+      position: { x: 0, y: 2, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 },
+      enabled: true, intensity: 2, color: [255, 220, 160] as [number, number, number], range: 8,
+    }
+    // 41 + local fog + fog + lights → clear particles → 40 → 39 → 36.
+    const doc = createRoundTripDocument()
+    doc.presentation = { orderedFog: { density: 0.06 }, localFogVolumes: localFogOnly(), seededParticles: cloneSeeded() }
+    doc.lights = [lamp]
+    const m41 = serializeProjectManifest(doc)
+    expect(m41.formatVersion).toBe(41)
+    const p41 = parseProjectManifest(JSON.parse(JSON.stringify(m41)), () => signPixels())
+    expect(serializeProjectManifest(p41)).toEqual(m41)
+    expect(serializeProjectManifest(patchProjectPresentation(p41, { seededParticles: null })).formatVersion).toBe(40)
+    const d40 = patchProjectPresentation(p41, { seededParticles: null })
+    expect(serializeProjectManifest(patchProjectPresentation(d40, { localFogVolumes: null })).formatVersion).toBe(39)
+    const d39 = patchProjectPresentation(d40, { localFogVolumes: null })
+    expect(serializeProjectManifest(patchProjectPresentation(d39, { orderedFog: null })).formatVersion).toBe(36)
+    // 41 + tone → clear particles → 37; 41 + fps → clear → 38.
+    const withTone = createRoundTripDocument()
+    withTone.presentation = { cinematicTone: { exposure: 1.5, bands: 4 }, seededParticles: cloneSeeded() }
+    expect(serializeProjectManifest(withTone).formatVersion).toBe(41)
+    const pTone = parseProjectManifest(JSON.parse(JSON.stringify(serializeProjectManifest(withTone))), () => signPixels())
+    expect(serializeProjectManifest(patchProjectPresentation(pTone, { seededParticles: null })).formatVersion).toBe(37)
+    const withLanes = createRoundTripDocument()
+    withLanes.presentation = { seededParticles: cloneSeeded() }
+    withLanes.clips = [{ id: 'clip-1', name: 'Clip', endFrame: 24, loop: false, tracks: [], fps: 48 }]
+    expect(serializeProjectManifest(withLanes).formatVersion).toBe(41)
+    const pLanes = parseProjectManifest(JSON.parse(JSON.stringify(serializeProjectManifest(withLanes))), () => signPixels())
+    expect(serializeProjectManifest(patchProjectPresentation(pLanes, { seededParticles: null })).formatVersion).toBe(38)
+  })
+
+  it('rejects injected seededParticles below v41 with the exact path', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { seededParticles: cloneSeeded() }
+    const base = serializeProjectManifest(document) as unknown as { formatVersion: number; presentation: Record<string, unknown> }
+    for (const version of [1, 36, 37, 38, 39, 40]) {
+      const lowered = JSON.parse(JSON.stringify(base)) as typeof base
+      lowered.formatVersion = version
+      const issues = validateProjectManifest(lowered)
+      expect(issues.some((issue) => issue.path === 'presentation.seededParticles' && issue.message.includes('seeded particles require formatVersion 41'))).toBe(true)
+      expect(() => parseProjectManifest(lowered, () => signPixels())).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('validates seeded-particle fields with exact paths at manifest level', () => {
+    const good = { id: 'dust-1', preset: 'dust' }
+    const cases: Array<[unknown, string]> = [
+      [{ emitters: [good], maxLiveParticles: 1025 }, 'presentation.seededParticles.maxLiveParticles'],
+      [{ emitters: [good], levels: 1 }, 'presentation.seededParticles.levels'],
+      [{}, 'presentation.seededParticles.emitters'],
+      [{ emitters: [{ ...good, spawnRate: 300 }] }, 'presentation.seededParticles.emitters[0].spawnRate'],
+      [{ emitters: [{ ...good, seed: -1 }] }, 'presentation.seededParticles.emitters[0].seed'],
+      [{ emitters: [{ ...good, tint: [0, 0, 999] }] }, 'presentation.seededParticles.emitters[0].tint[2]'],
+      [{ emitters: [{ ...good, parentId: '' }] }, 'presentation.seededParticles.emitters[0].parentId'],
+      [{ emitters: [{ ...good, halfExtents: { x: -1, y: 1, z: 1 } }] }, 'presentation.seededParticles.emitters[0].halfExtents.x'],
+    ]
+    for (const [badConfig, path] of cases) {
+      const manifest = serializeProjectManifest(createRoundTripDocument()) as unknown as { formatVersion: number; presentation?: Record<string, unknown> }
+      manifest.formatVersion = 41
+      manifest.presentation = { seededParticles: badConfig }
+      const issues = validateProjectManifest(manifest)
+      expect(issues.some((issue) => issue.path === path), path).toBe(true)
+    }
+  })
+
+  it('rejects seeded lanes at the persisted boundary (no lane authoring path, 3.24 §4)', () => {
+    // Decision (3.24, mirroring 3.14): seeded lanes stay
+    // boundary-rejected. No product surface can author them (DSL
+    // property selector rejects `vfx`; live project dispatch accepts
+    // only the fog subset — pinned in liveEditorApi.test.ts), so the
+    // manifest registry deliberately does NOT compose the merged
+    // seeded registry and no format bump is taken (current
+    // PROJECT_FORMAT_VERSION is 42, claimed by 3.25 contactAO). A
+    // future lane-authoring bead must thread the registry into both
+    // boundary compositions and take its gate at that time.
+    const document = createRoundTripDocument()
+    document.presentation = { seededParticles: cloneSeeded() }
+    document.clips = [
+      { id: 'clip-seeded', name: 'Seeded', endFrame: 24, loop: false, tracks: [] },
+    ]
+    const manifest = serializeProjectManifest(document) as unknown as {
+      formatVersion: number
+      clips: Array<Record<string, unknown>>
+    }
+    expect(manifest.formatVersion).toBe(PARTICLES_FORMAT_VERSION)
+    // The writer refuses to serialize a lane-carrying document at all
+    // (document boundary, pinned in document.test.ts); inject the lanes
+    // into the manifest JSON to pin the manifest boundary itself.
+    manifest.clips[0]!.propertyTracks = [
+      {
+        targetKind: 'vfx',
+        targetId: 'dust-1',
+        property: 'seededParticleSpawnRate',
+        keys: [{ frame: 0, value: 3 }],
+      },
+      {
+        targetKind: 'project',
+        targetId: 'project',
+        property: 'seededParticlesEnabled',
+        keys: [{ frame: 0, value: false }],
+      },
+    ]
+    const issues = validateProjectManifest(manifest)
+    expect(
+      issues.some((issue) => issue.path.includes('.propertyTracks')),
+    ).toBe(true)
+    expect(
+      issues.some((issue) => issue.message.includes('unregistered property')),
+    ).toBe(true)
+    expect(() =>
+      parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels()),
+    ).toThrow(ProjectManifestValidationError)
+  })
+})
+
+describe('contact AO presentation (R09 wiring, formatVersion 42)', () => {
+  const CONTACT_AO_FORMAT_VERSION = 42
+  const contactAO = {
+    enabled: true,
+    screenEnabled: true,
+    contactEnabled: true,
+    bakeEnabled: false,
+    radiusMeters: 0.5,
+    contactRadiusMeters: 0.2,
+    aoStrength: 1,
+    ambientStrength: 0.8,
+    creviceStrength: 1,
+    contactStrength: 0.9,
+    horizonBias: 0.05,
+    contactSoftness: 0.35,
+    edgeToleranceMeters: 0.05,
+    edgeSlopeAllowance: 3,
+    directionCount: 8,
+    stepsPerDirection: 4,
+    resolutionScale: 0.5,
+  }
+  const cloneContactAO = () => JSON.parse(JSON.stringify(contactAO)) as typeof contactAO
+
+  it('round-trips a contactAO-only document at v42; clearing restores the former minimum', () => {
+    // Constant-relative: v43 (shot metadata, M05) now holds the max, but
+    // contactAO-only documents still emit exactly 42 (asserted below).
+    expect(PROJECT_FORMAT_VERSION).toBeGreaterThanOrEqual(CONTACT_AO_FORMAT_VERSION)
+    const document = createRoundTripDocument()
+    document.presentation = { contactAO: cloneContactAO() }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(CONTACT_AO_FORMAT_VERSION)
+    expect(manifest.presentation).toEqual({ contactAO })
+    const parsed = parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels())
+    expect(parsed.presentation).toEqual({ contactAO })
+    expect(parsed.presentation?.contactAO).not.toBe(document.presentation?.contactAO)
+    const cleared = patchProjectPresentation(parsed, { contactAO: null })
+    expect(cleared.presentation).toBeUndefined()
+    expect(serializeProjectManifest(cleared).formatVersion).toBeLessThan(CONTACT_AO_FORMAT_VERSION)
+    expect(JSON.stringify(serializeProjectManifest(cleared))).not.toContain('contactAO')
+  })
+
+  it('legacy documents stay below v42 with no contactAO bytes', () => {
+    const legacy = serializeProjectManifest(createRoundTripDocument())
+    expect(legacy.formatVersion).toBeLessThan(CONTACT_AO_FORMAT_VERSION)
+    expect(JSON.stringify(legacy)).not.toContain('contactAO')
+  })
+
+  it('ladder: 42 (contactAO) > 41 (particles) > 40 (local fog) > 39 (fog) > 38 (lanes) > 37 (tone) > 36 (lights)', () => {
+    const seeded = { emitters: [{ id: 'dust-1', preset: 'dust' as const }] }
+    const localFog = { volumes: [{ id: 'bank-1', kind: 'sphere' as const, center: { x: 0, y: 0, z: 0 }, radius: 2 }] }
+    const lamp = {
+      id: 'lamp-point', kind: 'point' as const, parentNodeId: null,
+      position: { x: 0, y: 2, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 },
+      enabled: true, intensity: 2, color: [255, 220, 160] as [number, number, number], range: 8,
+    }
+    const doc = createRoundTripDocument()
+    doc.presentation = {
+      orderedFog: { density: 0.06 },
+      localFogVolumes: localFog,
+      seededParticles: seeded,
+      contactAO: cloneContactAO(),
+    }
+    doc.lights = [lamp]
+    const m42 = serializeProjectManifest(doc)
+    expect(m42.formatVersion).toBe(42)
+    const p42 = parseProjectManifest(JSON.parse(JSON.stringify(m42)), () => signPixels())
+    expect(serializeProjectManifest(p42)).toEqual(m42)
+    const d41 = patchProjectPresentation(p42, { contactAO: null })
+    expect(serializeProjectManifest(d41).formatVersion).toBe(41)
+    const d40 = patchProjectPresentation(d41, { seededParticles: null })
+    expect(serializeProjectManifest(d40).formatVersion).toBe(40)
+    const d39 = patchProjectPresentation(d40, { localFogVolumes: null })
+    expect(serializeProjectManifest(d39).formatVersion).toBe(39)
+    const d36 = patchProjectPresentation(d39, { orderedFog: null })
+    expect(serializeProjectManifest(d36).formatVersion).toBe(36)
+    // 42 + tone -> clear contactAO -> 37; 42 + fps -> clear -> 38.
+    const withTone = createRoundTripDocument()
+    withTone.presentation = { cinematicTone: { exposure: 1.5, bands: 4 }, contactAO: cloneContactAO() }
+    expect(serializeProjectManifest(withTone).formatVersion).toBe(42)
+    const pTone = parseProjectManifest(JSON.parse(JSON.stringify(serializeProjectManifest(withTone))), () => signPixels())
+    expect(serializeProjectManifest(patchProjectPresentation(pTone, { contactAO: null })).formatVersion).toBe(37)
+    const withLanes = createRoundTripDocument()
+    withLanes.presentation = { contactAO: cloneContactAO() }
+    withLanes.clips = [{ id: 'clip-1', name: 'Clip', endFrame: 24, loop: false, tracks: [], fps: 48 }]
+    expect(serializeProjectManifest(withLanes).formatVersion).toBe(42)
+    const pLanes = parseProjectManifest(JSON.parse(JSON.stringify(serializeProjectManifest(withLanes))), () => signPixels())
+    expect(serializeProjectManifest(patchProjectPresentation(pLanes, { contactAO: null })).formatVersion).toBe(38)
+  })
+
+  it('rejects injected contactAO below v42 with the exact path for v1/36/37/38/39/40/41', () => {
+    const document = createRoundTripDocument()
+    document.presentation = { contactAO: cloneContactAO() }
+    const base = serializeProjectManifest(document) as unknown as { formatVersion: number; presentation: Record<string, unknown> }
+    for (const version of [1, 36, 37, 38, 39, 40, 41]) {
+      const lowered = JSON.parse(JSON.stringify(base)) as typeof base
+      lowered.formatVersion = version
+      const issues = validateProjectManifest(lowered)
+      expect(issues.some((issue) => issue.path === 'presentation.contactAO' && issue.message.includes('contact AO requires formatVersion 42'))).toBe(true)
+      expect(() => parseProjectManifest(lowered, () => signPixels())).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('validates contact AO fields with exact paths at manifest level', () => {
+    const cases: Array<[unknown, string]> = [
+      [{ enabled: 'yes' }, 'presentation.contactAO.enabled'],
+      [{ radiusMeters: 0 }, 'presentation.contactAO.radiusMeters'],
+      [{ radiusMeters: 6 }, 'presentation.contactAO.radiusMeters'],
+      [{ aoStrength: 1.5 }, 'presentation.contactAO.aoStrength'],
+      [{ horizonBias: 1 }, 'presentation.contactAO.horizonBias'],
+      [{ contactSoftness: 0 }, 'presentation.contactAO.contactSoftness'],
+      [{ directionCount: 17 }, 'presentation.contactAO.directionCount'],
+      [{ stepsPerDirection: 2.5 }, 'presentation.contactAO.stepsPerDirection'],
+      [{ resolutionScale: 0.05 }, 'presentation.contactAO.resolutionScale'],
+      [{ bogusField: 1 }, 'presentation.contactAO.bogusField'],
+      ['nope', 'presentation.contactAO'],
+    ]
+    for (const [badConfig, path] of cases) {
+      const manifest = serializeProjectManifest(createRoundTripDocument()) as unknown as { formatVersion: number; presentation?: Record<string, unknown> }
+      manifest.formatVersion = 42
+      manifest.presentation = { contactAO: badConfig }
+      const issues = validateProjectManifest(manifest)
+      expect(issues.some((issue) => issue.path === path), path).toBe(true)
+    }
+  })
+})
+
+describe('shot metadata on camera cuts (M05 wiring, formatVersion 43)', () => {
+  const SHOT_METADATA_FORMAT_VERSION = 43
+  const shotCameras = [
+    {
+      id: 'camera-wide',
+      name: 'Wide',
+      position: { x: 0, y: 1, z: 10 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    },
+    {
+      id: 'camera-hero',
+      name: 'Hero',
+      position: { x: 0, y: 1, z: 5 },
+      target: { x: 0, y: 0, z: 0 },
+      projection: 'perspective' as const,
+      fovDegrees: 50,
+    },
+  ]
+
+  function shotDocument(metadata: boolean): ProjectDocument {
+    const document = createRoundTripDocument()
+    document.cameras = shotCameras.map((camera) => structuredClone(camera))
+    document.clips = [
+      {
+        id: 'clip-shots',
+        name: 'Shots',
+        endFrame: 72,
+        loop: false,
+        tracks: [],
+        cameraCuts: metadata
+          ? [
+              { frame: 0, cameraId: 'camera-wide', id: 'shot-open', name: 'Open', groupId: 'act-1' },
+              { frame: 72, cameraId: 'camera-hero', id: 'shot-tail' },
+            ]
+          : [
+              { frame: 0, cameraId: 'camera-wide' },
+              { frame: 72, cameraId: 'camera-hero' },
+            ],
+      },
+    ]
+    return document
+  }
+
+  it('round-trips a shot-metadata document at v43; bare legacy cuts stay at the v30-era minimum', () => {
+    expect(PROJECT_FORMAT_VERSION).toBeGreaterThanOrEqual(SHOT_METADATA_FORMAT_VERSION)
+    const withMetadata = serializeProjectManifest(shotDocument(true))
+    expect(withMetadata.formatVersion).toBe(SHOT_METADATA_FORMAT_VERSION)
+    expect(withMetadata.clips?.[0]?.cameraCuts).toEqual([
+      { frame: 0, cameraId: 'camera-wide', id: 'shot-open', name: 'Open', groupId: 'act-1' },
+      { frame: 72, cameraId: 'camera-hero', id: 'shot-tail' },
+    ])
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(withMetadata)),
+      () => signPixels(),
+    )
+    expect(parsed.clips[0].cameraCuts).toEqual([
+      { frame: 0, cameraId: 'camera-wide', id: 'shot-open', name: 'Open', groupId: 'act-1' },
+      { frame: 72, cameraId: 'camera-hero', id: 'shot-tail' },
+    ])
+
+    const legacy = serializeProjectManifest(shotDocument(false))
+    expect(legacy.formatVersion).toBeLessThan(SHOT_METADATA_FORMAT_VERSION)
+    expect(JSON.stringify(legacy)).not.toContain('shot-open')
+    expect(legacy.clips?.[0]?.cameraCuts).toEqual([
+      { frame: 0, cameraId: 'camera-wide' },
+      { frame: 72, cameraId: 'camera-hero' },
+    ])
+  })
+
+  it('rejects shot metadata below v43 at exact paths (downgrade rejection)', () => {
+    const base = serializeProjectManifest(shotDocument(true)) as unknown as {
+      formatVersion: number
+      clips: Array<Record<string, unknown>>
+    }
+    for (const version of [42, 41, 38, 30]) {
+      const lowered = JSON.parse(JSON.stringify(base)) as typeof base
+      lowered.formatVersion = version
+      const issues = validateProjectManifest(lowered)
+      for (const path of [
+        'clips[0].cameraCuts[0].id',
+        'clips[0].cameraCuts[0].name',
+        'clips[0].cameraCuts[0].groupId',
+        'clips[0].cameraCuts[1].id',
+      ]) {
+        expect(
+          issues.some(
+            (issue) =>
+              issue.path === path &&
+              issue.message.includes('shot metadata requires formatVersion 43'),
+          ),
+          `${path} at v${version}`,
+        ).toBe(true)
+      }
+      expect(() =>
+        parseProjectManifest(lowered, () => signPixels()),
+      ).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('ladder: 43 (shot metadata) sits above 42 (contactAO)', () => {
+    const document = shotDocument(true)
+    document.presentation = {
+      contactAO: {
+        enabled: true,
+        screenEnabled: true,
+        contactEnabled: true,
+        bakeEnabled: false,
+        radiusMeters: 0.5,
+        contactRadiusMeters: 0.2,
+        aoStrength: 1,
+        ambientStrength: 0.8,
+        creviceStrength: 1,
+        contactStrength: 0.9,
+        horizonBias: 0.05,
+        contactSoftness: 0.35,
+        edgeToleranceMeters: 0.05,
+        edgeSlopeAllowance: 3,
+        directionCount: 8,
+        stepsPerDirection: 4,
+        resolutionScale: 0.5,
+      },
+    }
+    expect(serializeProjectManifest(document).formatVersion).toBe(
+      SHOT_METADATA_FORMAT_VERSION,
     )
   })
 })

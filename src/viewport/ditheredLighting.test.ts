@@ -44,9 +44,19 @@ import {
   transformToRestNormal,
   transformToRestPosition,
 } from './ditheredLighting'
+import {
+  CONTACT_AO_SHADER_MARKER,
+  contactAOShaderBudget,
+} from './contactAO'
+import { ditheredLightingContactAOUniformVectors } from './ditheredLighting'
 import { createPart, createProject } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
 import { DocumentScene } from './sceneObjects'
+import {
+  ORDERED_FOG_SHADER_MARKER,
+  ORDERED_FOG_UNBOUNDED_FAR,
+  RETRO_ORDERED_FOG_PRESET,
+} from './orderedFog'
 
 describe('resolved lighting rig (M08)', () => {
   it('legacy defaults resolve to the fixed rig', () => {
@@ -277,7 +287,12 @@ describe('solid-face dither fallback', () => {
     expect(material.vertexShader).toContain('length(modelMatrix[2].xyz)')
     expect(material.vertexShader).toContain('vDitherPosition = position * modelAxisScale')
     expect(material.fragmentShader).toContain('vDitherPosition.xz')
-    expect(material.fragmentShader).not.toContain('gl_FragCoord')
+    // R05/R09: gl_FragCoord appears only in opt-in branches (the
+    // cinematic screen anchor after the legacy final colour, and the
+    // R09 screen-field sample); the legacy solid cell computation
+    // itself — everything before the R09 ambient block — never reads it.
+    const legacyPart = material.fragmentShader.split('float contactAOAmbientFactor = 1.0;')[0]!
+    expect(legacyPart).not.toContain('gl_FragCoord')
   })
 })
 
@@ -373,7 +388,10 @@ describe('dithered lighting material', () => {
     expect(solid.uniforms.uSolidCellScale.value).toBe(
       SOLID_DITHER_CELLS_PER_UNIT,
     )
-    expect(solid.fragmentShader).not.toContain('gl_FragCoord')
+    // Legacy cells are rest/UV based; screen pixels enter only via the
+    // R05 opt-in anchor branch and the R09 screen-field sample, never
+    // the legacy cell computation (before the R09 ambient block).
+    expect(solid.fragmentShader.split('float contactAOAmbientFactor = 1.0;')[0]!).not.toContain('gl_FragCoord')
     expect(solid.fragmentShader).not.toContain('uPixelRatio')
 
     lighting.setEnabled(false)
@@ -499,6 +517,113 @@ describe('point lights in the resolved rig (M09)', () => {
     expect(material.fragmentShader).toContain('uPointColors')
     expect(material.uniforms.uPointColors.value).toBe(lighting.uPointColors.value)
     expect(material.uniforms.uPointParams.value[0].x).toBe(2)
+  })
+})
+
+describe('typed lights in the resolved rig (R03)', () => {
+  const spot = {
+    id: 'scan', kind: 'spot' as const, parentNodeId: null,
+    position: { x: 0, y: 1, z: 2 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    enabled: true, intensity: 3, color: [255, 200, 100] as [number, number, number],
+    range: 12, innerAngleDegrees: 15, outerAngleDegrees: 35,
+  }
+  const rect = {
+    id: 'panel', kind: 'rectangular' as const, parentNodeId: null,
+    position: { x: -2, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    enabled: true, intensity: 1, color: [120, 180, 255] as [number, number, number],
+    range: 8, width: 3, height: 1.5,
+  }
+  const dir = {
+    id: 'moon', kind: 'directional' as const, parentNodeId: null,
+    position: { x: 0, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    enabled: true, intensity: 0.5, color: [200, 220, 255] as [number, number, number],
+  }
+
+  it('legacy rigs resolve empty typed slots with a zeroed report', () => {
+    const rig = resolveLightingRig({ pointLights: [] })
+    expect(rig.typedLights).toEqual([])
+    expect(rig.typedDirectionals).toEqual([])
+    expect(rig.typedLightReport?.slottedLocalCount).toBe(0)
+    expect(rig.typedLightReport?.legacyPointCount).toBe(0)
+  })
+
+  it('resolves typed records into slots; legacy points consume budget first', () => {
+    const rig = resolveLightingRig(
+      {
+        pointLights: Array.from({ length: 7 }, (_, i) => ({
+          id: `legacy-${i}`, color: [255, 255, 255] as [number, number, number],
+          position: { x: i, y: 0, z: 0 }, intensity: 1, range: 5,
+        })),
+      },
+      { typedLights: [spot, rect, dir] },
+    )
+    // 7 legacy + spot fills the last local slot; rect overflows (reported).
+    expect(rig.typedLights?.map((l) => l.id)).toEqual(['scan'])
+    expect(rig.typedLights?.[0]?.cosOuter).toBeCloseTo(Math.cos((35 * Math.PI) / 180), 12)
+    expect(rig.typedLightReport?.droppedLocal).toEqual([
+      expect.objectContaining({ id: 'panel' }),
+    ])
+    expect(rig.typedDirectionals?.map((l) => l.id)).toEqual(['moon'])
+    expect(rig.typedDirectionals?.[0]?.direction).toEqual([0, 0, -1])
+  })
+
+  it('parented typed lights resolve through the world-matrix option', () => {
+    const parented = { ...spot, parentNodeId: 'pod' }
+    const rig = resolveLightingRig(undefined, {
+      typedLights: [parented],
+      worldMatrixForNodeId: () => new THREE.Matrix4().makeTranslation(10, 0, 0).elements,
+    })
+    expect(rig.typedLights?.[0]?.position).toEqual([10, 1, 2])
+    expect(rig.typedLights?.[0]?.parented).toBe(true)
+    const unresolved = resolveLightingRig(undefined, { typedLights: [parented] })
+    expect(unresolved.typedLights).toEqual([])
+    expect(unresolved.typedLightReport?.unresolvedParent).toHaveLength(1)
+  })
+
+  it('state writes typed uniforms, zeroes removals, and shares them with materials', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig(undefined, { typedLights: [spot, rect, dir] }))
+    expect(lighting.typedLightIds()).toEqual(['scan', 'panel'])
+    expect(lighting.typedDirectionalLightIds()).toEqual(['moon'])
+    expect(lighting.uTypedMeta.value[0]!.x).toBe(2) // spot kind code
+    expect(lighting.uTypedMeta.value[1]!.x).toBe(4) // rectangular kind code
+    expect(lighting.uTypedMeta.value[1]!.y).toBe(1) // sampled mode
+    expect(lighting.uTypedParams.value[0]!.x).toBe(3)
+    expect(lighting.uTypedParams.value[1]!.z).toBeCloseTo(1.5, 12) // rect half width
+    expect(lighting.uTypedDirParams.value[0]!.x).toBe(0.5)
+
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(0.5, 0.5, 0.5), opacity: 1,
+      transparent: false, texture: null, lighting,
+    })
+    expect(material.uniforms.uTypedColors.value).toBe(lighting.uTypedColors.value)
+    expect(material.uniforms.uTypedDirColors.value).toBe(lighting.uTypedDirColors.value)
+    expect(material.fragmentShader).toContain('uTypedColors[8]')
+    expect(material.fragmentShader).toContain('LOWPOLY_TYPED_LIGHTS_ACTIVE')
+    expect(material.fragmentShader).toContain('typedSpotCone')
+    expect(material.fragmentShader).toContain('typedRangeAttenuation')
+    expect(material.fragmentShader).toContain('uEmissive')
+
+    // Clearing the rig zeroes every typed slot exactly.
+    lighting.setRig(resolveLightingRig(undefined))
+    expect(lighting.typedLightIds()).toEqual([])
+    expect(lighting.typedDirectionalLightIds()).toEqual([])
+    expect(lighting.uTypedMeta.value.every((m) => m.x === 0)).toBe(true)
+    expect(lighting.uTypedParams.value.every((p) => p.x === 0)).toBe(true)
+    expect(lighting.uTypedDirParams.value.every((p) => p.x === 0)).toBe(true)
+  })
+
+  it('center-mode rectangles write rect mode 0', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig(undefined, {
+      typedLights: [rect],
+      rectApproximation: 'center',
+    }))
+    expect(lighting.uTypedMeta.value[0]!.x).toBe(4)
+    expect(lighting.uTypedMeta.value[0]!.y).toBe(0)
   })
 })
 
@@ -1597,5 +1722,573 @@ describe('glow pass (M10)', () => {
     expect(resolveGlowEnabled({})).toBe(false)
     expect(resolveGlowEnabled({ glow: true })).toBe(true)
     expect(resolveGlowEnabled({ glow: false })).toBe(false)
+  })
+})
+
+describe('cinematic tone rig and shader (R05)', () => {
+  const record = {
+    blackPoint: 0.1,
+    shadowFloor: 0.05,
+    exposure: 1.5,
+    shoulder: 0.5,
+    bands: 6,
+    strength: 0.75,
+    cellPx: 3,
+    anchor: 'screen' as const,
+    localCoupling: 'legacy' as const,
+  }
+
+  it('absent cinematic record resolves null; legacy rig fields unchanged', () => {
+    const rig = resolveLightingRig(undefined)
+    expect(rig.cinematicTone).toBeNull()
+    expect(rig.ambientFloor).toBe(DITHER_AMBIENT_FLOOR)
+    expect(rig.directionalIntensity).toBe(1)
+    expect(rig.grain).toBeNull()
+    const disabled = resolveLightingRig(undefined, {
+      cinematicTone: { ...record, enabled: false },
+    })
+    expect(disabled.cinematicTone).toBeNull()
+  })
+
+  it('record resolves sanitized through the rig options', () => {
+    const rig = resolveLightingRig(undefined, { cinematicTone: record })
+    expect(rig.cinematicTone).toMatchObject({
+      blackPoint: 0.1,
+      shadowFloor: 0.05,
+      exposure: 1.5,
+      shoulder: 0.5,
+      bands: 6,
+      strength: 0.75,
+      cellPx: 3,
+      anchor: 'screen',
+      localCoupling: 'legacy',
+    })
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig({ ...rig, cinematicTone: undefined })
+    expect(lighting.uCinematicActive.value).toBe(0)
+  })
+
+  it('state defaults inactive, syncs from the rig, clears back to legacy', () => {
+    const lighting = createDitheredLightingState(true)
+    expect(lighting.uCinematicActive.value).toBe(0)
+    expect(lighting.uCinematicExposure.value).toBe(1)
+    lighting.setRig(resolveLightingRig(undefined, { cinematicTone: record }))
+    expect(lighting.uCinematicActive.value).toBe(1)
+    expect(lighting.uCinematicBlackPoint.value).toBeCloseTo(0.1, 12)
+    expect(lighting.uCinematicShadowFloor.value).toBeCloseTo(0.05, 12)
+    expect(lighting.uCinematicExposure.value).toBeCloseTo(1.5, 12)
+    expect(lighting.uCinematicShoulder.value).toBeCloseTo(0.5, 12)
+    expect(lighting.uCinematicBands.value).toBe(6)
+    expect(lighting.uCinematicStrength.value).toBeCloseTo(0.75, 12)
+    expect(lighting.uCinematicCellPx.value).toBe(3)
+    expect(lighting.uCinematicAnchor.value).toBe(1)
+    expect(lighting.uCinematicLocalCoupling.value).toBe(1)
+    lighting.setRig(resolveLightingRig(undefined))
+    expect(lighting.uCinematicActive.value).toBe(0)
+    expect(lighting.uCinematicBands.value).toBe(8)
+    expect(lighting.uCinematicAnchor.value).toBe(0)
+    expect(lighting.uCinematicLocalCoupling.value).toBe(0)
+  })
+
+  it('setCinematicTone resolves and clears; screen height sanitizes', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setCinematicTone({ anchor: 'rest', localCoupling: 'independent' })
+    expect(lighting.uCinematicActive.value).toBe(1)
+    expect(lighting.uCinematicAnchor.value).toBe(0)
+    expect(lighting.uCinematicLocalCoupling.value).toBe(0)
+    lighting.setCinematicTone(null)
+    expect(lighting.uCinematicActive.value).toBe(0)
+    lighting.setCinematicScreenHeight(720)
+    expect(lighting.uCinematicScreenHeight.value).toBe(720)
+    lighting.setCinematicScreenHeight(Number.NaN)
+    expect(lighting.uCinematicScreenHeight.value).toBe(0)
+    lighting.setCinematicScreenHeight(0.5)
+    expect(lighting.uCinematicScreenHeight.value).toBe(0)
+  })
+
+  it('materials share cinematic uniforms and bind per-material overrides', () => {
+    const lighting = createDitheredLightingState(true)
+    const plain = createDitheredLightingMaterial({
+      name: 'plain', color: new THREE.Color(1, 1, 1), opacity: 1,
+      transparent: false, texture: null, lighting,
+    })
+    expect(plain.uniforms.uCinematicActive.value).toBe(lighting.uCinematicActive.value)
+    expect(plain.uniforms.uCinematicBands.value).toBe(lighting.uCinematicBands.value)
+    expect(plain.uniforms.uCinematicEmissiveBypass.value).toBe(1)
+    expect(plain.uniforms.uCinematicLocalIsolation.value).toBe(0)
+    expect(plain.uniforms.uCinematicMatBands.value).toBe(0)
+    expect(plain.uniforms.uCinematicMatStrength.value).toBe(-1)
+    const overridden = createDitheredLightingMaterial({
+      name: 'override', color: new THREE.Color(1, 1, 1), opacity: 1,
+      transparent: false, texture: null, lighting,
+      cinematic: {
+        emissiveBypass: false,
+        localLightIsolation: true,
+        bands: 4,
+        strength: 0.25,
+      },
+    })
+    expect(overridden.uniforms.uCinematicEmissiveBypass.value).toBe(0)
+    expect(overridden.uniforms.uCinematicLocalIsolation.value).toBe(1)
+    expect(overridden.uniforms.uCinematicMatBands.value).toBe(4)
+    expect(overridden.uniforms.uCinematicMatStrength.value).toBeCloseTo(0.25, 12)
+    expect(lighting.uCinematicBands.value).toBe(8)
+  })
+
+  it('shader keeps the legacy final colour verbatim and gates the branch', () => {
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(1, 1, 1), opacity: 1,
+      transparent: false, texture: null,
+      lighting: createDitheredLightingState(true),
+    })
+    const fragment = material.fragmentShader
+    expect(fragment).toContain(
+      'vec3 litFinalColor = diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + typedSpecVec + uEmissive;',
+    )
+    expect(fragment).toContain('gl_FragColor = vec4(litFinalColor, effAlpha);')
+    expect(fragment).toContain('uniform float uCinematicActive;')
+    expect(fragment).toContain('LOWPOLY_CINEMATIC_TONE_ACTIVE')
+    expect(fragment).toContain('cinematicToneQuantize(')
+    expect(fragment).toContain('if (uCinematicActive > 0.5)')
+    expect(fragment).toContain('uCinematicAnchor > 0.5')
+    expect(fragment).toContain('vRestPosition.zy')
+    expect(fragment).toContain('uCinematicLocalCoupling > 0.5 ? pointCoupling : 1.0')
+    expect(fragment).toContain('uCinematicEmissiveBypass > 0.5')
+    expect(fragment).toContain('uCinematicLocalIsolation < 0.5')
+    const typedAt = fragment.indexOf('litVec += typedLightVec;')
+    const branchAt = fragment.indexOf('if (uCinematicActive > 0.5)')
+    const displayAt = fragment.indexOf('#include <tonemapping_fragment>')
+    expect(typedAt).toBeGreaterThan(-1)
+    expect(branchAt).toBeGreaterThan(typedAt)
+    expect(displayAt).toBeGreaterThan(branchAt)
+    expect(fragment).toContain('float pointCoupling = uGrainProfileActive > 0.5')
+  })
+
+  it('isolation splits typed specular: local gated, directional kept (repair)', () => {
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(1, 1, 1), opacity: 1,
+      transparent: false, texture: null,
+      lighting: createDitheredLightingState(true),
+    })
+    const fragment = material.fragmentShader
+    // The inactive legacy result still uses the mixed accumulator verbatim.
+    expect(fragment).toContain(
+      'vec3 litFinalColor = diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + typedSpecVec + uEmissive;',
+    )
+    // Cinematic branch: defaults to the mixed sum, recomputes a
+    // directional-only sum under isolation (same typed-directional
+    // specular formula/guards), and the final colour uses the split.
+    expect(fragment).toContain('vec3 cineTypedSpecVec = typedSpecVec;')
+    expect(fragment).toContain('if (uCinematicLocalIsolation > 0.5)')
+    expect(fragment).toContain('cineTypedSpecVec = vec3(0.0);')
+    expect(fragment).toContain('uTypedDirDirections[cineDirI]')
+    expect(fragment).toContain('uTypedDirColors[cineDirI]')
+    expect(fragment).toContain(
+      'cineTypedSpecVec += specColor * (cineDirSp * uMetallic * 1.2)',
+    )
+    expect(fragment).toContain('+ cineTypedSpecVec + cineEmissive;')
+    // The recomputation sits inside the cinematic branch, after diffuse
+    // gating and before the display-conversion includes.
+    const gateAt = fragment.indexOf('uCinematicLocalIsolation < 0.5')
+    const splitAt = fragment.indexOf('vec3 cineTypedSpecVec = typedSpecVec;')
+    const finalAt = fragment.indexOf('+ cineTypedSpecVec + cineEmissive;')
+    const displayAt = fragment.indexOf('#include <tonemapping_fragment>')
+    expect(gateAt).toBeGreaterThan(-1)
+    expect(splitAt).toBeGreaterThan(gateAt)
+    expect(finalAt).toBeGreaterThan(splitAt)
+    expect(displayAt).toBeGreaterThan(finalAt)
+    // Bounded loop over the typed-directional pool only.
+    expect(fragment).toContain('for (int cineDirI = 0; cineDirI < 4; cineDirI++)')
+  })
+
+  it('legacy fixtures unchanged when cinematic absent (rig + uniforms)', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig({
+      ambient: { color: [255, 0, 0], intensity: 0.25 },
+      directional: { color: [255, 255, 255], intensity: 2, direction: { x: 0, y: 3, z: 4 } },
+    }))
+    expect(lighting.uAmbientIntensity.value).toBe(0.25)
+    expect(lighting.uDirectionalIntensity.value).toBe(2)
+    expect(lighting.uAmbientFloor.value).toBe(0)
+    expect(lighting.uGrainProfileActive.value).toBe(0)
+    expect(lighting.uCinematicActive.value).toBe(0)
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(0.5, 0.5, 0.5), opacity: 1,
+      transparent: false, texture: null, lighting,
+    })
+    expect(material.uniforms.uDitherEnabled.value).toBe(1)
+    expect(material.uniforms.uBandCount.value).toBe(DITHER_BAND_COUNT)
+    expect(material.uniforms.uContinuousLighting.value).toBe(0)
+  })
+})
+
+describe('spotlight shadows in the resolved rig (R08)', () => {
+  const DEG_TEST = Math.PI / 180
+  const shadowSpot = {
+    id: 'scan', kind: 'spot' as const, parentNodeId: null,
+    position: { x: 0, y: 6, z: 8 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    enabled: true, intensity: 3, color: [255, 200, 100] as [number, number, number],
+    range: 30, innerAngleDegrees: 15, outerAngleDegrees: 35,
+    shadowEnabled: true, shadowWeight: 0.6,
+  }
+  const plainSpot = { ...shadowSpot, shadowEnabled: false, shadowWeight: undefined }
+  const rect = {
+    id: 'panel', kind: 'rectangular' as const, parentNodeId: null,
+    position: { x: -2, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    enabled: true, intensity: 1, color: [120, 180, 255] as [number, number, number],
+    range: 8, width: 3, height: 1.5,
+  }
+  const dummyTexture = () =>
+    new THREE.DataTexture(new Float32Array(4), 2, 2, THREE.RedFormat, THREE.FloatType)
+
+  it('legacy rigs resolve no shadow plan and inactive defaults', () => {
+    const rig = resolveLightingRig(undefined, { typedLights: [plainSpot] })
+    expect(rig.spotShadow).toBeNull()
+    expect(resolveLightingRig(undefined).spotShadow).toBeNull()
+    const lighting = createDitheredLightingState(true)
+    expect(lighting.uSpotShadowActive.value).toBe(0)
+    expect(lighting.uSpotShadowSlot.value).toBe(-1)
+    expect(lighting.uSpotShadowMap.value).toBeNull()
+    expect(lighting.uSpotShadowStrength.value).toBe(1)
+    expect(lighting.spotShadowLightId()).toBeNull()
+  })
+
+  it('resolves the plan with slot, strength and report; over-budget spots reported', () => {
+    const second = { ...shadowSpot, id: 'scan-2', position: { x: 4, y: 6, z: 8 } }
+    const rig = resolveLightingRig(undefined, { typedLights: [shadowSpot, second] })
+    expect(rig.spotShadow?.lightId).toBe('scan')
+    expect(rig.spotShadow?.slotIndex).toBe(0)
+    expect(rig.spotShadow?.sampling.strength).toBeCloseTo(0.6, 12)
+    expect(rig.spotShadow?.lamp.position).toEqual([0, 6, 8])
+    expect(rig.spotShadow?.lamp.range).toBe(30)
+    expect(rig.spotShadow?.report.droppedOverBudget).toEqual([
+      expect.objectContaining({ id: 'scan-2' }),
+    ])
+    // Both spots still illuminate through their typed slots.
+    expect(rig.typedLights?.map((l) => l.id)).toEqual(['scan', 'scan-2'])
+  })
+
+  it('slot index follows typed-slot order (rect first pushes the shadow spot to 1)', () => {
+    const rig = resolveLightingRig(undefined, { typedLights: [rect, shadowSpot] })
+    expect(rig.spotShadow?.slotIndex).toBe(1)
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(rig)
+    lighting.setSpotShadowTexture(dummyTexture())
+    expect(lighting.uSpotShadowSlot.value).toBe(1)
+    expect(lighting.uTypedMeta.value[1]!.x).toBe(2) // spot kind code at slot 1
+  })
+
+  it('parented shadow spots need a resolved world pose (no guessed casts)', () => {
+    const parented = { ...shadowSpot, parentNodeId: 'pod' }
+    const unresolved = resolveLightingRig(undefined, { typedLights: [parented] })
+    expect(unresolved.typedLights).toEqual([])
+    expect(unresolved.spotShadow).toBeNull()
+    const resolved = resolveLightingRig(undefined, {
+      typedLights: [parented],
+      worldMatrixForNodeId: () =>
+        new THREE.Matrix4().makeTranslation(10, 0, 0).elements,
+    })
+    expect(resolved.spotShadow?.lamp.position).toEqual([10, 6, 8])
+  })
+
+  it('state stays inactive until a texture is bound, then activates and clears', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig(undefined, {
+      typedLights: [shadowSpot],
+      spotShadow: { softness: 0.75, atlasSize: 128, biasScale: 2, normalBiasScale: 3, baseBiasMeters: 0.01 },
+    }))
+    // Plan present but no depth bound yet: graceful lit fallback.
+    expect(lighting.uSpotShadowActive.value).toBe(0)
+    expect(lighting.spotShadowLightId()).toBe('scan')
+    expect(lighting.uSpotShadowSlot.value).toBe(0)
+    expect(lighting.uSpotShadowStrength.value).toBeCloseTo(0.6, 12)
+    expect(lighting.uSpotShadowParams.value.y).toBe(30) // far = range
+    expect(lighting.uSpotShadowParams.value.z).toBeCloseTo(Math.tan(35 * DEG_TEST), 12)
+    expect(lighting.uSpotShadowParams.value.w).toBeCloseTo(1 / 128, 12)
+    expect(lighting.uSpotShadowBias.value.x).toBe(2)
+    expect(lighting.uSpotShadowBias.value.y).toBe(3)
+    expect(lighting.uSpotShadowBias.value.z).toBeCloseTo(0.01, 12)
+    expect(lighting.uSpotShadowBias.value.w).toBeCloseTo(3, 12) // 0.75 * 4 texels
+
+    const texture = dummyTexture()
+    lighting.setSpotShadowTexture(texture)
+    expect(lighting.uSpotShadowMap.value).toBe(texture)
+    expect(lighting.uSpotShadowActive.value).toBe(1)
+
+    lighting.setSpotShadowTexture(null)
+    expect(lighting.uSpotShadowActive.value).toBe(0)
+
+    lighting.setRig(resolveLightingRig(undefined))
+    expect(lighting.uSpotShadowActive.value).toBe(0)
+    expect(lighting.uSpotShadowSlot.value).toBe(-1)
+    expect(lighting.spotShadowLightId()).toBeNull()
+  })
+
+  it('rig-less plan setter activates with a bound texture and clears', () => {
+    const lighting = createDitheredLightingState(true)
+    const rig = resolveLightingRig(undefined, { typedLights: [shadowSpot] })
+    lighting.setSpotShadowTexture(dummyTexture())
+    lighting.setSpotShadowPlan(rig.spotShadow ?? null)
+    expect(lighting.uSpotShadowActive.value).toBe(1)
+    lighting.setSpotShadowPlan(null)
+    expect(lighting.uSpotShadowActive.value).toBe(0)
+    expect(lighting.spotShadowLightId()).toBeNull()
+  })
+
+  it('materials share shadow uniforms; shader carries the gated factor', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig(undefined, { typedLights: [shadowSpot] }))
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(0.5, 0.5, 0.5), opacity: 1,
+      transparent: false, texture: null, lighting,
+    })
+    expect(material.uniforms.uSpotShadowMap.value).toBe(lighting.uSpotShadowMap.value)
+    expect(material.uniforms.uSpotShadowParams.value).toBe(lighting.uSpotShadowParams.value)
+    const fragment = material.fragmentShader
+    expect(fragment).toContain('uniform sampler2D uSpotShadowMap;')
+    expect(fragment).toContain('uniform int uSpotShadowSlot;')
+    expect(fragment).toContain('LOWPOLY_SPOT_SHADOW_ACTIVE')
+    expect(fragment).toContain('spotShadowVisibilityForSlot(i,')
+    expect(fragment).toContain('cone * ndl * spotShadowVis')
+    expect(fragment).toContain('cone * spotShadowVis')
+    expect(fragment).toContain('dot(viewMatrix[0].xyz, surfaceNormal)')
+    // Legacy final colour expression unchanged; R03 point line carries
+    // only the R09 per-slot contact factor (1.0 when contact AO is
+    // inactive — see the R09 wiring describe below).
+    expect(fragment).toContain(
+      'vec3 litFinalColor = diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + typedSpecVec + uEmissive;',
+    )
+    expect(fragment).toContain('typedLightVec += color * (intensity * attenuation * ndl * contactAOSlotFactor(i));')
+    // Shadow helper is defined before main() consumes it.
+    expect(fragment.indexOf('float spotShadowVisibilityForSlot('))
+      .toBeLessThan(fragment.indexOf('void main()'))
+  })
+})
+
+describe('ordered fog in the resolved rig (R06)', () => {
+  it('legacy rigs resolve no fog and inactive defaults', () => {
+    expect(resolveLightingRig(undefined).orderedFog).toBeNull()
+    expect(resolveLightingRig(undefined, {
+      orderedFog: { ...RETRO_ORDERED_FOG_PRESET, enabled: false },
+    }).orderedFog).toBeNull()
+    const lighting = createDitheredLightingState(true)
+    expect(lighting.uOrderedFogActive.value).toBe(0)
+    expect(lighting.uOrderedFogScreenHeight.value).toBe(0)
+    expect(lighting.uOrderedFogPixelRatio.value).toBe(1)
+    expect(lighting.uOrderedFogTime.value).toBe(0)
+    // Inactive pack carries the documented defaults (unbounded far sentinel).
+    expect(lighting.uOrderedFogParamsA.value.w).toBe(ORDERED_FOG_UNBOUNDED_FAR)
+    expect(lighting.uOrderedFogParamsB.value.x).toBe(4)
+    expect(lighting.uOrderedFogAnchor.value).toBe(0)
+    expect(lighting.uOrderedFogAlphaPolicy.value).toBe(0)
+    expect(lighting.uOrderedFogBackground.value).toBe(0)
+  })
+
+  it('resolves the retro preset and packs uniforms; legacy rig clears', () => {
+    const rig = resolveLightingRig(undefined, { orderedFog: RETRO_ORDERED_FOG_PRESET })
+    expect(rig.orderedFog).toMatchObject({
+      density: 0.06,
+      heightDensity: 0.02,
+      clearDistance: 2,
+      farDistance: 40,
+      levels: 4,
+      orderedStrength: 0.9,
+      cellPx: 2,
+      anchor: 'screen',
+      scattering: 1,
+      alphaPolicy: 'preserve',
+      backgroundPolicy: 'clear',
+    })
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(rig)
+    expect(lighting.uOrderedFogActive.value).toBe(1)
+    expect(lighting.uOrderedFogParamsA.value.x).toBeCloseTo(0.06, 12)
+    expect(lighting.uOrderedFogParamsA.value.y).toBeCloseTo(0.02, 12)
+    expect(lighting.uOrderedFogParamsA.value.z).toBe(2)
+    expect(lighting.uOrderedFogParamsA.value.w).toBe(40)
+    expect(lighting.uOrderedFogParamsB.value.x).toBe(4)
+    expect(lighting.uOrderedFogParamsB.value.y).toBeCloseTo(0.9, 12)
+    expect(lighting.uOrderedFogParamsB.value.z).toBe(2)
+    expect(lighting.uOrderedFogParamsC.value.z).toBe(1) // scattering
+    // Tint is linear grey: below 0.5, channels equal.
+    expect(lighting.uOrderedFogTint.value.r).toBeLessThan(0.5)
+    expect(lighting.uOrderedFogTint.value.r).toBe(lighting.uOrderedFogTint.value.g)
+    lighting.setRig(resolveLightingRig(undefined))
+    expect(lighting.uOrderedFogActive.value).toBe(0)
+  })
+
+  it('rig-less setters activate, sanitize frame state, and clear', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setOrderedFog(RETRO_ORDERED_FOG_PRESET)
+    expect(lighting.uOrderedFogActive.value).toBe(1)
+    lighting.setOrderedFogScreenHeight(720)
+    expect(lighting.uOrderedFogScreenHeight.value).toBe(720)
+    lighting.setOrderedFogScreenHeight(Number.NaN)
+    expect(lighting.uOrderedFogScreenHeight.value).toBe(0)
+    lighting.setOrderedFogPixelRatio(2)
+    expect(lighting.uOrderedFogPixelRatio.value).toBe(2)
+    lighting.setOrderedFogPixelRatio(0)
+    expect(lighting.uOrderedFogPixelRatio.value).toBe(1)
+    lighting.setOrderedFogTime(2.5)
+    expect(lighting.uOrderedFogTime.value).toBe(2.5)
+    lighting.setOrderedFogTime(Number.NaN)
+    expect(lighting.uOrderedFogTime.value).toBe(0)
+    // Frame state survives record changes (host state, not rig state).
+    lighting.setOrderedFogScreenHeight(480)
+    lighting.setOrderedFogPixelRatio(1.5)
+    lighting.setOrderedFog(null)
+    expect(lighting.uOrderedFogActive.value).toBe(0)
+    expect(lighting.uOrderedFogScreenHeight.value).toBe(480)
+    expect(lighting.uOrderedFogPixelRatio.value).toBe(1.5)
+    // World anchor + policies pack as codes through the setter.
+    lighting.setOrderedFog({
+      anchor: 'world', alphaPolicy: 'coverage', backgroundPolicy: 'sky',
+    })
+    expect(lighting.uOrderedFogActive.value).toBe(1)
+    expect(lighting.uOrderedFogAnchor.value).toBe(1)
+    expect(lighting.uOrderedFogAlphaPolicy.value).toBe(1)
+    expect(lighting.uOrderedFogBackground.value).toBe(1)
+  })
+
+  it('materials share fog uniforms; shader carries the gated branch', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(resolveLightingRig(undefined, { orderedFog: RETRO_ORDERED_FOG_PRESET }))
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(0.5, 0.5, 0.5), opacity: 1,
+      transparent: false, texture: null, lighting,
+    })
+    expect(material.uniforms.uOrderedFogActive.value).toBe(lighting.uOrderedFogActive.value)
+    expect(material.uniforms.uOrderedFogParamsA.value).toBe(lighting.uOrderedFogParamsA.value)
+    expect(material.uniforms.uOrderedFogTint.value).toBe(lighting.uOrderedFogTint.value)
+    const fragment = material.fragmentShader
+    expect(fragment).toContain('uniform float uOrderedFogActive;')
+    expect(fragment).toContain('uniform vec4 uOrderedFogParamsA;')
+    expect(fragment).toContain(ORDERED_FOG_SHADER_MARKER)
+    expect(fragment).toContain('if (uOrderedFogActive > 0.5)')
+    expect(fragment).toContain('orderedFogEvaluate(')
+    expect(fragment).toContain('orderedFogMixedCoverage(')
+    expect(fragment).toContain('orderedFogBayer4(fogCell)')
+    // DPR-correct logical cells: device pixels divided by pixel ratio.
+    expect(fragment).toContain('gl_FragCoord.xy / fogPixelRatio')
+    expect(fragment).toContain('vec2(1.0, 2.0)')
+    expect(fragment).toContain('cameraPosition')
+    // World-anchor plane uses the unperturbed view normal.
+    expect(fragment).toContain('vec3 fogViewNormal = normalize(vViewNormal);')
+    // Fog helper defined before main; branch before final output.
+    expect(fragment.indexOf('vec4 orderedFogEvaluate('))
+      .toBeLessThan(fragment.indexOf('void main()'))
+    const branchAt = fragment.indexOf('if (uOrderedFogActive > 0.5)')
+    const outAt = fragment.indexOf('gl_FragColor = vec4(litFinalColor, effAlpha);')
+    expect(branchAt).toBeGreaterThan(fragment.indexOf('void main()'))
+    expect(branchAt).toBeLessThan(outAt)
+    // Legacy final colour and output lines verbatim (inactive path).
+    expect(fragment).toContain(
+      'vec3 litFinalColor = diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + typedSpecVec + uEmissive;',
+    )
+    expect(fragment).toContain('gl_FragColor = vec4(litFinalColor, effAlpha);')
+    // R05 branch still precedes fog (tone before atmosphere).
+    expect(fragment.indexOf('if (uCinematicActive > 0.5)')).toBeLessThan(branchAt)
+    expect(fragment.indexOf('#include <tonemapping_fragment>')).toBeGreaterThan(outAt)
+  })
+})
+
+describe('contact AO in the resolved rig (R09 wiring)', () => {
+  it('legacy rigs resolve no contact AO and inactive defaults', () => {
+    expect(resolveLightingRig(undefined).contactAO).toBeNull()
+    expect(resolveLightingRig(undefined, { contactAO: { enabled: false } }).contactAO).toBeNull()
+    const lighting = createDitheredLightingState(true)
+    expect(lighting.uContactAOActive.value).toBe(0)
+    expect(lighting.uContactAOScreenEnabled.value).toBe(0)
+    expect(lighting.uContactAOBakedEnabled.value).toBe(0)
+    expect(lighting.uContactAOBakedFactor.value).toBe(1)
+    expect(lighting.uContactAODirectionalContact.value).toBe(1)
+    expect(lighting.uContactAOContactFactors.value.every((f) => f === 1)).toBe(true)
+    expect(lighting.uContactAOFieldTex.value).toBeNull()
+    expect(ditheredLightingContactAOUniformVectors()).toBe(contactAOShaderBudget().uniformVectors)
+  })
+
+  it('resolves a record, packs uniforms, and capability fallback deactivates', () => {
+    const rig = resolveLightingRig(undefined, { contactAO: { radiusMeters: 0.8, ambientStrength: 0.5 } })
+    expect(rig.contactAO?.tier).toBe('contact-ao-half-res')
+    const lighting = createDitheredLightingState(true)
+    lighting.setRig(rig)
+    expect(lighting.uContactAOActive.value).toBe(1)
+    expect(lighting.uContactAOScreenEnabled.value).toBe(1)
+    expect(lighting.uContactAOParamsA.value.x).toBeCloseTo(0.8, 12)
+    expect(lighting.uContactAOParamsB.value.y).toBeCloseTo(0.5, 12)
+    // Depth unavailable + no bake -> unavailable tier -> inactive.
+    const fallback = resolveLightingRig(undefined, {
+      contactAO: {},
+      contactAOCapabilities: { depthAvailable: false, bakeAvailable: false },
+    })
+    expect(fallback.contactAO?.tier).toBe('contact-ao-unavailable')
+    lighting.setRig(fallback)
+    expect(lighting.uContactAOActive.value).toBe(0)
+    expect(lighting.uContactAOScreenEnabled.value).toBe(0)
+    lighting.setRig(resolveLightingRig(undefined))
+    expect(lighting.uContactAOActive.value).toBe(0)
+  })
+
+  it('rig-less setters: field texture, viewport size, contact factors sanitize', () => {
+    const lighting = createDitheredLightingState(true)
+    lighting.setContactAO({ screenEnabled: true, bakeEnabled: true })
+    expect(lighting.uContactAOActive.value).toBe(1)
+    expect(lighting.uContactAOBakedEnabled.value).toBe(1)
+    const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1)
+    lighting.setContactAOFieldTexture(tex, 4, 2)
+    expect(lighting.uContactAOFieldTex.value).toBe(tex)
+    expect(lighting.uContactAOFieldSize.value.x).toBe(4)
+    expect(lighting.uContactAOFieldSize.value.y).toBe(2)
+    lighting.setContactAOViewportSize(800, 600)
+    expect(lighting.uContactAOViewportSize.value.x).toBe(800)
+    lighting.setContactAOViewportSize(Number.NaN, 600)
+    expect(lighting.uContactAOViewportSize.value.x).toBe(0)
+    lighting.setContactAOContactFactors({ typed: [0.25, Number.NaN], directional: 2 })
+    expect(lighting.uContactAOContactFactors.value[0]).toBeCloseTo(0.25, 12)
+    expect(lighting.uContactAOContactFactors.value[1]).toBe(1)
+    expect(lighting.uContactAODirectionalContact.value).toBe(1)
+    // Frame state survives plan changes; clearing texture zeroes size.
+    lighting.setContactAO(null)
+    expect(lighting.uContactAOActive.value).toBe(0)
+    expect(lighting.uContactAOFieldSize.value.x).toBe(4)
+    lighting.setContactAOFieldTexture(null)
+    expect(lighting.uContactAOFieldSize.value.x).toBe(0)
+  })
+
+  it('shader: ambient-only AO insertion, per-slot contact in typed loop, emissive/spec verbatim', () => {
+    const lighting = createDitheredLightingState(true)
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(0.5, 0.5, 0.5), opacity: 1,
+      transparent: false, texture: null, lighting,
+      contactAO: { enabled: true, ambientWeight: 0.5 },
+    })
+    expect(material.uniforms.uContactAOActive.value).toBe(lighting.uContactAOActive.value)
+    expect(material.uniforms.uContactAOMaterialAmbientWeight.value).toBeCloseTo(0.5, 12)
+    const fragment = material.fragmentShader
+    expect(fragment).toContain(CONTACT_AO_SHADER_MARKER)
+    expect(fragment).toContain('uniform float uContactAOActive;')
+    expect(fragment).toContain('uniform sampler2D uContactAOFieldTex;')
+    expect(fragment).toContain('contactAOComposeAmbientFactor(')
+    // Legacy ambient point: AO multiplies ambient only.
+    expect(fragment).toContain('uAmbientColor * uAmbientIntensity * contactAOAmbientFactor')
+    // Cinematic ambient point: same factor, before tone quantize.
+    expect(fragment).toContain('vec3 cineIrradiance = uAmbientColor * uAmbientIntensity * contactAOAmbientFactor')
+    // Directional contact scalar on directional terms only.
+    expect(fragment).toContain('factor * contactAODirectionalFactor()')
+    // Typed loop per-slot contact (diffuse), legacy point slot factor.
+    expect(fragment).toContain('contactAOSlotFactor(i)')
+    expect(fragment).toContain('uContactAOPointContactFactors[i]')
+    // Emissive + specular final lines verbatim.
+    expect(fragment).toContain(
+      'vec3 litFinalColor = diffuseColor.rgb * physicalDiffuseScale * litVec + physicalSpec * uDirectionalIntensity + typedSpecVec + uEmissive;',
+    )
+    expect(fragment).toContain('+ physicalSpec * uDirectionalIntensity + cineTypedSpecVec + cineEmissive;')
+    // AO computed before litVec and before the cinematic branch.
+    expect(fragment.indexOf('float contactAOAmbientFactor = 1.0;'))
+      .toBeLessThan(fragment.indexOf('vec3 litVec ='))
+    expect(fragment.indexOf('float contactAOAmbientFactor = 1.0;'))
+      .toBeLessThan(fragment.indexOf('if (uCinematicActive > 0.5)'))
   })
 })

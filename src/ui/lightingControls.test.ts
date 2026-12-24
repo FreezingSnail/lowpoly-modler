@@ -14,6 +14,8 @@ import {
   resolveGrainProfile,
   resolveLightingRig,
 } from '../viewport/ditheredLighting'
+import type { TypedLightRecord } from '../editor/typedLights'
+import { LAMP_PATCH_PRESET_IDS } from '../editor/lampAuthoring'
 import { sunAnglesFromDirection } from './sunDirection'
 import { serializeProjectManifest } from '../storage/projectManifest'
 import { LightGestureController } from './lightGesture'
@@ -39,6 +41,25 @@ import {
   updatePointLightPatch,
   updatePointLightPositionPatch,
   withoutPointLightDrafts,
+  TYPED_LAMP_PRESET_IDS,
+  activeLocalTypedLampCount,
+  buildTypedLampPatch,
+  canAddTypedLamp,
+  isValidSpotAnglePair,
+  nextTypedLampControlId,
+  typedLampConePreview,
+  typedLampDraftKeyPrefix,
+  withoutTypedLampDrafts,
+  buildLocalFogConfigPatch,
+  buildLocalFogVolumePatch,
+  buildCinematicTonePatch,
+  buildSeededParticleEmitterPatch,
+  buildSeededParticlesConfigPatch,
+  seededParticleDraftKeyPrefix,
+  seededParticleFieldPlaceholder,
+  withoutSeededParticleDrafts,
+  localFogDraftKeyPrefix,
+  withoutLocalFogDrafts,
   BALANCED_GRAIN,
   SHADING_LOOK_PRESET_IDS,
   effectiveGrain,
@@ -145,7 +166,7 @@ describe('lighting control values (M11)', () => {
     expect(isLightingPanelEscapeKey('Escape')).toBe(true)
     expect(isLightingPanelEscapeKey('Enter')).toBe(false)
     expect(isLightingPanelEscapeKey('Tab')).toBe(false)
-    expect(LIGHTING_PANEL_SECTION_IDS).toEqual(['shading', 'rig', 'sun', 'ambient', 'points'])
+    expect(LIGHTING_PANEL_SECTION_IDS).toEqual(['shading', 'rig', 'sun', 'ambient', 'points', 'lamps'])
   })
 
   it('point add/update/remove preserve other points and the 8-light cap (P01)', () => {
@@ -1151,4 +1172,316 @@ describe('light rig presets (L06)', () => {
       directionSpace: 'camera' as const,
     })).toEqual({ directional: null, ambient: null, directionSpace: null })
   })
+})
+
+describe('typed lamp controls (R04)', () => {
+  const spot: TypedLightRecord = {
+    id: 'lamp-search',
+    kind: 'spot',
+    parentNodeId: null,
+    position: { x: 0, y: 1, z: 0 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    enabled: true,
+    intensity: 3,
+    color: [255, 214, 160],
+    range: 12,
+    innerAngleDegrees: 12,
+    outerAngleDegrees: 30,
+  }
+  const point: TypedLightRecord = {
+    ...spot,
+    id: 'lamp-point',
+    kind: 'point',
+    range: 6,
+  } as TypedLightRecord
+  const directional: TypedLightRecord = {
+    id: 'lamp-sun',
+    kind: 'directional',
+    parentNodeId: null,
+    position: { x: 0, y: 0, z: 0 },
+    rotation: { x: 0, y: 0, z: 0, w: 1 },
+    enabled: true,
+    intensity: 1,
+    color: [255, 255, 255],
+  }
+
+  it('preset ids stay pinned to the lampAuthoring table (single source)', () => {
+    expect([...TYPED_LAMP_PRESET_IDS]).toEqual([...LAMP_PATCH_PRESET_IDS])
+  })
+
+  it('builds valid patches and rejects kind/domain violations with null', () => {
+    expect(buildTypedLampPatch(spot, { intensity: 5, color: [1, 2, 3] })).toEqual({
+      intensity: 5,
+      color: [1, 2, 3],
+    })
+    expect(buildTypedLampPatch(spot, { outerAngleDegrees: 10 })).toBeNull()
+    expect(buildTypedLampPatch(spot, { innerAngleDegrees: 40 })).toBeNull()
+    expect(buildTypedLampPatch(spot, { innerAngleDegrees: 20 })).toEqual({
+      innerAngleDegrees: 20,
+    })
+    expect(buildTypedLampPatch(point, { outerAngleDegrees: 20 })).toBeNull()
+    expect(buildTypedLampPatch(directional, { range: 4 })).toBeNull()
+    expect(buildTypedLampPatch(spot, { intensity: -1 })).toBeNull()
+    expect(buildTypedLampPatch(spot, { range: 0 })).toBeNull()
+    expect(buildTypedLampPatch(spot, { shadowWeight: 2 })).toBeNull()
+    expect(buildTypedLampPatch(spot, { preset: 'searchlight' })).toEqual({
+      preset: 'searchlight',
+    })
+    expect(buildTypedLampPatch(spot, { preset: 'nope' })).toBeNull()
+    expect(isValidSpotAnglePair(0, 0)).toBe(true)
+    expect(isValidSpotAnglePair(10, 89.9)).toBe(true)
+    expect(isValidSpotAnglePair(0, 90)).toBe(false)
+  })
+
+  it('counts slots and draft keys like the legacy points', () => {
+    expect(activeLocalTypedLampCount([spot, point, directional])).toBe(2)
+    expect(canAddTypedLamp([spot], 6, 'spot')).toBe(true)
+    expect(canAddTypedLamp([spot], 7, 'spot')).toBe(false)
+    expect(canAddTypedLamp([spot], 8, 'directional')).toBe(true)
+    expect(nextTypedLampControlId([spot], 'spot')).toBe('spot-1')
+    expect(nextTypedLampControlId([{ id: 'spot-1' }], 'spot')).toBe('spot-2')
+    expect(typedLampDraftKeyPrefix('lamp-search')).toBe('lamp-lamp-search-')
+    expect(
+      withoutTypedLampDrafts(
+        { 'lamp-lamp-search-intensity': 'x', other: 'y' },
+        'lamp-search',
+      ),
+    ).toEqual({ other: 'y' })
+  })
+
+describe('local fog volume controls (R07 authoring, 3.21)', () => {
+  const config = {
+    enabled: true,
+    volumes: [
+      {
+        id: 'bank-1',
+        kind: 'box' as const,
+        density: 0.1,
+        softness: 0.3,
+        center: { x: 0, y: 1, z: 0 },
+        halfExtents: { x: 2, y: 1, z: 2 },
+      },
+      {
+        id: 'shaft-1',
+        kind: 'cone' as const,
+        density: 0.05,
+        lightId: 'spot-1',
+      },
+    ],
+  }
+
+  it('builds whole-config patches for volume field changes without mutating input', () => {
+    const patch = buildLocalFogVolumePatch(config, 'bank-1', {
+      density: 0.4,
+      softness: 0.9,
+      enabled: false,
+    })
+    expect(patch?.localFogVolumes?.volumes?.[0]).toEqual(
+      expect.objectContaining({ id: 'bank-1', density: 0.4, softness: 0.9, enabled: false }),
+    )
+    expect(patch?.localFogVolumes?.volumes?.[1]?.density).toBe(0.05)
+    expect(config.volumes[0].density).toBe(0.1)
+    expect(
+      buildLocalFogVolumePatch(config, 'shaft-1', { range: 9 })
+        ?.localFogVolumes?.volumes?.[1]?.range,
+    ).toBe(9)
+  })
+
+  it('rejects invalid changes, unknown volumes and absent configs', () => {
+    expect(buildLocalFogVolumePatch(config, 'bank-1', { density: 5 })).toBeNull()
+    expect(buildLocalFogVolumePatch(config, 'bank-1', { density: -0.1 })).toBeNull()
+    expect(buildLocalFogVolumePatch(config, 'bank-1', { density: Number.NaN })).toBeNull()
+    expect(buildLocalFogVolumePatch(config, 'bank-1', { softness: 1.5 })).toBeNull()
+    expect(buildLocalFogVolumePatch(config, 'bank-1', { range: 0 })).toBeNull()
+    expect(buildLocalFogVolumePatch(config, 'ghost', { density: 0.2 })).toBeNull()
+    expect(buildLocalFogVolumePatch(null, 'bank-1', { density: 0.2 })).toBeNull()
+    expect(buildLocalFogVolumePatch(undefined, 'bank-1', { density: 0.2 })).toBeNull()
+  })
+
+  it('builds config enabled patches and draft helpers', () => {
+    expect(
+      buildLocalFogConfigPatch(config, { enabled: false })?.localFogVolumes?.enabled,
+    ).toBe(false)
+    expect(config.enabled).toBe(true)
+    expect(buildLocalFogConfigPatch(null, { enabled: false })).toBeNull()
+    expect(localFogDraftKeyPrefix('bank-1')).toBe('local-fog-bank-1-')
+    expect(
+      withoutLocalFogDrafts(
+        { 'local-fog-bank-1-density': 'x', other: 'y' },
+        'bank-1',
+      ),
+    ).toEqual({ other: 'y' })
+  })
+})
+
+describe('cinematic tone controls (R05 authoring, 3.14)', () => {
+  const record = {
+    enabled: true,
+    blackPoint: 0.05,
+    exposure: 1.2,
+    bands: 8,
+    anchor: 'rest' as const,
+  }
+
+  it('builds whole-record patches without mutating the input record', () => {
+    const patch = buildCinematicTonePatch(record, {
+      exposure: 2.5,
+      bands: 16,
+      anchor: 'screen',
+      localCoupling: 'legacy',
+    })
+    expect(patch?.cinematicTone).toEqual({
+      enabled: true,
+      blackPoint: 0.05,
+      exposure: 2.5,
+      bands: 16,
+      anchor: 'screen',
+      localCoupling: 'legacy',
+    })
+    expect(record.exposure).toBe(1.2)
+    expect(record.bands).toBe(8)
+  })
+
+  it('creates the record from an absent base (first panel edit)', () => {
+    expect(buildCinematicTonePatch(null, { exposure: 2 })?.cinematicTone).toEqual(
+      { exposure: 2 },
+    )
+    expect(
+      buildCinematicTonePatch(undefined, { enabled: false })?.cinematicTone,
+    ).toEqual({ enabled: false })
+  })
+
+  it('rejects every out-of-domain field', () => {
+    expect(buildCinematicTonePatch(record, { blackPoint: 1 })).toBeNull()
+    expect(buildCinematicTonePatch(record, { blackPoint: 0.999 })).not.toBeNull()
+    expect(buildCinematicTonePatch(record, { shadowFloor: -0.1 })).toBeNull()
+    expect(buildCinematicTonePatch(record, { exposure: 33 })).toBeNull()
+    expect(buildCinematicTonePatch(record, { exposure: Number.NaN })).toBeNull()
+    expect(buildCinematicTonePatch(record, { shoulder: 1.01 })).toBeNull()
+    expect(buildCinematicTonePatch(record, { bands: 2.5 })).toBeNull()
+    expect(buildCinematicTonePatch(record, { bands: 33 })).toBeNull()
+    expect(buildCinematicTonePatch(record, { strength: -1 })).toBeNull()
+    expect(buildCinematicTonePatch(record, { cellPx: 17 })).toBeNull()
+    expect(buildCinematicTonePatch(record, { restCellSize: 0 })).toBeNull()
+    expect(buildCinematicTonePatch(record, { restCellSize: 11 })).toBeNull()
+    expect(
+      buildCinematicTonePatch(record, { anchor: 'world' as never }),
+    ).toBeNull()
+    expect(
+      buildCinematicTonePatch(record, { localCoupling: 'on' as never }),
+    ).toBeNull()
+    expect(
+      buildCinematicTonePatch(record, { enabled: 'yes' as never }),
+    ).toBeNull()
+  })
+})
+
+describe('seeded particle controls (R10 authoring, 3.24)', () => {
+  const config = {
+    enabled: true,
+    maxLiveParticles: 512,
+    emitters: [
+      {
+        id: 'dust-1',
+        preset: 'dust' as const,
+        spawnRate: 24,
+        lifetimeSeconds: 6,
+      },
+      { id: 'jet-1', preset: 'exhaust' as const, parentId: null },
+    ],
+  }
+
+  it('builds whole-config emitter patches without mutating the input', () => {
+    const patch = buildSeededParticleEmitterPatch(config, 'dust-1', {
+      enabled: false,
+      spawnRate: 10,
+      lifetimeSeconds: 2,
+      drag: 0.5,
+      peakAlpha: 0.2,
+      startSize: 0.05,
+      endSize: 0.1,
+      preset: 'haze',
+    })
+    expect(patch?.seededParticles?.emitters?.[0]).toEqual({
+      id: 'dust-1',
+      preset: 'haze',
+      spawnRate: 10,
+      lifetimeSeconds: 2,
+      drag: 0.5,
+      peakAlpha: 0.2,
+      startSize: 0.05,
+      endSize: 0.1,
+      enabled: false,
+    })
+    // Sibling emitter and input config untouched.
+    expect(patch?.seededParticles?.emitters?.[1]).toEqual(config.emitters[1])
+    expect(config.emitters[0].spawnRate).toBe(24)
+    expect(config.emitters[0].preset).toBe('dust')
+  })
+
+  it('builds config patches and rejects absent config/emitter', () => {
+    const patch = buildSeededParticlesConfigPatch(config, { enabled: false })
+    expect(patch?.seededParticles?.enabled).toBe(false)
+    expect(config.enabled).toBe(true)
+    expect(buildSeededParticlesConfigPatch(null, { enabled: false })).toBeNull()
+    expect(
+      buildSeededParticleEmitterPatch(null, 'dust-1', { spawnRate: 1 }),
+    ).toBeNull()
+    expect(
+      buildSeededParticleEmitterPatch(config, 'ghost', { spawnRate: 1 }),
+    ).toBeNull()
+    expect(
+      buildSeededParticleEmitterPatch({ enabled: true }, 'dust-1', {
+        spawnRate: 1,
+      }),
+    ).toBeNull()
+  })
+
+  it('rejects every out-of-domain emitter field', () => {
+    const build = (changes: Parameters<typeof buildSeededParticleEmitterPatch>[2]) =>
+      buildSeededParticleEmitterPatch(config, 'dust-1', changes)
+    expect(build({ enabled: 'yes' as never })).toBeNull()
+    expect(build({ preset: 'smoke' as never })).toBeNull()
+    expect(build({ preset: 'dust' })).not.toBeNull()
+    expect(build({ spawnRate: 257 })).toBeNull()
+    expect(build({ spawnRate: 256 })).not.toBeNull()
+    expect(build({ spawnRate: Number.NaN })).toBeNull()
+    expect(build({ lifetimeSeconds: 31 })).toBeNull()
+    expect(build({ drag: 21 })).toBeNull()
+    expect(build({ peakAlpha: 1.01 })).toBeNull()
+    expect(build({ startSize: 0 })).toBeNull()
+    expect(build({ endSize: 101 })).toBeNull()
+    expect(build({ endSize: 100 })).not.toBeNull()
+  })
+
+  it('resolves placeholders from the named preset, else custom defaults', () => {
+    expect(
+      seededParticleFieldPlaceholder(config.emitters[0], 'spawnRate'),
+    ).toBe('24')
+    expect(
+      seededParticleFieldPlaceholder(config.emitters[1], 'lifetimeSeconds'),
+    ).toBe('1.2')
+    expect(
+      seededParticleFieldPlaceholder({ id: 'x' }, 'spawnRate'),
+    ).toBe('10')
+    expect(seededParticleDraftKeyPrefix('dust-1')).toBe('seeded-particle-dust-1-')
+    expect(
+      withoutSeededParticleDrafts(
+        { 'seeded-particle-dust-1-rate': 'x', other: 'y' },
+        'dust-1',
+      ),
+    ).toEqual({ other: 'y' })
+  })
+})
+
+describe('typed lamp cone preview (R04)', () => {
+  it('previews authored cone radii for spots only', () => {
+    const cone = typedLampConePreview(spot)!
+    expect(cone.range).toBe(12)
+    expect(cone.radiusAtRange).toBeCloseTo(Math.tan((30 * Math.PI) / 180) * 12, 12)
+    expect(cone.innerRadiusAtRange).toBeCloseTo(Math.tan((12 * Math.PI) / 180) * 12, 12)
+    expect(typedLampConePreview(point)).toBeNull()
+    expect(typedLampConePreview(directional)).toBeNull()
+  })
+})
 })

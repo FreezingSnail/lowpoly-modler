@@ -16,15 +16,24 @@ import { namedCameras } from '../editor/document'
 import { evaluateTextureKeys } from '../editor/textureKeys'
 import type {
   CameraFramingShift,
+  CinematicToneRecord,
+  LocalFogVolumesConfig,
+  OrderedFogRecord,
   ProjectDocument,
+  SeededParticlesConfig,
   Vec3,
 } from '../editor/document'
+import { evaluateLightRig } from '../editor/lightEvaluation'
 import { collectGroupPartIds } from '../editor/groupNodes'
 import {
-  resolveClipTracks,
-  sampleClipCamera,
-  sampleClipPose,
+  clipPoseOverrides as layeredClipPoseOverrides,
+  clipPropertyOverlay,
+  documentClipCameraOptions,
 } from '../editor/animationPose'
+import { sampleClipCameraWithRigs } from '../editor/cameraRigs'
+import { applyPropertyOverlay } from '../editor/animationEdits'
+import { propertyDescriptorFor } from '../editor/propertyLanes'
+import type { SampledPropertyOverlay } from '../editor/propertyLanes'
 import {
   planGifExport,
   type GifAlphaPolicy,
@@ -64,6 +73,53 @@ import {
 } from '../export/turntableFraming'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
 import { createNodeWorldMatrix } from '../viewport/meshGeometry'
+import {
+  cinematicToneSummary,
+  resolveCinematicTone,
+  type CinematicToneRecord as ViewportCinematicToneRecord,
+  type ResolvedCinematicTone,
+} from '../viewport/cinematicTone'
+import {
+  ORDERED_FOG_PROJECT_LANE_PROPERTIES,
+  mergeOrderedFogOverlay,
+  orderedFogSummary,
+  resolveOrderedFog,
+  type OrderedFogRecord as ViewportOrderedFogRecord,
+  type ResolvedOrderedFog,
+} from '../viewport/orderedFog'
+import {
+  LOCAL_FOG_PROJECT_LANE_PROPERTIES,
+  LOCAL_FOG_VOLUME_LANE_PROPERTIES,
+  MAX_LOCAL_FOG_VOLUMES,
+  localFogSummary,
+  localFogUnknownVolumeIds,
+  mergeLocalFogOverlay,
+  resolveLocalFogPlan,
+  type LocalFogVolumesConfig as ViewportLocalFogVolumesConfig,
+} from '../viewport/localFogVolumes'
+import {
+  SEEDED_PARTICLE_EMITTER_LANE_PROPERTIES,
+  SEEDED_PARTICLE_PROJECT_LANE_PROPERTIES,
+  MAX_LIVE_SEEDED_PARTICLES,
+  mergeSeededParticleOverlay,
+  resolveSeededParticlePlan,
+  seededParticleUnknownEmitterIds,
+  seededParticlesSummary,
+  type SeededParticlesConfig as ViewportSeededParticlesConfig,
+} from '../viewport/seededParticles'
+import {
+  CONTACT_AO_MATERIAL_LANE_PROPERTIES,
+  CONTACT_AO_PROJECT_LANE_PROPERTIES,
+  MERGED_CONTACT_AO_PROPERTY_REGISTRY,
+  contactAOSummary,
+  mergeContactAOOverlay,
+  resolveContactAO,
+  type ContactAORecord as ViewportContactAORecord,
+} from '../viewport/contactAO'
+import {
+  resolveTypedLights,
+  type ResolvedTypedLocalLight,
+} from '../viewport/typedLightShading'
 import { Box3, Vector3 } from 'three'
 import type * as THREE from 'three'
 import { fitPerspectiveDistance, orbitCameraPosition } from '../scene/sceneMath'
@@ -694,6 +750,229 @@ export interface SceneRenderStoredCameraRequest {
   tolerateMissingTargets?: boolean
 }
 
+/**
+ * Bounded cinematic-tone inspection summary (R05 wiring): `null` when
+ * no tone record is authored (legacy path). When a record is present,
+ * `active` reports whether it resolves to the opt-in branch
+ * (`enabled: false` → inactive, fields still shown at their resolved
+ * defaults/bounds) and the remaining fields are the resolved tone
+ * values — a fixed ten-field record, clamped by
+ * `resolveCinematicTone`, so out-of-range authored values can never
+ * widen the summary.
+ */
+export type SceneCinematicToneSummary = {
+  /** True when the authored record resolves active (not disabled). */
+  active: boolean
+} & ResolvedCinematicTone
+
+/**
+ * Summarize one authored (persisted) cinematic tone record for
+ * inspection, or `null` when absent. Pure and bounded: exactly the
+ * resolved fields plus `active`.
+ */
+export function collectCinematicToneSummary(
+  record: CinematicToneRecord | undefined,
+): SceneCinematicToneSummary | null {
+  if (record === undefined) return null
+  const resolved: ResolvedCinematicTone | null = resolveCinematicTone(
+    record as ViewportCinematicToneRecord,
+  )
+  // Disabled records still report their authored (clamped) bounds;
+  // only the `active` flag distinguishes them from the live tone.
+  const base = resolveCinematicTone({
+    ...(record as ViewportCinematicToneRecord),
+    enabled: true,
+  })!
+  const fields = cinematicToneSummary(base)!
+  return {
+    active: resolved !== null,
+    ...(fields as unknown as ResolvedCinematicTone),
+  }
+}
+
+/**
+ * Bounded ordered-fog inspection summary (R06 wiring): `null` when no
+ * fog record is authored (legacy path). When a record is present,
+ * `active` reports whether it resolves to the opt-in branch
+ * (`enabled: false` → inactive, fields still shown at their resolved
+ * defaults/bounds) and the remaining fields are the resolved fog
+ * values — a fixed record clamped by `resolveOrderedFog`, so
+ * out-of-range authored values can never widen the summary. Baseline
+ * `lightingChanged` comparisons flag fog edits automatically.
+ */
+export type SceneOrderedFogSummary = {
+  /** True when the authored record resolves active (not disabled). */
+  active: boolean
+} & ResolvedOrderedFog
+
+/**
+ * Summarize one authored (persisted) ordered-fog record for
+ * inspection, or `null` when absent. Pure and bounded: exactly the
+ * resolved fields plus `active`.
+ */
+export function collectOrderedFogSummary(
+  record: OrderedFogRecord | undefined,
+): SceneOrderedFogSummary | null {
+  if (record === undefined) return null
+  const resolved: ResolvedOrderedFog | null = resolveOrderedFog(
+    record as ViewportOrderedFogRecord,
+  )
+  // Disabled records still report their authored (clamped) bounds;
+  // only the `active` flag distinguishes them from the live fog.
+  const base = resolveOrderedFog({
+    ...(record as ViewportOrderedFogRecord),
+    enabled: true,
+  })!
+  const fields = orderedFogSummary(base)!
+  return {
+    active: resolved !== null,
+    ...(fields as unknown as ResolvedOrderedFog),
+  }
+}
+
+/**
+ * Bounded local-fog inspection summary (R07 wiring): `null` when no
+ * config is authored (legacy path). When a config is present the
+ * summary is the resolved plan's `localFogSummary` (active, ≤4
+ * volumes, report counts), or an inactive record with authored
+ * bounds when the config resolves to no plan (disabled / no accepted
+ * volume) — mirroring {@link collectOrderedFogSummary} so baseline
+ * `lightingChanged` comparisons flag volume edits automatically.
+ * Shaft volumes resolve only against evaluated lamps; callers pass
+ * rest-evaluated locals (see `collectAppearanceLighting`).
+ */
+export type SceneLocalFogSummary = Readonly<Record<string, unknown>>
+
+function restEvaluatedLocalLamps(
+  document: ProjectDocument,
+): ResolvedTypedLocalLight[] {
+  try {
+    const evaluated = evaluateLightRig(document, {})
+    return [
+      ...resolveTypedLights(evaluated.worldRecords, {
+        legacyPointCount: evaluated.legacyPointCount,
+      }).locals,
+    ]
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Summarize one authored (persisted) local-fog config for inspection,
+ * or `null` when absent. Pure and bounded: exactly the resolved
+ * plan summary plus `active` (false when present-but-inactive).
+ */
+export function collectLocalFogSummary(
+  config: LocalFogVolumesConfig | undefined,
+  lamps: readonly ResolvedTypedLocalLight[] = [],
+): SceneLocalFogSummary | null {
+  if (config === undefined) return null
+  const viewportConfig = config as unknown as ViewportLocalFogVolumesConfig
+  const { plan, report } = resolveLocalFogPlan(viewportConfig, lamps)
+  const summary = localFogSummary(plan)
+  if (summary !== null) return summary
+  // Present but inactive: report the would-be resolved bounds (the
+  // enabled-forced resolve) so edits still diff, flagged inactive.
+  const forced = resolveLocalFogPlan(
+    { ...viewportConfig, enabled: true },
+    lamps,
+  ).plan
+  const forcedSummary = localFogSummary(forced)
+  if (forcedSummary !== null) return { ...forcedSummary, active: false }
+  return {
+    active: false,
+    volumeCount: 0,
+    maxVolumes: MAX_LOCAL_FOG_VOLUMES,
+    maxSamplesPerRay: 8,
+    tier: viewportConfig.tier === 'analytic' ? 'analytic' : 'marched',
+    levels: 4,
+    orderedStrength: 0.9,
+    volumes: [],
+    report: {
+      requestedCount: report.requestedCount,
+      acceptedCount: 0,
+      droppedCount: report.dropped.length,
+      warnings: [...report.warnings],
+      diagnostics: [...report.diagnostics],
+    },
+  }
+}
+
+/** Resolved seeded-particle summary shape (`seededParticlesSummary`), or null. */
+export type SceneSeededParticlesSummary = NonNullable<
+  ReturnType<typeof seededParticlesSummary>
+>
+
+/**
+ * Summarize one authored (persisted) seeded-particle config for
+ * inspection, or `null` when absent. Pure and bounded: exactly the
+ * resolved plan summary; present-but-inactive configs report the
+ * would-be resolved bounds flagged `active: false` (mirrors the
+ * local-fog summary so baseline `lightingChanged` flags emitter edits).
+ */
+export function collectSeededParticlesSummary(
+  config: SeededParticlesConfig | undefined,
+): SceneSeededParticlesSummary | null {
+  if (config === undefined) return null
+  const viewportConfig = config as unknown as ViewportSeededParticlesConfig
+  const { plan } = resolveSeededParticlePlan(viewportConfig)
+  const summary = seededParticlesSummary(plan)
+  if (summary !== null) return summary
+  const forced = resolveSeededParticlePlan({
+    ...viewportConfig,
+    enabled: true,
+  }).plan
+  const forcedSummary = seededParticlesSummary(forced)
+  if (forcedSummary !== null) return { ...forcedSummary, active: false }
+  return {
+    active: false,
+    emitterCount: 0,
+    maxLiveParticles: MAX_LIVE_SEEDED_PARTICLES,
+    hardCap: MAX_LIVE_SEEDED_PARTICLES,
+    analyticMaxLiveTotal: 0,
+    levels: 4,
+    orderedStrength: 0.9,
+    emitters: [],
+    report: {
+      requestedCount: viewportConfig.emitters?.length ?? 0,
+      acceptedCount: 0,
+      droppedCount: 0,
+      warnings: [],
+      diagnostics: [],
+    },
+  }
+}
+
+/** Resolved contact-AO summary shape (`contactAOSummary`), or null. */
+export type SceneContactAOSummary = NonNullable<
+  ReturnType<typeof contactAOSummary>
+>
+
+/**
+ * Summarize one authored (persisted) contact-AO record for inspection,
+ * or `null` when absent. Pure and bounded: exactly the resolved plan
+ * summary under the default capable-tier assumptions (authored
+ * intent, like the fog summaries); the capture host's actual
+ * depth-provider fallback is named by the live `DocumentScene`
+ * diagnostics instead. Present-but-disabled records report the
+ * would-be resolved bounds flagged `active: false` (mirrors the
+ * seeded/local-fog summaries so baseline `lightingChanged` flags
+ * contactAO edits).
+ */
+export function collectContactAOSummary(
+  config: ViewportContactAORecord | undefined,
+): SceneContactAOSummary | null {
+  if (config === undefined) return null
+  const { plan } = resolveContactAO(config)
+  const summary = contactAOSummary(plan)
+  if (summary !== null) return summary
+  const forced = resolveContactAO({ ...config, enabled: true }).plan
+  const forcedSummary = contactAOSummary(forced)
+  if (forcedSummary !== null) return { ...forcedSummary, active: false }
+  return null
+}
+
 /** Effective lighting inputs reported with fixed-view appearance summaries. */
 export interface SceneAppearanceLighting {
   background: 'transparent' | [number, number, number]
@@ -702,6 +981,16 @@ export interface SceneAppearanceLighting {
   outline: boolean
   glow: boolean
   grain: { cellPx: number; strength: number; bands: number } | null
+  /** Resolved cinematic tone when authored (R05), else null (legacy). */
+  cinematicTone: SceneCinematicToneSummary | null
+  /** Resolved ordered fog when authored (R06), else null (legacy). */
+  orderedFog: SceneOrderedFogSummary | null
+  /** Resolved local fog volumes when authored (R07), else null (legacy). */
+  localFog: SceneLocalFogSummary | null
+  /** Resolved seeded particles when authored (R10, format 41), else null (legacy). */
+  seededParticles: SceneSeededParticlesSummary | null
+  /** Resolved contact AO when authored (R09, format 42), else null (legacy). */
+  contactAO: SceneContactAOSummary | null
   directionSpace: 'world' | 'camera'
   ambient: { color: [number, number, number]; intensity: number } | null
   directional: {
@@ -997,7 +1286,8 @@ export interface SceneAnimatedCamera {
   cameraId: string
   clipId: string
   frame: number
-  source: 'keys'
+  /** 'keys' for direct camera keys, 'rig' when a camera rig drove the sample (R2). */
+  source: 'keys' | 'rig'
 }
 
 /**
@@ -1221,6 +1511,8 @@ export interface SceneRenderSuccess {
     cameraId: string
     cutFrame: number
     animated: boolean
+    /** Rig that drove the sample, when a camera rig owned it (R2). */
+    rigId?: string
   }
   /** Bounded advisory seam evidence for a clip shot camera render (FL8.17). */
   seam?: SceneSeamEvidence
@@ -1461,6 +1753,8 @@ export interface SceneRenderContactCell {
   camera?: SceneRenderPhysicalCamera
   fixedCamera?: SceneRenderFixedCamera
   isolatedNodeIds?: string[]
+  /** Typed property-lane consumption for this render (M03), when any lane applied or was left unconsumed. */
+  propertyOverlay?: ScenePropertyOverlayReport
   renderHeadingDegrees: number
   rasterProjection: TurntableRenderResult['rasterProjection']
   viewMatrix: number[]
@@ -1846,6 +2140,25 @@ export function collectAppearanceLighting(
           strength: presentation.grain.strength,
           bands: presentation.grain.bands,
         },
+    cinematicTone: collectCinematicToneSummary(presentation?.cinematicTone),
+    orderedFog: collectOrderedFogSummary(presentation?.orderedFog),
+    localFog:
+      presentation?.localFogVolumes === undefined
+        ? null
+        : collectLocalFogSummary(
+            presentation.localFogVolumes,
+            restEvaluatedLocalLamps(document),
+          ),
+    seededParticles:
+      presentation?.seededParticles === undefined
+        ? null
+        : collectSeededParticlesSummary(presentation.seededParticles),
+    contactAO:
+      presentation?.contactAO === undefined
+        ? null
+        : collectContactAOSummary(
+            presentation.contactAO as unknown as ViewportContactAORecord,
+          ),
     directionSpace: presentation?.directionSpace === 'camera' ? 'camera' : 'world',
     ambient: presentation?.ambient === undefined
       ? null
@@ -2410,9 +2723,11 @@ function clipPoseOverrides(
     if (frame === undefined) {
       return new Map()
     }
-    const poses = new Map<string, ReturnType<typeof sampleClipPose> extends ReadonlyMap<string, infer P> ? P : never>()
+    const poses = new Map<string, ReturnType<typeof layeredClipPoseOverrides> extends ReadonlyMap<string, infer P> ? P : never>()
     for (const clip of document.clips) {
-      for (const [nodeId, pose] of sampleClipPose(resolveClipTracks(document, clip), frame)) {
+      // M06: layered sampling (animationPose clipPoseOverrides) so renders
+      // compose ordered layers exactly like workspace/export paths.
+      for (const [nodeId, pose] of layeredClipPoseOverrides(document, clip, frame)) {
         poses.set(nodeId, pose)
       }
     }
@@ -2437,7 +2752,334 @@ function clipPoseOverrides(
       `render_scene.frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
     )
   }
-  return new Map(sampleClipPose(resolveClipTracks(document, clip), frame))
+  return layeredClipPoseOverrides(document, clip, frame)
+}
+
+/** What the shot renderer applied (or could not apply) from property lanes. */
+export interface ScenePropertyOverlayReport {
+  frame: number
+  appliedCount: number
+  hiddenNodeIds: string[]
+  unsupported: Array<{
+    targetKind: string
+    targetId: string
+    property: string
+    overlayDestination: string
+    reason: string
+  }>
+  /** Lanes using non-built-in registry properties, left unconsumed by this renderer. */
+  unconsumedLaneCount: number
+}
+
+interface PropertyApplicationForRequest {
+  document: ProjectDocument
+  /** Part ids hidden by node `visible=false` lanes (group descendants expanded). */
+  hiddenPartIds: Set<string>
+  report: ScenePropertyOverlayReport | null
+}
+
+/**
+ * Consume typed property lanes (M03) for one render request through the
+ * same sampler the editor readback uses. Built-in registry lanes are
+ * sampled here; lanes registered only by extensions (cinematic tone, light
+ * rigs…) are counted as unconsumed instead of failing the render. R06
+ * wiring: fog lanes resolve through the merged fog+cinematic registry and
+ * are consumed by merging the sampled overlay onto the applied document's
+ * presentation fog record (`mergeOrderedFogOverlay`), so the capture rig
+ * resolves animated fog exactly like committed fog; every other
+ * extension destination still falls through to `applyPropertyOverlay`'s
+ * unsupported report. Frame-only requests merge every clip in document
+ * order (later clips win per lane); named clips sample exactly that clip.
+ * Material overlays rewrite fresh material records on a cloned document
+ * so resolvers/render-keys see ordinary edits; node-hidden groups expand
+ * to their descendant parts. The base document is never mutated.
+ */
+function propertyApplicationForRequest(
+  document: ProjectDocument,
+  request: SceneRenderRequest,
+): PropertyApplicationForRequest {
+  const frame = request.frame
+  const identity = (): PropertyApplicationForRequest => ({
+    document,
+    hiddenPartIds: new Set<string>(),
+    report: null,
+  })
+  if (frame === undefined) return identity()
+  // R07+R10+R09 wiring: the merged contact-AO registry (built-ins +
+  // fog + cinematic + local fog + seeded particles + contact AO)
+  // threads vfx volume lanes, vfx emitter lanes, project tier lanes
+  // and contact-AO project lanes through the same sampler;
+  // evaluateClipLightRig-style light lanes stay unconsumed here
+  // exactly as before. `targetExists` resolves any `vfx` id at the
+  // lane layer (volume ids and emitter ids alike); unknown
+  // volume/emitter ids are then ignored by their merges and
+  // reported unsupported below, never silently dropped. Contact-AO
+  // material lanes are harvested and reported unsupported (material
+  // override feeding is deferred like the cinematic override — see
+  // evidence 3.25), never silently dropped.
+  const registry = MERGED_CONTACT_AO_PROPERTY_REGISTRY
+  const sampleOptions = {
+    registry,
+    targetExists: (targetKind: string) => targetKind === 'vfx',
+  } as const
+  const builtinClip = (clip: ProjectDocument['clips'][number]) => {
+    const lanes = (clip.propertyTracks ?? []).filter(
+      (lane) =>
+        propertyDescriptorFor(lane.targetKind, lane.property, registry) !==
+        undefined,
+    )
+    return {
+      clip: { ...clip, propertyTracks: lanes },
+      unconsumed: (clip.propertyTracks ?? []).length - lanes.length,
+    }
+  }
+  let overlay: SampledPropertyOverlay
+  let unconsumedLaneCount = 0
+  if (request.clipId !== undefined) {
+    const clip = document.clips.find((c) => c.id === request.clipId)
+    if (clip === undefined) return identity()
+    const builtin = builtinClip(clip)
+    unconsumedLaneCount = builtin.unconsumed
+    // M06: clipPropertyOverlay composes ordered property layers over the
+    // base overlay through the same registry/targetExists options.
+    overlay = clipPropertyOverlay(document, builtin.clip, frame, sampleOptions)
+  } else {
+    const merged = new Map<string, SampledPropertyOverlay['values'][number]>()
+    for (const clip of document.clips) {
+      const builtin = builtinClip(clip)
+      unconsumedLaneCount += builtin.unconsumed
+      for (const entry of clipPropertyOverlay(
+        document,
+        builtin.clip,
+        frame,
+        sampleOptions,
+      ).values) {
+        merged.set(JSON.stringify([entry.targetKind, entry.targetId, entry.property]), entry)
+      }
+    }
+    overlay = { frame, values: [...merged.values()] }
+  }
+  // R06 wiring: fog lanes are consumed here (merged onto the applied
+  // document's presentation record below), never by the generic overlay
+  // applier, whose destinations do not include fog.
+  const fogProperties = new Set<string>(ORDERED_FOG_PROJECT_LANE_PROPERTIES)
+  const fogValues = overlay.values.filter(
+    (entry) =>
+      entry.targetKind === 'project' && fogProperties.has(entry.property),
+  )
+  // R07 wiring: local-fog lanes split out the same way — project
+  // tier lanes plus per-volume `vfx` lanes — and merge onto the
+  // applied document's local-fog config below. Unknown volume ids
+  // are ignored by the merge and reported unsupported (never
+  // silently dropped), per `localFogUnknownVolumeIds`.
+  const localFogProjectProperties = new Set<string>(
+    LOCAL_FOG_PROJECT_LANE_PROPERTIES,
+  )
+  const localFogVolumeProperties = new Set<string>(
+    LOCAL_FOG_VOLUME_LANE_PROPERTIES,
+  )
+  const isLocalFogValue = (entry: SampledPropertyOverlay['values'][number]) =>
+    (entry.targetKind === 'project' &&
+      localFogProjectProperties.has(entry.property)) ||
+    (entry.targetKind === 'vfx' &&
+      localFogVolumeProperties.has(entry.property))
+  const localFogValues = overlay.values.filter(isLocalFogValue)
+  // R10 wiring: seeded-particle lanes split out the same way — project
+  // lanes plus per-emitter `vfx` lanes — and merge onto the applied
+  // document's seeded-particle config below. Unknown emitter ids are
+  // ignored by the merge and reported unsupported (never silently
+  // dropped), per `seededParticleUnknownEmitterIds`.
+  const seededProjectProperties = new Set<string>(
+    SEEDED_PARTICLE_PROJECT_LANE_PROPERTIES,
+  )
+  const seededEmitterProperties = new Set<string>(
+    SEEDED_PARTICLE_EMITTER_LANE_PROPERTIES,
+  )
+  const isSeededParticleValue = (entry: SampledPropertyOverlay['values'][number]) =>
+    (entry.targetKind === 'project' &&
+      seededProjectProperties.has(entry.property)) ||
+    (entry.targetKind === 'vfx' &&
+      seededEmitterProperties.has(entry.property))
+  const seededParticleValues = overlay.values.filter(isSeededParticleValue)
+  // R09 wiring: contact-AO project lanes split out the same way (merge
+  // onto the applied presentation record below); per-material contact
+  // lanes are split out too but reported unsupported (deferred above).
+  const contactAOProjectProperties = new Set<string>(
+    CONTACT_AO_PROJECT_LANE_PROPERTIES,
+  )
+  const contactAOMaterialProperties = new Set<string>(
+    CONTACT_AO_MATERIAL_LANE_PROPERTIES,
+  )
+  const isContactAOProjectValue = (entry: SampledPropertyOverlay['values'][number]) =>
+    entry.targetKind === 'project' && contactAOProjectProperties.has(entry.property)
+  const isContactAOMaterialValue = (entry: SampledPropertyOverlay['values'][number]) =>
+    entry.targetKind === 'material' && contactAOMaterialProperties.has(entry.property)
+  const contactAOValues = overlay.values.filter(isContactAOProjectValue)
+  const contactAOMaterialValues = overlay.values.filter(isContactAOMaterialValue)
+  const restValues = overlay.values.filter(
+    (entry) =>
+      (entry.targetKind !== 'project' || !fogProperties.has(entry.property)) &&
+      !isLocalFogValue(entry) &&
+      !isSeededParticleValue(entry) &&
+      !isContactAOProjectValue(entry) &&
+      !isContactAOMaterialValue(entry),
+  )
+  const applied = applyPropertyOverlay(document, { frame, values: restValues })
+  let appliedDocument = applied.document
+  let fogAppliedCount = 0
+  if (fogValues.length > 0) {
+    const mergedFog = mergeOrderedFogOverlay(
+      appliedDocument.presentation?.orderedFog as
+        | ViewportOrderedFogRecord
+        | undefined,
+      { frame, values: fogValues },
+    )
+    if (mergedFog !== null) {
+      fogAppliedCount = fogValues.length
+      appliedDocument = {
+        ...appliedDocument,
+        presentation: {
+          ...appliedDocument.presentation,
+          orderedFog: mergedFog as unknown as OrderedFogRecord,
+        },
+      }
+    }
+  }
+  let localFogAppliedCount = 0
+  const localFogUnsupported: ScenePropertyOverlayReport['unsupported'] = []
+  if (localFogValues.length > 0) {
+    const baseConfig = appliedDocument.presentation?.localFogVolumes as
+      | ViewportLocalFogVolumesConfig
+      | undefined
+    const mergedLocalFog = mergeLocalFogOverlay(baseConfig, {
+      frame,
+      values: localFogValues,
+    })
+    if (mergedLocalFog !== null) {
+      const unknownIds = new Set(
+        localFogUnknownVolumeIds(baseConfig, { frame, values: localFogValues }),
+      )
+      for (const entry of localFogValues) {
+        if (entry.targetKind === 'vfx' && unknownIds.has(entry.targetId)) {
+          localFogUnsupported.push({
+            targetKind: entry.targetKind,
+            targetId: entry.targetId,
+            property: entry.property,
+            overlayDestination: entry.overlayDestination,
+            reason: `unknown local fog volume "${entry.targetId}"`,
+          })
+        } else {
+          localFogAppliedCount += 1
+        }
+      }
+      appliedDocument = {
+        ...appliedDocument,
+        presentation: {
+          ...appliedDocument.presentation,
+          localFogVolumes: mergedLocalFog as unknown as LocalFogVolumesConfig,
+        },
+      }
+    }
+  }
+  let seededParticleAppliedCount = 0
+  const seededParticleUnsupported: ScenePropertyOverlayReport['unsupported'] = []
+  if (seededParticleValues.length > 0) {
+    const baseConfig = appliedDocument.presentation?.seededParticles as
+      | ViewportSeededParticlesConfig
+      | undefined
+    const mergedSeeded = mergeSeededParticleOverlay(baseConfig, {
+      frame,
+      values: seededParticleValues,
+    })
+    if (mergedSeeded !== null) {
+      const unknownIds = new Set(
+        seededParticleUnknownEmitterIds(baseConfig, {
+          frame,
+          values: seededParticleValues,
+        }),
+      )
+      for (const entry of seededParticleValues) {
+        if (entry.targetKind === 'vfx' && unknownIds.has(entry.targetId)) {
+          seededParticleUnsupported.push({
+            targetKind: entry.targetKind,
+            targetId: entry.targetId,
+            property: entry.property,
+            overlayDestination: entry.overlayDestination,
+            reason: `unknown seeded particle emitter "${entry.targetId}"`,
+          })
+        } else {
+          seededParticleAppliedCount += 1
+        }
+      }
+      appliedDocument = {
+        ...appliedDocument,
+        presentation: {
+          ...appliedDocument.presentation,
+          seededParticles: mergedSeeded as unknown as SeededParticlesConfig,
+        },
+      }
+    }
+  }
+  let contactAOAppliedCount = 0
+  if (contactAOValues.length > 0) {
+    const baseConfig = appliedDocument.presentation?.contactAO as
+      | ViewportContactAORecord
+      | undefined
+    const mergedContactAO = mergeContactAOOverlay(baseConfig, {
+      frame,
+      values: contactAOValues,
+    })
+    if (mergedContactAO !== null) {
+      contactAOAppliedCount = contactAOValues.length
+      appliedDocument = {
+        ...appliedDocument,
+        presentation: {
+          ...appliedDocument.presentation,
+          contactAO: mergedContactAO as unknown as NonNullable<
+            ProjectDocument['presentation']
+          >['contactAO'],
+        },
+      }
+    }
+  }
+  const contactAOMaterialUnsupported: ScenePropertyOverlayReport['unsupported'] =
+    contactAOMaterialValues.map((entry) => ({
+      targetKind: entry.targetKind,
+      targetId: entry.targetId,
+      property: entry.property,
+      overlayDestination: entry.overlayDestination,
+      reason: `contact AO material lane for "${entry.targetId}" is not consumed by captures yet (material override feeding deferred)`,
+    }))
+  const hiddenPartIds = new Set<string>()
+  const groupIds = new Set(document.groups.map((g) => g.id))
+  for (const nodeId of applied.hiddenNodeIds) {
+    if (groupIds.has(nodeId)) {
+      for (const partId of collectGroupPartIds(document, nodeId)) hiddenPartIds.add(partId)
+    } else {
+      hiddenPartIds.add(nodeId)
+    }
+  }
+  const report: ScenePropertyOverlayReport | null =
+    overlay.values.length === 0 && unconsumedLaneCount === 0
+      ? null
+      : {
+          frame,
+          appliedCount:
+            applied.applied.length +
+            fogAppliedCount +
+            localFogAppliedCount +
+            seededParticleAppliedCount +
+            contactAOAppliedCount,
+          hiddenNodeIds: [...applied.hiddenNodeIds],
+          unsupported: [
+            ...applied.unsupported.map((u) => ({ ...u })),
+            ...localFogUnsupported,
+            ...seededParticleUnsupported,
+            ...contactAOMaterialUnsupported,
+          ],
+          unconsumedLaneCount,
+        }
+  return { document: appliedDocument, hiddenPartIds, report }
 }
 
 /**
@@ -3604,7 +4246,7 @@ function prepareContactSheetCells(
       }
       let resolved: ReturnType<typeof resolveSequenceCamera>
       try {
-        resolved = resolveSequenceCamera(document, clip, cellFrame)
+        resolved = resolveSequenceCamera(document, clip, cellFrame, documentClipCameraOptions(document, clip))
       } catch (error) {
         throw new SceneRenderError(
           'invalid-arguments',
@@ -3685,7 +4327,15 @@ function prepareContactSheetCells(
           `render_scene.views[${index}].frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
         )
       }
-      const sample = sampleClipCamera(document, clip, record.id, cellFrame)
+      // 1.17: rigs/routes/constraints from the document drive the
+      // animated camera exactly like live sampling (no rigs → keys).
+      const sample = sampleClipCameraWithRigs(
+        document,
+        clip,
+        record.id,
+        cellFrame,
+        documentClipCameraOptions(document, clip),
+      )
       if (sample === null) {
         throw new SceneRenderError(
           'invalid-arguments',
@@ -4309,6 +4959,11 @@ export async function renderScenePng(
     if (clip !== undefined) document = evaluateTextureKeys(document, clip, request.frame)
   }
   const poseOverrides = clipPoseOverrides(document, request)
+  // Typed property lanes (M03): sample and apply onto a cloned document for
+  // this render only (base document/revision untouched). Identity when the
+  // request names no frame/clip lanes.
+  const propertyApplication = propertyApplicationForRequest(document, request)
+  document = propertyApplication.document
   const singleGifPlan = request.clipId !== undefined && options.omitShotPlan !== true
     ? planShotExportForRequest(document, request)
     : undefined
@@ -4342,7 +4997,7 @@ export async function renderScenePng(
       )
     }
   } else {
-    framingBounds = visiblePosedBounds(document, new Set<string>(), poseOverrides)
+    framingBounds = visiblePosedBounds(document, propertyApplication.hiddenPartIds, poseOverrides)
     if (framingBounds === null) {
       throw new SceneRenderError(
         'empty-scene',
@@ -4490,7 +5145,15 @@ export async function renderScenePng(
           `render_scene.frame must be an integer from 0 to ${clip.endFrame} for clip "${clip.id}".`,
         )
       }
-      const sample = sampleClipCamera(document, clip, record.id, frame)
+      // 1.17: rigs/routes/constraints from the document drive the
+      // animated camera exactly like live sampling (no rigs → keys).
+      const sample = sampleClipCameraWithRigs(
+        document,
+        clip,
+        record.id,
+        frame,
+        documentClipCameraOptions(document, clip),
+      )
       if (sample === null) {
         throw new SceneRenderError(
           'invalid-arguments',
@@ -4506,7 +5169,8 @@ export async function renderScenePng(
         cameraId: record.id,
         clipId: clip.id,
         frame,
-        source: 'keys',
+        // R2: honest source labelling when a rig drove the sample.
+        source: 'rigId' in sample && sample.rigId !== undefined ? 'rig' : 'keys',
       }
     } else {
       explicitCamera = {
@@ -4554,7 +5218,7 @@ export async function renderScenePng(
     }
     let resolved: ReturnType<typeof resolveSequenceCamera>
     try {
-      resolved = resolveSequenceCamera(document, clip, frame)
+      resolved = resolveSequenceCamera(document, clip, frame, documentClipCameraOptions(document, clip))
     } catch (error) {
       throw new SceneRenderError(
         'invalid-arguments',
@@ -4569,6 +5233,7 @@ export async function renderScenePng(
       cameraId: resolved.cameraId,
       cutFrame: resolved.cutFrame,
       animated: resolved.animated,
+      ...(resolved.rigId === undefined ? {} : { rigId: resolved.rigId }),
     }
   }
   if (
@@ -4706,6 +5371,14 @@ export async function renderScenePng(
         .filter((partId) => !keptPartIds.has(partId)),
     )
     isolatedNodeIds = [...request.isolateNodeIds]
+  }
+  // Node-hidden property lanes hide parts from the capture on top of any
+  // isolation set (M03); framing above already excluded them.
+  if (propertyApplication.hiddenPartIds.size > 0) {
+    snapshotHiddenPartIds = new Set([
+      ...snapshotHiddenPartIds,
+      ...propertyApplication.hiddenPartIds,
+    ])
   }
 
   let frame: TurntableFrame
@@ -4966,6 +5639,9 @@ export async function renderScenePng(
     ...(sequenceCamera === undefined ? {} : { sequenceCamera }),
     ...(seam === undefined ? {} : { seam }),
     ...(isolatedNodeIds === undefined ? {} : { isolatedNodeIds }),
+    ...(propertyApplication.report === null
+      ? {}
+      : { propertyOverlay: propertyApplication.report }),
     ...(fixedCamera !== undefined && resolvedCameraId !== undefined
       ? { cameraId: resolvedCameraId }
       : {}),
@@ -5006,6 +5682,9 @@ function computePreparedCellMetadata(
 ) {
   const cellRequest = prepared.cellRequest
   const poseOverrides = clipPoseOverrides(document, cellRequest)
+  // M03 parity: shot-plan framing excludes the same lane-hidden parts the
+  // renderer hides (materials do not affect bounds).
+  const cellPropertyApplication = propertyApplicationForRequest(document, cellRequest)
   const padding = cellRequest.padding ?? DEFAULT_SCENE_RENDER_PADDING
   const zoom = cellRequest.zoom ?? DEFAULT_SCENE_RENDER_ZOOM
   const hasTargets = (cellRequest.targetPartIds?.length ?? 0)
@@ -5025,7 +5704,7 @@ function computePreparedCellMetadata(
       )
     }
   } else {
-    framingBounds = visiblePosedBounds(document, new Set<string>(), poseOverrides)
+    framingBounds = visiblePosedBounds(document, cellPropertyApplication.hiddenPartIds, poseOverrides)
     if (framingBounds === null) {
       throw new SceneRenderError(
         'empty-scene',
