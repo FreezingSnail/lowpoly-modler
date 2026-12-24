@@ -262,6 +262,33 @@
         "nextCursor": null
       }
     },
+    "scoped-diagnostics": {
+      "query": {
+        "kind": "scoped-diagnostics",
+        "includeFragile": false,
+        "maxEvents": 8
+      },
+      "result": {
+        "kind": "scoped-diagnostics",
+        "revision": 3,
+        "rows": [],
+        "total": 0,
+        "counts": {
+          "total": 0,
+          "byClass": {},
+          "bySource": {},
+          "intentionalCount": 0,
+          "defectCount": 0
+        },
+        "coverage": {
+          "status": "complete",
+          "incompleteReasons": []
+        },
+        "cameraKey": "cam-00000000",
+        "cacheKey": "diag-00000000",
+        "nextCursor": null
+      }
+    },
     "shared-rig": {
       "query": { "kind": "shared-rig" },
       "result": {
@@ -792,10 +819,63 @@
         "nextCursor": null
       }
     },
+    "cinematic-bindings": {
+      "query": { "kind": "cinematic-bindings" },
+      "result": {
+        "kind": "cinematic-bindings",
+        "revision": 0,
+        "matchCount": 0,
+        "totals": {
+          "partCount": 3,
+          "groupCount": 9,
+          "clipCount": 1,
+          "annotatedNodeCount": 0,
+          "invalidAnnotationCount": 0
+        },
+        "items": [],
+        "unresolvedReferences": [],
+        "unresolvedReferencesTruncated": false,
+        "ambiguities": [],
+        "nextCursor": null
+      }
+    },
+    "cinematic-plan": {
+      "query": { "kind": "cinematic-plan", "action": "catalog" },
+      "result": {
+        "kind": "cinematic-plan",
+        "action": "catalog",
+        "revision": 0,
+        "operations": [
+          {
+            "name": "animate-material-property",
+            "version": 1,
+            "ownerRole": "sequence-director",
+            "authorizedRoles": ["sequence-director"],
+            "commandTypes": ["set-property-key", "replace-property-keys", "delete-property-key", "delete-property-track"],
+            "available": true,
+            "unavailableReason": null
+          }
+        ],
+        "plan": null,
+        "handle": null,
+        "state": null,
+        "reconcile": null,
+        "execution": null
+      }
+    },
     "materials": {
       "query": { "kind": "materials" },
       "result": {
         "kind": "materials",
+        "revision": 3,
+        "items": [],
+        "nextCursor": null
+      }
+    },
+    "cinematic-records": {
+      "query": { "kind": "cinematic-records" },
+      "result": {
+        "kind": "cinematic-records",
         "revision": 3,
         "items": [],
         "nextCursor": null
@@ -1864,6 +1944,37 @@
             "preservedKeyCount": 0
           }
         }
+      }
+    },
+    "shot-regions": {
+      "query": {
+        "kind": "shot-regions",
+        "clipId": "clip-idle"
+      },
+      "result": {
+        "kind": "shot-regions",
+        "revision": 3,
+        "clipId": "clip-idle",
+        "endFrame": 24,
+        "fps": 24,
+        "items": [
+          {
+            "type": "shot",
+            "shotId": null,
+            "derivedId": "shot-0",
+            "index": 0,
+            "name": null,
+            "groupId": null,
+            "cameraId": null,
+            "startFrame": 0,
+            "endFrameExclusive": 24,
+            "implicit": true,
+            "empty": false
+          }
+        ],
+        "totalShotCount": 1,
+        "totalMarkerCount": 0,
+        "nextCursor": null
       }
     }
   }

@@ -630,7 +630,7 @@ describe('generated MCP apply_edits schema', () => {
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
     const commands = apply.inputSchema.properties as Record<string, any>
-    expect(commands.commands.items.properties.type.enum).toHaveLength(137)
+    expect(commands.commands.items.properties.type.enum).toHaveLength(158)
     expect(commands.commands.items.properties.type.enum).toContain(
       'create-shape',
     )
@@ -654,7 +654,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 135 defs', () => {    const schema = generatedSchema()
+  it('is the full published apply schema, envelope and all 170 defs', () => {    const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
     // The published catalog's apply_edits.inputSchema is exactly the
@@ -677,7 +677,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 123 command defs, in declaration order after the shared set.
+    // 12 shared defs + 158 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -725,6 +725,16 @@ describe('generated MCP apply_edits schema', () => {
       'set-key',
       'move-key',
       'delete-key',
+      'set-property-key',
+      'replace-property-keys',
+      'delete-property-key',
+      'delete-property-track',
+      'create-lamp',
+      'patch-lamp',
+      'attach-lamp',
+      'aim-lamp',
+      'convert-legacy-light',
+      'delete-lamp',
       'make-face-paintable',
       'draw-face-shape',
       'set-group-pivot',
@@ -834,6 +844,17 @@ describe('generated MCP apply_edits schema', () => {
       'delete-camera-key',
       'bind-camera',
       'detach-camera',
+      'remap-clip-time',
+      'create-bezier-route',
+      'modify-bezier-route',
+      'delete-bezier-route',
+      'create-path-constraint',
+      'modify-path-constraint',
+      'delete-path-constraint',
+      'create-camera-rig',
+      'modify-camera-rig',
+      'delete-camera-rig',
+      'bake-camera-rig',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -2426,6 +2447,190 @@ describe('generated MCP apply_edits schema', () => {
           clipId: 'clip-idle',
           frame: 12,
         },
+        {
+          type: 'set-property-key',
+          clipId: 'clip-idle',
+          targetKind: 'material',
+          targetId: 'mat-eye',
+          property: 'emissiveStrength',
+          frame: 12,
+          value: 1.5,
+        },
+        {
+          type: 'replace-property-keys',
+          clipId: 'clip-idle',
+          targetKind: 'material',
+          targetId: 'mat-eye',
+          property: 'emissiveStrength',
+          keys: [{ frame: 6, value: 1 }],
+        },
+        {
+          type: 'delete-property-key',
+          clipId: 'clip-idle',
+          targetKind: 'material',
+          targetId: 'mat-eye',
+          property: 'emissiveStrength',
+          frame: 6,
+        },
+        {
+          type: 'delete-property-track',
+          clipId: 'clip-idle',
+          targetKind: 'material',
+          targetId: 'mat-eye',
+          property: 'emissiveStrength',
+        },
+        {
+          type: 'create-lamp',
+          kind: 'spot',
+        },
+        {
+          type: 'patch-lamp',
+          lampId: 'lamp-demo',
+          intensity: 2,
+        },
+        {
+          type: 'attach-lamp',
+          lampId: 'lamp-demo',
+          parentNodeId: null,
+        },
+        {
+          type: 'aim-lamp',
+          lampId: 'lamp-demo',
+          aimTargetNodeId: null,
+        },
+        {
+          type: 'convert-legacy-light',
+          legacyId: 'legacy-1',
+        },
+        {
+          type: 'delete-lamp',
+          lampId: 'lamp-demo',
+        },
+        {
+          type: 'remap-clip-time',
+          clipId: 'clip-idle',
+          operation: {
+            kind: 'stretch-interval',
+            startFrame: 48,
+            endFrameExclusive: 120,
+            durationFrames: 168,
+          },
+          scope: { kind: 'selected', laneIds: ['pose:part-door'] },
+          lockedLaneIds: ['camera:camera-hero'],
+          dryRun: true,
+        },
+        {
+          type: 'remap-clip-time',
+          clipId: 'clip-idle',
+          operation: { kind: 'convert-fps', targetFps: 60 },
+        },
+        {
+          type: 'create-bezier-route',
+          route: {
+            version: 1,
+            id: 'route-demo',
+            name: 'Route Demo',
+            closed: false,
+            space: 'world',
+            anchors: [
+              {
+                id: 'a0',
+                position: { x: 0, y: 0, z: 0 },
+                handleIn: { x: -1, y: 0, z: 0 },
+                handleOut: { x: 1, y: 0, z: 0 },
+              },
+              {
+                id: 'a1',
+                position: { x: 3, y: 0, z: 0 },
+                handleIn: { x: 2, y: 0, z: 0 },
+                handleOut: { x: 4, y: 0, z: 0 },
+              },
+            ],
+          },
+        },
+        {
+          type: 'modify-bezier-route',
+          routeId: 'route-demo',
+          route: {
+            version: 1,
+            id: 'route-demo',
+            name: 'Route Demo Renamed',
+            closed: false,
+            space: 'world',
+            anchors: [
+              {
+                id: 'a0',
+                position: { x: 0, y: 0, z: 0 },
+                handleIn: { x: -1, y: 0, z: 0 },
+                handleOut: { x: 1, y: 0, z: 0 },
+              },
+              {
+                id: 'a1',
+                position: { x: 3, y: 0, z: 0 },
+                handleIn: { x: 2, y: 0, z: 0 },
+                handleOut: { x: 4, y: 0, z: 0 },
+              },
+            ],
+          },
+        },
+        { type: 'delete-bezier-route', routeId: 'route-demo' },
+        {
+          type: 'create-path-constraint',
+          constraint: {
+            version: 1,
+            id: 'constraint-demo',
+            subjectId: 'part-door',
+            pathRouteId: 'route-demo',
+            pathEndFrame: 48,
+            attitude: 'keep',
+          },
+        },
+        {
+          type: 'modify-path-constraint',
+          constraintId: 'constraint-demo',
+          constraint: {
+            version: 1,
+            id: 'constraint-demo',
+            subjectId: 'part-door',
+            pathRouteId: 'route-demo',
+            pathEndFrame: 96,
+            attitude: 'keep',
+          },
+        },
+        { type: 'delete-path-constraint', constraintId: 'constraint-demo' },
+        {
+          type: 'create-camera-rig',
+          rig: {
+            version: 1,
+            id: 'rig-demo',
+            cameraId: 'cam-hero',
+            profile: 'look-at',
+            startFrame: 0,
+            endFrame: 48,
+            position: { kind: 'saved' },
+            aim: { kind: 'world', point: { x: 0, y: 0, z: 0 } },
+            lens: { kind: 'saved' },
+            shift: { kind: 'saved' },
+          },
+        },
+        {
+          type: 'modify-camera-rig',
+          rigId: 'rig-demo',
+          rig: {
+            version: 1,
+            id: 'rig-demo',
+            cameraId: 'cam-hero',
+            profile: 'look-at',
+            startFrame: 0,
+            endFrame: 96,
+            position: { kind: 'saved' },
+            aim: { kind: 'world', point: { x: 0, y: 0, z: 0 } },
+            lens: { kind: 'saved' },
+            shift: { kind: 'saved' },
+          },
+        },
+        { type: 'delete-camera-rig', rigId: 'rig-demo' },
+        { type: 'bake-camera-rig', rigId: 'rig-demo', clipId: 'clip-idle' },
       ],
     }
     // The demo assemblage exceeds the 64-command envelope (one entry per
@@ -2436,7 +2641,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 137
+    // The generated catalog describes the same batch: the demo covers all 158
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

@@ -188,7 +188,9 @@
  */
 
 import {
+  MAX_LOCAL_FOG_VOLUMES,
   MAX_POINT_LIGHTS,
+  MAX_SEEDED_PARTICLE_EMITTERS,
   MAX_SHEET_LAYOUT_REGIONS,
   validateAssetProfile,
   validateExtrasRecord,
@@ -201,15 +203,40 @@ import {
   type AmbientPresentationLight,
   type CameraBindingRecord,
   type CameraFramingShift,
+  type CinematicToneRecord,
   type DirectionalPresentationLight,
   type GrainRecord,
+  type ContactAORecord,
+  type LocalFogVolumesConfig,
+  type OrderedFogRecord,
   type PointLightRecord,
+  type SeededParticlesConfig,
   type Vec3,
 } from '../editor/document'
-import { ANIMATION_FPS } from '../editor/animationTypes'
+import { ANIMATION_FPS, type ClipFps } from '../editor/animationTypes'
 import type { ViewportStatsInspectionResult } from '../viewport/viewportFrameReceipt'
+import {
+  validateBezierPathRecord,
+  type BezierPathRecord,
+} from '../editor/bezierRoutes'
+import { validatePathConstraintRecord } from '../editor/pathConstraints'
+import type { PathConstraintRecord } from '../editor/pathConstraints'
+import { validateCameraRigRecord } from '../editor/cameraRigs'
+import type { CameraRigRecord } from '../editor/cameraRigs'
 
 export type { ViewportStatsInspectionResult } from '../viewport/viewportFrameReceipt'
+
+import type { CinematicBindingDiscovery } from './cinematicBindings'
+
+export type { CinematicBindingDiscovery }
+
+import type {
+  CinematicOperationInfo,
+  CinematicPlan,
+  CinematicPlanConflict,
+  CinematicPlanSplit,
+  CinematicReconcileResult,
+} from './cinematicPlanner'
 
 import type {
   BulkPartScope,
@@ -270,8 +297,10 @@ import { validateSubdivideSegments } from '../editor/procedural/subdividePart'
 import { validateShellThickness } from '../editor/procedural/shellPart'
 import { validateAnnularContour } from '../editor/procedural/annularSector'
 import {
+  validateConformAnchorTriangleIndex,
   validateConformDirection,
   validateConformMaxDistance,
+  validateConformNormalOffset,
 } from '../editor/procedural/conformPart'
 import { MAX_BRIDGE_LOOP, MIN_BRIDGE_LOOP } from '../editor/procedural/bridgeLoops'
 import { isValidSharedRigName } from '../editor/sharedRig'
@@ -423,6 +452,35 @@ import {
   CAMERA_KEY_COORDINATE_SPACE_VALUES,
   DELETE_CLIP_DECLARATION,
   DELETE_KEY_DECLARATION,
+  SET_PROPERTY_KEY_DECLARATION,
+  REPLACE_PROPERTY_KEYS_DECLARATION,
+  DELETE_PROPERTY_KEY_DECLARATION,
+  DELETE_PROPERTY_TRACK_DECLARATION,
+  REMAP_CLIP_TIME_DECLARATION,
+  TIME_REMAP_OPERATION_KIND_VALUES,
+  TIME_REMAP_FPS_VALUES,
+  TIME_REMAP_SCOPE_KIND_VALUES,
+  MAX_TIME_REMAP_LANE_IDS,
+  CREATE_LAMP_DECLARATION,
+  PATCH_LAMP_DECLARATION,
+  ATTACH_LAMP_DECLARATION,
+  AIM_LAMP_DECLARATION,
+  CONVERT_LEGACY_LIGHT_DECLARATION,
+  DELETE_LAMP_DECLARATION,
+  CREATE_BEZIER_ROUTE_DECLARATION,
+  MODIFY_BEZIER_ROUTE_DECLARATION,
+  DELETE_BEZIER_ROUTE_DECLARATION,
+  CREATE_PATH_CONSTRAINT_DECLARATION,
+  MODIFY_PATH_CONSTRAINT_DECLARATION,
+  DELETE_PATH_CONSTRAINT_DECLARATION,
+  CREATE_CAMERA_RIG_DECLARATION,
+  MODIFY_CAMERA_RIG_DECLARATION,
+  DELETE_CAMERA_RIG_DECLARATION,
+  BAKE_CAMERA_RIG_DECLARATION,
+  TYPED_LAMP_KIND_VALUES,
+  TYPED_LAMP_PRESET_VALUES,
+  PROPERTY_LANE_TARGET_KINDS,
+  PROPERTY_LANE_NAMES,
   DELETE_PART_DECLARATION,
   DELETE_GROUP_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
@@ -1624,6 +1682,42 @@ export interface SetPresentationCommand {
   defaultCameraId?: string | null
   /** Explicit output named camera id (FL8.4); planner requires an existing record. Null clears. */
   outputCameraId?: string | null
+  /**
+   * Complete seeded-particles config (R10 wiring, formatVersion 41);
+   * the supplied config replaces the whole emitter set, null clears
+   * to no seeded particles. When present, `emitters` holds
+   * 1..{@link MAX_SEEDED_PARTICLE_EMITTERS} records with unique
+   * non-empty ids, mirroring document validation.
+   */
+  seededParticles?: SeededParticlesConfig | null
+  /**
+   * Complete ordered-fog record (R06 wiring, formatVersion 39); the
+   * supplied record replaces the whole profile, null clears to the
+   * legacy shading path. Every field is optional; authored
+   * `farDistance >= clearDistance` is enforced at validation.
+   */
+  orderedFog?: OrderedFogRecord | null
+  /**
+   * Complete local-fog config (R07 wiring, formatVersion 40); the
+   * supplied config replaces the whole volume set, null clears to no
+   * local fog. When present, `volumes` holds 1..4 records with unique
+   * ids and kind/geometry coupling mirroring document validation.
+   */
+  localFogVolumes?: LocalFogVolumesConfig | null
+  /**
+   * Complete contact-AO record (R09 wiring, format 42); the record
+   * replaces the whole profile, null clears to legacy. Every field
+   * is optional. Declaration/Rust-schema registration is the
+   * deferred follow-up recorded in evidence 3.25 (field accepted by
+   * this validator and forwarded wholesale by `liveEditorApi`).
+   */
+  contactAO?: ContactAORecord | null
+  /**
+   * Complete cinematic tone record (R05 wiring, formatVersion 37); the
+   * supplied record replaces the whole profile, null clears to the
+   * legacy shading path. Every field is optional.
+   */
+  cinematicTone?: CinematicToneRecord | null
 }
 
 export interface SetPartCommand {
@@ -1846,6 +1940,330 @@ export interface DeleteKeyCommand {
   nodeId: string
   /** Existing authored frame. */
   frame: number
+}
+
+/**
+ * Target kind of a typed property lane (M03 allowlist; R04 adds
+ * `light`; A5 adds the `project` fog singleton for atmosphere cues).
+ */
+export type PropertyLaneTargetKind = 'node' | 'material' | 'light' | 'project'
+
+/** Allowlisted property names per target kind (M02 registry). */
+export type PropertyLaneName =
+  | 'visible'
+  | 'emissiveStrength'
+  | 'emissive'
+  | 'opacity'
+  | 'tint'
+  | 'enabled'
+  | 'color'
+  | 'intensity'
+  | 'range'
+  | 'innerAngleDegrees'
+  | 'outerAngleDegrees'
+  | 'shadowEnabled'
+  | 'shadowWeight'
+  | 'width'
+  | 'height'
+  | 'fogEnabled'
+  | 'fogDensity'
+  | 'fogHeightDensity'
+  | 'fogClearDistance'
+  | 'fogFarDistance'
+
+/** One absolute typed property value (boolean / finite number / enum string / linear RGB triple). */
+export type PropertyCommandValue =
+  | boolean
+  | number
+  | string
+  | readonly [number, number, number]
+
+/** One authored key in a `replace-property-keys` batch. */
+export interface PropertyCommandKey {
+  frame: number
+  value: PropertyCommandValue
+  easing?: 'linear' | 'eased'
+}
+
+/**
+ * Upsert one typed property key (M03). The lane is identified by
+ * (targetKind, targetId, property) through the allowlist — never an
+ * arbitrary path. Node lanes target `visible`; material lanes target
+ * `emissiveStrength`, `emissive`, `opacity` or `tint`. Values are absolute.
+ */
+export interface SetPropertyKeyCommand {
+  type: 'set-property-key'
+  clipId: string
+  targetKind: PropertyLaneTargetKind
+  targetId: string
+  property: PropertyLaneName
+  frame: number
+  value: PropertyCommandValue
+  easing?: 'linear' | 'eased'
+}
+
+/** Replace every key of one typed property lane (1-1024 distinct frames). */
+export interface ReplacePropertyKeysCommand {
+  type: 'replace-property-keys'
+  clipId: string
+  targetKind: PropertyLaneTargetKind
+  targetId: string
+  property: PropertyLaneName
+  keys: PropertyCommandKey[]
+}
+
+/** Remove one typed property key. */
+export interface DeletePropertyKeyCommand {
+  type: 'delete-property-key'
+  clipId: string
+  targetKind: PropertyLaneTargetKind
+  targetId: string
+  property: PropertyLaneName
+  frame: number
+}
+
+/** Remove a whole typed property lane. */
+export interface DeletePropertyTrackCommand {
+  type: 'delete-property-track'
+  clipId: string
+  targetKind: PropertyLaneTargetKind
+  targetId: string
+  property: PropertyLaneName
+}
+
+/**
+ * One duration-preserving time-remap operation (M04 phase 2; mirrors
+ * `TimeRemapOperation` in `src/editor/timeRemap.ts`). Stretch/insert
+ * frames and durations are source-rate frames: a 4 s extension is 96
+ * frames at 24 fps and 240 at 60 fps.
+ */
+export type TimeRemapCommandOperation =
+  | {
+      kind: 'stretch-interval'
+      /** Interval start `A` (inclusive, >= 0). */
+      startFrame: number
+      /** Interval end `B` (exclusive, > startFrame, within the clip). */
+      endFrameExclusive: number
+      /** New interval duration in source frames (> 0). */
+      durationFrames: number
+    }
+  | {
+      kind: 'insert-gap'
+      /** Insertion point; later times shift by the gap. */
+      atFrame: number
+      /** Added duration in source frames (> 0). */
+      durationFrames: number
+    }
+  | {
+      /** Duration-preserving conversion of the clip clock itself. */
+      kind: 'convert-fps'
+      targetFps: ClipFps
+    }
+
+/**
+ * Explicit lane scope of a remap (mirrors `TimeRemapScope` in the
+ * planner). `selected` is lane-granular — never per-key — and names lane
+ * ids such as `pose:<nodeId>` or `camera:<cameraId>`; the `clip-clock`
+ * lane is always structural. FPS conversion refuses a partial scope.
+ */
+export type TimeRemapCommandScope =
+  | { kind: 'all' }
+  | { kind: 'selected'; laneIds: string[] }
+
+/**
+ * Plan (dry run) or apply one clip time remap (M04 phase 2). The batch
+ * `baseRevision` is the pin. `dryRun: true` is read-only and returns a
+ * bounded {@link TimeRemapDryRunSummary} on the batch result; otherwise
+ * the remap is re-planned in-batch against the working document (never
+ * from a client-supplied plan) and committed as exactly one undo step.
+ */
+export interface RemapClipTimeCommand {
+  type: 'remap-clip-time'
+  /** Exact stored clip id from inspection. */
+  clipId: string
+  operation: TimeRemapCommandOperation
+  /** Lane scope; defaults to all lanes. */
+  scope?: TimeRemapCommandScope
+  /** Planner locks: lane ids that must not move (locked cameras lock natively too). */
+  lockedLaneIds?: string[]
+  /** True plans only (bounded summary, no mutation, no undo entry). */
+  dryRun?: boolean
+}
+
+/** Typed lamp kind on the wire (mirrors R01 `TypedLightKind`). */
+export type LampKind = 'point' | 'spot' | 'directional' | 'rectangular'
+
+/** Named lamp patch presets (mirrors `lampAuthoring.ts`). */
+export type LampPatchPresetName = 'searchlight' | 'lantern' | 'flood' | 'panel'
+
+/** Patch fields shared by create/patch/convert lamp commands (R04). */
+export interface LampPatchFields {
+  preset?: LampPatchPresetName
+  name?: string
+  enabled?: boolean
+  /** Linear intensity multiplier, finite and >= 0. */
+  intensity?: number
+  /** Authored sRGB colour bytes [r,g,b] integers 0-255. */
+  color?: readonly [number, number, number]
+  /** Cutoff range in meters, finite and > 0 (not directional). */
+  range?: number
+  /** Spot inner cone half-angle in degrees. */
+  innerAngleDegrees?: number
+  /** Spot outer cone half-angle in degrees. */
+  outerAngleDegrees?: number
+  /** Rectangular emitter width in meters, finite and > 0. */
+  width?: number
+  /** Rectangular emitter height in meters, finite and > 0. */
+  height?: number
+  shadowEnabled?: boolean
+  /** Shadow weight in [0,1]. */
+  shadowWeight?: number
+}
+
+/**
+ * Create one typed cinematic lamp (R04). Kind defaults fill omitted
+ * fields; `preserveWorld` (or any world pose field) derives the local
+ * pose through the sampled parent inverse.
+ */
+export interface CreateLampCommand extends LampPatchFields {
+  type: 'create-lamp'
+  /** Explicit stable lamp id; omitted allocates the next `${kind}-N`. */
+  lampId?: string
+  kind: LampKind
+  /** Parent part/group id, or null/absent for world space. */
+  parentNodeId?: string | null
+  position?: Vec3
+  rotation?: Quaternion
+  /** Aim target node id, or null/absent for free rotation. */
+  aimTargetNodeId?: string | null
+  aimOffset?: Vec3
+  preserveWorld?: boolean
+  worldPosition?: Vec3
+  worldRotation?: Quaternion
+}
+
+/**
+ * Persist one M08 Bézier route record (1.17 repair R1). The record
+ * payload is validated semantically by the editor route validator at
+ * shape validation and again on apply.
+ */
+export interface CreateBezierRouteCommand {
+  type: 'create-bezier-route'
+  route: BezierPathRecord
+}
+
+/** Whole-record replace of one persisted route (R1). */
+export interface ModifyBezierRouteCommand {
+  type: 'modify-bezier-route'
+  routeId: string
+  route: BezierPathRecord
+}
+
+/** Remove one persisted route; referenced routes refuse (R1). */
+export interface DeleteBezierRouteCommand {
+  type: 'delete-bezier-route'
+  routeId: string
+}
+
+/** Persist one M09 path constraint record (R1). */
+export interface CreatePathConstraintCommand {
+  type: 'create-path-constraint'
+  constraint: PathConstraintRecord
+}
+
+/** Whole-record replace of one persisted constraint (R1). */
+export interface ModifyPathConstraintCommand {
+  type: 'modify-path-constraint'
+  constraintId: string
+  constraint: PathConstraintRecord
+}
+
+/** Remove one persisted constraint record (R1). */
+export interface DeletePathConstraintCommand {
+  type: 'delete-path-constraint'
+  constraintId: string
+}
+
+/** Persist one M10 camera rig record (R1). */
+export interface CreateCameraRigCommand {
+  type: 'create-camera-rig'
+  rig: CameraRigRecord
+}
+
+/** Whole-record replace of one persisted rig (R1). */
+export interface ModifyCameraRigCommand {
+  type: 'modify-camera-rig'
+  rigId: string
+  rig: CameraRigRecord
+}
+
+/** Remove one persisted rig record (R1). */
+export interface DeleteCameraRigCommand {
+  type: 'delete-camera-rig'
+  rigId: string
+}
+
+/** Bake one persisted rig to ordinary camera keys in one undo step (R1). */
+export interface BakeCameraRigCommand {
+  type: 'bake-camera-rig'
+  rigId: string
+  /** Defaults to the rig clipId scope; required for unscoped rigs. */
+  clipId?: string
+  confirmReplace?: boolean
+}
+
+/** Patch one typed lamp by stable id (R04); preset merges under fields. */
+export interface PatchLampCommand extends LampPatchFields {
+  type: 'patch-lamp'
+  lampId: string
+  aimTargetNodeId?: string | null
+  aimOffset?: Vec3 | null
+  position?: Vec3
+  rotation?: Quaternion
+}
+
+/** Reparent one typed lamp, preserving its world pose by default (R04). */
+export interface AttachLampCommand {
+  type: 'attach-lamp'
+  lampId: string
+  /** New parent part/group id, or null for world space. */
+  parentNodeId: string | null
+  preserveWorld?: boolean
+}
+
+/** Set or clear the aim target of one typed lamp (R04). */
+export interface AimLampCommand {
+  type: 'aim-lamp'
+  lampId: string
+  aimTargetNodeId: string | null
+  aimOffset?: Vec3
+}
+
+/**
+ * Convert one legacy presentation point light into a typed lamp,
+ * freeing its slot in the same transaction (R04).
+ */
+export interface ConvertLegacyLightCommand extends LampPatchFields {
+  type: 'convert-legacy-light'
+  /** Existing legacy presentation point-light id. */
+  legacyId: string
+  lampId?: string
+  /** Converted kind (default point; spot for a searchlight cone). */
+  kind?: 'point' | 'spot'
+  parentNodeId?: string | null
+  position?: Vec3
+  rotation?: Quaternion
+  aimTargetNodeId?: string | null
+  aimOffset?: Vec3
+  preserveWorld?: boolean
+  worldPosition?: Vec3
+  worldRotation?: Quaternion
+}
+
+/** Delete one typed lamp and its property lanes atomically (R04). */
+export interface DeleteLampCommand {
+  type: 'delete-lamp'
+  lampId: string
 }
 
 /**
@@ -2742,6 +3160,24 @@ export interface ConformPartCommand {
   direction: number
   /** Maximum hit distance in source-local units; finite and > 0. */
   maxDistance: number
+  /**
+   * G4 signed normal offset in source-local units (default 0 = on the
+   * surface): after the axis hit, the vertex shifts along the winning
+   * triangle's winding normal by this signed clearance.
+   */
+  normalOffset?: number
+  /**
+   * G4 saved-anchor gate: the winning hit's index in stored target
+   * face order then triangle order must equal this, otherwise the
+   * command rejects `anchor-changed` atomically.
+   */
+  anchorTriangleIndex?: number
+  /**
+   * G4 front-facing gate: when true, only front-facing triangles
+   * qualify and a nearer back-facing hit within `maxDistance` rejects
+   * `back-facing-hit` instead of tunneling through it.
+   */
+  frontFacingOnly?: boolean
 }
 
 /**
@@ -4993,6 +5429,27 @@ export type EditCommand =
   | SetKeyCommand
   | MoveKeyCommand
   | DeleteKeyCommand
+  | SetPropertyKeyCommand
+  | ReplacePropertyKeysCommand
+  | DeletePropertyKeyCommand
+  | DeletePropertyTrackCommand
+  | RemapClipTimeCommand
+  | CreateLampCommand
+  | PatchLampCommand
+  | AttachLampCommand
+  | AimLampCommand
+  | ConvertLegacyLightCommand
+  | DeleteLampCommand
+  | CreateBezierRouteCommand
+  | ModifyBezierRouteCommand
+  | DeleteBezierRouteCommand
+  | CreatePathConstraintCommand
+  | ModifyPathConstraintCommand
+  | DeletePathConstraintCommand
+  | CreateCameraRigCommand
+  | ModifyCameraRigCommand
+  | DeleteCameraRigCommand
+  | BakeCameraRigCommand
   | MakeFacePaintableCommand
   | DrawFaceShapeCommand
   | DrawFaceShapesCommand
@@ -5172,6 +5629,14 @@ export interface EditBatchAffectedIds {
   textureIds?: string[]
   /** Material ids created, updated or deleted, omitted when none changed. */
   materialIds?: string[]
+  /** Typed lamp ids created, edited or deleted (R04), omitted when none. */
+  lampIds?: string[]
+  /** Bézier route ids created, edited or deleted (R1), omitted when none. */
+  routeIds?: string[]
+  /** Path constraint ids created, edited or deleted (R1), omitted when none. */
+  constraintIds?: string[]
+  /** Camera rig ids created, edited, deleted or baked (R1), omitted when none. */
+  rigIds?: string[]
   /** Camera ids saved by save-camera or camera edits, omitted when none changed. */
   cameraIds?: string[]
   /**
@@ -5265,6 +5730,13 @@ export interface EditBatchSuccess {
    * `includeCompactResult: true`. Omitted for legacy requests.
    */
   compact?: CompactEditBatchResult
+  /**
+   * Bounded dry-run summaries (M04), one per `remap-clip-time` command
+   * with `dryRun: true`, in command order. Present only when a dry run
+   * was planned in this batch; a dry-run-only batch commits nothing (same
+   * revision, no undo entry) and still carries its summaries here.
+   */
+  timeRemapDryRuns?: TimeRemapDryRunSummary[]
 }
 
 /** Why a batch was not applied. */
@@ -6158,6 +6630,12 @@ export interface SpatialPageCursor {
 /** Paged named-materials inspection sorted by id (M5). */
 export interface MaterialsInspectionQuery {
   kind: 'materials'
+  cursor?: SceneInspectionCursor
+}
+
+/** Paged M08/M09/M10 cinematic-records inspection (1.17 repair R1). */
+export interface CinematicRecordsInspectionQuery {
+  kind: 'cinematic-records'
   cursor?: SceneInspectionCursor
 }
 
@@ -7618,6 +8096,443 @@ export interface SkinAuthoringInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+/**
+ * Bounded cinematic-binding discovery (A1, lowpoly-modler-5pss.4.1):
+ * paged, revision-bound resolution of opt-in `modlerCinematic` v1 node
+ * annotations by role, owner, target, cue or fixture semantic id.
+ * Read-only; annotations are inert data here — explicit stable ids in
+ * the rows determine any later writes. A stale `expectedRevision` or
+ * cursor rejects rather than serving a mixed-revision page.
+ */
+export interface CinematicBindingsInspectionQuery {
+  kind: 'cinematic-bindings'
+  /** Exact role text filter. */
+  role?: string
+  /** Exact claimed ownerId (stable node id) filter. */
+  ownerId?: string
+  /** Bindings whose claimed targetIds include this node id. */
+  targetId?: string
+  /** Exact claimed cueId filter. */
+  cueId?: string
+  /** Exact claimed semanticId provenance filter (e.g. I0 fixture subjects). */
+  semanticId?: string
+  /** Sequence (clip) scoping cue resolution; must name a committed clip. */
+  sequenceId?: string
+  /** Single subject node filter. */
+  nodeId?: string
+  /**
+   * Explicit stable subject ids (1..256, distinct). Visible even without
+   * an annotation, so old scenes resolve with zero metadata edits.
+   */
+  nodeIds?: string[]
+  /** Pinned revision the caller planned against; mismatch rejects stale. */
+  expectedRevision?: ProjectRevision
+  cursor?: SceneInspectionCursor
+}
+
+/**
+ * Result of a cinematic-bindings query: the discovery rows, match count,
+ * unresolved references and ambiguity groups defined by
+ * `src/scripting/cinematicBindings.ts` (single source for the row shape).
+ */
+export type CinematicBindingsInspectionResult = CinematicBindingDiscovery
+
+/** Actions of the cinematic-plan query (A3, lowpoly-modler-5pss.4.3). */
+export type CinematicPlanAction = 'plan' | 'catalog' | 'status' | 'cancel' | 'reconcile' | 'execute'
+
+/**
+ * Cinematic operation planning (A3): compile one bounded operation
+ * request into a short-lived plan handle + diff, inspect its lifecycle,
+ * or reconcile an uncertain acknowledgement. Planning never edits the
+ * document; execution rides `LiveEditorApi.executeCinematicPlan` under
+ * the session's exclusive editing guard as one pinned native batch.
+ * Status/cancel/reconcile require `handle` and never write. `execute`
+ * is the lease-gated helper path (Rust SD gate + desktop router lease):
+ * it runs the pinned plan as one native batch and never accepts raw
+ * commands or a caller-supplied role (the lease principal binds it).
+ */
+export interface CinematicPlanInspectionQuery {
+  kind: 'cinematic-plan'
+  /** Defaults to `plan`. */
+  action?: CinematicPlanAction
+  /** Project generation token; omitted fills the current token once. */
+  generation?: string
+  /** Pinned revision the plan targets; required for `plan` in the
+   * canonical request, defaulting to the current revision at dispatch
+   * only when the host fills it (recorded in the resolved request). */
+  revision?: number
+  /** Sequence (clip) id the operation targets. */
+  sequenceId?: string
+  /** Registry operation name (e.g. `animate-material-property`). */
+  operation?: string
+  /** Registry operation version; defaults to the registered version. */
+  operationVersion?: number
+  /** Requesting role; defaults to `sequence-director`. */
+  role?: string
+  /** Explicit A1 subject node ids. */
+  nodeIds?: string[]
+  semanticId?: string
+  cueId?: string
+  ownerId?: string
+  targetId?: string
+  /** Annotation role filter (distinct from the requesting `role`). */
+  subjectRole?: string
+  /** Affected frame range; defaults derive from typed values. */
+  range?: { startFrame: number; endFrame: number }
+  /** Typed operation parameters; deep-validated by the planner. */
+  params?: Record<string, unknown>
+  /** Plan handle for `status`/`cancel`/`reconcile`/`execute`. */
+  handle?: string
+  /** Pinned plan digest for `execute`; mismatch rejects before writes. */
+  digest?: string
+}
+
+/** Result of a cinematic-plan query; inapplicable fields are null. */
+export interface CinematicPlanInspectionResult {
+  kind: 'cinematic-plan'
+  action: CinematicPlanAction
+  revision: ProjectRevision
+  generation: string
+  plan: CinematicPlan | null
+  operations: CinematicOperationInfo[] | null
+  handle: string | null
+  /** Store state for status/cancel/reconcile/execute, else null. */
+  state: string | null
+  reconcile: CinematicReconcileResult | null
+  /** Execution outcome for the `execute` action, else null. */
+  execution: CinematicPlanExecuteResult | null
+}
+
+/** Machine-readable failure categories for cinematic plan execution. */
+export type CinematicPlanExecuteCode =
+  | 'invalid-arguments'
+  | 'unknown-plan'
+  | 'stale-generation'
+  | 'stale-revision'
+  | 'mismatched-plan'
+  | 'denied-role'
+  | 'denied-target'
+  | 'denied-command'
+  | 'editor-busy'
+  | 'conflict'
+  | 'oversized'
+  | 'already-executed'
+  | 'cancelled-plan'
+  | 'uncertain'
+  | 'binding-lost'
+  | 'invalid-batch'
+
+/** Outcome of executing one pinned cinematic plan (one undo step). */
+export interface CinematicPlanExecuteResult {
+  ok: boolean
+  code: CinematicPlanExecuteCode | null
+  message: string
+  handle: string | null
+  digest: string | null
+  revision: ProjectRevision
+  generation: string
+  affectedClipIds: string[]
+  conflicts: CinematicPlanConflict[]
+  splits: CinematicPlanSplit[]
+  costs: CinematicPlan['costs'] | null
+}
+
+/**
+ * Bounded readback of typed clip property lanes (M03): lanes in one clip,
+ * optionally scoped to one selector, with rest values and — when `frame`
+ * is supplied — the effective sampled value + source (`key` vs `rest`,
+ * with endpoint clamping flagged) at that frame. Read-only; `frame`
+ * requires `clipId` (always present here). Material lanes report every
+ * consuming part id so shared-scope edits warn before applying.
+ */
+export interface PropertyKeysInspectionQuery {
+  kind: 'property-keys'
+  /** Exact stored clip id from inspection. */
+  clipId: string
+  targetKind?: PropertyLaneTargetKind
+  targetId?: string
+  property?: PropertyLaneName
+  /** Nonnegative frame inside the clip; adds effective-value readback. */
+  frame?: number
+}
+
+/** One lane row of a property-keys result. */
+export interface PropertyKeysLaneRow {
+  targetKind: PropertyLaneTargetKind
+  targetId: string
+  property: string
+  valueKind: string
+  interpolation: string
+  overlayDestination: string
+  sharedScope: boolean
+  /** Parts bound to a shared material lane (empty for node lanes). */
+  consumerPartIds: string[]
+  keys: Array<{ frame: number; value: PropertyCommandValue; easing?: 'linear' | 'eased' }>
+  restValue: PropertyCommandValue | null
+  /** Effective readback at the queried frame, or null when no frame was supplied. */
+  effective: {
+    frame: number
+    value: PropertyCommandValue | null
+    source: 'key' | 'rest'
+    clamped: boolean
+  } | null
+}
+
+/** Result of a property-keys query. */
+export interface PropertyKeysInspectionResult {
+  kind: 'property-keys'
+  revision: ProjectRevision
+  clipId: string
+  endFrame: number
+  /** Authored clip rate (24 when omitted/fps absent). */
+  fps: number
+  items: PropertyKeysLaneRow[]
+  /** Total lanes in the clip before selector filtering. */
+  totalLaneCount: number
+  /** True when the bounded key budget truncated later lanes (never silent). */
+  truncated: boolean
+}
+
+/**
+ * Paged readback of one clip's shot regions and markers (M05): derived
+ * half-open shot ranges from the camera-cut lane (persisted shot ids,
+ * names, grouping and camera selection as stored on each cut) followed by
+ * timeline markers, in one cursor-pageable row stream. A clip with no
+ * cuts yields one implicit shot row. Read-only; `cursor` pages at the
+ * shared inspection page cap, pinned to `revision`.
+ */
+export interface ShotRegionsInspectionQuery {
+  kind: 'shot-regions'
+  /** Exact stored clip id from inspection. */
+  clipId: string
+  cursor?: SceneInspectionCursor
+}
+
+/** One shot or marker row of a shot-regions result. */
+export type ShotRegionsInspectionItem =
+  | {
+      type: 'shot'
+      /** Persisted cut id, or null for legacy cuts / the implicit shot. */
+      shotId: string | null
+      /** Always-present id: `shotId` when persisted, else `shot-${index}`. */
+      derivedId: string
+      index: number
+      name: string | null
+      groupId: string | null
+      /** Selected camera id, or null for the implicit no-cuts shot. */
+      cameraId: string | null
+      startFrame: number
+      /** Exclusive: the next shot's start, or the clip end. */
+      endFrameExclusive: number
+      implicit: boolean
+      /** Zero-length terminal region (cut at the clip end frame). */
+      empty: boolean
+    }
+  | {
+      type: 'marker'
+      id: string
+      name: string
+      frame: number
+    }
+
+/** Result of a shot-regions query. */
+export interface ShotRegionsInspectionResult {
+  kind: 'shot-regions'
+  revision: ProjectRevision
+  clipId: string
+  endFrame: number
+  /** Authored clip rate (24 when omitted/fps absent). */
+  fps: number
+  items: ShotRegionsInspectionItem[]
+  /** Total shot rows in the clip before paging. */
+  totalShotCount: number
+  /** Total marker rows in the clip before paging. */
+  totalMarkerCount: number
+  nextCursor: SceneInspectionCursor | null
+}
+
+/** Max errors/collisions/warnings listed in one time-remap dry-run summary. */
+export const MAX_TIME_REMAP_SUMMARY_ISSUES = 64
+/** Max lane rows listed in one time-remap dry-run summary. */
+export const MAX_TIME_REMAP_SUMMARY_LANES = 256
+
+/** One bounded issue row of a time-remap dry-run summary. */
+export interface TimeRemapSummaryIssue {
+  /** Mapped DSL issue code (see the `remap-clip-time` runtime rule). */
+  code: string
+  /** Original planner code (`TimeRemapIssueCode`), preserved verbatim. */
+  plannerCode: string
+  message: string
+  laneId?: string
+  ownerKind?: string
+  sourceFrame?: number
+  targetFrame?: number
+}
+
+/** One collision row of a time-remap dry-run summary. */
+export interface TimeRemapSummaryCollision {
+  laneId: string
+  ownerKind: string
+  targetFrame: number
+  /** Distinct source frames collapsing onto `targetFrame`. */
+  sourceFrames: number[]
+}
+
+/** One clip-clock endpoint of a time-remap dry-run summary. */
+export interface TimeRemapSummaryEndpoint {
+  fps: number | null
+  endFrame: number
+  /** Exact duration `endFrame / fps` seconds as a reduced rational. */
+  durationSeconds: { numerator: number; denominator: number } | null
+  loop: boolean
+}
+
+/** One lane row of a time-remap dry-run summary (scope discovery). */
+export interface TimeRemapSummaryLane {
+  laneId: string
+  ownerKind: string
+  inScope: boolean
+  distinctFrames: boolean
+  /** Authored key frames on the lane (holds counted with their keys). */
+  keyCount: number
+  movedCount: number
+  unchangedCount: number
+  /** Max absolute rounding displacement on the lane, in output frames. */
+  maxAbsDisplacementFrames: number
+}
+
+/** Planner counts of a time-remap dry-run summary (mirrors `TimeRemapCounts`). */
+export interface TimeRemapSummaryCounts {
+  totalLanes: number
+  inScopeLanes: number
+  untouchedLanes: number
+  keysInScope: number
+  movedKeys: number
+  unchangedKeys: number
+  holdsInScope: number
+  holdsChanged: number
+  collisions: number
+  errors: number
+  warnings: number
+}
+
+/**
+ * Bounded pinned dry-run summary of one `remap-clip-time` planner pass
+ * (M04 phase 2), defined alongside the property-keys result types: the
+ * planner's errors, collisions and rounding warnings capped at
+ * {@link MAX_TIME_REMAP_SUMMARY_ISSUES} listed rows (the rest counted in
+ * the omitted fields, never silently dropped), planner counts,
+ * before/after clock endpoints, untouched lanes and a capped lane list
+ * for building an explicit selected scope. Never carries per-key entries
+ * or the planned replacement clip.
+ */
+export interface TimeRemapDryRunSummary {
+  clipId: string
+  operation: TimeRemapCommandOperation
+  /** Resolved scope actually planned (`all` when omitted on the wire). */
+  scope: TimeRemapCommandScope
+  /** Content digest of the clip at plan time (`''` when the clip is unknown). */
+  digest: string
+  ok: boolean
+  errors: TimeRemapSummaryIssue[]
+  omittedErrorCount: number
+  collisions: TimeRemapSummaryCollision[]
+  omittedCollisionCount: number
+  warnings: TimeRemapSummaryIssue[]
+  /** Planner warnings beyond the listed rows (including planner-side omission). */
+  omittedWarningCount: number
+  counts: TimeRemapSummaryCounts
+  before: TimeRemapSummaryEndpoint | null
+  after: TimeRemapSummaryEndpoint | null
+  untouchedLaneIds: string[]
+  lanes: TimeRemapSummaryLane[]
+  omittedLaneCount: number
+}
+
+/**
+ * Bounded sampled readback of typed cinematic lamps (R04): every lamp
+ * (or one `lampId`) with world pose/direction, effective cone numbers,
+ * parent/aim bindings, slot indices, fallback diagnostic codes and
+ * shadow state. With `clipId` the rig is sampled at `frame` (default
+ * 0: pose → property lanes → lights); without a clip it is the rest
+ * evaluation. Read-only.
+ */
+export interface LampInspectionQuery {
+  kind: 'lamps'
+  clipId?: string
+  /** Sample frame; requires `clipId`. */
+  frame?: number
+  /** Restrict rows to one typed lamp id. */
+  lampId?: string
+}
+
+/** One sampled lamp row of a lamps query. */
+export interface LampInspectionRow {
+  id: string
+  kind: LampKind
+  name: string | null
+  parentNodeId: string | null
+  aimTargetNodeId: string | null
+  aiming: boolean
+  worldPoseResolved: boolean
+  worldPosition: Vec3 | null
+  direction: Vec3 | null
+  right: Vec3 | null
+  up: Vec3 | null
+  aimPoint: Vec3 | null
+  localSlotIndex: number | null
+  directionalSlotIndex: number | null
+  authoredEnabled: boolean
+  sampledEnabled: boolean
+  effectiveEnabled: boolean
+  visible: boolean
+  intensity: number
+  authoredIntensity: number
+  color: readonly [number, number, number]
+  range: number | null
+  innerAngleDegrees: number | null
+  outerAngleDegrees: number | null
+  width: number | null
+  height: number | null
+  shadowEnabled: boolean
+  shadowWeight: number | null
+  fallbackCodes: readonly string[]
+  conePreview: {
+    apex: Vec3
+    direction: Vec3
+    range: number
+    innerAngleDegrees: number
+    outerAngleDegrees: number
+    radiusAtRange: number
+    innerRadiusAtRange: number
+  } | null
+}
+
+/** Result of a lamps query. */
+export interface LampInspectionResult {
+  kind: 'lamps'
+  revision: ProjectRevision
+  frame: number | null
+  clipId: string | null
+  items: LampInspectionRow[]
+  /** Typed lamps before `lampId` filtering. */
+  totalCount: number
+  legacyPointCount: number
+  localSlotsUsed: number
+  localSlotCapacity: number
+  directionalSlotsUsed: number
+  diagnostics: Array<{
+    code: string
+    lightId?: string
+    nodeId?: string
+    property?: string
+    message: string
+  }>
+  diagnosticsTruncated: boolean
+  /** Ordered-fog density of the presentation record, or null when absent. */
+  orderedFogDensity: number | null
+}
+
 /** Analyze one texture's UV layout: flags, texel density, overlaps. */
 export interface UvLayoutInspectionQuery {
   kind: 'uv-layout'
@@ -7715,6 +8630,75 @@ export interface ContactGraphInspectionQuery {
   cursor?: SceneInspectionCursor
 }
 
+/**
+ * G3 (lowpoly-modler-5pss.5.3): scoped diagnostics at shot resolution —
+ * posed-surface findings (G1) and fragile-surface issues (G2) published
+ * as one bounded, paged event list. Read-only: the committed document,
+ * revision, selection and undo history are never changed, and rows are
+ * plain data (ids, frames, bounded measurements) with no geometry.
+ *
+ * Sampling mirrors the kernel contracts: `clipId` requires `frame` or
+ * `frames` (at most 128 sampled frames); frames without a clip are
+ * rejected rather than silently posed at rest. The fragile stage needs
+ * exactly one camera form (`camera` or 1–16 `cameras`) plus `width`/
+ * `height` (defaults 512×512); set `includeFragile: false` for a
+ * posed-only run. `partIds` scopes parts and/or groups (groups expand
+ * to descendant parts). `classes`/`defectOnly`/`hideIntentional`/
+ * `query` filter the published rows after measurement; `maxEvents`
+ * bounds listed rows (suppression is counted in coverage, never
+ * silent). `cursor` pages rows (≤64/page) pinned to this revision — a
+ * cursor from another revision rejects as stale. Intent annotations are
+ * authoring state, not inspection input, and are not accepted here.
+ */
+export interface ScopedDiagnosticsInspectionQuery {
+  kind: 'scoped-diagnostics'
+  /** Committed clip to sample; requires `frame` or `frames`. */
+  clipId?: string
+  /** Single sampled frame; mutually exclusive with `frames`. */
+  frame?: number
+  /** Sampled clip frames, at most 128; mutually exclusive with `frame`. */
+  frames?: number[]
+  /** Shot output width in pixels for the fragile stage. Default 512. */
+  width?: number
+  /** Shot output height in pixels for the fragile stage. Default 512. */
+  height?: number
+  /** Shot cameras for the fragile stage (1–16); exactly one form. */
+  cameras?: import('./fragileSurfaceDiagnostics').FragileSurfaceCameraInput[]
+  /** Single shot camera; exactly one of `camera` / `cameras`. */
+  camera?: import('./fragileSurfaceDiagnostics').FragileSurfaceCameraInput
+  /** Part and/or group scope; omit for every part. */
+  partIds?: string[]
+  /** Row class filter; omit/empty lists every class. */
+  classes?: string[]
+  /** Only rows with a defect claim. Default false. */
+  defectOnly?: boolean
+  /** Hide intentional rows (posed-declared). Default false. */
+  hideIntentional?: boolean
+  /** Case-insensitive substring over key, class, detail and ids. */
+  query?: string
+  /** Listed-row budget for the run. Default 512. */
+  maxEvents?: number
+  /** Fragile-stage issue cap passthrough. */
+  maxIssues?: number
+  /** Declared thin-strip warning threshold in pixels. */
+  thinStripThresholdPx?: number
+  /** Declared depth-tie threshold in NDC units. */
+  depthTieThresholdNdc?: number
+  /** Posed-stage contact tolerance in meters. */
+  toleranceM?: number
+  /** Posed-stage near threshold in meters. */
+  clearanceM?: number
+  /** Explicit detail/support pairs for the posed stage. */
+  detailPairs?: GeometryDetailPairQuery[]
+  /** Declared intentional contacts for the posed stage. */
+  intentionalContacts?: { partIds: [string, string]; reason: string }[]
+  /** Run the fragile stage. Default true when a camera is supplied. */
+  includeFragile?: boolean
+  /** Run the posed stage. Default true. */
+  includePosed?: boolean
+  cursor?: SceneInspectionCursor
+}
+
 /** Discriminated union of every accepted inspection query. */
 export type SceneInspectionQuery =
   | SummaryInspectionQuery
@@ -7733,6 +8717,7 @@ export type SceneInspectionQuery =
   | ColorConsolidationProposalQuery
   | ScreenLayoutInspectionQuery
   | MaterialsInspectionQuery
+  | CinematicRecordsInspectionQuery
   | InstancesInspectionQuery
   | { kind: 'simplify-job'; targetRatio?: number; rankSavings?: boolean; action: 'start' | 'status' | 'result' | 'cancel'; jobId?: string; offset?: number; partId?: string; groupId?: string; includeDescendants?: boolean }
   | SimplifyPreviewQuery
@@ -7755,8 +8740,14 @@ export type SceneInspectionQuery =
   | UvLayoutInspectionQuery
   | AssetCheckInspectionQuery
   | SkinAuthoringInspectionQuery
+  | CinematicBindingsInspectionQuery
+  | CinematicPlanInspectionQuery
+  | PropertyKeysInspectionQuery
+  | ShotRegionsInspectionQuery
+  | LampInspectionQuery
   | IntersectionsInspectionQuery
   | ContactGraphInspectionQuery
+  | ScopedDiagnosticsInspectionQuery
   | SharedRigInspectionQuery
   | PartTopologyInspectionQuery
   | AnimationPreviewQuery
@@ -7862,7 +8853,7 @@ export interface SceneInspectionCameraSample {
   clipId: string
   frame: number
   coordinateSpace: 'world'
-  source: 'keys' | 'record'
+  source: 'keys' | 'record' | 'rig'
   eye: Vec3
   rotation: Quaternion
   target: Vec3
@@ -8272,6 +9263,32 @@ export interface ContactGraphInspectionResult {
   /** Bounded actionable ids for hidden scoped parts. */
   hiddenPartIds: string[]
   hiddenPartIdsTruncated: boolean
+  nextCursor: SceneInspectionCursor | null
+}
+
+/**
+ * Result of a `scoped-diagnostics` inspection query: one bounded page of
+ * G3 diagnostic event rows (see `diagnosticsExposure.ts` for the row
+ * contract). Rows are read-only publishable data for the existing review
+ * tools; `total` counts rows after filtering, `counts` summarizes the
+ * filtered set, and incomplete coverage is named in `coverage` — never
+ * an all-clear. `cameraKey`/`cacheKey` identify the measurement inputs
+ * the page was computed under (revision + camera pinned; either
+ * changing invalidates the cache and requires a fresh run).
+ */
+export interface ScopedDiagnosticsInspectionResult {
+  kind: 'scoped-diagnostics'
+  revision: ProjectRevision
+  rows: import('./diagnosticsExposure').DiagnosticEventRow[]
+  /** Total rows after filtering, before paging. */
+  total: number
+  counts: import('./diagnosticsExposure').DiagnosticEventCounts
+  coverage: {
+    status: 'complete' | 'incomplete'
+    incompleteReasons: string[]
+  }
+  cameraKey: string | null
+  cacheKey: string | null
   nextCursor: SceneInspectionCursor | null
 }
 
@@ -9023,6 +10040,47 @@ export interface MaterialsInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+/** One persisted cinematic record row (R1): kind tag plus bounded summary fields. */
+export type CinematicRecordInspectionRow =
+  | {
+      recordKind: 'route'
+      id: string
+      name: string
+      closed: boolean
+      space: 'world' | 'local'
+      parentId: string | null
+      anchorCount: number
+      hasDistanceCurve: boolean
+    }
+  | {
+      recordKind: 'constraint'
+      id: string
+      subjectId: string
+      clipId: string | null
+      enabled: boolean
+      routeId: string | null
+      attitude: string
+    }
+  | {
+      recordKind: 'rig'
+      id: string
+      cameraId: string
+      clipId: string | null
+      profile: string
+      enabled: boolean
+      startFrame: number
+      endFrame: number
+      ownedChannels: string[]
+    }
+
+/** Result of the cinematic-records inspection query (R1). */
+export interface CinematicRecordsInspectionResult {
+  kind: 'cinematic-records'
+  revision: ProjectRevision
+  items: CinematicRecordInspectionRow[]
+  nextCursor: SceneInspectionCursor | null
+}
+
 /** Result of a node-metadata query: one node's cloned extras (or null). */
 export interface NodeMetadataInspectionResult {
   kind: 'node-metadata'
@@ -9227,6 +10285,7 @@ export type SceneInspectionQueryResult =
   | SolidPaletteInspectionResult
   | ColorConsolidationProposalResult
   | MaterialsInspectionResult
+  | CinematicRecordsInspectionResult
   | InstancesInspectionResult
   | { kind: 'simplify-job'; revision: number; jobId: string; state?: string; items?: SimplifyPreviewRow[]; nextOffset?: number | null }
   | SimplifyPreviewResult
@@ -9249,8 +10308,14 @@ export type SceneInspectionQueryResult =
   | UvLayoutInspectionResult
   | AssetCheckInspectionResult
   | SkinAuthoringInspectionResult
+  | CinematicBindingsInspectionResult
+  | CinematicPlanInspectionResult
+  | PropertyKeysInspectionResult
+  | ShotRegionsInspectionResult
+  | LampInspectionResult
   | IntersectionsInspectionResult
   | ContactGraphInspectionResult
+  | ScopedDiagnosticsInspectionResult
   | SharedRigInspectionResult
   | PartTopologyInspectionResult
   | ScreenLayoutInspectionResult
@@ -9266,6 +10331,7 @@ export type InspectionErrorCode =
   | 'unknown-node'
   | 'unknown-part'
   | 'unknown-camera'
+  | 'unknown-lamp'
   | 'missing-texture'
   | 'stale-revision'
   | 'cancelled'
@@ -9428,6 +10494,15 @@ export type EditDslIssueCode =
   | 'unknown-clip'
   | 'duplicate-material'
   | 'unknown-material'
+  | 'unknown-lamp'
+  | 'invalid-lamp'
+  | 'invalid-bezier-route'
+  | 'invalid-path-constraint'
+  | 'invalid-camera-rig'
+  | 'unknown-route'
+  | 'unknown-constraint'
+  | 'unknown-rig'
+  | 'route-in-use'
   | 'material-in-use'
   | 'invalid-material-update'
   | 'invalid-material-appearance'
@@ -9435,6 +10510,33 @@ export type EditDslIssueCode =
   | 'invalid-point-lights'
   | 'unknown-node'
   | 'frame-out-of-range'
+  | 'invalid-property-lane'
+  | 'invalid-property-value'
+  | 'invalid-property-keys'
+  | 'invalid-property-easing'
+  | 'invalid-property-opacity-mode'
+  | 'invalid-time-remap'
+  | 'invalid-time-remap-scope'
+  | 'time-remap-key-collision'
+  | 'time-remap-locked'
+  | 'time-remap-frame-zero-cut'
+  | 'time-remap-over-budget'
+  | 'time-remap-unregistered-owner'
+  | 'time-remap-out-of-range'
+  | 'invalid-clip'
+  | 'invalid-clip-fps'
+  | 'duplicate-lane'
+  | 'negative-time'
+  | 'duplicate-source-frame'
+  | 'invalid-camera-cuts'
+  | 'range-overflow'
+  | 'invalid-hold-rational'
+  | 'hold-out-of-range'
+  | 'unknown-locked-lane'
+  | 'owner-kind-mismatch'
+  | 'unsorted-lane'
+  | 'stale-plan'
+  | 'remap-apply-failed'
   | 'missing-key'
   | 'key-collision'
   | 'clip-truncates-keys'
@@ -9625,6 +10727,11 @@ export type EditDslIssueCode =
   | 'ambiguous-normal'
   | 'invalid-max-distance'
   | 'no-hit'
+  | 'invalid-normal-offset'
+  | 'invalid-anchor-triangle'
+  | 'invalid-front-facing'
+  | 'back-facing-hit'
+  | 'anchor-changed'
   | 'singular-transform'
   | 'parent-shear'
   | 'invalid-separation'
@@ -9748,6 +10855,16 @@ export const EDIT_COMMAND_ALIASES: Readonly<Record<string, string>> =
     'make material': 'create-material',
     'new material': 'create-material',
     'apply material': 'assign-material',
+    'make route': 'create-bezier-route',
+    'new route': 'create-bezier-route',
+    'create route': 'create-bezier-route',
+    'make constraint': 'create-path-constraint',
+    'new constraint': 'create-path-constraint',
+    'path constraint': 'create-path-constraint',
+    'make camera rig': 'create-camera-rig',
+    'new camera rig': 'create-camera-rig',
+    'camera rig': 'create-camera-rig',
+    'bake rig': 'bake-camera-rig',
     'set keyframe': 'set-key',
     'orbit part': 'animate-orbit',
     'make row': 'linear-array',
@@ -9791,6 +10908,14 @@ const COMMAND_REPAIR_EXAMPLES: Readonly<Record<string, string>> =
       '{"type":"create-clip","clipId":"clip-1","name":"Clip 1","endFrame":24,"loop":true}',
     'create-material':
       '{"type":"create-material","materialId":"mat-1","name":"Material 1","color":[200,200,200,255]}',
+    'create-bezier-route':
+      '{"type":"create-bezier-route","route":{"version":1,"id":"route-1","name":"Route 1","closed":false,"space":"world","anchors":[{"id":"a0","position":{"x":0,"y":0,"z":0},"handleIn":{"x":-1,"y":0,"z":0},"handleOut":{"x":1,"y":0,"z":0}},{"id":"a1","position":{"x":3,"y":0,"z":0},"handleIn":{"x":2,"y":0,"z":0},"handleOut":{"x":4,"y":0,"z":0}}]}}',
+    'create-path-constraint':
+      '{"type":"create-path-constraint","constraint":{"version":1,"id":"constraint-1","subjectId":"part-1","pathRouteId":"route-1","pathEndFrame":48,"attitude":"keep"}}',
+    'create-camera-rig':
+      '{"type":"create-camera-rig","rig":{"version":1,"id":"rig-1","cameraId":"cam-1","profile":"look-at","startFrame":0,"endFrame":48,"position":{"kind":"saved"},"aim":{"kind":"world","point":{"x":0,"y":0,"z":0}},"lens":{"kind":"saved"},"shift":{"kind":"saved"}}}',
+    'bake-camera-rig':
+      '{"type":"bake-camera-rig","rigId":"rig-1","clipId":"clip-1"}',
     'assign-material':
       '{"type":"assign-material","selector":{"partId":"part-1"},"materialId":"mat-1"}',
     'set-key':
@@ -9981,9 +11106,15 @@ const SNAP_SOCKETS_FIELDS = SNAP_SOCKETS_DECLARATION.fields.map(
 const SAVE_CAMERA_FIELDS = SAVE_CAMERA_DECLARATION.fields.map(
   (field) => field.name,
 )
-const SET_PRESENTATION_FIELDS = SET_PRESENTATION_DECLARATION.fields.map(
-  (field) => field.name,
-)
+// R09 wiring (3.25): `contactAO` is accepted by the validator below
+// (nested exact-path domains) and forwarded wholesale by
+// `liveEditorApi`; its declaration/JSON-schema registration is the
+// deferred follow-up recorded in evidence 3.25, so the field is
+// appended here rather than derived from the declaration.
+const SET_PRESENTATION_FIELDS = [
+  ...SET_PRESENTATION_DECLARATION.fields.map((field) => field.name),
+  'contactAO',
+]
 const SET_CAMERA_KEY_FIELDS = SET_CAMERA_KEY_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -10088,6 +11219,61 @@ const MOVE_KEY_FIELDS = MOVE_KEY_DECLARATION.fields.map(
 const DELETE_KEY_FIELDS = DELETE_KEY_DECLARATION.fields.map(
   (field) => field.name,
 )
+const SET_PROPERTY_KEY_FIELDS = SET_PROPERTY_KEY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const REPLACE_PROPERTY_KEYS_FIELDS =
+  REPLACE_PROPERTY_KEYS_DECLARATION.fields.map((field) => field.name)
+const DELETE_PROPERTY_KEY_FIELDS = DELETE_PROPERTY_KEY_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DELETE_PROPERTY_TRACK_FIELDS =
+  DELETE_PROPERTY_TRACK_DECLARATION.fields.map((field) => field.name)
+const REMAP_CLIP_TIME_FIELDS = REMAP_CLIP_TIME_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_LAMP_FIELDS = CREATE_LAMP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const PATCH_LAMP_FIELDS = PATCH_LAMP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const ATTACH_LAMP_FIELDS = ATTACH_LAMP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const AIM_LAMP_FIELDS = AIM_LAMP_DECLARATION.fields.map((field) => field.name)
+const CONVERT_LEGACY_LIGHT_FIELDS =
+  CONVERT_LEGACY_LIGHT_DECLARATION.fields.map((field) => field.name)
+const DELETE_LAMP_FIELDS = DELETE_LAMP_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_BEZIER_ROUTE_FIELDS = CREATE_BEZIER_ROUTE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const MODIFY_BEZIER_ROUTE_FIELDS = MODIFY_BEZIER_ROUTE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DELETE_BEZIER_ROUTE_FIELDS = DELETE_BEZIER_ROUTE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_PATH_CONSTRAINT_FIELDS =
+  CREATE_PATH_CONSTRAINT_DECLARATION.fields.map((field) => field.name)
+const MODIFY_PATH_CONSTRAINT_FIELDS =
+  MODIFY_PATH_CONSTRAINT_DECLARATION.fields.map((field) => field.name)
+const DELETE_PATH_CONSTRAINT_FIELDS =
+  DELETE_PATH_CONSTRAINT_DECLARATION.fields.map((field) => field.name)
+const CREATE_CAMERA_RIG_FIELDS = CREATE_CAMERA_RIG_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const MODIFY_CAMERA_RIG_FIELDS = MODIFY_CAMERA_RIG_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DELETE_CAMERA_RIG_FIELDS = DELETE_CAMERA_RIG_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const BAKE_CAMERA_RIG_FIELDS = BAKE_CAMERA_RIG_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const ANIMATE_ROTATION_FIELDS = ANIMATE_ROTATION_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -10141,9 +11327,15 @@ const SUBDIVIDE_PART_FIELDS = SUBDIVIDE_PART_DECLARATION.fields.map(
 const SHELL_PART_FIELDS = SHELL_PART_DECLARATION.fields.map(
   (field) => field.name,
 )
-const CONFORM_PART_FIELDS = CONFORM_PART_DECLARATION.fields.map(
-  (field) => field.name,
-)
+// G4 fields are appended here (not via the declaration, whose home is
+// the generated-schema declarations module) so validation accepts them
+// wherever the declaration-derived list above is used for known fields.
+const CONFORM_PART_FIELDS = [
+  ...CONFORM_PART_DECLARATION.fields.map((field) => field.name),
+  'normalOffset',
+  'anchorTriangleIndex',
+  'frontFacingOnly',
+]
 const BRIDGE_LOOPS_FIELDS = BRIDGE_LOOPS_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -13840,6 +15032,540 @@ function validateSetPresentation(
       )
     }
   }
+  if ('seededParticles' in command) {
+    present = true
+    const seeded = command.seededParticles
+    if (seeded !== null) {
+      const failSeeded = (suffix: string, message: string): void => {
+        issues.push(
+          issue(
+            'invalid-presentation',
+            `${path}.seededParticles${suffix}`,
+            commandIndex,
+            `seededParticles${suffix}`,
+            message,
+          ),
+        )
+      }
+      if (!isRecord(seeded)) {
+        failSeeded('', 'expected a seeded particles object or null')
+      } else {
+        for (const key of Object.keys(seeded)) {
+          if (!['enabled', 'emitters', 'maxLiveParticles', 'levels', 'orderedStrength'].includes(key)) {
+            failSeeded('', `unknown field "${key}" on seeded particles`)
+          }
+        }
+        if (seeded.enabled !== undefined && typeof seeded.enabled !== 'boolean') {
+          failSeeded('.enabled', 'expected a boolean enabled flag')
+        }
+        if (seeded.maxLiveParticles !== undefined && (typeof seeded.maxLiveParticles !== 'number' || !Number.isSafeInteger(seeded.maxLiveParticles) || seeded.maxLiveParticles < 0 || seeded.maxLiveParticles > 1024)) {
+          failSeeded('.maxLiveParticles', 'expected an integer seeded particle live budget in [0, 1024]')
+        }
+        if (seeded.levels !== undefined && (typeof seeded.levels !== 'number' || !Number.isSafeInteger(seeded.levels) || seeded.levels < 2 || seeded.levels > 32)) {
+          failSeeded('.levels', 'expected an integer seeded particle level count in [2, 32]')
+        }
+        if (seeded.orderedStrength !== undefined && (typeof seeded.orderedStrength !== 'number' || !Number.isFinite(seeded.orderedStrength) || seeded.orderedStrength < 0 || seeded.orderedStrength > 1)) {
+          failSeeded('.orderedStrength', 'expected a finite seeded particle ordered strength in [0, 1]')
+        }
+        const emitters = seeded.emitters
+        if (emitters === undefined) {
+          failSeeded('.emitters', `expected 1 to ${MAX_SEEDED_PARTICLE_EMITTERS} seeded particle emitters when the config is present`)
+        } else if (!Array.isArray(emitters)) {
+          failSeeded('.emitters', 'expected a seeded particle emitters array')
+        } else {
+          if (emitters.length < 1 || emitters.length > MAX_SEEDED_PARTICLE_EMITTERS) {
+            failSeeded('.emitters', `expected 1 to ${MAX_SEEDED_PARTICLE_EMITTERS} seeded particle emitters, received ${emitters.length}`)
+          }
+          const emitterIds = new Set<string>()
+          emitters.forEach((emitter: unknown, emitterIndex: number) => {
+            const emitterPath = `.emitters[${emitterIndex}]`
+            const failEmitter = (suffix: string, message: string): void =>
+              failSeeded(`${emitterPath}${suffix}`, message)
+            if (!isRecord(emitter)) {
+              failEmitter('', 'expected a seeded particle emitter object')
+              return
+            }
+            for (const key of Object.keys(emitter)) {
+              if (!['id', 'preset', 'enabled', 'parentId', 'position', 'rotation', 'shape', 'radius', 'halfExtents', 'spawnRate', 'lifetimeSeconds', 'lifetimeJitter', 'velocity', 'velocityJitter', 'drag', 'acceleration', 'wobbleAmplitude', 'wobbleFrequency', 'startSize', 'endSize', 'sizeJitter', 'peakAlpha', 'alphaFadeIn', 'alphaFadeOut', 'tint', 'emissiveIntensity', 'softDistance', 'nearFadeDistance', 'seed', 'startTimeSeconds'].includes(key)) {
+                failEmitter('', `unknown field "${key}" on seeded particle emitter`)
+              }
+            }
+            const finiteVec3 = (field: string, maxAbs?: number): void => {
+              const value = emitter[field]
+              if (value === undefined) return
+              if (!isRecord(value) || !(['x', 'y', 'z'] as const).every((axis) => typeof value[axis] === 'number' && Number.isFinite(value[axis]) && (maxAbs === undefined || Math.abs(value[axis] as number) <= maxAbs))) {
+                failEmitter(`.${field}`, `expected a finite seeded particle ${field} { x, y, z }${maxAbs === undefined ? '' : ` with components in [-${maxAbs}, ${maxAbs}]`}`)
+              }
+            }
+            if (typeof emitter.id !== 'string' || emitter.id.trim().length === 0) {
+              failEmitter('.id', 'expected a non-empty seeded particle emitter id')
+            } else if (emitterIds.has(emitter.id)) {
+              failEmitter('.id', `duplicate seeded particle emitter id "${emitter.id}"`)
+            } else {
+              emitterIds.add(emitter.id)
+            }
+            if (emitter.preset !== undefined && emitter.preset !== 'dust' && emitter.preset !== 'exhaust' && emitter.preset !== 'haze') {
+              failEmitter('.preset', 'expected "dust", "exhaust" or "haze" seeded particle preset')
+            }
+            if (emitter.enabled !== undefined && typeof emitter.enabled !== 'boolean') {
+              failEmitter('.enabled', 'expected a boolean enabled flag')
+            }
+            if (emitter.parentId !== undefined && emitter.parentId !== null && (typeof emitter.parentId !== 'string' || emitter.parentId.trim().length === 0)) {
+              failEmitter('.parentId', 'expected a non-empty seeded particle parent id or null')
+            }
+            if (emitter.shape !== undefined && emitter.shape !== 'point' && emitter.shape !== 'sphere' && emitter.shape !== 'box') {
+              failEmitter('.shape', 'expected "point", "sphere" or "box" seeded particle shape')
+            }
+            const ranges: Array<readonly [string, number, number, string]> = [
+              ['spawnRate', 0, 256, 'spawn rate'],
+              ['lifetimeSeconds', 0, 30, 'lifetime'],
+              ['lifetimeJitter', 0, 0.9, 'lifetime jitter'],
+              ['velocityJitter', 0, 100, 'velocity jitter'],
+              ['drag', 0, 20, 'drag'],
+              ['wobbleAmplitude', 0, 10, 'wobble amplitude'],
+              ['wobbleFrequency', 0, 20, 'wobble frequency'],
+              ['sizeJitter', 0, 1, 'size jitter'],
+              ['peakAlpha', 0, 1, 'peak alpha'],
+              ['alphaFadeIn', 0, 0.9, 'alpha fade-in'],
+              ['alphaFadeOut', 0, 0.9, 'alpha fade-out'],
+              ['emissiveIntensity', 0, 8, 'emissive intensity'],
+              ['softDistance', 0, 10, 'soft distance'],
+              ['nearFadeDistance', 0, 100, 'near fade distance'],
+              ['startTimeSeconds', -1e6, 1e6, 'start time'],
+            ]
+            for (const [field, min, max, label] of ranges) {
+              const value = emitter[field]
+              if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+                failEmitter(`.${field}`, `expected a finite seeded particle ${label} in [${min}, ${max}]`)
+              }
+            }
+            for (const field of ['startSize', 'endSize'] as const) {
+              const value = emitter[field]
+              if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 100)) {
+                failEmitter(`.${field}`, `expected a finite seeded particle ${field} in (0, 100]`)
+              }
+            }
+            if (emitter.radius !== undefined && (typeof emitter.radius !== 'number' || !Number.isFinite(emitter.radius) || emitter.radius <= 0 || emitter.radius > 1e6)) {
+              failEmitter('.radius', 'expected a finite seeded particle radius in (0, 1000000]')
+            }
+            if (emitter.seed !== undefined && (typeof emitter.seed !== 'number' || !Number.isSafeInteger(emitter.seed) || emitter.seed < 0 || emitter.seed > 4294967295)) {
+              failEmitter('.seed', 'expected an integer seeded particle seed in [0, 4294967295]')
+            }
+            if (emitter.tint !== undefined && (!Array.isArray(emitter.tint) || emitter.tint.length !== 3 || emitter.tint.some((channel: unknown) => typeof channel !== 'number' || !Number.isInteger(channel) || channel < 0 || channel > 255))) {
+              failEmitter('.tint', 'expected an [r, g, b] array of integers 0-255')
+            }
+            finiteVec3('position')
+            finiteVec3('velocity', 1000)
+            finiteVec3('acceleration', 1000)
+            const halfExtents = emitter.halfExtents
+            if (halfExtents !== undefined && (!isRecord(halfExtents) || !(['x', 'y', 'z'] as const).every((axis) => typeof halfExtents[axis] === 'number' && Number.isFinite(halfExtents[axis]) && (halfExtents[axis] as number) > 0))) {
+              failEmitter('.halfExtents', 'expected a finite positive seeded particle halfExtents { x, y, z }')
+            }
+            const rotation = emitter.rotation
+            if (rotation !== undefined && (!isRecord(rotation) || !(['x', 'y', 'z', 'w'] as const).every((component) => typeof rotation[component] === 'number' && Number.isFinite(rotation[component])) || Math.hypot(rotation.x as number, rotation.y as number, rotation.z as number, rotation.w as number) <= 1e-12)) {
+              failEmitter('.rotation', 'expected a finite nonzero seeded particle rotation quaternion')
+            }
+          })
+        }
+      }
+    }
+  }
+  if ('orderedFog' in command) {
+    present = true
+    const fog = command.orderedFog
+    if (fog !== null) {
+      const failFog = (suffix: string, message: string): void => {
+        issues.push(
+          issue(
+            'invalid-presentation',
+            `${path}.orderedFog${suffix}`,
+            commandIndex,
+            `orderedFog${suffix}`,
+            message,
+          ),
+        )
+      }
+      if (!isRecord(fog)) {
+        failFog('', 'expected an ordered fog object or null')
+      } else {
+        for (const key of Object.keys(fog)) {
+          if (!['enabled', 'density', 'heightDensity', 'clearDistance', 'farDistance', 'skyDistance', 'levels', 'orderedStrength', 'cellPx', 'worldCellSize', 'anchor', 'tint', 'scattering', 'referenceHeight', 'heightScale', 'driftX', 'driftY', 'alphaPolicy', 'backgroundPolicy'].includes(key)) {
+            failFog('', `unknown field "${key}" on ordered fog`)
+          }
+        }
+        if (fog.enabled !== undefined && typeof fog.enabled !== 'boolean') {
+          failFog('.enabled', 'expected a boolean enabled flag')
+        }
+        const fogRanges: Array<readonly [string, number, number, string]> = [
+          ['density', 0, 4, 'density'],
+          ['heightDensity', 0, 4, 'height density'],
+          ['clearDistance', 0, 1e6, 'clear distance'],
+          ['farDistance', 0, 1e6, 'far distance'],
+          ['orderedStrength', 0, 1, 'ordered strength'],
+          ['cellPx', 1, 16, 'cell size'],
+          ['scattering', 0, 4, 'scattering'],
+          ['referenceHeight', -1e6, 1e6, 'reference height'],
+          ['driftX', -100, 100, 'drift X'],
+          ['driftY', -100, 100, 'drift Y'],
+        ]
+        for (const [field, min, max, label] of fogRanges) {
+          const value = fog[field]
+          if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+            failFog(`.${field}`, `expected a finite ordered fog ${label} in [${min}, ${max}]`)
+          }
+        }
+        if (fog.skyDistance !== undefined && (typeof fog.skyDistance !== 'number' || !Number.isFinite(fog.skyDistance) || fog.skyDistance <= 0 || fog.skyDistance > 1e6)) {
+          failFog('.skyDistance', 'expected a finite ordered fog sky distance in (0, 1000000]')
+        }
+        if (fog.levels !== undefined && (typeof fog.levels !== 'number' || !Number.isSafeInteger(fog.levels) || fog.levels < 2 || fog.levels > 32)) {
+          failFog('.levels', 'expected an integer ordered fog level count in [2, 32]')
+        }
+        if (fog.worldCellSize !== undefined && (typeof fog.worldCellSize !== 'number' || !Number.isFinite(fog.worldCellSize) || fog.worldCellSize <= 0 || fog.worldCellSize > 10)) {
+          failFog('.worldCellSize', 'expected a finite ordered fog world cell size in (0, 10]')
+        }
+        if (fog.heightScale !== undefined && (typeof fog.heightScale !== 'number' || !Number.isFinite(fog.heightScale) || fog.heightScale <= 0 || fog.heightScale > 1000)) {
+          failFog('.heightScale', 'expected a finite ordered fog height scale in (0, 1000]')
+        }
+        if (
+          typeof fog.clearDistance === 'number' && Number.isFinite(fog.clearDistance) &&
+          typeof fog.farDistance === 'number' && Number.isFinite(fog.farDistance) &&
+          fog.farDistance < fog.clearDistance
+        ) {
+          failFog('.farDistance', 'expected ordered fog far distance to be at least the clear distance')
+        }
+        if (fog.tint !== undefined) {
+          if (!Array.isArray(fog.tint) || fog.tint.length !== 3) {
+            failFog('.tint', 'expected an [r, g, b] ordered fog tint triple')
+          } else {
+            fog.tint.forEach((channel: unknown, index: number) => {
+              if (typeof channel !== 'number' || !Number.isInteger(channel) || channel < 0 || channel > 255) {
+                failFog(`.tint[${index}]`, 'expected an integer fog tint channel in [0, 255]')
+              }
+            })
+          }
+        }
+        if (fog.anchor !== undefined && fog.anchor !== 'screen' && fog.anchor !== 'world') {
+          failFog('.anchor', 'expected "screen" or "world" ordered fog anchoring')
+        }
+        if (fog.alphaPolicy !== undefined && fog.alphaPolicy !== 'preserve' && fog.alphaPolicy !== 'coverage') {
+          failFog('.alphaPolicy', 'expected "preserve" or "coverage" ordered fog alpha policy')
+        }
+        if (fog.backgroundPolicy !== undefined && fog.backgroundPolicy !== 'clear' && fog.backgroundPolicy !== 'sky') {
+          failFog('.backgroundPolicy', 'expected "clear" or "sky" ordered fog background policy')
+        }
+      }
+    }
+  }
+  if ('localFogVolumes' in command) {
+    present = true
+    const config = command.localFogVolumes
+    if (config !== null) {
+      const failLocalFog = (suffix: string, message: string): void => {
+        issues.push(
+          issue(
+            'invalid-presentation',
+            `${path}.localFogVolumes${suffix}`,
+            commandIndex,
+            `localFogVolumes${suffix}`,
+            message,
+          ),
+        )
+      }
+      if (!isRecord(config)) {
+        failLocalFog('', 'expected a local fog volumes object or null')
+      } else {
+        for (const key of Object.keys(config)) {
+          if (!['enabled', 'volumes', 'maxSamplesPerRay', 'tier', 'levels', 'orderedStrength'].includes(key)) {
+            failLocalFog('', `unknown field "${key}" on local fog volumes`)
+          }
+        }
+        if (config.enabled !== undefined && typeof config.enabled !== 'boolean') {
+          failLocalFog('.enabled', 'expected a boolean enabled flag')
+        }
+        if (config.maxSamplesPerRay !== undefined && (typeof config.maxSamplesPerRay !== 'number' || !Number.isSafeInteger(config.maxSamplesPerRay) || config.maxSamplesPerRay < 0 || config.maxSamplesPerRay > 8)) {
+          failLocalFog('.maxSamplesPerRay', 'expected an integer local fog sample budget in [0, 8]')
+        }
+        if (config.tier !== undefined && config.tier !== 'marched' && config.tier !== 'analytic') {
+          failLocalFog('.tier', 'expected "marched" or "analytic" local fog tier')
+        }
+        if (config.levels !== undefined && (typeof config.levels !== 'number' || !Number.isSafeInteger(config.levels) || config.levels < 2 || config.levels > 32)) {
+          failLocalFog('.levels', 'expected an integer local fog level count in [2, 32]')
+        }
+        if (config.orderedStrength !== undefined && (typeof config.orderedStrength !== 'number' || !Number.isFinite(config.orderedStrength) || config.orderedStrength < 0 || config.orderedStrength > 1)) {
+          failLocalFog('.orderedStrength', 'expected a finite local fog ordered strength in [0, 1]')
+        }
+        const volumes = config.volumes
+        if (volumes === undefined) {
+          failLocalFog('.volumes', `expected 1 to ${MAX_LOCAL_FOG_VOLUMES} local fog volumes when the config is present`)
+        } else if (!Array.isArray(volumes)) {
+          failLocalFog('.volumes', 'expected a local fog volumes array')
+        } else {
+          if (volumes.length < 1 || volumes.length > MAX_LOCAL_FOG_VOLUMES) {
+            failLocalFog('.volumes', `expected 1 to ${MAX_LOCAL_FOG_VOLUMES} local fog volumes, received ${volumes.length}`)
+          }
+          const volumeIds = new Set<string>()
+          volumes.forEach((volume: unknown, volumeIndex: number) => {
+            const failVolume = (suffix: string, message: string): void =>
+              failLocalFog(`.volumes[${volumeIndex}]${suffix}`, message)
+            if (!isRecord(volume)) {
+              failVolume('', 'expected a local fog volume object')
+              return
+            }
+            for (const key of Object.keys(volume)) {
+              if (!['id', 'kind', 'enabled', 'density', 'softness', 'tint', 'scattering', 'noiseScale', 'noiseAmount', 'driftX', 'driftY', 'driftZ', 'center', 'halfExtents', 'rotation', 'radius', 'apex', 'direction', 'outerAngleDegrees', 'range', 'lightId'].includes(key)) {
+                failVolume('', `unknown field "${key}" on local fog volume`)
+              }
+            }
+            if (typeof volume.id !== 'string' || volume.id.trim().length === 0) {
+              failVolume('.id', 'expected a non-empty local fog volume id')
+            } else if (volumeIds.has(volume.id)) {
+              failVolume('.id', `duplicate local fog volume id "${volume.id}"`)
+            } else {
+              volumeIds.add(volume.id)
+            }
+            const kind = volume.kind
+            if (kind !== 'box' && kind !== 'sphere' && kind !== 'cone') {
+              failVolume('.kind', 'expected "box", "sphere" or "cone" local fog volume kind')
+            }
+            if (volume.enabled !== undefined && typeof volume.enabled !== 'boolean') {
+              failVolume('.enabled', 'expected a boolean enabled flag')
+            }
+            const volumeRanges: Array<readonly [string, number, number, string]> = [
+              ['density', 0, 4, 'density'],
+              ['softness', 0, 1, 'softness'],
+              ['scattering', 0, 4, 'scattering'],
+              ['noiseAmount', 0, 1, 'noise amount'],
+              ['driftX', -100, 100, 'drift X'],
+              ['driftY', -100, 100, 'drift Y'],
+              ['driftZ', -100, 100, 'drift Z'],
+            ]
+            for (const [field, min, max, label] of volumeRanges) {
+              const value = volume[field]
+              if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+                failVolume(`.${field}`, `expected a finite local fog ${label} in [${min}, ${max}]`)
+              }
+            }
+            if (volume.noiseScale !== undefined && (typeof volume.noiseScale !== 'number' || !Number.isFinite(volume.noiseScale) || volume.noiseScale <= 0 || volume.noiseScale > 100)) {
+              failVolume('.noiseScale', 'expected a finite local fog noise scale in (0, 100]')
+            }
+            if (volume.outerAngleDegrees !== undefined && (typeof volume.outerAngleDegrees !== 'number' || !Number.isFinite(volume.outerAngleDegrees) || volume.outerAngleDegrees < 0 || volume.outerAngleDegrees >= 90)) {
+              failVolume('.outerAngleDegrees', 'expected a finite local fog outer angle in [0, 90)')
+            }
+            if (volume.radius !== undefined && (typeof volume.radius !== 'number' || !Number.isFinite(volume.radius) || volume.radius <= 0 || volume.radius > 1e6)) {
+              failVolume('.radius', 'expected a finite local fog radius in (0, 1000000]')
+            }
+            if (volume.range !== undefined && (typeof volume.range !== 'number' || !Number.isFinite(volume.range) || volume.range <= 0 || volume.range > 1e6)) {
+              failVolume('.range', 'expected a finite local fog range in (0, 1000000]')
+            }
+            if (volume.tint !== undefined) {
+              if (!Array.isArray(volume.tint) || volume.tint.length !== 3) {
+                failVolume('.tint', 'expected an [r, g, b] local fog tint triple')
+              } else {
+                volume.tint.forEach((channel: unknown, channelIndex: number) => {
+                  if (typeof channel !== 'number' || !Number.isInteger(channel) || channel < 0 || channel > 255) {
+                    failVolume(`.tint[${channelIndex}]`, 'expected an integer local fog tint channel in [0, 255]')
+                  }
+                })
+              }
+            }
+            const checkVec3 = (field: 'center' | 'halfExtents' | 'apex' | 'direction', positiveComponents: boolean): boolean => {
+              const value = volume[field]
+              if (value === undefined) return false
+              if (!isRecord(value)) {
+                failVolume(`.${field}`, `expected a finite local fog ${field} { x, y, z } object`)
+                return false
+              }
+              let ok = true
+              for (const axis of ['x', 'y', 'z'] as const) {
+                const component = value[axis]
+                if (typeof component !== 'number' || !Number.isFinite(component) || (positiveComponents ? !(component > 0) : false)) {
+                  failVolume(`.${field}.${axis}`, positiveComponents ? `expected a finite positive local fog ${field} ${axis} component` : `expected a finite local fog ${field} ${axis} component`)
+                  ok = false
+                }
+              }
+              return ok
+            }
+            const hasCenter = checkVec3('center', false)
+            checkVec3('halfExtents', true)
+            const hasApex = checkVec3('apex', false)
+            if (checkVec3('direction', false)) {
+              const direction = volume.direction as { x: number; y: number; z: number }
+              if (Math.hypot(direction.x, direction.y, direction.z) <= 1e-12) {
+                failVolume('.direction', 'expected a nonzero local fog cone direction')
+              }
+            }
+            if (volume.rotation !== undefined) {
+              if (!isRecord(volume.rotation)) {
+                failVolume('.rotation', 'expected a finite local fog rotation quaternion { x, y, z, w }')
+              } else {
+                let rotationOk = true
+                for (const component of ['x', 'y', 'z', 'w'] as const) {
+                  const value = volume.rotation[component]
+                  if (typeof value !== 'number' || !Number.isFinite(value)) {
+                    failVolume(`.rotation.${component}`, `expected a finite local fog rotation ${component} component`)
+                    rotationOk = false
+                  }
+                }
+                if (rotationOk) {
+                  const rotation = volume.rotation as { x: number; y: number; z: number; w: number }
+                  if (Math.hypot(rotation.x, rotation.y, rotation.z, rotation.w) <= 1e-12) {
+                    failVolume('.rotation', 'expected a nonzero local fog rotation quaternion')
+                  }
+                }
+              }
+            }
+            if (volume.lightId !== undefined && volume.lightId !== null && (typeof volume.lightId !== 'string' || volume.lightId.trim().length === 0)) {
+              failVolume('.lightId', 'expected a non-empty local fog light id or null')
+            }
+            const boundLightId = typeof volume.lightId === 'string' && volume.lightId.length > 0 ? volume.lightId : null
+            if (kind === 'box') {
+              if (volume.center === undefined) failVolume('.center', 'expected a box local fog center')
+              if (volume.halfExtents === undefined) failVolume('.halfExtents', 'expected box local fog half-extents')
+            } else if (kind === 'sphere') {
+              if (volume.center === undefined) failVolume('.center', 'expected a sphere local fog center')
+              if (volume.radius === undefined) failVolume('.radius', 'expected a sphere local fog radius')
+            } else if (kind === 'cone' && boundLightId === null) {
+              if (!hasApex && !hasCenter) failVolume('.apex', 'expected a cone local fog apex (or center alias)')
+              if (volume.direction === undefined) failVolume('.direction', 'expected a cone local fog direction')
+              if (volume.range === undefined) failVolume('.range', 'expected a cone local fog range')
+            }
+          })
+        }
+      }
+    }
+  }
+  if ('cinematicTone' in command) {
+    present = true
+    const tone = command.cinematicTone
+    if (tone !== null) {
+      const failTone = (suffix: string, message: string): void => {
+        issues.push(
+          issue(
+            'invalid-presentation',
+            `${path}.cinematicTone${suffix}`,
+            commandIndex,
+            `cinematicTone${suffix}`,
+            message,
+          ),
+        )
+      }
+      if (!isRecord(tone)) {
+        failTone('', 'expected a cinematic tone object or null')
+      } else {
+        for (const key of Object.keys(tone)) {
+          if (!['enabled', 'blackPoint', 'shadowFloor', 'exposure', 'shoulder', 'bands', 'strength', 'cellPx', 'restCellSize', 'anchor', 'localCoupling'].includes(key)) {
+            failTone('', `unknown field "${key}" on cinematic tone`)
+          }
+        }
+        if (tone.enabled !== undefined && typeof tone.enabled !== 'boolean') {
+          failTone('.enabled', 'expected a boolean enabled flag')
+        }
+        const toneRanges: Array<readonly [string, number, number, string]> = [
+          ['blackPoint', 0, 0.999, 'input black point'],
+          ['shadowFloor', 0, 1, 'shadow floor'],
+          ['exposure', 0, 32, 'exposure'],
+          ['shoulder', 0, 1, 'shoulder'],
+          ['strength', 0, 1, 'strength'],
+          ['cellPx', 1, 16, 'cell size'],
+        ]
+        for (const [field, min, max, label] of toneRanges) {
+          const value = tone[field]
+          if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+            failTone(`.${field}`, `expected a finite cinematic ${label} in [${min}, ${max}]`)
+          }
+        }
+        if (tone.bands !== undefined && (typeof tone.bands !== 'number' || !Number.isSafeInteger(tone.bands) || tone.bands < 2 || tone.bands > 32)) {
+          failTone('.bands', 'expected an integer cinematic band count in [2, 32]')
+        }
+        if (tone.restCellSize !== undefined && (typeof tone.restCellSize !== 'number' || !Number.isFinite(tone.restCellSize) || tone.restCellSize <= 0 || tone.restCellSize > 10)) {
+          failTone('.restCellSize', 'expected a finite cinematic rest cell size in (0, 10]')
+        }
+        if (tone.anchor !== undefined && tone.anchor !== 'rest' && tone.anchor !== 'screen') {
+          failTone('.anchor', 'expected "rest" or "screen" cinematic cell anchoring')
+        }
+        if (tone.localCoupling !== undefined && tone.localCoupling !== 'independent' && tone.localCoupling !== 'legacy') {
+          failTone('.localCoupling', 'expected "independent" or "legacy" cinematic local-light coupling')
+        }
+      }
+    }
+  }
+  if ('contactAO' in command) {
+    present = true
+    const record = command.contactAO
+    if (record !== null) {
+      const failContactAO = (suffix: string, message: string): void => {
+        issues.push(
+          issue(
+            'invalid-presentation',
+            `${path}.contactAO${suffix}`,
+            commandIndex,
+            `contactAO${suffix}`,
+            message,
+          ),
+        )
+      }
+      if (!isRecord(record)) {
+        failContactAO('', 'expected a contact AO object or null')
+      } else {
+        const knownContactAOFields = [
+          'enabled', 'screenEnabled', 'contactEnabled', 'bakeEnabled',
+          'radiusMeters', 'contactRadiusMeters', 'aoStrength',
+          'ambientStrength', 'creviceStrength', 'contactStrength',
+          'horizonBias', 'contactSoftness', 'edgeToleranceMeters',
+          'edgeSlopeAllowance', 'directionCount', 'stepsPerDirection',
+          'resolutionScale',
+        ]
+        for (const key of Object.keys(record)) {
+          if (!knownContactAOFields.includes(key)) {
+            failContactAO('', `unknown field "${key}" on contact AO`)
+          }
+        }
+        for (const field of ['enabled', 'screenEnabled', 'contactEnabled', 'bakeEnabled']) {
+          const value = record[field]
+          if (value !== undefined && typeof value !== 'boolean') {
+            failContactAO(`.${field}`, 'expected a boolean enabled flag')
+          }
+        }
+        const contactAOExclusive: Array<readonly [string, number, string]> = [
+          ['radiusMeters', 5, 'radius'],
+          ['contactRadiusMeters', 2, 'contact radius'],
+          ['contactSoftness', 1, 'contact softness'],
+        ]
+        for (const [field, max, label] of contactAOExclusive) {
+          const value = record[field]
+          if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > max)) {
+            failContactAO(`.${field}`, `expected a finite contact AO ${label} in (0, ${max}]`)
+          }
+        }
+        const contactAOInclusive: Array<readonly [string, number, number, string]> = [
+          ['aoStrength', 0, 1, 'AO strength'],
+          ['ambientStrength', 0, 1, 'ambient strength'],
+          ['creviceStrength', 0, 1, 'crevice strength'],
+          ['contactStrength', 0, 1, 'contact strength'],
+          ['horizonBias', 0, 0.9, 'horizon bias'],
+          ['edgeToleranceMeters', 0, 2, 'edge tolerance'],
+          ['edgeSlopeAllowance', 0, 20, 'edge slope allowance'],
+          ['resolutionScale', 0.1, 1, 'resolution scale'],
+        ]
+        for (const [field, min, max, label] of contactAOInclusive) {
+          const value = record[field]
+          if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+            failContactAO(`.${field}`, `expected a finite contact AO ${label} in [${min}, ${max}]`)
+          }
+        }
+        const contactAOInts: Array<readonly [string, number, number, string]> = [
+          ['directionCount', 4, 16, 'direction count'],
+          ['stepsPerDirection', 1, 8, 'steps per direction'],
+        ]
+        for (const [field, min, max, label] of contactAOInts) {
+          const value = record[field]
+          if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max)) {
+            failContactAO(`.${field}`, `expected an integer contact AO ${label} in [${min}, ${max}]`)
+          }
+        }
+      }
+    }
+  }
   if (!present) {
     issues.push(
       issue(
@@ -13847,7 +15573,7 @@ function validateSetPresentation(
         path,
         commandIndex,
         'background',
-        'set-presentation requires at least one of background, ditheredLighting, antialias, outlines, glow, ambient, directional, grain, directionSpace, pointLights, defaultCameraId, outputCameraId',
+        'set-presentation requires at least one of background, ditheredLighting, antialias, outlines, glow, ambient, directional, grain, directionSpace, pointLights, defaultCameraId, outputCameraId, seededParticles, orderedFog, localFogVolumes, cinematicTone, contactAO',
       ),
     )
   }
@@ -15082,6 +16808,1044 @@ function validateDeleteKey(
       'frame',
       false,
       issues,
+    )
+  }
+}
+
+function validatePropertyCommandValue(
+  value: unknown,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  const ok =
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    (typeof value === 'string' && value.length > 0) ||
+    (Array.isArray(value) &&
+      value.length === 3 &&
+      value.every((c) => typeof c === 'number' && Number.isFinite(c)))
+  if (!ok) {
+    issues.push(
+      issue(
+        'invalid-property-value',
+        path,
+        commandIndex,
+        field,
+        'property value must be a boolean, finite number, non-empty string, or [r,g,b] triple of finite numbers',
+      ),
+    )
+  }
+}
+
+function validatePropertySelector(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'targetId', issues)
+  // A5 additive: the project fog singleton lanes ride the same
+  // selector shape. The declaration enums above stay unchanged (MCP
+  // schema regeneration is a follow-up owned elsewhere); the runtime
+  // validator and live dispatch accept exactly this fog subset.
+  const FOG_LANE_PROPERTIES = ['fogEnabled', 'fogDensity', 'fogHeightDensity', 'fogClearDistance', 'fogFarDistance'] as const
+  if (!('targetKind' in command)) {
+    issues.push(issue('invalid-property-lane', `${path}.targetKind`, commandIndex, 'targetKind', 'missing targetKind'))
+  } else if (
+    typeof command.targetKind !== 'string' ||
+    (!(PROPERTY_LANE_TARGET_KINDS as readonly string[]).includes(command.targetKind) && command.targetKind !== 'project')
+  ) {
+    issues.push(
+      issue(
+        'invalid-property-lane',
+        `${path}.targetKind`,
+        commandIndex,
+        'targetKind',
+        `targetKind must be one of ${[...PROPERTY_LANE_TARGET_KINDS, 'project'].join(', ')}`,
+      ),
+    )
+  }
+  if (!('property' in command)) {
+    issues.push(issue('invalid-property-lane', `${path}.property`, commandIndex, 'property', 'missing property'))
+  } else if (
+    typeof command.property !== 'string' ||
+    (!(PROPERTY_LANE_NAMES as readonly string[]).includes(command.property) &&
+      !(FOG_LANE_PROPERTIES as readonly string[]).includes(command.property))
+  ) {
+    issues.push(
+      issue(
+        'invalid-property-lane',
+        `${path}.property`,
+        commandIndex,
+        'property',
+        `property must be one of ${[...PROPERTY_LANE_NAMES, ...FOG_LANE_PROPERTIES].join(', ')}`,
+      ),
+    )
+  } else if (command.targetKind === 'project' && !(FOG_LANE_PROPERTIES as readonly string[]).includes(command.property as string)) {
+    issues.push(
+      issue(
+        'invalid-property-lane',
+        `${path}.property`,
+        commandIndex,
+        'property',
+        'project lanes support only the ordered-fog density subset (fogEnabled, fogDensity, fogHeightDensity, fogClearDistance, fogFarDistance)',
+      ),
+    )
+  } else if (command.targetKind === 'project' && command.targetId !== 'project') {
+    issues.push(
+      issue(
+        'invalid-property-lane',
+        `${path}.targetId`,
+        commandIndex,
+        'targetId',
+        'project singleton lanes must target "project"',
+      ),
+    )
+  } else if (
+    command.targetKind !== 'project' &&
+    (FOG_LANE_PROPERTIES as readonly string[]).includes(command.property as string)
+  ) {
+    issues.push(
+      issue(
+        'invalid-property-lane',
+        `${path}.property`,
+        commandIndex,
+        'property',
+        'fog properties require targetKind "project" (the authorized atmosphere singleton)',
+      ),
+    )
+  } else if (command.targetKind === 'node' && command.property !== 'visible') {
+    issues.push(
+      issue(
+        'invalid-property-lane',
+        `${path}.property`,
+        commandIndex,
+        'property',
+        'node lanes support only "visible"; material properties require targetKind "material"',
+      ),
+    )
+  } else if (command.targetKind === 'material' && command.property === 'visible') {
+    issues.push(
+      issue(
+        'invalid-property-lane',
+        `${path}.property`,
+        commandIndex,
+        'property',
+        'material lanes support emissiveStrength, emissive, opacity and tint; "visible" requires targetKind "node"',
+      ),
+    )
+  } else if (
+    command.targetKind === 'material' &&
+    (PROPERTY_LANE_NAMES as readonly string[]).includes(command.property as string) &&
+    !['emissiveStrength', 'emissive', 'opacity', 'tint', 'visible'].includes(
+      command.property as string,
+    )
+  ) {
+    issues.push(
+      issue(
+        'invalid-property-lane',
+        `${path}.property`,
+        commandIndex,
+        'property',
+        'material lanes support emissiveStrength, emissive, opacity and tint; light properties require targetKind "light"',
+      ),
+    )
+  } else if (
+    command.targetKind === 'light' &&
+    ![
+      'visible',
+      'enabled',
+      'color',
+      'intensity',
+      'range',
+      'innerAngleDegrees',
+      'outerAngleDegrees',
+      'shadowEnabled',
+      'shadowWeight',
+      'width',
+      'height',
+    ].includes(command.property as string)
+  ) {
+    issues.push(
+      issue(
+        'invalid-property-lane',
+        `${path}.property`,
+        commandIndex,
+        'property',
+        'light lanes support visible, enabled, color, intensity, range, innerAngleDegrees, outerAngleDegrees, shadowEnabled, shadowWeight, width and height',
+      ),
+    )
+  }
+  if (
+    'easing' in command &&
+    command.easing !== 'linear' &&
+    command.easing !== 'eased'
+  ) {
+    issues.push(
+      issue(
+        'invalid-property-easing',
+        `${path}.easing`,
+        commandIndex,
+        'easing',
+        "easing must be 'linear' or 'eased'",
+      ),
+    )
+  }
+}
+
+function validateSetPropertyKey(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_PROPERTY_KEY_FIELDS, path, commandIndex, issues)
+  validatePropertySelector(command, path, commandIndex, issues)
+  if (!('frame' in command)) {
+    issues.push(issue('missing-field', `${path}.frame`, commandIndex, 'frame', 'missing frame'))
+  } else {
+    validateFrameValue(command.frame, `${path}.frame`, commandIndex, 'frame', false, issues)
+  }
+  if (!('value' in command)) {
+    issues.push(
+      issue('invalid-property-value', `${path}.value`, commandIndex, 'value', 'missing value'),
+    )
+  } else {
+    validatePropertyCommandValue(command.value, `${path}.value`, commandIndex, 'value', issues)
+  }
+}
+
+function validateReplacePropertyKeys(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, REPLACE_PROPERTY_KEYS_FIELDS, path, commandIndex, issues)
+  validatePropertySelector(command, path, commandIndex, issues)
+  if (!('keys' in command) || !Array.isArray(command.keys) || command.keys.length === 0 || command.keys.length > 1024) {
+    issues.push(
+      issue(
+        'invalid-property-keys',
+        `${path}.keys`,
+        commandIndex,
+        'keys',
+        'keys must be an array of 1-1024 property keys',
+      ),
+    )
+    return
+  }
+  const seen = new Set<number>()
+  command.keys.forEach((key, keyIndex) => {
+    const keyPath = `${path}.keys[${keyIndex}]`
+    if (!isRecord(key)) {
+      issues.push(issue('invalid-property-keys', keyPath, commandIndex, 'keys', 'expected a property key object'))
+      return
+    }
+    if (Object.keys(key).some((f) => f !== 'frame' && f !== 'value' && f !== 'easing')) {
+      issues.push(issue('invalid-property-keys', keyPath, commandIndex, 'keys', 'property keys allow only frame, value and easing'))
+    }
+    if (!('frame' in key)) {
+      issues.push(issue('missing-field', `${keyPath}.frame`, commandIndex, 'frame', 'missing frame'))
+    } else {
+      validateFrameValue(key.frame, `${keyPath}.frame`, commandIndex, 'frame', false, issues)
+      if (typeof key.frame === 'number') {
+        if (seen.has(key.frame)) {
+          issues.push(issue('invalid-property-keys', `${keyPath}.frame`, commandIndex, 'frame', `duplicate property key frame ${key.frame}`))
+        }
+        seen.add(key.frame)
+      }
+    }
+    if (!('value' in key)) {
+      issues.push(issue('invalid-property-value', `${keyPath}.value`, commandIndex, 'value', 'missing value'))
+    } else {
+      validatePropertyCommandValue(key.value, `${keyPath}.value`, commandIndex, 'value', issues)
+    }
+    if ('easing' in key && key.easing !== 'linear' && key.easing !== 'eased') {
+      issues.push(issue('invalid-property-easing', `${keyPath}.easing`, commandIndex, 'easing', "easing must be 'linear' or 'eased'"))
+    }
+  })
+}
+
+function validateDeletePropertyKey(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_PROPERTY_KEY_FIELDS, path, commandIndex, issues)
+  validatePropertySelector(command, path, commandIndex, issues)
+  if (!('frame' in command)) {
+    issues.push(issue('missing-field', `${path}.frame`, commandIndex, 'frame', 'missing frame'))
+  } else {
+    validateFrameValue(command.frame, `${path}.frame`, commandIndex, 'frame', false, issues)
+  }
+}
+
+function validateDeletePropertyTrack(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_PROPERTY_TRACK_FIELDS, path, commandIndex, issues)
+  validatePropertySelector(command, path, commandIndex, issues)
+}
+
+/**
+ * Shape validation for `remap-clip-time` (M04 phase 2): a non-empty
+ * clipId, one per-kind operation record with safe-integer frame fields,
+ * an explicit all|selected lane scope, distinct locked lane ids and a
+ * boolean dryRun flag. Document-dependent refusals (unknown clip/lanes,
+ * locks, collisions) stay native-side in the planner.
+ */
+function validateRemapClipTime(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, REMAP_CLIP_TIME_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  if ('dryRun' in command && typeof command.dryRun !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-time-remap',
+        `${path}.dryRun`,
+        commandIndex,
+        'dryRun',
+        'dryRun must be a boolean (true plans read-only, false/omitted applies)',
+      ),
+    )
+  }
+  const failOperation = (field: string, message: string, keyPath?: string): void => {
+    issues.push(
+      issue(
+        'invalid-time-remap',
+        keyPath ?? `${path}.operation.${field}`,
+        commandIndex,
+        field,
+        message,
+      ),
+    )
+  }
+  const operationFrame = (
+    record: Record<string, unknown>,
+    field: string,
+    minimum: number,
+    expectation: string,
+  ): number | undefined => {
+    const value = record[field]
+    if (
+      typeof value !== 'number' ||
+      !Number.isSafeInteger(value) ||
+      value < minimum
+    ) {
+      failOperation(field, `${field} must be ${expectation}; received ${String(value)}`)
+      return undefined
+    }
+    return value
+  }
+  if (!('operation' in command)) {
+    issues.push(
+      issue(
+        'invalid-time-remap',
+        `${path}.operation`,
+        commandIndex,
+        'operation',
+        'missing operation (stretch-interval, insert-gap or convert-fps)',
+      ),
+    )
+  } else if (!isRecord(command.operation)) {
+    failOperation('operation', 'operation must be an object with a kind', `${path}.operation`)
+  } else {
+    const operation = command.operation
+    const kind = operation.kind
+    if (
+      typeof kind !== 'string' ||
+      !(TIME_REMAP_OPERATION_KIND_VALUES as readonly string[]).includes(kind)
+    ) {
+      failOperation(
+        'kind',
+        `operation.kind must be one of ${TIME_REMAP_OPERATION_KIND_VALUES.join(', ')}; received ${String(kind)}`,
+      )
+    } else {
+      const allowedFields =
+        kind === 'stretch-interval'
+          ? ['kind', 'startFrame', 'endFrameExclusive', 'durationFrames']
+          : kind === 'insert-gap'
+            ? ['kind', 'atFrame', 'durationFrames']
+            : ['kind', 'targetFps']
+      for (const key of Object.keys(operation)) {
+        if (!allowedFields.includes(key)) {
+          failOperation(key, `unknown operation field "${key}" for kind "${kind}"`)
+        }
+      }
+      if (kind === 'stretch-interval') {
+        const start = operationFrame(operation, 'startFrame', 0, 'a nonnegative safe integer frame')
+        const end = operationFrame(operation, 'endFrameExclusive', 0, 'a nonnegative safe integer frame')
+        operationFrame(operation, 'durationFrames', 1, 'a positive safe integer frame count')
+        if (start !== undefined && end !== undefined && end <= start) {
+          failOperation(
+            'endFrameExclusive',
+            `stretch interval must be non-empty (endFrameExclusive ${end} > startFrame ${start})`,
+          )
+        }
+      } else if (kind === 'insert-gap') {
+        operationFrame(operation, 'atFrame', 0, 'a nonnegative safe integer frame')
+        operationFrame(operation, 'durationFrames', 1, 'a positive safe integer frame count')
+      } else if (
+        typeof operation.targetFps !== 'number' ||
+        !(TIME_REMAP_FPS_VALUES as readonly number[]).includes(operation.targetFps)
+      ) {
+        failOperation(
+          'targetFps',
+          `targetFps must be one of ${TIME_REMAP_FPS_VALUES.join(', ')}; received ${String(operation.targetFps)}`,
+        )
+      }
+    }
+  }
+  const failScope = (field: string, message: string, keyPath?: string): void => {
+    issues.push(
+      issue(
+        'invalid-time-remap-scope',
+        keyPath ?? `${path}.scope.${field}`,
+        commandIndex,
+        field,
+        message,
+      ),
+    )
+  }
+  const laneIdList = (
+    value: unknown,
+    field: string,
+    fail: (field: string, message: string, keyPath?: string) => void,
+    basePath: string,
+  ): void => {
+    if (!Array.isArray(value)) {
+      fail(field, `${field} must be an array of distinct lane-id strings`, basePath)
+      return
+    }
+    if (value.length === 0 || value.length > MAX_TIME_REMAP_LANE_IDS) {
+      fail(
+        field,
+        `${field} must hold 1-${MAX_TIME_REMAP_LANE_IDS} lane ids; received ${value.length}`,
+        basePath,
+      )
+      return
+    }
+    const seen = new Set<string>()
+    value.forEach((entry, entryIndex) => {
+      const entryPath = `${basePath}[${entryIndex}]`
+      if (typeof entry !== 'string' || entry.trim().length === 0) {
+        fail(field, 'lane ids must be nonblank strings', entryPath)
+        return
+      }
+      if (seen.has(entry)) {
+        fail(field, `duplicate lane id "${entry}"`, entryPath)
+        return
+      }
+      seen.add(entry)
+    })
+  }
+  if ('scope' in command) {
+    const scope = command.scope
+    if (!isRecord(scope)) {
+      failScope('scope', 'scope must be an object {kind:"all"} or {kind:"selected", laneIds}', `${path}.scope`)
+    } else {
+      for (const key of Object.keys(scope)) {
+        if (key !== 'kind' && key !== 'laneIds') {
+          failScope(key, `unknown scope field "${key}"`)
+        }
+      }
+      if (
+        typeof scope.kind !== 'string' ||
+        !(TIME_REMAP_SCOPE_KIND_VALUES as readonly string[]).includes(scope.kind)
+      ) {
+        failScope(
+          'kind',
+          `scope.kind must be one of ${TIME_REMAP_SCOPE_KIND_VALUES.join(', ')}; received ${String(scope.kind)}`,
+        )
+      } else if (scope.kind === 'all') {
+        if ('laneIds' in scope) {
+          failScope('laneIds', 'laneIds is only allowed for scope kind "selected" (omit scope or use {kind:"all"})')
+        }
+      } else if (!('laneIds' in scope)) {
+        failScope('laneIds', 'selected scope must name laneIds explicitly (omit scope to remap all lanes)')
+      } else {
+        laneIdList(scope.laneIds, 'laneIds', failScope, `${path}.scope.laneIds`)
+      }
+    }
+  }
+  if ('lockedLaneIds' in command) {
+    const failLocked = (field: string, message: string, keyPath?: string): void => {
+      issues.push(
+        issue(
+          'invalid-time-remap',
+          keyPath ?? `${path}.lockedLaneIds`,
+          commandIndex,
+          field,
+          message,
+        ),
+      )
+    }
+    laneIdList(command.lockedLaneIds, 'lockedLaneIds', failLocked, `${path}.lockedLaneIds`)
+  }
+}
+
+const LAMP_PATCH_FIELD_NAMES = [
+  'preset',
+  'name',
+  'enabled',
+  'intensity',
+  'color',
+  'range',
+  'innerAngleDegrees',
+  'outerAngleDegrees',
+  'width',
+  'height',
+  'shadowEnabled',
+  'shadowWeight',
+] as const
+
+function validateLampPatchFields(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  const fail = (field: string, message: string): void => {
+    issues.push(issue('invalid-lamp', `${path}.${field}`, commandIndex, field, message))
+  }
+  if ('preset' in command) {
+    if (
+      typeof command.preset !== 'string' ||
+      !(TYPED_LAMP_PRESET_VALUES as readonly string[]).includes(command.preset)
+    ) {
+      fail('preset', `preset must be one of ${TYPED_LAMP_PRESET_VALUES.join(', ')}`)
+    }
+  }
+  if ('name' in command) {
+    if (
+      typeof command.name !== 'string' ||
+      command.name.trim().length === 0 ||
+      [...command.name].length > 120
+    ) {
+      fail('name', 'name must be a nonblank string of at most 120 characters')
+    }
+  }
+  for (const field of ['enabled', 'shadowEnabled'] as const) {
+    if (field in command && typeof command[field] !== 'boolean') {
+      fail(field, `expected a boolean ${field}`)
+    }
+  }
+  if ('intensity' in command) {
+    if (
+      typeof command.intensity !== 'number' ||
+      !Number.isFinite(command.intensity) ||
+      command.intensity < 0
+    ) {
+      fail('intensity', 'intensity must be a finite nonnegative number')
+    }
+  }
+  if ('color' in command) {
+    const color = command.color
+    if (
+      !Array.isArray(color) ||
+      color.length !== 3 ||
+      color.some(
+        (channel: unknown) =>
+          typeof channel !== 'number' ||
+          !Number.isSafeInteger(channel) ||
+          channel < 0 ||
+          channel > 255,
+      )
+    ) {
+      fail('color', 'color must be an [r, g, b] array of integers 0-255')
+    }
+  }
+  for (const field of ['range', 'width', 'height'] as const) {
+    if (field in command) {
+      if (
+        typeof command[field] !== 'number' ||
+        !Number.isFinite(command[field] as number) ||
+        (command[field] as number) <= 0
+      ) {
+        fail(field, `${field} must be a finite positive number`)
+      }
+    }
+  }
+  for (const field of ['innerAngleDegrees', 'outerAngleDegrees'] as const) {
+    if (field in command) {
+      if (
+        typeof command[field] !== 'number' ||
+        !Number.isFinite(command[field] as number) ||
+        (command[field] as number) < 0 ||
+        (command[field] as number) >= 90
+      ) {
+        fail(field, `${field} must be finite and in [0, 90) degrees`)
+      }
+    }
+  }
+  if (
+    'innerAngleDegrees' in command &&
+    'outerAngleDegrees' in command &&
+    typeof command.innerAngleDegrees === 'number' &&
+    typeof command.outerAngleDegrees === 'number' &&
+    command.innerAngleDegrees > command.outerAngleDegrees
+  ) {
+    fail('innerAngleDegrees', 'innerAngleDegrees must be <= outerAngleDegrees')
+  }
+  if ('shadowWeight' in command) {
+    if (
+      typeof command.shadowWeight !== 'number' ||
+      !Number.isFinite(command.shadowWeight) ||
+      command.shadowWeight < 0 ||
+      command.shadowWeight > 1
+    ) {
+      fail('shadowWeight', 'shadowWeight must be finite and in [0, 1]')
+    }
+  }
+}
+
+/**
+ * R04 repair (finding 5): explicit kind-inapplicable lamp fields reject
+ * at shape validation for create/convert (patch-lamp already rejected
+ * through the planner; preset fields are not explicit and stay allowed).
+ */
+function validateLampKindFields(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  kind: string,
+  issues: EditDslIssue[],
+): void {
+  const fail = (field: string, message: string): void => {
+    issues.push(issue('invalid-lamp', `${path}.${field}`, commandIndex, field, message))
+  }
+  if (kind === 'directional' && 'range' in command) {
+    fail('range', 'directional lamps have no range')
+  }
+  if (kind !== 'spot') {
+    if ('innerAngleDegrees' in command) {
+      fail('innerAngleDegrees', 'cone angles apply to spot lamps only')
+    }
+    if ('outerAngleDegrees' in command) {
+      fail('outerAngleDegrees', 'cone angles apply to spot lamps only')
+    }
+  }
+  if (kind !== 'rectangular') {
+    if ('width' in command) fail('width', 'emitter size applies to rectangular lamps only')
+    if ('height' in command) fail('height', 'emitter size applies to rectangular lamps only')
+  }
+}
+
+function validateLampNullableReference(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+): void {
+  if (!(field in command)) return
+  const value = command[field]
+  if (value !== null && (typeof value !== 'string' || value.trim().length === 0)) {
+    issues.push(
+      issue(
+        'invalid-lamp',
+        `${path}.${field}`,
+        commandIndex,
+        field,
+        `${field} must be a nonblank node id string or null`,
+      ),
+    )
+  }
+}
+
+function validateLampPoseFields(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  for (const field of ['position', 'worldPosition', 'aimOffset'] as const) {
+    if (field in command && command[field] !== null) {
+      validatePosition(command[field], `${path}.${field}`, commandIndex, issues)
+    }
+  }
+  for (const field of ['rotation', 'worldRotation'] as const) {
+    if (field in command) {
+      validateRotation(command[field], `${path}.${field}`, commandIndex, issues)
+    }
+  }
+  if ('preserveWorld' in command && typeof command.preserveWorld !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-lamp',
+        `${path}.preserveWorld`,
+        commandIndex,
+        'preserveWorld',
+        'preserveWorld must be a boolean',
+      ),
+    )
+  }
+}
+
+function validateCreateLamp(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_LAMP_FIELDS, path, commandIndex, issues)
+  if ('lampId' in command) {
+    validateStableId(command.lampId, `${path}.lampId`, commandIndex, 'lampId', issues)
+  }
+  if (!('kind' in command)) {
+    issues.push(issue('missing-field', `${path}.kind`, commandIndex, 'kind', 'missing kind'))
+  } else if (
+    typeof command.kind !== 'string' ||
+    !(TYPED_LAMP_KIND_VALUES as readonly string[]).includes(command.kind)
+  ) {
+    issues.push(
+      issue(
+        'invalid-lamp',
+        `${path}.kind`,
+        commandIndex,
+        'kind',
+        `kind must be one of ${TYPED_LAMP_KIND_VALUES.join(', ')}`,
+      ),
+    )
+  }
+  validateLampPatchFields(command, path, commandIndex, issues)
+  if (typeof command.kind === 'string') {
+    validateLampKindFields(command, path, commandIndex, command.kind, issues)
+  }
+  validateLampNullableReference(command, path, commandIndex, 'parentNodeId', issues)
+  validateLampNullableReference(command, path, commandIndex, 'aimTargetNodeId', issues)
+  validateLampPoseFields(command, path, commandIndex, issues)
+  if ('aimOffset' in command && !('aimTargetNodeId' in command)) {
+    issues.push(
+      issue(
+        'invalid-lamp',
+        `${path}.aimOffset`,
+        commandIndex,
+        'aimOffset',
+        'aimOffset requires aimTargetNodeId',
+      ),
+    )
+  }
+}
+
+function validatePatchLamp(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PATCH_LAMP_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'lampId', issues)
+  validateLampPatchFields(command, path, commandIndex, issues)
+  validateLampNullableReference(command, path, commandIndex, 'aimTargetNodeId', issues)
+  validateLampPoseFields(command, path, commandIndex, issues)
+  const hasPatch =
+    LAMP_PATCH_FIELD_NAMES.some((field) => field in command) ||
+    'aimTargetNodeId' in command ||
+    'aimOffset' in command ||
+    'position' in command ||
+    'rotation' in command
+  if (!hasPatch) {
+    issues.push(
+      issue(
+        'invalid-lamp',
+        path,
+        commandIndex,
+        'preset',
+        'patch-lamp requires at least one patch field or a preset',
+      ),
+    )
+  }
+}
+
+function validateAttachLamp(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, ATTACH_LAMP_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'lampId', issues)
+  if (!('parentNodeId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.parentNodeId`,
+        commandIndex,
+        'parentNodeId',
+        'missing parentNodeId (use null for world space)',
+      ),
+    )
+  } else {
+    validateLampNullableReference(command, path, commandIndex, 'parentNodeId', issues)
+  }
+  if ('preserveWorld' in command && typeof command.preserveWorld !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-lamp',
+        `${path}.preserveWorld`,
+        commandIndex,
+        'preserveWorld',
+        'preserveWorld must be a boolean',
+      ),
+    )
+  }
+}
+
+function validateAimLamp(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, AIM_LAMP_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'lampId', issues)
+  if (!('aimTargetNodeId' in command)) {
+    issues.push(
+      issue(
+        'missing-field',
+        `${path}.aimTargetNodeId`,
+        commandIndex,
+        'aimTargetNodeId',
+        'missing aimTargetNodeId (use null for free rotation)',
+      ),
+    )
+  } else {
+    validateLampNullableReference(command, path, commandIndex, 'aimTargetNodeId', issues)
+  }
+  if ('aimOffset' in command) {
+    validatePosition(command.aimOffset, `${path}.aimOffset`, commandIndex, issues)
+  }
+}
+
+function validateConvertLegacyLight(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CONVERT_LEGACY_LIGHT_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'legacyId', issues)
+  if ('lampId' in command) {
+    validateStableId(command.lampId, `${path}.lampId`, commandIndex, 'lampId', issues)
+  }
+  if ('kind' in command && command.kind !== 'point' && command.kind !== 'spot') {
+    issues.push(
+      issue(
+        'invalid-lamp',
+        `${path}.kind`,
+        commandIndex,
+        'kind',
+        "kind must be 'point' or 'spot'",
+      ),
+    )
+  }
+  validateLampPatchFields(command, path, commandIndex, issues)
+  validateLampKindFields(
+    command,
+    path,
+    commandIndex,
+    typeof command.kind === 'string' ? command.kind : 'point',
+    issues,
+  )
+  validateLampNullableReference(command, path, commandIndex, 'parentNodeId', issues)
+  validateLampNullableReference(command, path, commandIndex, 'aimTargetNodeId', issues)
+  validateLampPoseFields(command, path, commandIndex, issues)
+}
+
+function validateDeleteLamp(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_LAMP_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'lampId', issues)
+}
+
+function validateCinematicRecordField(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  field: string,
+  issues: EditDslIssue[],
+  code: EditDslIssueCode,
+  validate: (record: unknown) => string[],
+): void {
+  if (!(field in command)) {
+    issues.push(issue('missing-field', `${path}.${field}`, commandIndex, field, `missing ${field}`))
+    return
+  }
+  const record = command[field]
+  if (typeof record !== 'object' || record === null || Array.isArray(record)) {
+    issues.push(
+      issue(code, `${path}.${field}`, commandIndex, field, `${field} must be a JSON object record`),
+    )
+    return
+  }
+  for (const message of validate(record)) {
+    issues.push(issue(code, `${path}.${field}`, commandIndex, field, message))
+  }
+}
+
+function validateCreateBezierRoute(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_BEZIER_ROUTE_FIELDS, path, commandIndex, issues)
+  validateCinematicRecordField(command, path, commandIndex, 'route', issues, 'invalid-bezier-route', validateBezierPathRecord)
+}
+
+function validateModifyBezierRoute(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, MODIFY_BEZIER_ROUTE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'routeId', issues)
+  validateCinematicRecordField(command, path, commandIndex, 'route', issues, 'invalid-bezier-route', validateBezierPathRecord)
+  const route = command.route
+  if (
+    typeof command.routeId === 'string'
+    && typeof route === 'object'
+    && route !== null
+    && !Array.isArray(route)
+    && 'id' in route
+    && route.id !== command.routeId
+  ) {
+    issues.push(
+      issue('invalid-bezier-route', `${path}.route.id`, commandIndex, 'route', 'route record id must equal routeId'),
+    )
+  }
+}
+
+function validateDeleteBezierRoute(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_BEZIER_ROUTE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'routeId', issues)
+}
+
+function validateCreatePathConstraint(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_PATH_CONSTRAINT_FIELDS, path, commandIndex, issues)
+  validateCinematicRecordField(command, path, commandIndex, 'constraint', issues, 'invalid-path-constraint', validatePathConstraintRecord)
+}
+
+function validateModifyPathConstraint(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, MODIFY_PATH_CONSTRAINT_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'constraintId', issues)
+  validateCinematicRecordField(command, path, commandIndex, 'constraint', issues, 'invalid-path-constraint', validatePathConstraintRecord)
+  const constraint = command.constraint
+  if (
+    typeof command.constraintId === 'string'
+    && typeof constraint === 'object'
+    && constraint !== null
+    && !Array.isArray(constraint)
+    && 'id' in constraint
+    && constraint.id !== command.constraintId
+  ) {
+    issues.push(
+      issue('invalid-path-constraint', `${path}.constraint.id`, commandIndex, 'constraint', 'constraint record id must equal constraintId'),
+    )
+  }
+}
+
+function validateDeletePathConstraint(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_PATH_CONSTRAINT_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'constraintId', issues)
+}
+
+function validateCreateCameraRig(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_CAMERA_RIG_FIELDS, path, commandIndex, issues)
+  validateCinematicRecordField(command, path, commandIndex, 'rig', issues, 'invalid-camera-rig', validateCameraRigRecord)
+}
+
+function validateModifyCameraRig(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, MODIFY_CAMERA_RIG_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'rigId', issues)
+  validateCinematicRecordField(command, path, commandIndex, 'rig', issues, 'invalid-camera-rig', validateCameraRigRecord)
+  const rig = command.rig
+  if (
+    typeof command.rigId === 'string'
+    && typeof rig === 'object'
+    && rig !== null
+    && !Array.isArray(rig)
+    && 'id' in rig
+    && rig.id !== command.rigId
+  ) {
+    issues.push(
+      issue('invalid-camera-rig', `${path}.rig.id`, commandIndex, 'rig', 'rig record id must equal rigId'),
+    )
+  }
+}
+
+function validateDeleteCameraRig(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DELETE_CAMERA_RIG_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'rigId', issues)
+}
+
+function validateBakeCameraRig(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BAKE_CAMERA_RIG_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'rigId', issues)
+  if ('clipId' in command) {
+    validateReferenceId(command.clipId, `${path}.clipId`, commandIndex, 'clipId', issues)
+  }
+  if ('confirmReplace' in command && typeof command.confirmReplace !== 'boolean') {
+    issues.push(
+      issue('invalid-camera-rig', `${path}.confirmReplace`, commandIndex, 'confirmReplace', 'confirmReplace must be a boolean'),
     )
   }
 }
@@ -18670,6 +21434,48 @@ function validateConformPart(
         ),
       )
     }
+  }
+
+  if (command.normalOffset !== undefined) {
+    const found = validateConformNormalOffset(command.normalOffset as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-normal-offset',
+          `${path}.normalOffset`,
+          commandIndex,
+          'normalOffset',
+          found.message,
+        ),
+      )
+    }
+  }
+
+  if (command.anchorTriangleIndex !== undefined) {
+    const found = validateConformAnchorTriangleIndex(command.anchorTriangleIndex as number)
+    if (found) {
+      issues.push(
+        issue(
+          'invalid-anchor-triangle',
+          `${path}.anchorTriangleIndex`,
+          commandIndex,
+          'anchorTriangleIndex',
+          found.message,
+        ),
+      )
+    }
+  }
+
+  if (command.frontFacingOnly !== undefined && typeof command.frontFacingOnly !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-front-facing',
+        `${path}.frontFacingOnly`,
+        commandIndex,
+        'frontFacingOnly',
+        'frontFacingOnly must be a boolean when set',
+      ),
+    )
   }
 }
 
@@ -25689,6 +28495,69 @@ function validateCommand(
     case 'delete-key':
       validateDeleteKey(value, path, index, issues)
       return
+    case 'set-property-key':
+      validateSetPropertyKey(value, path, index, issues)
+      return
+    case 'replace-property-keys':
+      validateReplacePropertyKeys(value, path, index, issues)
+      return
+    case 'delete-property-key':
+      validateDeletePropertyKey(value, path, index, issues)
+      return
+    case 'delete-property-track':
+      validateDeletePropertyTrack(value, path, index, issues)
+      return
+    case 'remap-clip-time':
+      validateRemapClipTime(value, path, index, issues)
+      return
+    case 'create-lamp':
+      validateCreateLamp(value, path, index, issues)
+      return
+    case 'patch-lamp':
+      validatePatchLamp(value, path, index, issues)
+      return
+    case 'attach-lamp':
+      validateAttachLamp(value, path, index, issues)
+      return
+    case 'aim-lamp':
+      validateAimLamp(value, path, index, issues)
+      return
+    case 'convert-legacy-light':
+      validateConvertLegacyLight(value, path, index, issues)
+      return
+    case 'delete-lamp':
+      validateDeleteLamp(value, path, index, issues)
+      return
+    case 'create-bezier-route':
+      validateCreateBezierRoute(value, path, index, issues)
+      return
+    case 'modify-bezier-route':
+      validateModifyBezierRoute(value, path, index, issues)
+      return
+    case 'delete-bezier-route':
+      validateDeleteBezierRoute(value, path, index, issues)
+      return
+    case 'create-path-constraint':
+      validateCreatePathConstraint(value, path, index, issues)
+      return
+    case 'modify-path-constraint':
+      validateModifyPathConstraint(value, path, index, issues)
+      return
+    case 'delete-path-constraint':
+      validateDeletePathConstraint(value, path, index, issues)
+      return
+    case 'create-camera-rig':
+      validateCreateCameraRig(value, path, index, issues)
+      return
+    case 'modify-camera-rig':
+      validateModifyCameraRig(value, path, index, issues)
+      return
+    case 'delete-camera-rig':
+      validateDeleteCameraRig(value, path, index, issues)
+      return
+    case 'bake-camera-rig':
+      validateBakeCameraRig(value, path, index, issues)
+      return
     case 'animate-rotation':
       validateAnimateRotation(value, path, index, issues)
       return
@@ -27072,6 +29941,23 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       return issues
     }
     case 'materials': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
+      }
+      return issues
+    }
+    case 'cinematic-records': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'cursor'].includes(field)) {
           issues.push(
@@ -28735,6 +31621,250 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       if ('cursor' in value) validateInspectionCursor(value.cursor, 'cursor', issues)
       return issues
     }
+    case 'cinematic-bindings': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'role', 'ownerId', 'targetId', 'cueId', 'semanticId', 'sequenceId', 'nodeId', 'nodeIds', 'expectedRevision', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      // Role/semanticId are bounded text (matching the annotation shape);
+      // owner/target/cue/sequence/node references are stable-id strings.
+      // Grammar/bounds and reference existence are re-checked (and fail
+      // closed) by discoverCinematicBindings at dispatch time.
+      for (const field of ['role', 'semanticId'] as const) {
+        if (!(field in value)) continue
+        const text = value[field]
+        if (
+          typeof text !== 'string' ||
+          text.trim().length === 0 ||
+          text.trim() !== text ||
+          [...text].length > 120
+        ) {
+          issues.push(
+            inspectionQueryIssue(
+              field,
+              field,
+              `expected ${field} to be a nonblank string of at most 120 code points with no surrounding whitespace`,
+            ),
+          )
+        }
+      }
+      for (const field of ['ownerId', 'targetId', 'cueId', 'sequenceId', 'nodeId'] as const) {
+        if (field in value) validateInspectionReference(value[field], field, field, issues)
+      }
+      if ('nodeIds' in value) {
+        if (!Array.isArray(value.nodeIds)) {
+          issues.push(
+            inspectionQueryIssue(
+              'nodeIds',
+              'nodeIds',
+              'expected an array of stored node id strings',
+            ),
+          )
+        } else if (value.nodeIds.length < 1 || value.nodeIds.length > 256) {
+          issues.push(
+            inspectionQueryIssue(
+              'nodeIds',
+              'nodeIds',
+              'expected 1 to 256 explicit node ids',
+            ),
+          )
+        } else {
+          const seen = new Set<string>()
+          value.nodeIds.forEach((nodeId, index) => {
+            validateInspectionReference(nodeId, `nodeIds[${index}]`, 'nodeIds', issues)
+            if (typeof nodeId === 'string') {
+              if (seen.has(nodeId)) {
+                issues.push(
+                  inspectionQueryIssue(
+                    `nodeIds[${index}]`,
+                    'nodeIds',
+                    `duplicate explicit node id "${nodeId}"`,
+                  ),
+                )
+              }
+              seen.add(nodeId)
+            }
+          })
+        }
+      }
+      if ('expectedRevision' in value && !isRevision(value.expectedRevision)) {
+        issues.push(
+          inspectionQueryIssue(
+            'expectedRevision',
+            'expectedRevision',
+            'expected a nonnegative safe integer expectedRevision',
+          ),
+        )
+      }
+      if ('cursor' in value) validateInspectionCursor(value.cursor, 'cursor', issues)
+      return issues
+    }
+    case 'cinematic-plan': {
+      const PLAN_FIELDS = [
+        'kind', 'action', 'generation', 'revision', 'sequenceId', 'operation',
+        'operationVersion', 'role', 'nodeIds', 'semanticId', 'cueId', 'ownerId',
+        'targetId', 'subjectRole', 'range', 'params', 'handle', 'digest',
+      ]
+      for (const field of Object.keys(value)) {
+        if (!PLAN_FIELDS.includes(field)) {
+          issues.push(inspectionQueryIssue(field, field, `unknown query field "${field}"`))
+        }
+      }
+      const action = ('action' in value ? value.action : 'plan') as string
+      if (!['plan', 'catalog', 'status', 'cancel', 'reconcile', 'execute'].includes(action)) {
+        issues.push(inspectionQueryIssue('action', 'action', 'expected action to be plan, catalog, status, cancel, reconcile or execute'))
+      }
+      if ('generation' in value && (typeof value.generation !== 'string' || value.generation.trim().length === 0)) {
+        issues.push(inspectionQueryIssue('generation', 'generation', 'expected a nonempty generation string'))
+      }
+      if ('revision' in value && !isRevision(value.revision)) {
+        issues.push(inspectionQueryIssue('revision', 'revision', 'expected a nonnegative safe integer revision'))
+      }
+      for (const field of ['sequenceId', 'operation', 'semanticId', 'cueId', 'ownerId', 'targetId', 'handle', 'digest'] as const) {
+        if (field in value) validateInspectionReference(value[field], field, field, issues)
+      }
+      if ('operationVersion' in value && (!Number.isSafeInteger(value.operationVersion) || (value.operationVersion as number) < 1)) {
+        issues.push(inspectionQueryIssue('operationVersion', 'operationVersion', 'expected a positive safe integer operationVersion'))
+      }
+      for (const field of ['role', 'subjectRole'] as const) {
+        if (!(field in value)) continue
+        const text = value[field]
+        if (typeof text !== 'string' || text.trim().length === 0 || text.trim() !== text || [...text].length > 120) {
+          issues.push(inspectionQueryIssue(field, field, `expected ${field} to be nonblank bounded text`))
+        }
+      }
+      if ('nodeIds' in value) {
+        if (!Array.isArray(value.nodeIds)) {
+          issues.push(inspectionQueryIssue('nodeIds', 'nodeIds', 'expected an array of stored node id strings'))
+        } else if (value.nodeIds.length < 1 || value.nodeIds.length > 256) {
+          issues.push(inspectionQueryIssue('nodeIds', 'nodeIds', 'expected 1 to 256 explicit node ids'))
+        } else {
+          const seen = new Set<string>()
+          value.nodeIds.forEach((nodeId, index) => {
+            validateInspectionReference(nodeId, `nodeIds[${index}]`, 'nodeIds', issues)
+            if (typeof nodeId === 'string') {
+              if (seen.has(nodeId)) {
+                issues.push(inspectionQueryIssue(`nodeIds[${index}]`, 'nodeIds', `duplicate explicit node id "${nodeId}"`))
+              }
+              seen.add(nodeId)
+            }
+          })
+        }
+      }
+      if ('range' in value) {
+        const range = value.range as Record<string, unknown> | null
+        if (typeof range !== 'object' || range === null || Array.isArray(range)
+          || Object.keys(range).some((key) => key !== 'startFrame' && key !== 'endFrame')
+          || !Number.isSafeInteger(range.startFrame) || !Number.isSafeInteger(range.endFrame)
+          || (range.startFrame as number) < 0 || (range.endFrame as number) < (range.startFrame as number)) {
+          issues.push(inspectionQueryIssue('range', 'range', 'expected range {startFrame,endFrame} with endFrame >= startFrame >= 0'))
+        }
+      }
+      if ('params' in value && (typeof value.params !== 'object' || value.params === null || Array.isArray(value.params))) {
+        issues.push(inspectionQueryIssue('params', 'params', 'expected params to be a typed object record'))
+      }
+      if (action === 'plan') {
+        for (const field of ['sequenceId', 'operation', 'params'] as const) {
+          if (!(field in value)) {
+            issues.push(inspectionQueryIssue(field, field, `missing ${field} for a cinematic-plan plan request`))
+          }
+        }
+      }
+      if (['status', 'cancel', 'reconcile', 'execute'].includes(action) && !('handle' in value)) {
+        issues.push(inspectionQueryIssue('handle', 'handle', `missing handle for a cinematic-plan ${action} request`))
+      }
+      return issues
+    }
+    case 'property-keys': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'clipId', 'targetKind', 'targetId', 'property', 'frame'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('clipId' in value)) {
+        issues.push(inspectionQueryIssue('clipId', 'clipId', 'missing clipId'))
+      } else {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      }
+      if ('targetKind' in value && !(PROPERTY_LANE_TARGET_KINDS as readonly string[]).includes(value.targetKind as string)) {
+        issues.push(inspectionQueryIssue('targetKind', 'targetKind', `targetKind must be one of ${PROPERTY_LANE_TARGET_KINDS.join(', ')}`))
+      }
+      if ('targetId' in value) validateInspectionReference(value.targetId, 'targetId', 'targetId', issues)
+      if ('property' in value && !(PROPERTY_LANE_NAMES as readonly string[]).includes(value.property as string)) {
+        issues.push(inspectionQueryIssue('property', 'property', `property must be one of ${PROPERTY_LANE_NAMES.join(', ')}`))
+      }
+      if ('frame' in value) {
+        const frame = value.frame
+        if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) {
+          issues.push(inspectionQueryIssue('frame', 'frame', 'expected a nonnegative safe integer frame'))
+        }
+      }
+      return issues
+    }
+    case 'shot-regions': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'clipId', 'cursor'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if (!('clipId' in value)) {
+        issues.push(inspectionQueryIssue('clipId', 'clipId', 'missing clipId'))
+      } else {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      }
+      if ('cursor' in value) validateInspectionCursor(value.cursor, 'cursor', issues)
+      return issues
+    }
+    case 'lamps': {
+      for (const field of Object.keys(value)) {
+        if (!['kind', 'clipId', 'frame', 'lampId'].includes(field)) {
+          issues.push(
+            inspectionQueryIssue(
+              `${field}`,
+              field,
+              `unknown query field "${field}"`,
+            ),
+          )
+        }
+      }
+      if ('clipId' in value) {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      }
+      if ('lampId' in value) {
+        validateInspectionReference(value.lampId, 'lampId', 'lampId', issues)
+      }
+      if ('frame' in value) {
+        if (!('clipId' in value)) {
+          issues.push(
+            inspectionQueryIssue('frame', 'frame', 'frame requires clipId'),
+          )
+        }
+        const frame = value.frame
+        if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) {
+          issues.push(inspectionQueryIssue('frame', 'frame', 'expected a nonnegative safe integer frame'))
+        }
+      }
+      return issues
+    }
     case 'uv-layout': {
       for (const field of Object.keys(value)) {
         if (!['kind', 'textureId', 'cursor'].includes(field)) {
@@ -28915,6 +32045,200 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
             ),
           )
         }
+      }
+      return issues
+    }
+    case 'scoped-diagnostics': {
+      // Exact-record validation (phase 2b): unknown fields reject.
+      // Deep camera/threshold semantics defer to the G1/G2 kernels,
+      // whose coded errors the live dispatch maps fail-closed.
+      const allowedFields = [
+        'kind', 'clipId', 'frame', 'frames', 'width', 'height', 'cameras', 'camera',
+        'partIds', 'classes', 'defectOnly', 'hideIntentional', 'query', 'maxEvents',
+        'maxIssues', 'thinStripThresholdPx', 'depthTieThresholdNdc', 'toleranceM',
+        'clearanceM', 'detailPairs', 'intentionalContacts', 'includeFragile',
+        'includePosed', 'cursor',
+      ]
+      for (const field of Object.keys(value)) {
+        if (!allowedFields.includes(field)) {
+          issues.push(
+            inspectionQueryIssue(field, field, `unknown query field "${field}"`),
+          )
+        }
+      }
+      const finiteFrame = (candidate: unknown): boolean =>
+        typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0
+      if ('clipId' in value) {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+        if (!('frame' in value) && !('frames' in value)) {
+          issues.push(
+            inspectionQueryIssue('frame', 'frame', 'missing frame or frames for clipId'),
+          )
+        }
+      }
+      if ('frame' in value && 'frames' in value) {
+        issues.push(
+          inspectionQueryIssue('frames', 'frames', 'provide either frame or frames, not both'),
+        )
+      }
+      if ('frames' in value && !('clipId' in value)) {
+        issues.push(
+          inspectionQueryIssue('frames', 'frames', 'frames without clipId are ambiguous: rest queries must omit frame(s)'),
+        )
+      }
+      if ('frame' in value && !finiteFrame(value.frame)) {
+        issues.push(inspectionQueryIssue('frame', 'frame', 'expected a finite nonnegative frame'))
+      }
+      if ('frames' in value) {
+        if (!Array.isArray(value.frames) || value.frames.length === 0 || value.frames.length > 128) {
+          issues.push(
+            inspectionQueryIssue('frames', 'frames', 'expected an array of 1 to 128 sampled frames'),
+          )
+        } else {
+          value.frames.forEach((frame, index) => {
+            if (!finiteFrame(frame)) {
+              issues.push(
+                inspectionQueryIssue(`frames[${index}]`, 'frames', 'expected a finite nonnegative frame'),
+              )
+            }
+          })
+        }
+      }
+      for (const field of ['width', 'height'] as const) {
+        if (field in value) {
+          const size = value[field]
+          if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1) {
+            issues.push(
+              inspectionQueryIssue(field, field, 'expected a positive safe integer pixel size'),
+            )
+          }
+        }
+      }
+      const cameraKinds = ['named', 'sequence', 'pose', 'matrices']
+      const cameraShapeOk = (candidate: unknown): boolean =>
+        isRecord(candidate) && typeof candidate.kind === 'string' && cameraKinds.includes(candidate.kind)
+      if ('camera' in value && 'cameras' in value) {
+        issues.push(
+          inspectionQueryIssue('camera', 'camera', 'provide exactly one of camera / cameras'),
+        )
+      }
+      if ('camera' in value && !cameraShapeOk(value.camera)) {
+        issues.push(
+          inspectionQueryIssue('camera', 'camera', 'expected a camera input object with kind named, sequence, pose or matrices'),
+        )
+      }
+      if ('cameras' in value) {
+        if (!Array.isArray(value.cameras) || value.cameras.length < 1 || value.cameras.length > 16) {
+          issues.push(
+            inspectionQueryIssue('cameras', 'cameras', 'expected an array of 1 to 16 camera inputs'),
+          )
+        } else {
+          value.cameras.forEach((camera, index) => {
+            if (!cameraShapeOk(camera)) {
+              issues.push(
+                inspectionQueryIssue(`cameras[${index}]`, 'cameras', 'expected a camera input object with kind named, sequence, pose or matrices'),
+              )
+            }
+          })
+        }
+      }
+      if ('partIds' in value) {
+        if (!Array.isArray(value.partIds) || value.partIds.length > 512) {
+          issues.push(
+            inspectionQueryIssue('partIds', 'partIds', 'expected an array of at most 512 part or group ids'),
+          )
+        } else {
+          value.partIds.forEach((partId, index) => {
+            validateInspectionReference(partId, `partIds[${index}]`, 'partIds', issues)
+          })
+        }
+      }
+      if ('classes' in value) {
+        if (!Array.isArray(value.classes) || value.classes.length > 64) {
+          issues.push(
+            inspectionQueryIssue('classes', 'classes', 'expected an array of at most 64 class names'),
+          )
+        } else {
+          value.classes.forEach((cls, index) => {
+            validateInspectionReference(cls, `classes[${index}]`, 'classes', issues)
+          })
+        }
+      }
+      for (const field of ['defectOnly', 'hideIntentional', 'includeFragile', 'includePosed'] as const) {
+        if (field in value && typeof value[field] !== 'boolean') {
+          issues.push(inspectionQueryIssue(field, field, 'expected a boolean'))
+        }
+      }
+      if (value.includeFragile === true && !('camera' in value) && !('cameras' in value)) {
+        issues.push(
+          inspectionQueryIssue('cameras', 'cameras', 'includeFragile requires camera or cameras'),
+        )
+      }
+      if ('query' in value && (typeof value.query !== 'string' || value.query.length > 512)) {
+        issues.push(inspectionQueryIssue('query', 'query', 'expected a string of at most 512 characters'))
+      }
+      for (const field of ['maxEvents', 'maxIssues'] as const) {
+        if (field in value) {
+          const budget = value[field]
+          if (typeof budget !== 'number' || !Number.isSafeInteger(budget) || budget < 0) {
+            issues.push(
+              inspectionQueryIssue(field, field, 'expected a nonnegative safe integer budget'),
+            )
+          }
+        }
+      }
+      const thresholdRules: ReadonlyArray<readonly [string, (n: number) => boolean, string]> = [
+        ['thinStripThresholdPx', (n) => n > 0, 'expected a finite positive thin-strip threshold'],
+        ['depthTieThresholdNdc', (n) => n >= 0, 'expected a finite nonnegative depth-tie threshold'],
+        ['toleranceM', (n) => n >= 0, 'expected a finite nonnegative tolerance'],
+        ['clearanceM', (n) => n >= 0, 'expected a finite nonnegative clearance'],
+      ]
+      for (const [field, ok, message] of thresholdRules) {
+        if (field in value) {
+          const threshold = value[field]
+          if (typeof threshold !== 'number' || !Number.isFinite(threshold) || !ok(threshold)) {
+            issues.push(inspectionQueryIssue(field, field, message))
+          }
+        }
+      }
+      if ('detailPairs' in value) {
+        if (!Array.isArray(value.detailPairs) || value.detailPairs.length > 64) {
+          issues.push(
+            inspectionQueryIssue('detailPairs', 'detailPairs', 'expected an array of at most 64 detail pairs'),
+          )
+        } else {
+          value.detailPairs.forEach((pair, index) => {
+            if (!isRecord(pair) || typeof pair.detailId !== 'string' || typeof pair.supportId !== 'string') {
+              issues.push(
+                inspectionQueryIssue(`detailPairs[${index}]`, 'detailPairs', 'expected { detailId, supportId } part ids'),
+              )
+            }
+          })
+        }
+      }
+      if ('intentionalContacts' in value) {
+        if (!Array.isArray(value.intentionalContacts) || value.intentionalContacts.length > 64) {
+          issues.push(
+            inspectionQueryIssue('intentionalContacts', 'intentionalContacts', 'expected an array of at most 64 intentional contacts'),
+          )
+        } else {
+          value.intentionalContacts.forEach((contact, index) => {
+            const partIds = isRecord(contact) ? contact.partIds : undefined
+            if (
+              !isRecord(contact)
+              || !Array.isArray(partIds) || partIds.length !== 2
+              || partIds.some((partId) => typeof partId !== 'string' || partId.trim().length === 0)
+              || typeof contact.reason !== 'string' || contact.reason.trim().length === 0
+            ) {
+              issues.push(
+                inspectionQueryIssue(`intentionalContacts[${index}]`, 'intentionalContacts', 'expected { partIds: [string, string], reason }'),
+              )
+            }
+          })
+        }
+      }
+      if ('cursor' in value) {
+        validateInspectionCursor(value.cursor, 'cursor', issues)
       }
       return issues
     }
@@ -29480,6 +32804,32 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'frame',
     'cursor',
   ],
+  'scoped-diagnostics': [
+    'kind',
+    'clipId',
+    'frame',
+    'frames',
+    'width',
+    'height',
+    'cameras',
+    'camera',
+    'partIds',
+    'classes',
+    'defectOnly',
+    'hideIntentional',
+    'query',
+    'maxEvents',
+    'maxIssues',
+    'thinStripThresholdPx',
+    'depthTieThresholdNdc',
+    'toleranceM',
+    'clearanceM',
+    'detailPairs',
+    'intentionalContacts',
+    'includeFragile',
+    'includePosed',
+    'cursor',
+  ],
   'shared-rig': ['kind', 'cursor'],
   'part-topology': ['kind', 'partId', 'element', 'cursor'],
   parts: ['kind', 'groupId', 'partId', 'includeDescendants', 'fields', 'cursor'],
@@ -29572,7 +32922,22 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'kind', 'partId', 'groupId', 'includeDescendants', 'clipId', 'frame',
     'profile', 'cursor',
   ],
+  'cinematic-bindings': [
+    'kind', 'role', 'ownerId', 'targetId', 'cueId', 'semanticId',
+    'sequenceId', 'nodeId', 'nodeIds', 'expectedRevision', 'cursor',
+  ],
+  'cinematic-plan': [
+    'kind', 'action', 'generation', 'revision', 'sequenceId', 'operation',
+    'operationVersion', 'role', 'nodeIds', 'semanticId', 'cueId', 'ownerId',
+    'targetId', 'subjectRole', 'range', 'params', 'handle', 'digest',
+  ],
+  'property-keys': [
+    'kind', 'clipId', 'targetKind', 'targetId', 'property', 'frame',
+  ],
+  'shot-regions': ['kind', 'clipId', 'cursor'],
+  lamps: ['kind', 'clipId', 'frame', 'lampId'],
   'materials': ['kind', 'cursor'],
+  'cinematic-records': ['kind', 'cursor'],
   instances: ['kind', 'cursor'],
   'relief-pages': ['kind', 'cursor'],
   'saved-poses': ['kind', 'baseRevision'],

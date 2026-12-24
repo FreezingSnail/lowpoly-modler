@@ -762,6 +762,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/uvLayoutQuery',
       '#/$defs/intersectionsQuery',
       '#/$defs/contactGraphQuery',
+      '#/$defs/scopedDiagnosticsQuery',
       '#/$defs/sharedRigQuery',
       '#/$defs/partTopologyQuery',
       '#/$defs/partsQuery',
@@ -779,7 +780,10 @@ describe('MCP scene tool schema', () => {
       '#/$defs/nodeMetadataQuery',
       '#/$defs/assetCheckQuery',
       '#/$defs/skinAuthoringQuery',
+      '#/$defs/cinematicBindingsQuery',
+      '#/$defs/cinematicPlanQuery',
       '#/$defs/materialsQuery',
+      '#/$defs/cinematicRecordsQuery',
       '#/$defs/reliefPagesQuery',
       '#/$defs/spatialQuery',
       '#/$defs/motionAnalysisQuery',
@@ -798,6 +802,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/bulkEditPreviewQuery',
       '#/$defs/editBatchPreflightQuery',
       '#/$defs/weldPreviewQuery',
+      '#/$defs/shotRegionsQuery',
     ])
     expect(inspect.inputSchema.description).toContain('shared-rig')
     expect(inspect.description).toContain('compact summary')
@@ -907,6 +912,44 @@ describe('MCP scene tool schema', () => {
     )
     expect(Object.keys(object(sharedRigQuery.properties))).toEqual([
       'kind',
+      'cursor',
+    ])
+    const scopedDiagnosticsQuery = object(definitions.scopedDiagnosticsQuery)
+    expect(scopedDiagnosticsQuery.required).toEqual(['kind'])
+    expect(scopedDiagnosticsQuery.additionalProperties).toBe(false)
+    expect(object(object(scopedDiagnosticsQuery.properties).kind).const).toBe(
+      'scoped-diagnostics',
+    )
+    expect(object(object(scopedDiagnosticsQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(object(object(scopedDiagnosticsQuery.properties).clipId).$ref).toBe(
+      '#/$defs/referenceId',
+    )
+    expect(Object.keys(object(scopedDiagnosticsQuery.properties))).toEqual([
+      'kind',
+      'clipId',
+      'frame',
+      'frames',
+      'width',
+      'height',
+      'cameras',
+      'camera',
+      'partIds',
+      'classes',
+      'defectOnly',
+      'hideIntentional',
+      'query',
+      'maxEvents',
+      'maxIssues',
+      'thinStripThresholdPx',
+      'depthTieThresholdNdc',
+      'toleranceM',
+      'clearanceM',
+      'detailPairs',
+      'intentionalContacts',
+      'includeFragile',
+      'includePosed',
       'cursor',
     ])
     const partTopologyQuery = object(definitions.partTopologyQuery)
@@ -1804,6 +1847,16 @@ describe('MCP scene tool schema', () => {
       'setKey',
       'moveKey',
       'deleteKey',
+      'setPropertyKey',
+      'replacePropertyKeys',
+      'deletePropertyKey',
+      'deletePropertyTrack',
+      'createLamp',
+      'patchLamp',
+      'attachLamp',
+      'aimLamp',
+      'convertLegacyLight',
+      'deleteLamp',
       'makeFacePaintable',
       'drawFaceShape',
       'setGroupPivot',
@@ -1913,6 +1966,17 @@ describe('MCP scene tool schema', () => {
       'deleteCameraKey',
       'bindCamera',
       'detachCamera',
+      'remapClipTime',
+      'createBezierRoute',
+      'modifyBezierRoute',
+      'deleteBezierRoute',
+      'createPathConstraint',
+      'modifyPathConstraint',
+      'deletePathConstraint',
+      'createCameraRig',
+      'modifyCameraRig',
+      'deleteCameraRig',
+      'bakeCameraRig',
     ])
 
     const definitions = schemaDefinitions()
@@ -1948,6 +2012,10 @@ describe('MCP scene tool schema', () => {
       'pointLights',
       'defaultCameraId',
       'outputCameraId',
+      'orderedFog',
+      'localFogVolumes',
+      'cinematicTone',
+      'seededParticles',
     ])
     const saveCameraProps = object(object(definitions.saveCamera).properties)
     expect(Object.keys(saveCameraProps)).toEqual([
@@ -2009,8 +2077,49 @@ describe('MCP scene tool schema', () => {
     const spaceVariants = object(setProps.directionSpace).oneOf as Array<Record<string, unknown>>
     expect(object(spaceVariants[0]).enum).toEqual(['world', 'camera'])
     expect(object(spaceVariants[1])).toEqual({ type: 'null' })
+    const orderedFogVariants = object(setProps.orderedFog).oneOf as Array<Record<string, unknown>>
+    expect(object(orderedFogVariants[0]).additionalProperties).toBe(false)
+    expect(object(object(orderedFogVariants[0]).properties).density).toMatchObject({ type: 'number', minimum: 0, maximum: 4 })
+    expect(object(object(orderedFogVariants[0]).properties).levels).toMatchObject({ type: 'integer', minimum: 2, maximum: 32 })
+    expect(object(orderedFogVariants[1])).toEqual({ type: 'null' })
+    const localFogVariants = object(setProps.localFogVolumes).oneOf as Array<Record<string, unknown>>
+    expect(object(localFogVariants[0]).additionalProperties).toBe(false)
+    expect(object(object(localFogVariants[0]).properties).volumes).toMatchObject({ type: 'array', minItems: 1, maxItems: 4 })
+    expect(object(object(object(localFogVariants[0]).properties).tier).enum).toEqual(['marched', 'analytic'])
+    expect(object(localFogVariants[1])).toEqual({ type: 'null' })
+    const cinematicToneVariants = object(setProps.cinematicTone).oneOf as Array<Record<string, unknown>>
+    expect(object(cinematicToneVariants[0]).additionalProperties).toBe(false)
+    expect(object(object(cinematicToneVariants[0]).properties).blackPoint).toMatchObject({ type: 'number', minimum: 0, maximum: 0.999 })
+    expect(object(object(cinematicToneVariants[0]).properties).exposure).toMatchObject({ type: 'number', minimum: 0, maximum: 32 })
+    expect(object(object(cinematicToneVariants[0]).properties).bands).toMatchObject({ type: 'integer', minimum: 2, maximum: 32 })
+    expect(object(object(cinematicToneVariants[0]).properties).restCellSize).toMatchObject({ type: 'number', exclusiveMinimum: 0, maximum: 10 })
+    expect(object(object(cinematicToneVariants[0]).properties).anchor).toMatchObject({ enum: ['rest', 'screen'] })
+    expect(object(object(cinematicToneVariants[0]).properties).localCoupling).toMatchObject({ enum: ['independent', 'legacy'] })
+    expect(object(cinematicToneVariants[1])).toEqual({ type: 'null' })
+    const seededVariants = object(setProps.seededParticles).oneOf as Array<Record<string, unknown>>
+    expect(object(seededVariants[0]).additionalProperties).toBe(false)
+    expect(object(object(seededVariants[0]).properties).emitters).toMatchObject({ type: 'array', minItems: 1, maxItems: 32 })
+    expect(object(object(seededVariants[0]).properties).maxLiveParticles).toMatchObject({ type: 'integer', minimum: 0, maximum: 1024 })
+    const seededEmitter = object(object(object(object(seededVariants[0]).properties).emitters).items)
+    expect(seededEmitter.additionalProperties).toBe(false)
+    expect(seededEmitter.required).toEqual(['id'])
+    expect(object(object(seededEmitter.properties).preset).enum).toEqual(['dust', 'exhaust', 'haze'])
+    expect(object(object(seededEmitter.properties).shape).enum).toEqual(['point', 'sphere', 'box'])
+    expect(object(object(seededEmitter.properties).spawnRate).type).toBe('number')
+    expect(object(object(seededEmitter.properties).spawnRate).maximum).toBe(256)
+    expect(object(object(seededEmitter.properties).lifetimeSeconds).maximum).toBe(30)
+    expect(object(object(seededEmitter.properties).drag).maximum).toBe(20)
+    expect(object(object(seededEmitter.properties).peakAlpha).maximum).toBe(1)
+    expect(object(object(seededEmitter.properties).startSize).exclusiveMinimum).toBe(0)
+    expect(object(object(seededEmitter.properties).seed).maximum).toBe(4294967295)
+    expect(object(object(seededEmitter.properties).seed).type).toBe('integer')
+    expect(object(seededVariants[1])).toEqual({ type: 'null' })
     expect((setPresentation.anyOf as Array<Record<string, unknown>>).map((e) => object(e).required)).toContainEqual(['grain'])
     expect((setPresentation.anyOf as Array<Record<string, unknown>>).map((e) => object(e).required)).toContainEqual(['directionSpace'])
+    expect((setPresentation.anyOf as Array<Record<string, unknown>>).map((e) => object(e).required)).toContainEqual(['orderedFog'])
+    expect((setPresentation.anyOf as Array<Record<string, unknown>>).map((e) => object(e).required)).toContainEqual(['localFogVolumes'])
+    expect((setPresentation.anyOf as Array<Record<string, unknown>>).map((e) => object(e).required)).toContainEqual(['cinematicTone'])
+    expect((setPresentation.anyOf as Array<Record<string, unknown>>).map((e) => object(e).required)).toContainEqual(['seededParticles'])
     expect(setPresentation.description).toContain('ambient/directional lighting')
     const addPart = object(definitions.addPart)
     expect(addPart.required).toEqual(['type', 'primitive', 'position'])

@@ -689,7 +689,7 @@ describe('desktop ACP session adapter', () => {
       exportAuthorized: false,
       allowedCommandCount: 7,
     })
-    expect(cameraCapabilities.capabilityMatrix).toHaveLength(7)
+    expect(cameraCapabilities.capabilityMatrix).toHaveLength(8)
 
     const specialist = {
       mode: 'role-filtered' as const,
@@ -740,6 +740,92 @@ describe('desktop ACP session adapter', () => {
     expect(updated?.stage).toBe('reviewer')
     expect(updated?.revision).toBe(11)
     expect(updated?.findings[0].ownerRole).toBe('cinematographer')
+  })
+
+  it('surfaces the optional sequence-director role with planning-only capabilities and no raw edits', async () => {
+    expect(ACP_SPECIALIST_ROLES).toContain('sequence-director')
+    expect(isAcpSpecialistRole('sequence-director')).toBe(true)
+    expect(isAcpSpecialistRole('sequence')).toBe(false)
+    const sequenceCapabilities = roleFilteredCapabilities(
+      'compact',
+      'sequence-director',
+    )
+    expect(sequenceCapabilities.role).toBe('sequence-director')
+    expect(sequenceCapabilities.roleConfigured).toBe(true)
+    expect(sequenceCapabilities.readOnly).toBe(true)
+    expect(sequenceCapabilities.enforcement).toBe('role-enforced')
+    expect(sequenceCapabilities.writerOwnership).toBe('no-authoring-writer')
+    expect(sequenceCapabilities.advertisedTools).toContain('inspect_scene')
+    expect(sequenceCapabilities.advertisedTools).toContain('render_preview')
+    expect(sequenceCapabilities.advertisedTools).toContain('review_model')
+    expect(sequenceCapabilities.advertisedTools).not.toContain('apply_edits')
+    expect(sequenceCapabilities.advertisedTools).not.toContain('export_scene')
+    expect(sequenceCapabilities.advertisedTools).not.toContain('save_project')
+    expect(sequenceCapabilities.absentRoles).toContain('animation')
+    expect(sequenceCapabilities.absentRoles).not.toContain('sequence-director')
+    const row = sequenceCapabilities.capabilityMatrix.find(
+      (entry) => entry.role === 'sequence-director',
+    )
+    expect(row).toMatchObject({
+      readOnly: true,
+      authoring: false,
+      exportAuthorized: false,
+      allowedCommandCount: 0,
+    })
+    expect(row?.roleGuidance).toBe(
+      'Sequence-director: planning and review only; inspect, render and review to coordinate narrative timing; no raw edit batches, authoring commands, save, export or file operations.',
+    )
+    expect(sequenceCapabilities.capabilityMatrix).toHaveLength(8)
+
+    const specialist = {
+      mode: 'role-filtered' as const,
+      role: 'sequence-director' as const,
+      roleConfigured: true,
+      activeRole: 'sequence-director' as const,
+      stage: 'sequence-director' as const,
+      revision: 10,
+      findings: [],
+      cancelled: false,
+      resumeAvailable: false,
+    }
+    const { client, service, emit } = setup({
+      profiles: profileView({
+        specialist,
+        capabilities: sequenceCapabilities,
+      }),
+    })
+    await client.setBinding(BINDING)
+    await client.refreshProfiles()
+    expect(client.getState().capabilities).toEqual(sequenceCapabilities)
+    expect(client.getState().specialist).toEqual(specialist)
+    client.setConsent(true)
+    service.start.mockResolvedValueOnce(sessionInfo({ specialist }))
+    await client.start()
+    emit(status('ready'))
+    expect(client.getState().specialist).toEqual(specialist)
+    emit({
+      type: 'specialist',
+      seq: 2,
+      sessionId: 'session-1',
+      specialist: {
+        ...specialist,
+        stage: 'reviewer',
+        revision: 11,
+        findings: [
+          {
+            code: 'delayed-awakening',
+            severity: 'warning',
+            ownerRole: 'sequence-director',
+            affectedIds: ['clip-escort'],
+          },
+        ],
+      },
+    })
+    const updated = client.getState().specialist
+    expect(updated?.role).toBe('sequence-director')
+    expect(updated?.stage).toBe('reviewer')
+    expect(updated?.revision).toBe(11)
+    expect(updated?.findings[0].ownerRole).toBe('sequence-director')
   })
 
   it('disposes by stopping the active child and ignores later updates', async () => {

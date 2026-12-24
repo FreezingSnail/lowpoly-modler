@@ -295,7 +295,7 @@ describe('agent session panel view', () => {
     expect(markup).toContain('Advertised tools (22)')
     expect(markup).toContain('review_model')
     expect(markup).toContain(
-      'absent roles: director, blockout, geometry, surface, animation, cinematographer, reviewer',
+      'absent roles: director, blockout, geometry, surface, animation, cinematographer, sequence-director, reviewer',
     )
     expect(markup).toContain('data-agent-session-capability-matrix')
     expect(markup).toContain('data-agent-session-role="director"')

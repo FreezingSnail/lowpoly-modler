@@ -1994,7 +1994,7 @@ mod tests {
         };
         assert_eq!(report.role, "geometry");
         assert!(report.catalog_filtered);
-        assert_eq!(report.capability_matrix.len(), 7);
+        assert_eq!(report.capability_matrix.len(), 8);
 
         let mut wrong_role = metadata.clone();
         wrong_role["role"] = json!("secret-role-value");
@@ -2091,7 +2091,7 @@ mod tests {
         );
         assert_eq!(checkout.catalog_fingerprint, embedded.catalog_fingerprint);
         let capabilities = extract_capabilities(&embedded.apply_edits_schema);
-        assert_eq!(capabilities.command_count, 137);
+        assert_eq!(capabilities.command_count, 158);
         assert_eq!(capabilities.command_count, capabilities.command_types.len());
         assert!(capabilities
             .command_types

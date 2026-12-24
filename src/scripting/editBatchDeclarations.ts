@@ -2,7 +2,7 @@
  * Shared declarations for the versioned edit-batch wire contract.
  *
  * This module is the single source for the batch-envelope limits and the
- * command-field metadata of all 66 commands (migrated in
+ * command-field metadata of every command (66 migrated in
  * lowpoly-modler-7iz.7 for the representative slice and completed in
  * lowpoly-modler-7iz.8; group pivots, shared rigs and loop closure added
  * in lowpoly-modler-kbu.7; discrete edge, shading, cut and bevel commands
@@ -671,6 +671,8 @@ export type EditFieldSchemaKind =
   | 'vec3'
   | 'cameraShift'
   | 'cameraKeyList'
+  | 'propertyValue'
+  | 'propertyKeyList'
   | 'vec3Box'
   | 'vec3BoxList'
   | 'latheProfilePointList'
@@ -689,6 +691,7 @@ export type EditFieldSchemaKind =
   | 'quaternion'
   | 'poseRotation'
   | 'color'
+  | 'srgbTriple'
   | 'imagePoint'
   | 'facePoint'
   | 'drawShapeList'
@@ -718,6 +721,9 @@ export type EditFieldSchemaKind =
   | 'taperRegion'
   | 'surfaceControlGrid'
   | 'referenceIdList'
+  | 'timeRemapOperation'
+  | 'timeRemapScope'
+  | 'timeRemapLaneIdList'
   | 'enum'
   | 'const'
   | 'number'
@@ -737,8 +743,13 @@ export type EditFieldSchemaKind =
   | 'nullablePointLightList'
   | 'nullableGrain'
   | 'nullableDirectionSpace'
+  | 'nullableOrderedFog'
+  | 'nullableLocalFogVolumes'
+  | 'nullableCinematicTone'
+  | 'nullableSeededParticles'
   | 'assetOrigin'
   | 'skinRowList'
+  | 'jsonRecord'
 
 /** One command field: name, presence, schema kind and kind-specific bounds. */
 export interface EditFieldDeclaration {
@@ -2575,6 +2586,395 @@ export const DELETE_KEY_DECLARATION: EditCommandDeclaration = {
       maximum: MAX_FRAME,
     },
   ],
+}
+
+/**
+ * Allowlisted typed property names for one target kind (M02 registry).
+ * R04 (lowpoly-modler-5pss.3.4) adds the `light` target kind with the
+ * R02 typed-light lane properties; kind/property pairing is enforced
+ * by the DSL validator and the planner (invalid-property-lane).
+ */
+export const PROPERTY_LANE_TARGET_KINDS = ['node', 'material', 'light'] as const
+export const PROPERTY_LANE_NAMES = [
+  'visible',
+  'emissiveStrength',
+  'emissive',
+  'opacity',
+  'tint',
+  'enabled',
+  'color',
+  'intensity',
+  'range',
+  'innerAngleDegrees',
+  'outerAngleDegrees',
+  'shadowEnabled',
+  'shadowWeight',
+  'width',
+  'height',
+] as const
+
+function propertySelectorFields(type: string): EditCommandDeclaration['fields'] {
+  return [
+    { name: 'type', required: true, kind: 'const', constValue: type },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'targetKind', required: true, kind: 'enum', values: PROPERTY_LANE_TARGET_KINDS },
+    { name: 'targetId', required: true, kind: 'referenceId' },
+    { name: 'property', required: true, kind: 'enum', values: PROPERTY_LANE_NAMES },
+  ]
+}
+
+/** `set-property-key`: upsert one absolute typed property key (M03). */
+export const SET_PROPERTY_KEY_DECLARATION: EditCommandDeclaration = {
+  type: 'set-property-key',
+  schemaName: 'setPropertyKey',
+  fields: [
+    ...propertySelectorFields('set-property-key'),
+    {
+      name: 'frame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+    {
+      name: 'value',
+      required: true,
+      kind: 'propertyValue',
+      description:
+        'Absolute authored value: boolean for node.visible and light enabled/visible/shadowEnabled, finite number for material.emissiveStrength/opacity (domains 0-32 / 0-1) and light intensity/range/angles/shadowWeight/width/height, [r,g,b] triple for material.emissive/tint (linear) and light color (sRGB floats 0-1).',
+    },
+    { name: 'easing', required: false, kind: 'enum', values: ['linear', 'eased'] },
+  ],
+  description:
+    'Upserts one typed property key on a clip lane identified by (targetKind,targetId,property). Only allowlisted properties are accepted; values are absolute (never multiplied by the rest value). Light lanes (targetKind light) key typed-lamp fields per the R02 registry; kind-inapplicable properties reject. One undo step.',
+}
+
+/** `replace-property-keys`: replace every key of one property lane (M03). */
+export const REPLACE_PROPERTY_KEYS_DECLARATION: EditCommandDeclaration = {
+  type: 'replace-property-keys',
+  schemaName: 'replacePropertyKeys',
+  fields: [
+    ...propertySelectorFields('replace-property-keys'),
+    {
+      name: 'keys',
+      required: true,
+      kind: 'propertyKeyList',
+      description: 'Bounded replacement key set: 1-1024 keys with distinct integer frames inside the clip.',
+    },
+  ],
+  description:
+    'Replaces all keys of one typed property lane as one undo step. Equivalent replacements are no-ops.',
+}
+
+/** `delete-property-key`: remove one property key (M03). */
+export const DELETE_PROPERTY_KEY_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-property-key',
+  schemaName: 'deletePropertyKey',
+  fields: [
+    ...propertySelectorFields('delete-property-key'),
+    {
+      name: 'frame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+  ],
+  description: 'Deletes one property key; deleting the final key removes the lane.',
+}
+
+/** `delete-property-track`: remove a whole property lane (M03). */
+export const DELETE_PROPERTY_TRACK_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-property-track',
+  schemaName: 'deletePropertyTrack',
+  fields: propertySelectorFields('delete-property-track'),
+  description: 'Deletes a whole typed property lane from a clip as one undo step.',
+}
+
+/** Typed lamp kinds (R01 records; mirrors `TYPED_LIGHT_KINDS`). */
+export const TYPED_LAMP_KIND_VALUES = [
+  'point',
+  'spot',
+  'directional',
+  'rectangular',
+] as const
+
+/** Named lamp patch presets (mirrors `lampAuthoring.ts`). */
+export const TYPED_LAMP_PRESET_VALUES = [
+  'searchlight',
+  'lantern',
+  'flood',
+  'panel',
+] as const
+
+function lampPatchFields(): EditCommandDeclaration['fields'] {
+  return [
+    {
+      name: 'preset',
+      required: false,
+      kind: 'enum',
+      values: TYPED_LAMP_PRESET_VALUES,
+      description:
+        'Named patch preset merged under explicit fields; kind-inapplicable preset fields are filtered (explicit inapplicable fields reject invalid-lamp).',
+    },
+    { name: 'name', required: false, kind: 'clipName' },
+    { name: 'enabled', required: false, kind: 'boolean' },
+    {
+      name: 'intensity',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description: 'Linear intensity multiplier, finite and >= 0.',
+    },
+    {
+      name: 'color',
+      required: false,
+      kind: 'srgbTriple',
+      description: 'Authored sRGB colour bytes [r,g,b] integers 0-255.',
+    },
+    {
+      name: 'range',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description: 'Cutoff range in meters, finite and > 0 (not directional).',
+    },
+    {
+      name: 'innerAngleDegrees',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description: 'Spot inner cone half-angle in degrees, 0 <= inner <= outer < 90.',
+    },
+    {
+      name: 'outerAngleDegrees',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description: 'Spot outer cone half-angle in degrees, 0 <= inner <= outer < 90.',
+    },
+    {
+      name: 'width',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description: 'Rectangular emitter width in meters, finite and > 0.',
+    },
+    {
+      name: 'height',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description: 'Rectangular emitter height in meters, finite and > 0.',
+    },
+    { name: 'shadowEnabled', required: false, kind: 'boolean' },
+    {
+      name: 'shadowWeight',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      maximum: 1,
+      description: 'Shadow weight in [0,1].',
+    },
+  ]
+}
+
+/** `create-lamp`: append one typed cinematic lamp (R04). */
+export const CREATE_LAMP_DECLARATION: EditCommandDeclaration = {
+  type: 'create-lamp',
+  schemaName: 'createLamp',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-lamp' },
+    {
+      name: 'lampId',
+      required: false,
+      kind: 'stableId',
+      description: 'Explicit stable lamp id; omitted allocates the next free `${kind}-N` id. Duplicate ids reject duplicate-id.',
+    },
+    { name: 'kind', required: true, kind: 'enum', values: TYPED_LAMP_KIND_VALUES },
+    ...lampPatchFields(),
+    {
+      name: 'parentNodeId',
+      required: false,
+      kind: 'nullableReferenceId',
+      description: 'Parent part/group id, or null (default) for world space. Unknown ids reject unknown-node.',
+    },
+    { name: 'position', required: false, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    {
+      name: 'aimTargetNodeId',
+      required: false,
+      kind: 'nullableReferenceId',
+      description: 'Aim target part/group id; omitted/null = free rotation. Must not equal the parent (cyclic aim rejects invalid-lamp).',
+    },
+    { name: 'aimOffset', required: false, kind: 'vec3' },
+    {
+      name: 'preserveWorld',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true (or when worldPosition/worldRotation is supplied), place by intended world pose through the sampled parent inverse; singular parents reject invalid-lamp. Default false keeps position/rotation as parent-local values.',
+    },
+    { name: 'worldPosition', required: false, kind: 'vec3' },
+    { name: 'worldRotation', required: false, kind: 'quaternion' },
+  ],
+  description:
+    'Creates one typed cinematic lamp (point/spot/directional/rectangular) with kind defaults under explicit fields, in one undo step. The shared eight-slot local budget counts legacy points once plus enabled typed locals; overflow rejects invalid-lamp and never silently drops the ninth light. Read back sampled values with the lamps query.',
+}
+
+/** `patch-lamp`: patch one typed lamp by stable id (R04). */
+export const PATCH_LAMP_DECLARATION: EditCommandDeclaration = {
+  type: 'patch-lamp',
+  schemaName: 'patchLamp',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'patch-lamp' },
+    { name: 'lampId', required: true, kind: 'referenceId' },
+    ...lampPatchFields(),
+    {
+      name: 'aimTargetNodeId',
+      required: false,
+      kind: 'nullableReferenceId',
+      description: 'Aim target node id, or null to clear aiming (also drops aimOffset).',
+    },
+    {
+      name: 'aimOffset',
+      required: false,
+      kind: 'vec3',
+      description: 'Aim offset in target-parent space; requires an aim target (existing or supplied).',
+    },
+    { name: 'position', required: false, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+  ],
+  atLeastOneOf: [
+    ['preset'],
+    ['name'],
+    ['enabled'],
+    ['intensity'],
+    ['color'],
+    ['range'],
+    ['innerAngleDegrees'],
+    ['outerAngleDegrees'],
+    ['width'],
+    ['height'],
+    ['shadowEnabled'],
+    ['shadowWeight'],
+    ['aimTargetNodeId'],
+    ['aimOffset'],
+    ['position'],
+    ['rotation'],
+  ],
+  description:
+    'Patches one typed lamp (named preset merged under explicit fields) as one undo step. Unknown lamps reject unknown-lamp; kind-inapplicable fields, broken cone order and budget overflow reject invalid-lamp.',
+}
+
+/** `attach-lamp`: reparent one typed lamp (R04). */
+export const ATTACH_LAMP_DECLARATION: EditCommandDeclaration = {
+  type: 'attach-lamp',
+  schemaName: 'attachLamp',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'attach-lamp' },
+    { name: 'lampId', required: true, kind: 'referenceId' },
+    {
+      name: 'parentNodeId',
+      required: true,
+      kind: 'nullableReferenceId',
+      description: 'New parent part/group id, or null for world space.',
+    },
+    {
+      name: 'preserveWorld',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Default true: preserve the evaluated world pose through the sampled parent inverse (singular/unresolved definitions reject invalid-lamp). False keeps the authored local pose verbatim.',
+    },
+  ],
+  description:
+    'Reparents one typed lamp in one undo step. A parented lamp then travels with its parent through animation with no transform keys on the lamp. Aiming at the new parent rejects invalid-lamp as cyclic.',
+}
+
+/** `aim-lamp`: set or clear one lamp aim target (R04). */
+export const AIM_LAMP_DECLARATION: EditCommandDeclaration = {
+  type: 'aim-lamp',
+  schemaName: 'aimLamp',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'aim-lamp' },
+    { name: 'lampId', required: true, kind: 'referenceId' },
+    {
+      name: 'aimTargetNodeId',
+      required: true,
+      kind: 'nullableReferenceId',
+      description: 'Aim target part/group id, or null for free rotation.',
+    },
+    { name: 'aimOffset', required: false, kind: 'vec3' },
+  ],
+  description:
+    'Sets or clears the aim target of one typed lamp in one undo step; aimOffset lives in the target parent space and requires a target. Cyclic aims (target = parent) reject invalid-lamp.',
+}
+
+/** `convert-legacy-light`: legacy point to typed lamp (R04). */
+export const CONVERT_LEGACY_LIGHT_DECLARATION: EditCommandDeclaration = {
+  type: 'convert-legacy-light',
+  schemaName: 'convertLegacyLight',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'convert-legacy-light' },
+    {
+      name: 'legacyId',
+      required: true,
+      kind: 'referenceId',
+      description: 'Existing legacy presentation point-light id; unknown ids reject invalid-lamp.',
+    },
+    {
+      name: 'lampId',
+      required: false,
+      kind: 'stableId',
+      description: 'Typed lamp id for the converted record; omitted allocates the next free `${kind}-N`.',
+    },
+    {
+      name: 'kind',
+      required: false,
+      kind: 'enum',
+      values: ['point', 'spot'],
+      description: 'Converted kind (default point; spot for a searchlight cone).',
+    },
+    ...lampPatchFields(),
+    {
+      name: 'parentNodeId',
+      required: false,
+      kind: 'nullableReferenceId',
+      description: 'Parent for the converted lamp, or null (default) for world space.',
+    },
+    { name: 'position', required: false, kind: 'vec3' },
+    { name: 'rotation', required: false, kind: 'quaternion' },
+    {
+      name: 'aimTargetNodeId',
+      required: false,
+      kind: 'nullableReferenceId',
+    },
+    { name: 'aimOffset', required: false, kind: 'vec3' },
+    {
+      name: 'preserveWorld',
+      required: false,
+      kind: 'boolean',
+      description:
+        'When true with a parent, the legacy world position is converted through the sampled parent inverse; otherwise position defaults to the legacy world values as parent-local values.',
+    },
+    { name: 'worldPosition', required: false, kind: 'vec3' },
+    { name: 'worldRotation', required: false, kind: 'quaternion' },
+  ],
+  description:
+    'Converts one legacy presentation point light into a typed lamp, freeing its local slot in the same transaction (budget-neutral, one undo step). Colour, intensity and range carry over exactly; patch fields (preset/angles/shadow/aim/parent) apply to the converted record.',
+}
+
+/** `delete-lamp`: remove one typed lamp with dependencies (R04). */
+export const DELETE_LAMP_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-lamp',
+  schemaName: 'deleteLamp',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-lamp' },
+    { name: 'lampId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Deletes one typed lamp and every light property lane targeting it, atomically in one undo step. Unknown lamps reject unknown-lamp.',
 }
 
 /** `animate-rotation`: bake a signed procedural spin into ordinary pose keys. */
@@ -5206,6 +5606,28 @@ export const CONFORM_PART_DECLARATION: EditCommandDeclaration = {
       description:
         'Maximum hit distance in source-local units, finite and strictly greater than 0 (invalid-max-distance). The nearest hit wins; a farther nearest hit rejects.',
     },
+    {
+      name: 'normalOffset',
+      required: false,
+      kind: 'number',
+      description:
+        'Optional signed offset in source-local units along the hit triangle normal, applied after the axis move (G4). Finite; invalid values reject invalid-normal-offset.',
+    },
+    {
+      name: 'frontFacingOnly',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Optional: when true, a nearer or tied back-facing hit within maxDistance rejects back-facing-hit instead of conforming through it (G4).',
+    },
+    {
+      name: 'anchorTriangleIndex',
+      required: false,
+      kind: 'integer',
+      minimum: 0,
+      description:
+        'Optional index of the target triangle that must be the hit; a hit on any other triangle rejects anchor-changed (G4). Non-negative safe integer.',
+    },
   ],
   description:
     'Conform one part onto a different target part along a signed source-local axis (M07): target triangles are transformed through the relative world matrix into source space (source and target may sit in different transformed groups), and every source vertex moves along axis x direction to its closest nonnegative hit within maxDistance, breaking ties by stored target face order then triangle order. partId (source) and targetPartId must name distinct existing parts (unknown-part; invalid-target when equal); the source must be unlocked (part-locked), the target is read-only and never modified. Singular source or target world transforms reject singular-transform; search work source vertices x target triangles preflights the cumulative 32768 modifier-work cap (expansion-budget-exceeded on targetPartId) before any ray runs. Any missed vertex (no hit, or nearest hit beyond maxDistance) rejects no-hit on targetPartId with positions and paint untouched. Topology, face ids, UVs, paint, materials, transforms, pivots and parents are preserved; only source part-local positions change, and a collapsed/inverted face rejects collapsed-geometry on maxDistance. One undo step; previewable.',
@@ -6183,10 +6605,38 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
       description:
         'Explicit output named camera id (FL8.4), independent from startup; must name an existing saved camera (unknown ids reject unknown-camera). Null clears the output selection.',
     },
+    {
+      name: 'orderedFog',
+      required: false,
+      kind: 'nullableOrderedFog',
+      description:
+        'Complete ordered-fog record (R06 wiring, formatVersion 39): every field optional (enabled, density/heightDensity [0,4], clear/farDistance [0,1000000] with far >= clear, skyDistance (0,1000000], levels integer [2,32], orderedStrength [0,1], cellPx [1,16], worldCellSize (0,10], tint [r,g,b] integers 0-255, scattering [0,4], referenceHeight [-1000000,1000000], heightScale (0,1000], driftX/driftY [-100,100], anchor screen|world, alphaPolicy preserve|coverage, backgroundPolicy clear|sky); the supplied record replaces the whole profile, null clears to the legacy shading path.',
+    },
+    {
+      name: 'localFogVolumes',
+      required: false,
+      kind: 'nullableLocalFogVolumes',
+      description:
+        'Complete local-fog config (R07 wiring, formatVersion 40): {enabled?, volumes 1-4 required records with unique non-empty ids (box requires center+halfExtents, sphere center+radius, standalone cone apex-or-center+direction+range; a cone bound via lightId may omit apex/direction/range), maxSamplesPerRay integer [0,8], tier marched|analytic, levels integer [2,32], orderedStrength [0,1]}; per volume density [0,4], softness [0,1], scattering [0,4], noiseScale (0,100], noiseAmount [0,1], drift [-100,100], tint bytes, radius/range (0,1000000], outerAngleDegrees [0,90). The supplied config replaces the whole set, null clears to no local fog.',
+    },
+    {
+      name: 'cinematicTone',
+      required: false,
+      kind: 'nullableCinematicTone',
+      description:
+        'Complete cinematic tone record (R05 wiring, formatVersion 37): every field optional (enabled boolean, blackPoint [0,0.999], shadowFloor [0,1], exposure [0,32], shoulder [0,1], bands integer [2,32], strength [0,1], cellPx [1,16], restCellSize (0,10], anchor rest|screen, localCoupling independent|legacy); the supplied record replaces the whole profile, null clears to the legacy shading path.',
+    },
+    {
+      name: 'seededParticles',
+      required: false,
+      kind: 'nullableSeededParticles',
+      description:
+        'Complete seeded-particles config (R10 wiring, formatVersion 41): {enabled?, emitters 1-32 required records with unique non-empty ids, maxLiveParticles integer [0,1024], levels integer [2,32], orderedStrength [0,1]}; per emitter preset dust|exhaust|haze, shape point|sphere|box, parentId non-empty string or null, spawnRate [0,256], lifetimeSeconds [0,30], lifetimeJitter [0,0.9], velocityJitter [0,100], drag [0,20], wobbleAmplitude [0,10], wobbleFrequency [0,20], sizeJitter [0,1], peakAlpha [0,1], alphaFadeIn/alphaFadeOut [0,0.9], emissiveIntensity [0,8], softDistance [0,10], nearFadeDistance [0,100], startTimeSeconds [-1000000,1000000], startSize/endSize (0,100], radius (0,1000000], seed integer [0,4294967295], tint [r,g,b] integer bytes 0-255, finite position/velocity/acceleration vec3 (velocity/acceleration components [-1000,1000]), positive halfExtents vec3, nonzero finite rotation quaternion; the supplied config replaces the whole emitter set, null clears to no seeded particles.',
+    },
   ],
-  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['glow'], ['ambient'], ['directional'], ['grain'], ['directionSpace'], ['pointLights'], ['defaultCameraId'], ['outputCameraId']],
+  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['glow'], ['ambient'], ['directional'], ['grain'], ['directionSpace'], ['pointLights'], ['defaultCameraId'], ['outputCameraId'], ['orderedFog'], ['localFogVolumes'], ['cinematicTone'], ['seededParticles']],
   description:
-    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera, outputCameraId explicit output camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain replaces the whole record and pointLights replaces the whole array. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
+    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera, outputCameraId explicit output camera, ordered fog, local fog volumes, cinematic tone, seeded particles) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain, orderedFog and cinematicTone replace the whole record, pointLights replaces the whole array, and localFogVolumes and seededParticles replace the whole config. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
 }
 
 /**
@@ -6361,6 +6811,256 @@ export const DETACH_CAMERA_DECLARATION: EditCommandDeclaration = {
     'Detaches a bound saved camera, baking the resolved world pose at the reference frame into the saved record and converting every clip camera key back to world-space eye/rotation/focus so no frame jumps (inserting a key at the reference frame when detaching between existing keys). No binding is a no-op. Locked cameras reject camera-locked; unknown clipId rejects unknown-clip; out-of-range frame rejects frame-out-of-range. One undo step; scene objects and model tracks are untouched.',
 }
 
+/**
+ * `remap-clip-time` operation kinds and bounds (M04 phase 2). Mirrors
+ * `TimeRemapOperation` in `src/editor/timeRemap.ts` and
+ * `SUPPORTED_CLIP_FPS` in `src/editor/animationTypes.ts` (kept
+ * dependency-free here so the generator can evaluate this module);
+ * `remapClipTime.test.ts` pins the two lists equal. Stretch/insert frame
+ * fields are nonnegative safe integers and durations positive safe
+ * integers at the clip's source rate (runtime checks; the schema carries
+ * the per-kind field shapes only). Lane-id lists (selected scope and
+ * locked lanes) hold at most 4096 distinct nonblank strings.
+ */
+export const TIME_REMAP_OPERATION_KIND_VALUES = [
+  'stretch-interval',
+  'insert-gap',
+  'convert-fps',
+] as const
+export const TIME_REMAP_FPS_VALUES = [24, 30, 48, 60] as const
+export const TIME_REMAP_SCOPE_KIND_VALUES = ['all', 'selected'] as const
+export const MAX_TIME_REMAP_LANE_IDS = 4096
+
+/**
+ * `remap-clip-time` (M04 phase 2): pinned dry-run or apply of one pure
+ * planner remap (`planDocumentTimeRemap`/`applyTimeRemapPlan`) against the
+ * working document at the command's position in the batch. The batch
+ * `baseRevision` is the pin — a stale revision rejects before any
+ * planning, and apply always re-plans in-batch (client-supplied plans are
+ * never accepted). `dryRun: true` mutates nothing and returns a bounded
+ * summary on the batch result (`timeRemapDryRuns`); otherwise the remap
+ * commits as exactly one undo step (an identity remap is a no-op). Locked
+ * cameras contribute locked lanes natively via the document planner;
+ * `lockedLaneIds` adds explicit planner locks. Scope is explicit and
+ * lane-granular (`all` by default, or `selected` with lane ids from the
+ * dry-run lane list); FPS conversion refuses a partial scope in the
+ * planner.
+ */
+export const REMAP_CLIP_TIME_DECLARATION: EditCommandDeclaration = {
+  type: 'remap-clip-time',
+  schemaName: 'remapClipTime',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'remap-clip-time' },
+    {
+      name: 'clipId',
+      required: true,
+      kind: 'referenceId',
+      description:
+        'Exact stored clip id to remap (unknown clips reject unknown-clip on apply; a dry run reports it in its bounded summary instead).',
+    },
+    {
+      name: 'operation',
+      required: true,
+      kind: 'timeRemapOperation',
+      description:
+        'One JSON object: {kind:"stretch-interval", startFrame, endFrameExclusive, durationFrames} | {kind:"insert-gap", atFrame, durationFrames} | {kind:"convert-fps", targetFps}. Frames/durations are positive-or-nonnegative safe integers at the source rate as applicable (startFrame >= 0, endFrameExclusive > startFrame, atFrame >= 0, durationFrames > 0); targetFps is one of 24, 30, 48, 60. Per-kind field presence is a runtime rule (invalid-time-remap).',
+    },
+    {
+      name: 'scope',
+      required: false,
+      kind: 'timeRemapScope',
+      description:
+        'Lane scope: omitted or {kind:"all"} remaps every lane; {kind:"selected", laneIds:[...]} remaps only the named lanes (1-4096 distinct lane ids, e.g. "pose:<nodeId>", "camera:<cameraId>", "camera-cuts", "marker:<id>", "texture:<id>", "property:<kind>:<targetId>:<property>"; discover them with a dry run). The clip-clock lane is always structural. FPS conversion refuses a partial scope.',
+    },
+    {
+      name: 'lockedLaneIds',
+      required: false,
+      kind: 'timeRemapLaneIdList',
+      description:
+        'Optional planner locks: lane ids (same grammar as scope.laneIds) that must not move; a remap that would move a locked lane rejects time-remap-locked. Locked cameras in the document already lock their camera lanes natively. Unknown lock ids reject unknown-locked-lane.',
+    },
+    {
+      name: 'dryRun',
+      required: false,
+      kind: 'boolean',
+      description:
+        'True plans only: nothing is mutated, no undo entry is created, and the bounded summary (ok, mapped errors with planner codes, collisions, rounding warnings, counts, before/after endpoints, untouched lanes, lane list) rides the successful batch result as timeRemapDryRuns. False or omitted applies the remap in-batch (re-planned natively, never from a client plan) as one undo step.',
+    },
+  ],
+  description:
+    'Duration-preserving FPS conversion or ripple retiming of one clip across every registered time lane (pose, camera incl. holds, cuts, markers, texture variants, property tracks, clip clock) through the M04 pure planner. Dry runs are pinned read-only planning with a bounded summary; applies re-plan against the working document inside the batch and commit the single clip replacement as one undo step, refusing the whole batch on any planner error (collisions, locked lanes, displaced frame-zero cut, over-budget moves, unregistered owners, stale-plan backstop). Identity remaps are no-ops.',
+}
+
+/** `create-bezier-route`: persist one M08 route record (1.17 repair R1). */
+export const CREATE_BEZIER_ROUTE_DECLARATION: EditCommandDeclaration = {
+  type: 'create-bezier-route',
+  schemaName: 'createBezierRoute',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-bezier-route' },
+    {
+      name: 'route',
+      required: true,
+      kind: 'jsonRecord',
+      description:
+        'Full BezierPathRecord (version 1): id, name, closed, space (world|local with parentId), anchors with absolute handles, optional distanceCurve. Validated semantically on apply (invalid-bezier-route); a duplicate route id rejects duplicate-id.',
+    },
+  ],
+  description:
+    'Persists one reusable Bézier route record at format 45 in one undo step. The record is validated in full (anchors, degenerate length, curve cross-checks); unknown local parents reject unknown-node.',
+}
+
+/** `modify-bezier-route`: whole-record replace of one persisted route (R1). */
+export const MODIFY_BEZIER_ROUTE_DECLARATION: EditCommandDeclaration = {
+  type: 'modify-bezier-route',
+  schemaName: 'modifyBezierRoute',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'modify-bezier-route' },
+    { name: 'routeId', required: true, kind: 'referenceId' },
+    {
+      name: 'route',
+      required: true,
+      kind: 'jsonRecord',
+      description: 'Replacement BezierPathRecord; its id must equal routeId.',
+    },
+  ],
+  description:
+    'Replaces one persisted route record wholesale after full validation. Unknown route ids reject unknown-route.',
+}
+
+/** `delete-bezier-route`: remove one route; referenced routes refuse (R1). */
+export const DELETE_BEZIER_ROUTE_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-bezier-route',
+  schemaName: 'deleteBezierRoute',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-bezier-route' },
+    { name: 'routeId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Removes one persisted route. Rejects route-in-use while any path constraint or camera rig still references it, and unknown-route for an unknown id.',
+}
+
+/** `create-path-constraint`: persist one M09 constraint record (R1). */
+export const CREATE_PATH_CONSTRAINT_DECLARATION: EditCommandDeclaration = {
+  type: 'create-path-constraint',
+  schemaName: 'createPathConstraint',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-path-constraint' },
+    {
+      name: 'constraint',
+      required: true,
+      kind: 'jsonRecord',
+      description:
+        'Full PathConstraintRecord (version 1): id, subjectId, optional clipId scope, pathRouteId or anchor position driver, attitude (keep|path|path-banked|look-at|anchor-normal), lookAt/bank/damping as authored. Validated against the document and route collection on apply (invalid-path-constraint / unknown-node / unknown-route / unknown-clip); duplicate constraint ids and duplicate active subjects reject.',
+    },
+  ],
+  description:
+    'Persists one path/look-at/socket constraint record at format 45 in one undo step, preflighted against the working document (subject, targets, anchors, routes, dependency order).',
+}
+
+/** `modify-path-constraint`: whole-record replace of one constraint (R1). */
+export const MODIFY_PATH_CONSTRAINT_DECLARATION: EditCommandDeclaration = {
+  type: 'modify-path-constraint',
+  schemaName: 'modifyPathConstraint',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'modify-path-constraint' },
+    { name: 'constraintId', required: true, kind: 'referenceId' },
+    {
+      name: 'constraint',
+      required: true,
+      kind: 'jsonRecord',
+      description: 'Replacement PathConstraintRecord; its id must equal constraintId.',
+    },
+  ],
+  description:
+    'Replaces one persisted constraint record wholesale after full document-aware preflight. Unknown constraint ids reject unknown-constraint.',
+}
+
+/** `delete-path-constraint`: remove one constraint record (R1). */
+export const DELETE_PATH_CONSTRAINT_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-path-constraint',
+  schemaName: 'deletePathConstraint',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-path-constraint' },
+    { name: 'constraintId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Removes one persisted constraint record. Unknown constraint ids reject unknown-constraint.',
+}
+
+/** `create-camera-rig`: persist one M10 camera rig record (R1). */
+export const CREATE_CAMERA_RIG_DECLARATION: EditCommandDeclaration = {
+  type: 'create-camera-rig',
+  schemaName: 'createCameraRig',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-camera-rig' },
+    {
+      name: 'rig',
+      required: true,
+      kind: 'jsonRecord',
+      description:
+        'Full CameraRigRecord (version 1): id, cameraId, optional clipId scope, profile (chase|shoulder|dolly|orbit|crane|look-at|rail|handheld), start/end frames and one driver per channel (position/aim/lens/shift/secondary). Ownership-preflighted against the document and route collection on apply (invalid-camera-rig / unknown-camera / unknown-clip / unknown-node / unknown-route); duplicate rig ids reject duplicate-id.',
+    },
+  ],
+  description:
+    'Persists one editable camera rig source at format 45 in one undo step, preflighted for profile/channel ownership against the working document.',
+}
+
+/** `modify-camera-rig`: whole-record replace of one rig (R1). */
+export const MODIFY_CAMERA_RIG_DECLARATION: EditCommandDeclaration = {
+  type: 'modify-camera-rig',
+  schemaName: 'modifyCameraRig',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'modify-camera-rig' },
+    { name: 'rigId', required: true, kind: 'referenceId' },
+    {
+      name: 'rig',
+      required: true,
+      kind: 'jsonRecord',
+      description: 'Replacement CameraRigRecord; its id must equal rigId.',
+    },
+  ],
+  description:
+    'Replaces one persisted rig record wholesale after full ownership preflight. Unknown rig ids reject unknown-rig.',
+}
+
+/** `delete-camera-rig`: remove one rig record (R1). */
+export const DELETE_CAMERA_RIG_DECLARATION: EditCommandDeclaration = {
+  type: 'delete-camera-rig',
+  schemaName: 'deleteCameraRig',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'delete-camera-rig' },
+    { name: 'rigId', required: true, kind: 'referenceId' },
+  ],
+  description:
+    'Removes one persisted rig record. Unknown rig ids reject unknown-rig.',
+}
+
+/** `bake-camera-rig`: bake one rig to ordinary camera keys, one undo (R1). */
+export const BAKE_CAMERA_RIG_DECLARATION: EditCommandDeclaration = {
+  type: 'bake-camera-rig',
+  schemaName: 'bakeCameraRig',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bake-camera-rig' },
+    { name: 'rigId', required: true, kind: 'referenceId' },
+    {
+      name: 'clipId',
+      required: false,
+      kind: 'referenceId',
+      description:
+        'Clip to bake into; defaults to the rig clipId scope. Required when the rig is unscoped. Unknown clips reject unknown-clip.',
+    },
+    {
+      name: 'confirmReplace',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Confirm replacing existing camera keys inside the rig range (the bake preview names their frames). Locked cameras reject invalid-camera-rig.',
+    },
+  ],
+  description:
+    'Bakes one persisted rig to editable camera keys through the shared rig planner in one undo step; the rig source record is retained unchanged, and re-editing it plus re-baking is the only way keys change. Existing in-range keys require confirmReplace:true.',
+}
+
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ADD_PART_DECLARATION,
   TRANSFORM_PART_DECLARATION,
@@ -6390,6 +7090,16 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   SET_KEY_DECLARATION,
   MOVE_KEY_DECLARATION,
   DELETE_KEY_DECLARATION,
+  SET_PROPERTY_KEY_DECLARATION,
+  REPLACE_PROPERTY_KEYS_DECLARATION,
+  DELETE_PROPERTY_KEY_DECLARATION,
+  DELETE_PROPERTY_TRACK_DECLARATION,
+  CREATE_LAMP_DECLARATION,
+  PATCH_LAMP_DECLARATION,
+  ATTACH_LAMP_DECLARATION,
+  AIM_LAMP_DECLARATION,
+  CONVERT_LEGACY_LIGHT_DECLARATION,
+  DELETE_LAMP_DECLARATION,
   MAKE_FACE_PAINTABLE_DECLARATION,
   DRAW_FACE_SHAPE_DECLARATION,
   SET_GROUP_PIVOT_DECLARATION,
@@ -6499,6 +7209,17 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   DELETE_CAMERA_KEY_DECLARATION,
   BIND_CAMERA_DECLARATION,
   DETACH_CAMERA_DECLARATION,
+  REMAP_CLIP_TIME_DECLARATION,
+  CREATE_BEZIER_ROUTE_DECLARATION,
+  MODIFY_BEZIER_ROUTE_DECLARATION,
+  DELETE_BEZIER_ROUTE_DECLARATION,
+  CREATE_PATH_CONSTRAINT_DECLARATION,
+  MODIFY_PATH_CONSTRAINT_DECLARATION,
+  DELETE_PATH_CONSTRAINT_DECLARATION,
+  CREATE_CAMERA_RIG_DECLARATION,
+  MODIFY_CAMERA_RIG_DECLARATION,
+  DELETE_CAMERA_RIG_DECLARATION,
+  BAKE_CAMERA_RIG_DECLARATION,
 ]
 
 /**
@@ -6650,6 +7371,46 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'delete-key',
     rule: 'clipId/nodeId must exist and a key must exist at frame.',
+  },
+  {
+    command: 'set-property-key',
+    rule: 'clipId must name an existing clip (unknown-clip); (targetKind,targetId,property) must resolve through the allowlisted registry (node.visible, material.emissiveStrength/emissive/opacity/tint, light enabled/visible/color/intensity/range/innerAngleDegrees/outerAngleDegrees/shadowEnabled/shadowWeight/width/height) and the target must exist in the working document — node targetIds via parts/groups (unknown-node), material targetIds via materials (unknown-material), light targetIds via typed lamps (unknown-lamp); mismatched kind/property pairs reject (invalid-property-lane), including kind-inapplicable light fields (angles on non-spot, range on directional, width/height on non-rectangular). Values are absolute and domain-checked per descriptor (emissiveStrength 0-32, opacity 0-1, RGB channels 0-1, visible boolean; invalid-property-value), frames must lie within the clip (frame-out-of-range), and easing is continuous-only (invalid-property-easing). Opacity keys on a material with alphaMode OPAQUE reject with guidance (invalid-property-opacity-mode). Rewriting an identical key is a no-op. Read back with the property-keys query (effective value, source and rest at a frame). One undo step.',
+  },
+  {
+    command: 'replace-property-keys',
+    rule: 'Selector/value/frame checks mirror set-property-key. keys must hold 1-1024 entries with distinct frames (invalid-property-keys); the whole lane is replaced atomically and an equivalent replacement is a no-op. One undo step.',
+  },
+  {
+    command: 'delete-property-key',
+    rule: 'Selector checks mirror set-property-key; the lane and a key at frame must exist (invalid-property-lane). Deleting the final key removes the lane. One undo step.',
+  },
+  {
+    command: 'delete-property-track',
+    rule: 'Selector checks mirror set-property-key; the lane must exist (invalid-property-lane). One undo step.',
+  },
+  {
+    command: 'create-lamp',
+    rule: 'kind must be point/spot/directional/rectangular; lampId when supplied must be unused (duplicate-id), else the next free `${kind}-N` allocates. parentNodeId/aimTargetNodeId must resolve to existing parts/groups (unknown-node); aim target equal to the parent rejects invalid-lamp as cyclic. Kind defaults fill omitted fields (spot range 12, cone 12/30); explicit fields validate per kind (range > 0 non-directional, 0 <= inner <= outer < 90 spot-only, width/height > 0 rectangular-only, intensity >= 0, color byte triple, shadowWeight 0-1; invalid-lamp). preserveWorld true (or any worldPosition/worldRotation) derives the local pose through the sampled parent inverse and orientation chain; singular parents reject invalid-lamp. The shared eight-slot budget (legacy points + enabled typed locals) rejects overflow invalid-lamp — a ninth local is never silently dropped. One undo step; read back with the lamps query.',
+  },
+  {
+    command: 'patch-lamp',
+    rule: 'lampId must name an existing typed lamp (unknown-lamp). At least one patch field or preset is required. preset merges under explicit fields with kind-inapplicable preset fields filtered; explicit inapplicable fields reject invalid-lamp. aimTargetNodeId null clears aiming and aimOffset; aimOffset requires an aim target. The candidate validates as a whole (cone order, references, slot budget). One undo step.',
+  },
+  {
+    command: 'attach-lamp',
+    rule: 'lampId must exist (unknown-lamp); parentNodeId null means world, otherwise an existing part/group (unknown-node). preserveWorld defaults true: the evaluated world pose is preserved through the new parent sampled inverse, rejecting singular/unresolved definitions invalid-lamp; false keeps the authored local pose. Aiming at the new parent rejects invalid-lamp as cyclic. One undo step; a parented lamp travels with its parent with no transform keys on the lamp.',
+  },
+  {
+    command: 'aim-lamp',
+    rule: 'lampId must exist (unknown-lamp); aimTargetNodeId must resolve (unknown-node) and differ from the lamp parent (cyclic rejects invalid-lamp); null clears aiming. aimOffset is in target-parent space and requires a target. One undo step.',
+  },
+  {
+    command: 'convert-legacy-light',
+    rule: 'legacyId must name an existing legacy presentation point light (unknown legacy rejects invalid-lamp); kind defaults point, spot adds a cone. The legacy slot is freed in the same transaction (budget-neutral): colour/intensity/range carry over exactly, preset/explicit patch fields apply to the converted record, parent/aim references resolve (unknown-node), and preserveWorld converts the legacy world position through the parent inverse (singular rejects invalid-lamp). One undo step.',
+  },
+  {
+    command: 'delete-lamp',
+    rule: 'lampId must exist (unknown-lamp). The record and every light property lane targeting it in all clips are removed atomically. One undo step.',
   },
   {
     command: 'animate-rotation',
@@ -6929,7 +7690,7 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   },
   {
     command: 'set-presentation',
-    rule: 'Fields patch the document presentation record in one undoable step: omitted preserves, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Malformed values reject invalid-presentation naming the field; explicit per-render options still win over saved values at render resolution. pointLights (M09) replaces the whole bounded set (at most 8 records, unique ids; invalid entries reject invalid-point-lights naming the entry field) and is reconciled by id in the shared rig, disposing removed lights. grain (M02) is a complete {cellPx 1-6, strength 0-1, bands integer 2-16} record replacing the whole profile; null clears it without forcing ditheredLighting. directionSpace (M02) is world|camera|null: camera requires a directional record in the candidate (existing or supplied in the same patch; clearing directional in the same patch while asking camera rejects invalid-presentation at directionSpace), world/null canonicalize to absent, clearing directional without a space clears the space, and a new directional without a space inherits the current space.',
+    rule: 'Fields patch the document presentation record in one undoable step: omitted preserves, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Malformed values reject invalid-presentation naming the field; explicit per-render options still win over saved values at render resolution. pointLights (M09) replaces the whole bounded set (at most 8 records, unique ids; invalid entries reject invalid-point-lights naming the entry field) and is reconciled by id in the shared rig, disposing removed lights. grain (M02) is a complete {cellPx 1-6, strength 0-1, bands integer 2-16} record replacing the whole profile; null clears it without forcing ditheredLighting. directionSpace (M02) is world|camera|null: camera requires a directional record in the candidate (existing or supplied in the same patch; clearing directional in the same patch while asking camera rejects invalid-presentation at directionSpace), world/null canonicalize to absent, clearing directional without a space clears the space, and a new directional without a space inherits the current space. orderedFog (R06 wiring, formatVersion 39) is a complete record replacing the whole profile (all fields optional; farDistance must be >= clearDistance when both are present; malformed values reject invalid-presentation at the exact orderedFog sub-path, mirroring document validation); null clears it to the legacy shading path. localFogVolumes (R07 wiring, formatVersion 40) is a complete config replacing the whole set (1-4 volumes with unique ids and kind/geometry coupling: box center+halfExtents, sphere center+radius, standalone cone apex-or-center+direction+range, lamp-bound cone may omit apex/direction/range; malformed values reject invalid-presentation at the exact localFogVolumes sub-path); null clears to no local fog.',
   },
   {
     command: 'draw-face-shapes',
@@ -7087,6 +7848,50 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
     command: 'detach-camera',
     rule: 'cameraId must exist (unknown-camera) and be unlocked (camera-locked); optional clipId must exist (unknown-clip) and frame must lie within the clip (frame-out-of-range). Bakes the resolved world pose at frame into the saved record and converts every clip camera key to world space, inserting a key at frame when the camera lane is keyed between keys; a camera with no binding is a no-op. One undo step; scene objects and model tracks are untouched.',
   },
+  {
+    command: 'create-bezier-route',
+    rule: 'route must be a JSON object (invalid-bezier-route) that fully validates as a BezierPathRecord through the editor validator (anchors, handles, degenerate length, distance-curve cross-checks) at shape validation; a local route parentId must name an existing node in the working document (unknown-node); duplicate route ids reject duplicate-id. One undo step at format 45.',
+  },
+  {
+    command: 'modify-bezier-route',
+    rule: 'routeId must name a persisted route (unknown-route); route must fully validate as a BezierPathRecord (invalid-bezier-route) with route.id equal to routeId (invalid-bezier-route on mismatch); local parents must exist (unknown-node). Whole-record replace in one undo step.',
+  },
+  {
+    command: 'delete-bezier-route',
+    rule: 'routeId must name a persisted route (unknown-route); any path constraint or camera rig still referencing it rejects route-in-use. One undo step.',
+  },
+  {
+    command: 'create-path-constraint',
+    rule: 'constraint must be a JSON object (invalid-path-constraint) that preflights against the working document through the editor preflight: subject/target/anchor existence (unknown-node), clip scope existence (unknown-clip), route existence against the persisted route collection (unknown-route), anchor topology witnesses, dependency order (cycles, observes-descendant, duplicate active subjects) and budgets, all coded in the message. Duplicate constraint ids reject duplicate-id. One undo step at format 45.',
+  },
+  {
+    command: 'modify-path-constraint',
+    rule: 'constraintId must name a persisted constraint (unknown-constraint); the replacement must preflight exactly like create-path-constraint with constraint.id equal to constraintId. Whole-record replace in one undo step.',
+  },
+  {
+    command: 'delete-path-constraint',
+    rule: 'constraintId must name a persisted constraint (unknown-constraint). One undo step.',
+  },
+  {
+    command: 'create-camera-rig',
+    rule: 'rig must be a JSON object (invalid-camera-rig) that ownership-preflights against the working document through the editor preflight: camera/clip existence (unknown-camera / unknown-clip), subject/node/route existence (unknown-node / unknown-route / unknown-subject in message), profile/channel rules, binding conflicts, lens/projection match and duplicate sibling owners. Duplicate rig ids reject duplicate-id. One undo step at format 45.',
+  },
+  {
+    command: 'modify-camera-rig',
+    rule: 'rigId must name a persisted rig (unknown-rig); the replacement must ownership-preflight exactly like create-camera-rig with rig.id equal to rigId. Whole-record replace in one undo step.',
+  },
+  {
+    command: 'delete-camera-rig',
+    rule: 'rigId must name a persisted rig (unknown-rig). One undo step.',
+  },
+  {
+    command: 'bake-camera-rig',
+    rule: 'rigId must name a persisted rig (unknown-rig); clipId defaults to the rig clipId scope and unknown clips reject unknown-clip (an unscoped rig without clipId rejects unknown-clip). The bake plans through the shared rig planner against the working document (routes/constraints from the document collections): locked cameras and over-budget bakes reject invalid-camera-rig with the planner code in the message; existing keys inside the range require confirmReplace:true. The rig record is retained; baked keys are ordinary editable camera keys. One undo step.',
+  },
+  {
+    command: 'remap-clip-time',
+    rule: 'clipId must name an existing clip in the working document (unknown-clip on apply; a dry run reports the same code inside its summary). operation is exactly one per-kind record: stretch-interval {startFrame >= 0, endFrameExclusive > startFrame, durationFrames > 0}, insert-gap {atFrame >= 0, durationFrames > 0}, or convert-fps {targetFps in 24/30/48/60}; missing/extra/non-integer fields reject invalid-time-remap at shape validation. scope is omitted/{kind:"all"} or {kind:"selected", laneIds} with 1-4096 distinct nonblank lane-id strings (invalid-time-remap-scope at shape validation when empty, duplicated, blank or oversized); unknown selected lanes, an empty selected scope reaching the planner and FPS conversion with a partial scope reject invalid-time-remap-scope natively, and compressing around an out-of-scope lane strands as time-remap-out-of-range. lockedLaneIds, when present, holds 1-4096 distinct nonblank lane ids (invalid-time-remap at shape validation); unknown locks reject unknown-locked-lane and a lock the remap would move (including natively locked cameras derived by the document planner) rejects time-remap-locked. Dry runs (dryRun:true) plan against the working document at the command position, mutate nothing and return a bounded summary on the successful result (timeRemapDryRuns: ok, errors/collisions/warnings capped at 64 listed plus omitted counts carrying both mapped DSL codes and planner codes, planner counts, before/after endpoints, untouched lanes and a capped lane list for scope discovery); planner refusals inside a dry run are reported in the summary, not as batch failures. Applies re-plan in-batch against the working document (never a client-supplied plan) and commit applyTimeRemapPlan\'s single clip replacement as one undo step; the batch baseRevision pin already rejects stale revisions before planning, and the planner\'s content-digest/clock guard maps any residual mismatch to stale-plan. Planner codes map to DSL codes keeping the planner code in the message: invalid-operation/invalid-options -> invalid-time-remap, key-collision -> time-remap-key-collision, locked-dependency -> time-remap-locked, displaced-frame-zero-cut -> time-remap-frame-zero-cut, over-budget -> time-remap-over-budget, unregistered-time-owner -> time-remap-unregistered-owner, empty-scope/unknown-lane/fps-conversion-requires-all-lanes -> invalid-time-remap-scope, out-of-range-after-remap -> time-remap-out-of-range, frame-out-of-range and unknown-clip reused, and invalid-clip/invalid-clip-fps/duplicate-lane/negative-time/invalid-frame/duplicate-source-frame/invalid-camera-cuts/range-overflow/invalid-hold-rational/hold-out-of-range/unknown-locked-lane/owner-kind-mismatch/unsorted-lane/stale-plan/remap-apply-failed carried verbatim. Identity remaps are no-ops returning the working document (no history entry).',
+  },
 ]
 
 /** Canonical order of the shared `$defs` vocabulary in the published schema. */
@@ -7115,6 +7920,7 @@ const REF_KIND_TO_DEF: Partial<Record<EditFieldSchemaKind, string>> = {
   quaternion: 'quaternion',
   poseRotation: 'poseRotation',
   color: 'color',
+  srgbTriple: 'srgbTriple',
   imagePoint: 'imagePoint',
   facePoint: 'facePoint',
   rigNamespace: 'rigNamespace',
@@ -7216,6 +8022,17 @@ function sharedDefSchema(name: string): Record<string, unknown> {
         type: 'array',
         minItems: 4,
         maxItems: 4,
+        items: {
+          type: 'integer',
+          minimum: MIN_COLOR_CHANNEL,
+          maximum: MAX_COLOR_CHANNEL,
+        },
+      }
+    case 'srgbTriple':
+      return {
+        type: 'array',
+        minItems: 3,
+        maxItems: 3,
         items: {
           type: 'integer',
           minimum: MIN_COLOR_CHANNEL,
@@ -7804,6 +8621,45 @@ function cameraKeyListSchema(): Record<string, unknown> {
   }
 }
 
+/** Typed property-lane value: boolean (stepped), finite number (scalar), string (enum) or linear RGB triple. */
+function propertyValueSchema(): Record<string, unknown> {
+  return {
+    oneOf: [
+      { type: 'boolean' },
+      { type: 'number' },
+      { type: 'string', minLength: 1 },
+      {
+        type: 'array',
+        minItems: 3,
+        maxItems: 3,
+        items: { type: 'number' },
+      },
+    ],
+  }
+}
+
+function propertyKeySchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['frame', 'value'],
+    properties: {
+      frame: { type: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+      value: propertyValueSchema(),
+      easing: { type: 'string', enum: ['linear', 'eased'] },
+    },
+  }
+}
+
+function propertyKeyListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: 1,
+    maxItems: 1024,
+    items: propertyKeySchema(),
+  }
+}
+
 function meshFaceListSchema(): Record<string, unknown> {
   return {
     type: 'array',
@@ -7918,6 +8774,237 @@ function taperRegionSchema(): Record<string, unknown> {
   }
 }
 
+/** sRGB byte-triple schema shared by the fog record fields. */
+function fogTintSchema(): Record<string, unknown> {
+  return {
+    type: 'array', minItems: 3, maxItems: 3,
+    items: { type: 'integer', minimum: 0, maximum: 255 },
+  }
+}
+
+/**
+ * Ordered-fog record schema (R06, formatVersion 39). Structural only:
+ * the far >= clear coupling is enforced by the runtime validators.
+ */
+function orderedFogSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      enabled: { type: 'boolean' },
+      density: { type: 'number', minimum: 0, maximum: 4 },
+      heightDensity: { type: 'number', minimum: 0, maximum: 4 },
+      clearDistance: { type: 'number', minimum: 0, maximum: 1000000 },
+      farDistance: { type: 'number', minimum: 0, maximum: 1000000 },
+      skyDistance: { type: 'number', exclusiveMinimum: 0, maximum: 1000000 },
+      levels: { type: 'integer', minimum: 2, maximum: 32 },
+      orderedStrength: { type: 'number', minimum: 0, maximum: 1 },
+      cellPx: { type: 'number', minimum: 1, maximum: 16 },
+      worldCellSize: { type: 'number', exclusiveMinimum: 0, maximum: 10 },
+      anchor: { enum: ['screen', 'world'] },
+      tint: fogTintSchema(),
+      scattering: { type: 'number', minimum: 0, maximum: 4 },
+      referenceHeight: { type: 'number', minimum: -1000000, maximum: 1000000 },
+      heightScale: { type: 'number', exclusiveMinimum: 0, maximum: 1000 },
+      driftX: { type: 'number', minimum: -100, maximum: 100 },
+      driftY: { type: 'number', minimum: -100, maximum: 100 },
+      alphaPolicy: { enum: ['preserve', 'coverage'] },
+      backgroundPolicy: { enum: ['clear', 'sky'] },
+    },
+  }
+}
+
+/** One local-fog volume schema (R07, formatVersion 40). Structural only:
+ *  the kind/geometry coupling is enforced by the runtime validators. */
+function localFogVolumeSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['id', 'kind'],
+    properties: {
+      id: { type: 'string', minLength: 1 },
+      kind: { enum: ['box', 'sphere', 'cone'] },
+      enabled: { type: 'boolean' },
+      density: { type: 'number', minimum: 0, maximum: 4 },
+      softness: { type: 'number', minimum: 0, maximum: 1 },
+      tint: fogTintSchema(),
+      scattering: { type: 'number', minimum: 0, maximum: 4 },
+      noiseScale: { type: 'number', exclusiveMinimum: 0, maximum: 100 },
+      noiseAmount: { type: 'number', minimum: 0, maximum: 1 },
+      driftX: { type: 'number', minimum: -100, maximum: 100 },
+      driftY: { type: 'number', minimum: -100, maximum: 100 },
+      driftZ: { type: 'number', minimum: -100, maximum: 100 },
+      center: refSchema('vec3'),
+      halfExtents: refSchema('positiveScale'),
+      rotation: refSchema('quaternion'),
+      radius: { type: 'number', exclusiveMinimum: 0, maximum: 1000000 },
+      apex: refSchema('vec3'),
+      direction: refSchema('vec3'),
+      outerAngleDegrees: {
+        type: 'number', minimum: 0, exclusiveMaximum: 90,
+      },
+      range: { type: 'number', exclusiveMinimum: 0, maximum: 1000000 },
+      lightId: {
+        oneOf: [{ type: 'string', minLength: 1 }, { type: 'null' }],
+      },
+    },
+  }
+}
+
+/** Local-fog config schema (R07, formatVersion 40). */
+function localFogVolumesSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      enabled: { type: 'boolean' },
+      volumes: {
+        type: 'array', minItems: 1, maxItems: 4,
+        items: localFogVolumeSchema(),
+      },
+      maxSamplesPerRay: { type: 'integer', minimum: 0, maximum: 8 },
+      tier: { enum: ['marched', 'analytic'] },
+      levels: { type: 'integer', minimum: 2, maximum: 32 },
+      orderedStrength: { type: 'number', minimum: 0, maximum: 1 },
+    },
+  }
+}
+
+/**
+ * Cinematic tone record schema (R05 wiring, formatVersion 37). All
+ * fields optional; structural domains only.
+ */
+function cinematicToneSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      enabled: { type: 'boolean' },
+      blackPoint: { type: 'number', minimum: 0, maximum: 0.999 },
+      shadowFloor: { type: 'number', minimum: 0, maximum: 1 },
+      exposure: { type: 'number', minimum: 0, maximum: 32 },
+      shoulder: { type: 'number', minimum: 0, maximum: 1 },
+      bands: { type: 'integer', minimum: 2, maximum: 32 },
+      strength: { type: 'number', minimum: 0, maximum: 1 },
+      cellPx: { type: 'number', minimum: 1, maximum: 16 },
+      restCellSize: { type: 'number', exclusiveMinimum: 0, maximum: 10 },
+      anchor: { enum: ['rest', 'screen'] },
+      localCoupling: { enum: ['independent', 'legacy'] },
+    },
+  }
+}
+
+/**
+ * One seeded-particle emitter schema (R10 wiring, formatVersion 41).
+ * Structural only: unique ids, the 1..32 emitter count coupling and the
+ * velocity/acceleration component bounds ([-1000, 1000]) are enforced by
+ * the runtime validators, exactly like `pointLights`.
+ */
+function seededParticleEmitterSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['id'],
+    properties: {
+      id: { type: 'string', minLength: 1 },
+      preset: { enum: ['dust', 'exhaust', 'haze'] },
+      enabled: { type: 'boolean' },
+      parentId: {
+        oneOf: [{ type: 'string', minLength: 1 }, { type: 'null' }],
+      },
+      position: refSchema('vec3'),
+      rotation: refSchema('quaternion'),
+      shape: { enum: ['point', 'sphere', 'box'] },
+      radius: { type: 'number', exclusiveMinimum: 0, maximum: 1000000 },
+      halfExtents: refSchema('positiveScale'),
+      spawnRate: { type: 'number', minimum: 0, maximum: 256 },
+      lifetimeSeconds: { type: 'number', minimum: 0, maximum: 30 },
+      lifetimeJitter: { type: 'number', minimum: 0, maximum: 0.9 },
+      velocity: refSchema('vec3'),
+      velocityJitter: { type: 'number', minimum: 0, maximum: 100 },
+      drag: { type: 'number', minimum: 0, maximum: 20 },
+      acceleration: refSchema('vec3'),
+      wobbleAmplitude: { type: 'number', minimum: 0, maximum: 10 },
+      wobbleFrequency: { type: 'number', minimum: 0, maximum: 20 },
+      startSize: { type: 'number', exclusiveMinimum: 0, maximum: 100 },
+      endSize: { type: 'number', exclusiveMinimum: 0, maximum: 100 },
+      sizeJitter: { type: 'number', minimum: 0, maximum: 1 },
+      peakAlpha: { type: 'number', minimum: 0, maximum: 1 },
+      alphaFadeIn: { type: 'number', minimum: 0, maximum: 0.9 },
+      alphaFadeOut: { type: 'number', minimum: 0, maximum: 0.9 },
+      tint: fogTintSchema(),
+      emissiveIntensity: { type: 'number', minimum: 0, maximum: 8 },
+      softDistance: { type: 'number', minimum: 0, maximum: 10 },
+      nearFadeDistance: { type: 'number', minimum: 0, maximum: 100 },
+      seed: { type: 'integer', minimum: 0, maximum: 4294967295 },
+      startTimeSeconds: { type: 'number', minimum: -1000000, maximum: 1000000 },
+    },
+  }
+}
+
+/** Seeded-particles config schema (R10 wiring, formatVersion 41). */
+function seededParticlesSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      enabled: { type: 'boolean' },
+      emitters: {
+        type: 'array', minItems: 1, maxItems: 32,
+        items: seededParticleEmitterSchema(),
+      },
+      maxLiveParticles: { type: 'integer', minimum: 0, maximum: 1024 },
+      levels: { type: 'integer', minimum: 2, maximum: 32 },
+      orderedStrength: { type: 'number', minimum: 0, maximum: 1 },
+    },
+  }
+}
+
+/** Bounded distinct lane-id list schema used by `remap-clip-time` fields. */
+function timeRemapLaneIdListSchema(): Record<string, unknown> {
+  return {
+    type: 'array',
+    minItems: 1,
+    maxItems: MAX_TIME_REMAP_LANE_IDS,
+    uniqueItems: true,
+    items: refSchema('referenceId'),
+  }
+}
+
+/**
+ * `remap-clip-time` operation schema (M04 phase 2): one flat object whose
+ * legal field set depends on `kind`; per-kind presence/positivity rules
+ * are runtime rules (`invalid-time-remap`) the schema cannot express.
+ */
+function timeRemapOperationSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['kind'],
+    properties: {
+      kind: { enum: [...TIME_REMAP_OPERATION_KIND_VALUES] },
+      startFrame: { type: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+      endFrameExclusive: { type: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+      durationFrames: { type: 'integer', minimum: 1, maximum: MAX_FRAME },
+      atFrame: { type: 'integer', minimum: MIN_KEY_FRAME, maximum: MAX_FRAME },
+      targetFps: { enum: [...TIME_REMAP_FPS_VALUES] },
+    },
+  }
+}
+
+/** `remap-clip-time` scope schema: `{kind:"all"}` or a selected lane set. */
+function timeRemapScopeSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['kind'],
+    properties: {
+      kind: { enum: [...TIME_REMAP_SCOPE_KIND_VALUES] },
+      laneIds: timeRemapLaneIdListSchema(),
+    },
+  }
+}
+
 /** The published JSON Schema fragment for one declared field. */
 function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
   const refDef = REF_KIND_TO_DEF[field.kind]
@@ -7966,6 +9053,12 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'cameraKeyList':
         schema = cameraKeyListSchema()
+        break
+      case 'propertyValue':
+        schema = propertyValueSchema()
+        break
+      case 'propertyKeyList':
+        schema = propertyKeyListSchema()
         break
       case 'vec3Box':
         schema = vec3BoxSchema()
@@ -8184,6 +9277,18 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
           ],
         }
         break
+      case 'nullableOrderedFog':
+        schema = { oneOf: [orderedFogSchema(), { type: 'null' }] }
+        break
+      case 'nullableLocalFogVolumes':
+        schema = { oneOf: [localFogVolumesSchema(), { type: 'null' }] }
+        break
+      case 'nullableCinematicTone':
+        schema = { oneOf: [cinematicToneSchema(), { type: 'null' }] }
+        break
+      case 'nullableSeededParticles':
+        schema = { oneOf: [seededParticlesSchema(), { type: 'null' }] }
+        break
       case 'nullableBackground':
         schema = {
           oneOf: [
@@ -8321,6 +9426,22 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
       case 'skinRowList':
         schema = skinRowListSchema()
         break
+      case 'timeRemapOperation':
+        schema = timeRemapOperationSchema()
+        break
+      case 'timeRemapScope':
+        schema = timeRemapScopeSchema()
+        break
+      case 'timeRemapLaneIdList':
+        schema = timeRemapLaneIdListSchema()
+        break
+      case 'jsonRecord':
+        // Opaque nested record payload (cinematic route/constraint/rig
+        // records): the schema bounds only the envelope (a JSON object);
+        // full record semantics run through the editor validators at
+        // apply time (see EDIT_BATCH_RUNTIME_ONLY_RULES).
+        schema = { type: 'object', additionalProperties: true }
+        break
       default:
         throw new Error(`unsupported field kind "${field.kind}"`)
     }
@@ -8427,7 +9548,7 @@ function collectReferencedDefs(
 
 /**
  * Build the deterministic generated MCP `apply_edits` schema: the batch
- * envelope plus one `$defs` entry per command (all 62) and the shared defs
+ * envelope plus one `$defs` entry per command (all 148) and the shared defs
  * they reference. This is the full published `apply_edits.inputSchema`; the
  * generator writes it as the standalone artifact and splices it into the
  * published catalog in

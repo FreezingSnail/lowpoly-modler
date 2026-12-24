@@ -3188,6 +3188,154 @@ describe('edit DSL targeted repair guidance', () => {
 })
 
 
+describe('edit DSL set-presentation seededParticles (R10 authoring, 3.24)', () => {
+  // Permanent pin replacing 3.22's transient probe: the nested
+  // exact-path validator mirrors the document domains field-for-field.
+  const goodEmitter = {
+    id: 'dust-1',
+    preset: 'dust' as const,
+    enabled: true,
+    parentId: null,
+    shape: 'sphere' as const,
+    radius: 2,
+    spawnRate: 24,
+    lifetimeSeconds: 6,
+    lifetimeJitter: 0.5,
+    velocity: { x: 0.02, y: -0.03, z: 0.01 },
+    velocityJitter: 0.05,
+    drag: 0.05,
+    acceleration: { x: 0, y: 0, z: 0 },
+    wobbleAmplitude: 0.15,
+    wobbleFrequency: 0.7,
+    startSize: 0.015,
+    endSize: 0.03,
+    sizeJitter: 0.6,
+    peakAlpha: 0.35,
+    alphaFadeIn: 0.2,
+    alphaFadeOut: 0.3,
+    tint: [196, 188, 168] as const,
+    emissiveIntensity: 1,
+    softDistance: 0.3,
+    nearFadeDistance: 0.4,
+    seed: 12345,
+    startTimeSeconds: 0,
+  }
+  const batch = (seededParticles: unknown) => ({
+    dslVersion: EDIT_DSL_VERSION,
+    baseRevision: 0,
+    commands: [{ type: 'set-presentation', seededParticles }],
+  })
+
+  it('accepts a valid config and an explicit null clear', () => {
+    expect(
+      validateEditBatch(
+        batch({ enabled: true, maxLiveParticles: 1024, emitters: [goodEmitter] }),
+      ),
+    ).toEqual([])
+    expect(validateEditBatch(batch(null))).toEqual([])
+  })
+
+  it('rejects out-of-domain fields at exact nested paths', () => {
+    const cases: Array<readonly [string, unknown]> = [
+      [
+        'commands[0].seededParticles.enabled',
+        { enabled: 'yes', emitters: [goodEmitter] },
+      ],
+      [
+        'commands[0].seededParticles.maxLiveParticles',
+        { maxLiveParticles: 1025, emitters: [goodEmitter] },
+      ],
+      [
+        'commands[0].seededParticles.levels',
+        { levels: 33, emitters: [goodEmitter] },
+      ],
+      [
+        'commands[0].seededParticles.orderedStrength',
+        { orderedStrength: 1.5, emitters: [goodEmitter] },
+      ],
+      ['commands[0].seededParticles.emitters', {}],
+      ['commands[0].seededParticles.emitters', { emitters: [] }],
+      [
+        'commands[0].seededParticles.emitters[0].id',
+        { emitters: [{ preset: 'dust' }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[1].id',
+        { emitters: [goodEmitter, { ...goodEmitter }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].preset',
+        { emitters: [{ ...goodEmitter, preset: 'smoke' }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].shape',
+        { emitters: [{ ...goodEmitter, shape: 'cone' }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].parentId',
+        { emitters: [{ ...goodEmitter, parentId: '' }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].spawnRate',
+        { emitters: [{ ...goodEmitter, spawnRate: 999 }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].lifetimeSeconds',
+        { emitters: [{ ...goodEmitter, lifetimeSeconds: 31 }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].drag',
+        { emitters: [{ ...goodEmitter, drag: 21 }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].peakAlpha',
+        { emitters: [{ ...goodEmitter, peakAlpha: 1.01 }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].startSize',
+        { emitters: [{ ...goodEmitter, startSize: 0 }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].seed',
+        { emitters: [{ ...goodEmitter, seed: -1 }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].tint',
+        { emitters: [{ ...goodEmitter, tint: [256, 0, 0] }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].velocity',
+        { emitters: [{ ...goodEmitter, velocity: { x: 1001, y: 0, z: 0 } }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].halfExtents',
+        { emitters: [{ ...goodEmitter, halfExtents: { x: 0, y: 1, z: 1 } }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].rotation',
+        { emitters: [{ ...goodEmitter, rotation: { x: 0, y: 0, z: 0, w: 0 } }] },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0]',
+        { emitters: [{ ...goodEmitter, unknownField: 1 }] },
+      ],
+      [
+        'commands[0].seededParticles',
+        { emitters: [goodEmitter], unknownField: 1 },
+      ],
+      ['commands[0].seededParticles', 7],
+    ]
+    for (const [path, seededParticles] of cases) {
+      const issues = validateEditBatch(batch(seededParticles))
+      expect(
+        issues.some((issue) => issue.path === path),
+        `${path}: ${JSON.stringify(issues.map((i) => i.path))}`,
+      ).toBe(true)
+      expect(issues.every((issue) => issue.code === 'invalid-presentation')).toBe(true)
+    }
+  })
+})
+
 describe('save-camera command shape', () => {
   it('accepts replace/remove shapes and leaves camera-track reference checks to planning', () => {
     const base = {

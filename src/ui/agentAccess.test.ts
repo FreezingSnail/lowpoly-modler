@@ -325,7 +325,7 @@ describe('helper capabilities and specialist setup guidance', () => {
     expect(markup).toContain('Standard (unconfigured default)')
     expect(markup).toContain('Advertised tools (22)')
     expect(markup).toContain('inspect_scene')
-    expect(markup).toContain('absent roles: director, blockout, geometry, surface, animation, cinematographer, reviewer')
+    expect(markup).toContain('absent roles: director, blockout, geometry, surface, animation, cinematographer, sequence-director, reviewer')
     expect(markup).toContain('data-agent-access-guided-startup')
     expect(markup).toContain('--specialist-config')
     expect(markup).toContain('data-agent-access-role-startup')
@@ -401,7 +401,7 @@ describe('helper capabilities and specialist setup guidance', () => {
     expect(capabilities.advertisedTools).not.toContain('save_project')
     expect(capabilities.absentRoles).toContain('animation')
     expect(capabilities.absentRoles).not.toContain('cinematographer')
-    expect(capabilities.capabilityMatrix).toHaveLength(7)
+    expect(capabilities.capabilityMatrix).toHaveLength(8)
     const row = capabilities.capabilityMatrix.find(
       (entry) => entry.role === 'cinematographer',
     )
@@ -417,7 +417,7 @@ describe('helper capabilities and specialist setup guidance', () => {
     expect(markup).toContain('Active role: cinematographer')
     expect(markup).toContain('data-agent-access-role="cinematographer"')
     expect(markup).toContain('data-role-export-authorized="false"')
-    expect(markup).toContain('cinematographer or reviewer')
+    expect(markup).toContain('sequence-director or reviewer')
     // Disabling/omitting the role still shows the standard default catalog.
     const standard = setup({ capabilitiesValue: standardCapabilities('full') })
     await standard.controller.refreshSetup()

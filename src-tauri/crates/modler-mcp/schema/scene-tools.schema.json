@@ -62,6 +62,9 @@
                 "$ref": "#/$defs/contactGraphQuery"
               },
               {
+                "$ref": "#/$defs/scopedDiagnosticsQuery"
+              },
+              {
                 "$ref": "#/$defs/sharedRigQuery"
               },
               {
@@ -113,7 +116,16 @@
                 "$ref": "#/$defs/skinAuthoringQuery"
               },
               {
+                "$ref": "#/$defs/cinematicBindingsQuery"
+              },
+              {
+                "$ref": "#/$defs/cinematicPlanQuery"
+              },
+              {
                 "$ref": "#/$defs/materialsQuery"
+              },
+              {
+                "$ref": "#/$defs/cinematicRecordsQuery"
               },
               {
                 "$ref": "#/$defs/reliefPagesQuery"
@@ -168,6 +180,9 @@
               },
               {
                 "$ref": "#/$defs/weldPreviewQuery"
+              },
+              {
+                "$ref": "#/$defs/shotRegionsQuery"
               }
             ]
           }
@@ -251,6 +266,17 @@
             "description": "Page local node tracks with key counts, authored boundaries and effective closure. Lane counts include excluded cameras, cuts, markers and texture keys.",
             "properties": {
               "kind": { "const": "clip-track-summary" },
+              "clipId": { "$ref": "#/$defs/referenceId" },
+              "cursor": { "$ref": "#/$defs/inspectionCursor" }
+            }
+          },
+          "shotRegionsQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "clipId"],
+            "description": "Page one clip's derived shot regions (half-open ranges from the camera-cut lane: persisted shot id, name, grouping and camera selection as stored on each cut) followed by timeline markers, each with stable ids. No cuts is one implicit shot; a cut at the end frame is a zero-length terminal region. Cursor is revision-pinned; stale cursors reject stale-revision. Read-only.",
+            "properties": {
+              "kind": { "const": "shot-regions" },
               "clipId": { "$ref": "#/$defs/referenceId" },
               "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
@@ -620,6 +646,167 @@
               }
             }
           },
+          "cinematicBindingsQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "description": "Bounded cinematic-binding discovery (A1): paged, revision-bound resolution of opt-in modlerCinematic v1 node annotations by exact role, owner, target, cue or fixture semanticId filters, with match count, per-row reasons, unresolved references and ambiguity groups. Optional sequence clip scoping cue resolution, explicit stable subject ids (visible even without annotations, for old scenes), a pinned expectedRevision, and a revision-bound cursor; stale revisions or cursors reject. Read-only: annotations are inert data and stable ids in the rows determine any later writes.",
+            "properties": {
+              "kind": {
+                "const": "cinematic-bindings"
+              },
+              "role": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "ownerId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "cueId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "semanticId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "sequenceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "nodeId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "nodeIds": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "minItems": 1,
+                "maxItems": 256
+              },
+              "expectedRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
+            }
+          },
+          "cinematicPlanQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "description": "Bounded cinematic operation planning (A3): compile one registry operation request (project generation, pinned revision, sequence id, operation name/version, affected range, explicit A1 binding targets, typed params) into a short-lived plan handle plus bounded diff of beats, dependencies, track inserts/removals, shared consumers, limits and conflicts, without editing the document. Actions: plan (default), catalog (registry availability), status/cancel/reconcile by handle (reconcile decides uncertain acknowledgements from lane ground truth before any retry), and execute (lease-gated sequence-director dispatch under the writer lease: role binds from the lease principal, never caller text; raw commands are denied; one pinned native batch, one undo). Oversized plans return measured costs and explicit split points instead of partial writes; stale plans reject for fresh inspection.",
+            "properties": {
+              "kind": {
+                "const": "cinematic-plan"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "plan",
+                  "catalog",
+                  "status",
+                  "cancel",
+                  "reconcile",
+                  "execute"
+                ]
+              },
+              "generation": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "sequenceId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "operation": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "operationVersion": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "role": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "nodeIds": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "minItems": 1,
+                "maxItems": 256
+              },
+              "semanticId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "cueId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "ownerId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "subjectRole": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "range": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "startFrame",
+                  "endFrame"
+                ],
+                "properties": {
+                  "startFrame": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "endFrame": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                }
+              },
+              "params": {
+                "type": "object"
+              },
+              "handle": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{16}$"
+              }
+            }
+          },
           "intersectionsQuery": {
             "type": "object",
             "additionalProperties": false,
@@ -689,6 +876,232 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
+            }
+          },
+          "fragileCameraInput": {
+            "description": "One fragile-surface shot camera (G2/G3): a saved named camera (optionally animated through the clip camera lane), the hard-cut sequence camera, an explicit pose, or raw view/projection matrices. Deep field rules are validated by the kernels.",
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "cameraId"],
+                "properties": {
+                  "kind": { "const": "named" },
+                  "cameraId": { "$ref": "#/$defs/referenceId" },
+                  "animated": { "type": "boolean" },
+                  "shotId": { "type": "string", "minLength": 1, "maxLength": 120 }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind"],
+                "properties": {
+                  "kind": { "const": "sequence" },
+                  "shotId": { "type": "string", "minLength": 1, "maxLength": 120 }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "pose"],
+                "properties": {
+                  "kind": { "const": "pose" },
+                  "shotId": { "type": "string", "minLength": 1, "maxLength": 120 },
+                  "pose": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["position", "target", "projection"],
+                    "properties": {
+                      "position": { "$ref": "#/$defs/vec3" },
+                      "target": { "$ref": "#/$defs/vec3" },
+                      "up": { "$ref": "#/$defs/vec3" },
+                      "quaternion": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["x", "y", "z", "w"],
+                        "properties": {
+                          "x": { "type": "number" },
+                          "y": { "type": "number" },
+                          "z": { "type": "number" },
+                          "w": { "type": "number" }
+                        }
+                      },
+                      "projection": { "type": "string", "enum": ["perspective", "orthographic"] },
+                      "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+                      "orthoHeight": { "type": "number", "exclusiveMinimum": 0 },
+                      "near": { "type": "number", "exclusiveMinimum": 0 },
+                      "far": { "type": "number", "exclusiveMinimum": 0 },
+                      "shift": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["x", "y"],
+                        "properties": {
+                          "x": { "type": "number" },
+                          "y": { "type": "number" }
+                        }
+                      },
+                      "aspect": { "type": "number", "exclusiveMinimum": 0 }
+                    }
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "viewMatrix", "projectionMatrix"],
+                "properties": {
+                  "kind": { "const": "matrices" },
+                  "shotId": { "type": "string", "minLength": 1, "maxLength": 120 },
+                  "cameraId": { "$ref": "#/$defs/referenceId" },
+                  "viewMatrix": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 16,
+                    "maxItems": 16
+                  },
+                  "projectionMatrix": {
+                    "type": "array",
+                    "items": { "type": "number" },
+                    "minItems": 16,
+                    "maxItems": 16
+                  },
+                  "near": { "type": "number", "exclusiveMinimum": 0 },
+                  "far": { "type": "number", "exclusiveMinimum": 0 },
+                  "position": { "$ref": "#/$defs/vec3" }
+                }
+              }
+            ]
+          },
+          "scopedDiagnosticsQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "description": "Read-only scoped diagnostics (G3): posed-surface findings (G1) and fragile-surface issues (G2) at shot resolution, published as one bounded paged event list with first/worst frames. clipId requires frame or frames (at most 128 sampled frames); frames without a clip reject. The fragile stage needs exactly one camera form plus width/height (defaults 512); includeFragile:false runs posed-only. Rows page at most 64 per page pinned to this revision; a foreign-revision cursor rejects stale-revision. Read-only.",
+            "properties": {
+              "kind": {
+                "const": "scoped-diagnostics"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "frame": {
+                "type": "number",
+                "minimum": 0
+              },
+              "frames": {
+                "type": "array",
+                "items": { "type": "number", "minimum": 0 },
+                "minItems": 1,
+                "maxItems": 128
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "default": 512
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991,
+                "default": 512
+              },
+              "cameras": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/fragileCameraInput" },
+                "minItems": 1,
+                "maxItems": 16
+              },
+              "camera": {
+                "$ref": "#/$defs/fragileCameraInput"
+              },
+              "partIds": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/referenceId" },
+                "maxItems": 512
+              },
+              "classes": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1, "maxLength": 120 },
+                "maxItems": 64
+              },
+              "defectOnly": {
+                "type": "boolean"
+              },
+              "hideIntentional": {
+                "type": "boolean"
+              },
+              "query": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "maxEvents": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "maxIssues": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "thinStripThresholdPx": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "depthTieThresholdNdc": {
+                "type": "number",
+                "minimum": 0
+              },
+              "toleranceM": {
+                "type": "number",
+                "minimum": 0
+              },
+              "clearanceM": {
+                "type": "number",
+                "minimum": 0
+              },
+              "detailPairs": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["detailId", "supportId"],
+                  "properties": {
+                    "detailId": { "$ref": "#/$defs/referenceId" },
+                    "supportId": { "$ref": "#/$defs/referenceId" }
+                  }
+                }
+              },
+              "intentionalContacts": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["partIds", "reason"],
+                  "properties": {
+                    "partIds": {
+                      "type": "array",
+                      "items": { "$ref": "#/$defs/referenceId" },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "reason": { "type": "string", "minLength": 1, "maxLength": 512 }
+                  }
+                }
+              },
+              "includeFragile": {
+                "type": "boolean"
+              },
+              "includePosed": {
+                "type": "boolean"
               },
               "cursor": {
                 "$ref": "#/$defs/inspectionCursor"
@@ -954,6 +1367,22 @@
             "properties": {
               "kind": {
                 "const": "materials"
+              },
+              "cursor": {
+                "$ref": "#/$defs/inspectionCursor"
+              }
+            }
+          },
+          "cinematicRecordsQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "description": "Paged persisted cinematic records (M08 routes, M09 path constraints, M10 camera rigs) sorted by record kind then id ascending: route anchors/space, constraint subject/route/attitude, rig camera/profile/range/owned channels, at most 64 rows and 4000 UTF-8 bytes per page with a revision-pinned cursor. Read-only.",
+            "properties": {
+              "kind": {
+                "const": "cinematic-records"
               },
               "cursor": {
                 "$ref": "#/$defs/inspectionCursor"
@@ -2309,6 +2738,36 @@
                   "$ref": "#/$defs/deleteKey"
                 },
                 {
+                  "$ref": "#/$defs/setPropertyKey"
+                },
+                {
+                  "$ref": "#/$defs/replacePropertyKeys"
+                },
+                {
+                  "$ref": "#/$defs/deletePropertyKey"
+                },
+                {
+                  "$ref": "#/$defs/deletePropertyTrack"
+                },
+                {
+                  "$ref": "#/$defs/createLamp"
+                },
+                {
+                  "$ref": "#/$defs/patchLamp"
+                },
+                {
+                  "$ref": "#/$defs/attachLamp"
+                },
+                {
+                  "$ref": "#/$defs/aimLamp"
+                },
+                {
+                  "$ref": "#/$defs/convertLegacyLight"
+                },
+                {
+                  "$ref": "#/$defs/deleteLamp"
+                },
+                {
                   "$ref": "#/$defs/makeFacePaintable"
                 },
                 {
@@ -2634,6 +3093,39 @@
                 },
                 {
                   "$ref": "#/$defs/detachCamera"
+                },
+                {
+                  "$ref": "#/$defs/remapClipTime"
+                },
+                {
+                  "$ref": "#/$defs/createBezierRoute"
+                },
+                {
+                  "$ref": "#/$defs/modifyBezierRoute"
+                },
+                {
+                  "$ref": "#/$defs/deleteBezierRoute"
+                },
+                {
+                  "$ref": "#/$defs/createPathConstraint"
+                },
+                {
+                  "$ref": "#/$defs/modifyPathConstraint"
+                },
+                {
+                  "$ref": "#/$defs/deletePathConstraint"
+                },
+                {
+                  "$ref": "#/$defs/createCameraRig"
+                },
+                {
+                  "$ref": "#/$defs/modifyCameraRig"
+                },
+                {
+                  "$ref": "#/$defs/deleteCameraRig"
+                },
+                {
+                  "$ref": "#/$defs/bakeCameraRig"
                 }
               ]
             },
@@ -2740,6 +3232,36 @@
                       },
                       {
                         "$ref": "#/$defs/deleteKey"
+                      },
+                      {
+                        "$ref": "#/$defs/setPropertyKey"
+                      },
+                      {
+                        "$ref": "#/$defs/replacePropertyKeys"
+                      },
+                      {
+                        "$ref": "#/$defs/deletePropertyKey"
+                      },
+                      {
+                        "$ref": "#/$defs/deletePropertyTrack"
+                      },
+                      {
+                        "$ref": "#/$defs/createLamp"
+                      },
+                      {
+                        "$ref": "#/$defs/patchLamp"
+                      },
+                      {
+                        "$ref": "#/$defs/attachLamp"
+                      },
+                      {
+                        "$ref": "#/$defs/aimLamp"
+                      },
+                      {
+                        "$ref": "#/$defs/convertLegacyLight"
+                      },
+                      {
+                        "$ref": "#/$defs/deleteLamp"
                       },
                       {
                         "$ref": "#/$defs/makeFacePaintable"
@@ -3067,6 +3589,39 @@
                       },
                       {
                         "$ref": "#/$defs/detachCamera"
+                      },
+                      {
+                        "$ref": "#/$defs/remapClipTime"
+                      },
+                      {
+                        "$ref": "#/$defs/createBezierRoute"
+                      },
+                      {
+                        "$ref": "#/$defs/modifyBezierRoute"
+                      },
+                      {
+                        "$ref": "#/$defs/deleteBezierRoute"
+                      },
+                      {
+                        "$ref": "#/$defs/createPathConstraint"
+                      },
+                      {
+                        "$ref": "#/$defs/modifyPathConstraint"
+                      },
+                      {
+                        "$ref": "#/$defs/deletePathConstraint"
+                      },
+                      {
+                        "$ref": "#/$defs/createCameraRig"
+                      },
+                      {
+                        "$ref": "#/$defs/modifyCameraRig"
+                      },
+                      {
+                        "$ref": "#/$defs/deleteCameraRig"
+                      },
+                      {
+                        "$ref": "#/$defs/bakeCameraRig"
                       }
                     ]
                   },
@@ -4265,6 +4820,807 @@
                 "maximum": 9007199254740991
               }
             }
+          },
+          "setPropertyKey": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "clipId",
+              "targetKind",
+              "targetId",
+              "property",
+              "frame",
+              "value"
+            ],
+            "properties": {
+              "type": {
+                "const": "set-property-key"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetKind": {
+                "enum": [
+                  "node",
+                  "material",
+                  "light"
+                ]
+              },
+              "targetId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "property": {
+                "enum": [
+                  "visible",
+                  "emissiveStrength",
+                  "emissive",
+                  "opacity",
+                  "tint",
+                  "enabled",
+                  "color",
+                  "intensity",
+                  "range",
+                  "innerAngleDegrees",
+                  "outerAngleDegrees",
+                  "shadowEnabled",
+                  "shadowWeight",
+                  "width",
+                  "height"
+                ]
+              },
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "value": {
+                "oneOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "number"
+                    }
+                  }
+                ],
+                "description": "Absolute authored value: boolean for node.visible and light enabled/visible/shadowEnabled, finite number for material.emissiveStrength/opacity (domains 0-32 / 0-1) and light intensity/range/angles/shadowWeight/width/height, [r,g,b] triple for material.emissive/tint (linear) and light color (sRGB floats 0-1)."
+              },
+              "easing": {
+                "enum": [
+                  "linear",
+                  "eased"
+                ]
+              }
+            },
+            "description": "Upserts one typed property key on a clip lane identified by (targetKind,targetId,property). Only allowlisted properties are accepted; values are absolute (never multiplied by the rest value). Light lanes (targetKind light) key typed-lamp fields per the R02 registry; kind-inapplicable properties reject. One undo step."
+          },
+          "replacePropertyKeys": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "clipId",
+              "targetKind",
+              "targetId",
+              "property",
+              "keys"
+            ],
+            "properties": {
+              "type": {
+                "const": "replace-property-keys"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetKind": {
+                "enum": [
+                  "node",
+                  "material",
+                  "light"
+                ]
+              },
+              "targetId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "property": {
+                "enum": [
+                  "visible",
+                  "emissiveStrength",
+                  "emissive",
+                  "opacity",
+                  "tint",
+                  "enabled",
+                  "color",
+                  "intensity",
+                  "range",
+                  "innerAngleDegrees",
+                  "outerAngleDegrees",
+                  "shadowEnabled",
+                  "shadowWeight",
+                  "width",
+                  "height"
+                ]
+              },
+              "keys": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1024,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "frame",
+                    "value"
+                  ],
+                  "properties": {
+                    "frame": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "value": {
+                      "oneOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "array",
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "items": {
+                            "type": "number"
+                          }
+                        }
+                      ]
+                    },
+                    "easing": {
+                      "type": "string",
+                      "enum": [
+                        "linear",
+                        "eased"
+                      ]
+                    }
+                  }
+                },
+                "description": "Bounded replacement key set: 1-1024 keys with distinct integer frames inside the clip."
+              }
+            },
+            "description": "Replaces all keys of one typed property lane as one undo step. Equivalent replacements are no-ops."
+          },
+          "deletePropertyKey": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "clipId",
+              "targetKind",
+              "targetId",
+              "property",
+              "frame"
+            ],
+            "properties": {
+              "type": {
+                "const": "delete-property-key"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetKind": {
+                "enum": [
+                  "node",
+                  "material",
+                  "light"
+                ]
+              },
+              "targetId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "property": {
+                "enum": [
+                  "visible",
+                  "emissiveStrength",
+                  "emissive",
+                  "opacity",
+                  "tint",
+                  "enabled",
+                  "color",
+                  "intensity",
+                  "range",
+                  "innerAngleDegrees",
+                  "outerAngleDegrees",
+                  "shadowEnabled",
+                  "shadowWeight",
+                  "width",
+                  "height"
+                ]
+              },
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "description": "Deletes one property key; deleting the final key removes the lane."
+          },
+          "deletePropertyTrack": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "clipId",
+              "targetKind",
+              "targetId",
+              "property"
+            ],
+            "properties": {
+              "type": {
+                "const": "delete-property-track"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetKind": {
+                "enum": [
+                  "node",
+                  "material",
+                  "light"
+                ]
+              },
+              "targetId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "property": {
+                "enum": [
+                  "visible",
+                  "emissiveStrength",
+                  "emissive",
+                  "opacity",
+                  "tint",
+                  "enabled",
+                  "color",
+                  "intensity",
+                  "range",
+                  "innerAngleDegrees",
+                  "outerAngleDegrees",
+                  "shadowEnabled",
+                  "shadowWeight",
+                  "width",
+                  "height"
+                ]
+              }
+            },
+            "description": "Deletes a whole typed property lane from a clip as one undo step."
+          },
+          "createLamp": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "kind"
+            ],
+            "properties": {
+              "type": {
+                "const": "create-lamp"
+              },
+              "lampId": {
+                "$ref": "#/$defs/stableId",
+                "description": "Explicit stable lamp id; omitted allocates the next free `${kind}-N` id. Duplicate ids reject duplicate-id."
+              },
+              "kind": {
+                "enum": [
+                  "point",
+                  "spot",
+                  "directional",
+                  "rectangular"
+                ]
+              },
+              "preset": {
+                "enum": [
+                  "searchlight",
+                  "lantern",
+                  "flood",
+                  "panel"
+                ],
+                "description": "Named patch preset merged under explicit fields; kind-inapplicable preset fields are filtered (explicit inapplicable fields reject invalid-lamp)."
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "intensity": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Linear intensity multiplier, finite and >= 0."
+              },
+              "color": {
+                "$ref": "#/$defs/srgbTriple",
+                "description": "Authored sRGB colour bytes [r,g,b] integers 0-255."
+              },
+              "range": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Cutoff range in meters, finite and > 0 (not directional)."
+              },
+              "innerAngleDegrees": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Spot inner cone half-angle in degrees, 0 <= inner <= outer < 90."
+              },
+              "outerAngleDegrees": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Spot outer cone half-angle in degrees, 0 <= inner <= outer < 90."
+              },
+              "width": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Rectangular emitter width in meters, finite and > 0."
+              },
+              "height": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Rectangular emitter height in meters, finite and > 0."
+              },
+              "shadowEnabled": {
+                "type": "boolean"
+              },
+              "shadowWeight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Shadow weight in [0,1]."
+              },
+              "parentNodeId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Parent part/group id, or null (default) for world space. Unknown ids reject unknown-node."
+              },
+              "position": {
+                "$ref": "#/$defs/vec3"
+              },
+              "rotation": {
+                "$ref": "#/$defs/quaternion"
+              },
+              "aimTargetNodeId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Aim target part/group id; omitted/null = free rotation. Must not equal the parent (cyclic aim rejects invalid-lamp)."
+              },
+              "aimOffset": {
+                "$ref": "#/$defs/vec3"
+              },
+              "preserveWorld": {
+                "type": "boolean",
+                "description": "When true (or when worldPosition/worldRotation is supplied), place by intended world pose through the sampled parent inverse; singular parents reject invalid-lamp. Default false keeps position/rotation as parent-local values."
+              },
+              "worldPosition": {
+                "$ref": "#/$defs/vec3"
+              },
+              "worldRotation": {
+                "$ref": "#/$defs/quaternion"
+              }
+            },
+            "description": "Creates one typed cinematic lamp (point/spot/directional/rectangular) with kind defaults under explicit fields, in one undo step. The shared eight-slot local budget counts legacy points once plus enabled typed locals; overflow rejects invalid-lamp and never silently drops the ninth light. Read back sampled values with the lamps query."
+          },
+          "patchLamp": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "lampId"
+            ],
+            "properties": {
+              "type": {
+                "const": "patch-lamp"
+              },
+              "lampId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "preset": {
+                "enum": [
+                  "searchlight",
+                  "lantern",
+                  "flood",
+                  "panel"
+                ],
+                "description": "Named patch preset merged under explicit fields; kind-inapplicable preset fields are filtered (explicit inapplicable fields reject invalid-lamp)."
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "intensity": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Linear intensity multiplier, finite and >= 0."
+              },
+              "color": {
+                "$ref": "#/$defs/srgbTriple",
+                "description": "Authored sRGB colour bytes [r,g,b] integers 0-255."
+              },
+              "range": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Cutoff range in meters, finite and > 0 (not directional)."
+              },
+              "innerAngleDegrees": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Spot inner cone half-angle in degrees, 0 <= inner <= outer < 90."
+              },
+              "outerAngleDegrees": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Spot outer cone half-angle in degrees, 0 <= inner <= outer < 90."
+              },
+              "width": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Rectangular emitter width in meters, finite and > 0."
+              },
+              "height": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Rectangular emitter height in meters, finite and > 0."
+              },
+              "shadowEnabled": {
+                "type": "boolean"
+              },
+              "shadowWeight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Shadow weight in [0,1]."
+              },
+              "aimTargetNodeId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Aim target node id, or null to clear aiming (also drops aimOffset)."
+              },
+              "aimOffset": {
+                "$ref": "#/$defs/vec3",
+                "description": "Aim offset in target-parent space; requires an aim target (existing or supplied)."
+              },
+              "position": {
+                "$ref": "#/$defs/vec3"
+              },
+              "rotation": {
+                "$ref": "#/$defs/quaternion"
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "preset"
+                ]
+              },
+              {
+                "required": [
+                  "name"
+                ]
+              },
+              {
+                "required": [
+                  "enabled"
+                ]
+              },
+              {
+                "required": [
+                  "intensity"
+                ]
+              },
+              {
+                "required": [
+                  "color"
+                ]
+              },
+              {
+                "required": [
+                  "range"
+                ]
+              },
+              {
+                "required": [
+                  "innerAngleDegrees"
+                ]
+              },
+              {
+                "required": [
+                  "outerAngleDegrees"
+                ]
+              },
+              {
+                "required": [
+                  "width"
+                ]
+              },
+              {
+                "required": [
+                  "height"
+                ]
+              },
+              {
+                "required": [
+                  "shadowEnabled"
+                ]
+              },
+              {
+                "required": [
+                  "shadowWeight"
+                ]
+              },
+              {
+                "required": [
+                  "aimTargetNodeId"
+                ]
+              },
+              {
+                "required": [
+                  "aimOffset"
+                ]
+              },
+              {
+                "required": [
+                  "position"
+                ]
+              },
+              {
+                "required": [
+                  "rotation"
+                ]
+              }
+            ],
+            "description": "Patches one typed lamp (named preset merged under explicit fields) as one undo step. Unknown lamps reject unknown-lamp; kind-inapplicable fields, broken cone order and budget overflow reject invalid-lamp."
+          },
+          "attachLamp": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "lampId",
+              "parentNodeId"
+            ],
+            "properties": {
+              "type": {
+                "const": "attach-lamp"
+              },
+              "lampId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "parentNodeId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "New parent part/group id, or null for world space."
+              },
+              "preserveWorld": {
+                "type": "boolean",
+                "description": "Default true: preserve the evaluated world pose through the sampled parent inverse (singular/unresolved definitions reject invalid-lamp). False keeps the authored local pose verbatim."
+              }
+            },
+            "description": "Reparents one typed lamp in one undo step. A parented lamp then travels with its parent through animation with no transform keys on the lamp. Aiming at the new parent rejects invalid-lamp as cyclic."
+          },
+          "aimLamp": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "lampId",
+              "aimTargetNodeId"
+            ],
+            "properties": {
+              "type": {
+                "const": "aim-lamp"
+              },
+              "lampId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "aimTargetNodeId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Aim target part/group id, or null for free rotation."
+              },
+              "aimOffset": {
+                "$ref": "#/$defs/vec3"
+              }
+            },
+            "description": "Sets or clears the aim target of one typed lamp in one undo step; aimOffset lives in the target parent space and requires a target. Cyclic aims (target = parent) reject invalid-lamp."
+          },
+          "convertLegacyLight": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "legacyId"
+            ],
+            "properties": {
+              "type": {
+                "const": "convert-legacy-light"
+              },
+              "legacyId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Existing legacy presentation point-light id; unknown ids reject invalid-lamp."
+              },
+              "lampId": {
+                "$ref": "#/$defs/stableId",
+                "description": "Typed lamp id for the converted record; omitted allocates the next free `${kind}-N`."
+              },
+              "kind": {
+                "enum": [
+                  "point",
+                  "spot"
+                ],
+                "description": "Converted kind (default point; spot for a searchlight cone)."
+              },
+              "preset": {
+                "enum": [
+                  "searchlight",
+                  "lantern",
+                  "flood",
+                  "panel"
+                ],
+                "description": "Named patch preset merged under explicit fields; kind-inapplicable preset fields are filtered (explicit inapplicable fields reject invalid-lamp)."
+              },
+              "name": {
+                "$ref": "#/$defs/clipName"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "intensity": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Linear intensity multiplier, finite and >= 0."
+              },
+              "color": {
+                "$ref": "#/$defs/srgbTriple",
+                "description": "Authored sRGB colour bytes [r,g,b] integers 0-255."
+              },
+              "range": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Cutoff range in meters, finite and > 0 (not directional)."
+              },
+              "innerAngleDegrees": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Spot inner cone half-angle in degrees, 0 <= inner <= outer < 90."
+              },
+              "outerAngleDegrees": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Spot outer cone half-angle in degrees, 0 <= inner <= outer < 90."
+              },
+              "width": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Rectangular emitter width in meters, finite and > 0."
+              },
+              "height": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Rectangular emitter height in meters, finite and > 0."
+              },
+              "shadowEnabled": {
+                "type": "boolean"
+              },
+              "shadowWeight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Shadow weight in [0,1]."
+              },
+              "parentNodeId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Parent for the converted lamp, or null (default) for world space."
+              },
+              "position": {
+                "$ref": "#/$defs/vec3"
+              },
+              "rotation": {
+                "$ref": "#/$defs/quaternion"
+              },
+              "aimTargetNodeId": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/referenceId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "aimOffset": {
+                "$ref": "#/$defs/vec3"
+              },
+              "preserveWorld": {
+                "type": "boolean",
+                "description": "When true with a parent, the legacy world position is converted through the sampled parent inverse; otherwise position defaults to the legacy world values as parent-local values."
+              },
+              "worldPosition": {
+                "$ref": "#/$defs/vec3"
+              },
+              "worldRotation": {
+                "$ref": "#/$defs/quaternion"
+              }
+            },
+            "description": "Converts one legacy presentation point light into a typed lamp, freeing its local slot in the same transaction (budget-neutral, one undo step). Colour, intensity and range carry over exactly; patch fields (preset/angles/shadow/aim/parent) apply to the converted record."
+          },
+          "deleteLamp": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "lampId"
+            ],
+            "properties": {
+              "type": {
+                "const": "delete-lamp"
+              },
+              "lampId": {
+                "$ref": "#/$defs/referenceId"
+              }
+            },
+            "description": "Deletes one typed lamp and every light property lane targeting it, atomically in one undo step. Unknown lamps reject unknown-lamp."
           },
           "makeFacePaintable": {
             "type": "object",
@@ -8480,6 +9836,546 @@
                   }
                 ],
                 "description": "Explicit output named camera id (FL8.4), independent from startup; must name an existing saved camera (unknown ids reject unknown-camera). Null clears the output selection."
+              },
+              "orderedFog": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "density": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 4
+                      },
+                      "heightDensity": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 4
+                      },
+                      "clearDistance": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1000000
+                      },
+                      "farDistance": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1000000
+                      },
+                      "skyDistance": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1000000
+                      },
+                      "levels": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 32
+                      },
+                      "orderedStrength": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "cellPx": {
+                        "type": "number",
+                        "minimum": 1,
+                        "maximum": 16
+                      },
+                      "worldCellSize": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 10
+                      },
+                      "anchor": {
+                        "enum": [
+                          "screen",
+                          "world"
+                        ]
+                      },
+                      "tint": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 255
+                        }
+                      },
+                      "scattering": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 4
+                      },
+                      "referenceHeight": {
+                        "type": "number",
+                        "minimum": -1000000,
+                        "maximum": 1000000
+                      },
+                      "heightScale": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 1000
+                      },
+                      "driftX": {
+                        "type": "number",
+                        "minimum": -100,
+                        "maximum": 100
+                      },
+                      "driftY": {
+                        "type": "number",
+                        "minimum": -100,
+                        "maximum": 100
+                      },
+                      "alphaPolicy": {
+                        "enum": [
+                          "preserve",
+                          "coverage"
+                        ]
+                      },
+                      "backgroundPolicy": {
+                        "enum": [
+                          "clear",
+                          "sky"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Complete ordered-fog record (R06 wiring, formatVersion 39): every field optional (enabled, density/heightDensity [0,4], clear/farDistance [0,1000000] with far >= clear, skyDistance (0,1000000], levels integer [2,32], orderedStrength [0,1], cellPx [1,16], worldCellSize (0,10], tint [r,g,b] integers 0-255, scattering [0,4], referenceHeight [-1000000,1000000], heightScale (0,1000], driftX/driftY [-100,100], anchor screen|world, alphaPolicy preserve|coverage, backgroundPolicy clear|sky); the supplied record replaces the whole profile, null clears to the legacy shading path."
+              },
+              "localFogVolumes": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "volumes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "id",
+                            "kind"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "kind": {
+                              "enum": [
+                                "box",
+                                "sphere",
+                                "cone"
+                              ]
+                            },
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "density": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 4
+                            },
+                            "softness": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "tint": {
+                              "type": "array",
+                              "minItems": 3,
+                              "maxItems": 3,
+                              "items": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 255
+                              }
+                            },
+                            "scattering": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 4
+                            },
+                            "noiseScale": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 100
+                            },
+                            "noiseAmount": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "driftX": {
+                              "type": "number",
+                              "minimum": -100,
+                              "maximum": 100
+                            },
+                            "driftY": {
+                              "type": "number",
+                              "minimum": -100,
+                              "maximum": 100
+                            },
+                            "driftZ": {
+                              "type": "number",
+                              "minimum": -100,
+                              "maximum": 100
+                            },
+                            "center": {
+                              "$ref": "#/$defs/vec3"
+                            },
+                            "halfExtents": {
+                              "$ref": "#/$defs/positiveScale"
+                            },
+                            "rotation": {
+                              "$ref": "#/$defs/quaternion"
+                            },
+                            "radius": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 1000000
+                            },
+                            "apex": {
+                              "$ref": "#/$defs/vec3"
+                            },
+                            "direction": {
+                              "$ref": "#/$defs/vec3"
+                            },
+                            "outerAngleDegrees": {
+                              "type": "number",
+                              "minimum": 0,
+                              "exclusiveMaximum": 90
+                            },
+                            "range": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 1000000
+                            },
+                            "lightId": {
+                              "oneOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "maxSamplesPerRay": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 8
+                      },
+                      "tier": {
+                        "enum": [
+                          "marched",
+                          "analytic"
+                        ]
+                      },
+                      "levels": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 32
+                      },
+                      "orderedStrength": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Complete local-fog config (R07 wiring, formatVersion 40): {enabled?, volumes 1-4 required records with unique non-empty ids (box requires center+halfExtents, sphere center+radius, standalone cone apex-or-center+direction+range; a cone bound via lightId may omit apex/direction/range), maxSamplesPerRay integer [0,8], tier marched|analytic, levels integer [2,32], orderedStrength [0,1]}; per volume density [0,4], softness [0,1], scattering [0,4], noiseScale (0,100], noiseAmount [0,1], drift [-100,100], tint bytes, radius/range (0,1000000], outerAngleDegrees [0,90). The supplied config replaces the whole set, null clears to no local fog."
+              },
+              "cinematicTone": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "blackPoint": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 0.999
+                      },
+                      "shadowFloor": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "exposure": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 32
+                      },
+                      "shoulder": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "bands": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 32
+                      },
+                      "strength": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "cellPx": {
+                        "type": "number",
+                        "minimum": 1,
+                        "maximum": 16
+                      },
+                      "restCellSize": {
+                        "type": "number",
+                        "exclusiveMinimum": 0,
+                        "maximum": 10
+                      },
+                      "anchor": {
+                        "enum": [
+                          "rest",
+                          "screen"
+                        ]
+                      },
+                      "localCoupling": {
+                        "enum": [
+                          "independent",
+                          "legacy"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Complete cinematic tone record (R05 wiring, formatVersion 37): every field optional (enabled boolean, blackPoint [0,0.999], shadowFloor [0,1], exposure [0,32], shoulder [0,1], bands integer [2,32], strength [0,1], cellPx [1,16], restCellSize (0,10], anchor rest|screen, localCoupling independent|legacy); the supplied record replaces the whole profile, null clears to the legacy shading path."
+              },
+              "seededParticles": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "emitters": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "id"
+                          ],
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "preset": {
+                              "enum": [
+                                "dust",
+                                "exhaust",
+                                "haze"
+                              ]
+                            },
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "parentId": {
+                              "oneOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "position": {
+                              "$ref": "#/$defs/vec3"
+                            },
+                            "rotation": {
+                              "$ref": "#/$defs/quaternion"
+                            },
+                            "shape": {
+                              "enum": [
+                                "point",
+                                "sphere",
+                                "box"
+                              ]
+                            },
+                            "radius": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 1000000
+                            },
+                            "halfExtents": {
+                              "$ref": "#/$defs/positiveScale"
+                            },
+                            "spawnRate": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 256
+                            },
+                            "lifetimeSeconds": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 30
+                            },
+                            "lifetimeJitter": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 0.9
+                            },
+                            "velocity": {
+                              "$ref": "#/$defs/vec3"
+                            },
+                            "velocityJitter": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100
+                            },
+                            "drag": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 20
+                            },
+                            "acceleration": {
+                              "$ref": "#/$defs/vec3"
+                            },
+                            "wobbleAmplitude": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10
+                            },
+                            "wobbleFrequency": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 20
+                            },
+                            "startSize": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 100
+                            },
+                            "endSize": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 100
+                            },
+                            "sizeJitter": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "peakAlpha": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "alphaFadeIn": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 0.9
+                            },
+                            "alphaFadeOut": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 0.9
+                            },
+                            "tint": {
+                              "type": "array",
+                              "minItems": 3,
+                              "maxItems": 3,
+                              "items": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 255
+                              }
+                            },
+                            "emissiveIntensity": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 8
+                            },
+                            "softDistance": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10
+                            },
+                            "nearFadeDistance": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100
+                            },
+                            "seed": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 4294967295
+                            },
+                            "startTimeSeconds": {
+                              "type": "number",
+                              "minimum": -1000000,
+                              "maximum": 1000000
+                            }
+                          }
+                        }
+                      },
+                      "maxLiveParticles": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1024
+                      },
+                      "levels": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 32
+                      },
+                      "orderedStrength": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Complete seeded-particles config (R10 wiring, formatVersion 41): {enabled?, emitters 1-32 required records with unique non-empty ids, maxLiveParticles integer [0,1024], levels integer [2,32], orderedStrength [0,1]}; per emitter preset dust|exhaust|haze, shape point|sphere|box, parentId non-empty string or null, spawnRate [0,256], lifetimeSeconds [0,30], lifetimeJitter [0,0.9], velocityJitter [0,100], drag [0,20], wobbleAmplitude [0,10], wobbleFrequency [0,20], sizeJitter [0,1], peakAlpha [0,1], alphaFadeIn/alphaFadeOut [0,0.9], emissiveIntensity [0,8], softDistance [0,10], nearFadeDistance [0,100], startTimeSeconds [-1000000,1000000], startSize/endSize (0,100], radius (0,1000000], seed integer [0,4294967295], tint [r,g,b] integer bytes 0-255, finite position/velocity/acceleration vec3 (velocity/acceleration components [-1000,1000]), positive halfExtents vec3, nonzero finite rotation quaternion; the supplied config replaces the whole emitter set, null clears to no seeded particles."
               }
             },
             "anyOf": [
@@ -8542,9 +10438,29 @@
                 "required": [
                   "outputCameraId"
                 ]
+              },
+              {
+                "required": [
+                  "orderedFog"
+                ]
+              },
+              {
+                "required": [
+                  "localFogVolumes"
+                ]
+              },
+              {
+                "required": [
+                  "cinematicTone"
+                ]
+              },
+              {
+                "required": [
+                  "seededParticles"
+                ]
               }
             ],
-            "description": "Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera, outputCameraId explicit output camera) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain replaces the whole record and pointLights replaces the whole array. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
+            "description": "Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera, outputCameraId explicit output camera, ordered fog, local fog volumes, cinematic tone, seeded particles) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain, orderedFog and cinematicTone replace the whole record, pointLights replaces the whole array, and localFogVolumes and seededParticles replace the whole config. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field."
           },
           "drawFaceShapes": {
             "type": "object",
@@ -9815,6 +11731,19 @@
               "maxDistance": {
                 "type": "number",
                 "description": "Maximum hit distance in source-local units, finite and strictly greater than 0 (invalid-max-distance). The nearest hit wins; a farther nearest hit rejects."
+              },
+              "normalOffset": {
+                "type": "number",
+                "description": "Optional signed offset in source-local units along the hit triangle normal, applied after the axis move (G4). Finite; invalid values reject invalid-normal-offset."
+              },
+              "frontFacingOnly": {
+                "type": "boolean",
+                "description": "Optional: when true, a nearer or tied back-facing hit within maxDistance rejects back-facing-hit instead of conforming through it (G4)."
+              },
+              "anchorTriangleIndex": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Optional index of the target triangle that must be the hit; a hit on any other triangle rejects anchor-changed (G4). Non-negative safe integer."
               }
             },
             "description": "Conform one part onto a different target part along a signed source-local axis (M07): target triangles are transformed through the relative world matrix into source space (source and target may sit in different transformed groups), and every source vertex moves along axis x direction to its closest nonnegative hit within maxDistance, breaking ties by stored target face order then triangle order. partId (source) and targetPartId must name distinct existing parts (unknown-part; invalid-target when equal); the source must be unlocked (part-locked), the target is read-only and never modified. Singular source or target world transforms reject singular-transform; search work source vertices x target triangles preflights the cumulative 32768 modifier-work cap (expansion-budget-exceeded on targetPartId) before any ray runs. Any missed vertex (no hit, or nearest hit beyond maxDistance) rejects no-hit on targetPartId with positions and paint untouched. Topology, face ids, UVs, paint, materials, transforms, pivots and parents are preserved; only source part-local positions change, and a collapsed/inverted face rejects collapsed-geometry on maxDistance. One undo step; previewable."
@@ -12360,6 +14289,311 @@
               }
             },
             "description": "Detaches a bound saved camera, baking the resolved world pose at the reference frame into the saved record and converting every clip camera key back to world-space eye/rotation/focus so no frame jumps (inserting a key at the reference frame when detaching between existing keys). No binding is a no-op. Locked cameras reject camera-locked; unknown clipId rejects unknown-clip; out-of-range frame rejects frame-out-of-range. One undo step; scene objects and model tracks are untouched."
+          },
+          "remapClipTime": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "clipId",
+              "operation"
+            ],
+            "properties": {
+              "type": {
+                "const": "remap-clip-time"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Exact stored clip id to remap (unknown clips reject unknown-clip on apply; a dry run reports it in its bounded summary instead)."
+              },
+              "operation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "stretch-interval",
+                      "insert-gap",
+                      "convert-fps"
+                    ]
+                  },
+                  "startFrame": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "endFrameExclusive": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "durationFrames": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "atFrame": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "targetFps": {
+                    "enum": [
+                      24,
+                      30,
+                      48,
+                      60
+                    ]
+                  }
+                },
+                "description": "One JSON object: {kind:\"stretch-interval\", startFrame, endFrameExclusive, durationFrames} | {kind:\"insert-gap\", atFrame, durationFrames} | {kind:\"convert-fps\", targetFps}. Frames/durations are positive-or-nonnegative safe integers at the source rate as applicable (startFrame >= 0, endFrameExclusive > startFrame, atFrame >= 0, durationFrames > 0); targetFps is one of 24, 30, 48, 60. Per-kind field presence is a runtime rule (invalid-time-remap)."
+              },
+              "scope": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "all",
+                      "selected"
+                    ]
+                  },
+                  "laneIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4096,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/$defs/referenceId"
+                    }
+                  }
+                },
+                "description": "Lane scope: omitted or {kind:\"all\"} remaps every lane; {kind:\"selected\", laneIds:[...]} remaps only the named lanes (1-4096 distinct lane ids, e.g. \"pose:<nodeId>\", \"camera:<cameraId>\", \"camera-cuts\", \"marker:<id>\", \"texture:<id>\", \"property:<kind>:<targetId>:<property>\"; discover them with a dry run). The clip-clock lane is always structural. FPS conversion refuses a partial scope."
+              },
+              "lockedLaneIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4096,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/referenceId"
+                },
+                "description": "Optional planner locks: lane ids (same grammar as scope.laneIds) that must not move; a remap that would move a locked lane rejects time-remap-locked. Locked cameras in the document already lock their camera lanes natively. Unknown lock ids reject unknown-locked-lane."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "True plans only: nothing is mutated, no undo entry is created, and the bounded summary (ok, mapped errors with planner codes, collisions, rounding warnings, counts, before/after endpoints, untouched lanes, lane list) rides the successful batch result as timeRemapDryRuns. False or omitted applies the remap in-batch (re-planned natively, never from a client plan) as one undo step."
+              }
+            },
+            "description": "Duration-preserving FPS conversion or ripple retiming of one clip across every registered time lane (pose, camera incl. holds, cuts, markers, texture variants, property tracks, clip clock) through the M04 pure planner. Dry runs are pinned read-only planning with a bounded summary; applies re-plan against the working document inside the batch and commit the single clip replacement as one undo step, refusing the whole batch on any planner error (collisions, locked lanes, displaced frame-zero cut, over-budget moves, unregistered owners, stale-plan backstop). Identity remaps are no-ops."
+          },
+          "createBezierRoute": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "route"
+            ],
+            "properties": {
+              "type": {
+                "const": "create-bezier-route"
+              },
+              "route": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Full BezierPathRecord (version 1): id, name, closed, space (world|local with parentId), anchors with absolute handles, optional distanceCurve. Validated semantically on apply (invalid-bezier-route); a duplicate route id rejects duplicate-id."
+              }
+            },
+            "description": "Persists one reusable Bézier route record at format 45 in one undo step. The record is validated in full (anchors, degenerate length, curve cross-checks); unknown local parents reject unknown-node."
+          },
+          "modifyBezierRoute": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "routeId",
+              "route"
+            ],
+            "properties": {
+              "type": {
+                "const": "modify-bezier-route"
+              },
+              "routeId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "route": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Replacement BezierPathRecord; its id must equal routeId."
+              }
+            },
+            "description": "Replaces one persisted route record wholesale after full validation. Unknown route ids reject unknown-route."
+          },
+          "deleteBezierRoute": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "routeId"
+            ],
+            "properties": {
+              "type": {
+                "const": "delete-bezier-route"
+              },
+              "routeId": {
+                "$ref": "#/$defs/referenceId"
+              }
+            },
+            "description": "Removes one persisted route. Rejects route-in-use while any path constraint or camera rig still references it, and unknown-route for an unknown id."
+          },
+          "createPathConstraint": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "constraint"
+            ],
+            "properties": {
+              "type": {
+                "const": "create-path-constraint"
+              },
+              "constraint": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Full PathConstraintRecord (version 1): id, subjectId, optional clipId scope, pathRouteId or anchor position driver, attitude (keep|path|path-banked|look-at|anchor-normal), lookAt/bank/damping as authored. Validated against the document and route collection on apply (invalid-path-constraint / unknown-node / unknown-route / unknown-clip); duplicate constraint ids and duplicate active subjects reject."
+              }
+            },
+            "description": "Persists one path/look-at/socket constraint record at format 45 in one undo step, preflighted against the working document (subject, targets, anchors, routes, dependency order)."
+          },
+          "modifyPathConstraint": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "constraintId",
+              "constraint"
+            ],
+            "properties": {
+              "type": {
+                "const": "modify-path-constraint"
+              },
+              "constraintId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "constraint": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Replacement PathConstraintRecord; its id must equal constraintId."
+              }
+            },
+            "description": "Replaces one persisted constraint record wholesale after full document-aware preflight. Unknown constraint ids reject unknown-constraint."
+          },
+          "deletePathConstraint": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "constraintId"
+            ],
+            "properties": {
+              "type": {
+                "const": "delete-path-constraint"
+              },
+              "constraintId": {
+                "$ref": "#/$defs/referenceId"
+              }
+            },
+            "description": "Removes one persisted constraint record. Unknown constraint ids reject unknown-constraint."
+          },
+          "createCameraRig": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "rig"
+            ],
+            "properties": {
+              "type": {
+                "const": "create-camera-rig"
+              },
+              "rig": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Full CameraRigRecord (version 1): id, cameraId, optional clipId scope, profile (chase|shoulder|dolly|orbit|crane|look-at|rail|handheld), start/end frames and one driver per channel (position/aim/lens/shift/secondary). Ownership-preflighted against the document and route collection on apply (invalid-camera-rig / unknown-camera / unknown-clip / unknown-node / unknown-route); duplicate rig ids reject duplicate-id."
+              }
+            },
+            "description": "Persists one editable camera rig source at format 45 in one undo step, preflighted for profile/channel ownership against the working document."
+          },
+          "modifyCameraRig": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "rigId",
+              "rig"
+            ],
+            "properties": {
+              "type": {
+                "const": "modify-camera-rig"
+              },
+              "rigId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "rig": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Replacement CameraRigRecord; its id must equal rigId."
+              }
+            },
+            "description": "Replaces one persisted rig record wholesale after full ownership preflight. Unknown rig ids reject unknown-rig."
+          },
+          "deleteCameraRig": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "rigId"
+            ],
+            "properties": {
+              "type": {
+                "const": "delete-camera-rig"
+              },
+              "rigId": {
+                "$ref": "#/$defs/referenceId"
+              }
+            },
+            "description": "Removes one persisted rig record. Unknown rig ids reject unknown-rig."
+          },
+          "bakeCameraRig": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "rigId"
+            ],
+            "properties": {
+              "type": {
+                "const": "bake-camera-rig"
+              },
+              "rigId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId",
+                "description": "Clip to bake into; defaults to the rig clipId scope. Required when the rig is unscoped. Unknown clips reject unknown-clip."
+              },
+              "confirmReplace": {
+                "type": "boolean",
+                "description": "Confirm replacing existing camera keys inside the rig range (the bake preview names their frames). Locked cameras reject invalid-camera-rig."
+              }
+            },
+            "description": "Bakes one persisted rig to editable camera keys through the shared rig planner in one undo step; the rig source record is retained unchanged, and re-editing it plus re-baking is the only way keys change. Existing in-range keys require confirmReplace:true."
           }
         }
       }

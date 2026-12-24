@@ -171,6 +171,35 @@
       }
     },
     {
+      "name": "scoped-diagnostics-posed-rest",
+      "query": {
+        "kind": "scoped-diagnostics",
+        "includeFragile": false,
+        "partIds": ["part-sign"],
+        "maxEvents": 8
+      }
+    },
+    {
+      "name": "scoped-diagnostics-sampled-frames",
+      "query": {
+        "kind": "scoped-diagnostics",
+        "clipId": "clip-idle",
+        "frames": [0, 12],
+        "width": 512,
+        "height": 512,
+        "camera": { "kind": "named", "cameraId": "camera-front", "animated": true }
+      }
+    },
+    {
+      "name": "scoped-diagnostics-recipe-next-page",
+      "query": {
+        "kind": "scoped-diagnostics",
+        "includeFragile": false,
+        "maxEvents": 8,
+        "cursor": { "revision": 3, "offset": 64 }
+      }
+    },
+    {
       "name": "part-topology-vertices",
       "query": { "kind": "part-topology", "partId": "part-wall", "element": "vertices" }
     },
@@ -634,6 +663,23 @@
       }
     },
     {
+      "name": "recipe-scoped-diagnostics-example",
+      "query": {
+        "kind": "scoped-diagnostics",
+        "includeFragile": false,
+        "maxEvents": 8
+      }
+    },
+    {
+      "name": "recipe-scoped-diagnostics-next-page",
+      "query": {
+        "kind": "scoped-diagnostics",
+        "includeFragile": false,
+        "maxEvents": 8,
+        "cursor": { "revision": 3, "offset": 64 }
+      }
+    },
+    {
       "name": "recipe-contact-graph-next-page",
       "query": {
         "kind": "contact-graph",
@@ -911,6 +957,38 @@
       }
     },
     {
+      "name": "recipe-cinematic-bindings-example",
+      "query": {
+        "kind": "cinematic-bindings"
+      }
+    },
+    {
+      "name": "recipe-cinematic-bindings-next-page",
+      "query": {
+        "kind": "cinematic-bindings",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-cinematic-plan-example",
+      "query": {
+        "kind": "cinematic-plan",
+        "action": "catalog"
+      }
+    },
+    {
+      "name": "recipe-cinematic-plan-execute",
+      "query": {
+        "kind": "cinematic-plan",
+        "action": "execute",
+        "handle": "cinematic-plan-0123456789abcdef",
+        "digest": "0123456789abcdef"
+      }
+    },
+    {
       "name": "recipe-materials-example",
       "query": {
         "kind": "materials"
@@ -920,6 +998,22 @@
       "name": "recipe-materials-next-page",
       "query": {
         "kind": "materials",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-cinematic-records-example",
+      "query": {
+        "kind": "cinematic-records"
+      }
+    },
+    {
+      "name": "recipe-cinematic-records-next-page",
+      "query": {
+        "kind": "cinematic-records",
         "cursor": {
           "revision": 3,
           "offset": 64
@@ -1007,6 +1101,24 @@
       "name": "recipe-clip-track-summary-next-page",
       "query": {
         "kind": "clip-track-summary",
+        "clipId": "clip-idle",
+        "cursor": {
+          "revision": 3,
+          "offset": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-shot-regions-example",
+      "query": {
+        "kind": "shot-regions",
+        "clipId": "clip-idle"
+      }
+    },
+    {
+      "name": "recipe-shot-regions-next-page",
+      "query": {
+        "kind": "shot-regions",
         "clipId": "clip-idle",
         "cursor": {
           "revision": 3,
@@ -1481,6 +1593,26 @@
       "name": "contact-graph-clip-without-frame",
       "expectedCodes": ["invalid-arguments"],
       "query": { "kind": "contact-graph", "clipId": "clip-idle" }
+    },
+    {
+      "name": "scoped-diagnostics-extra-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "scoped-diagnostics", "limit": 1 }
+    },
+    {
+      "name": "scoped-diagnostics-clip-without-frame",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "scoped-diagnostics", "clipId": "clip-idle" }
+    },
+    {
+      "name": "scoped-diagnostics-frame-and-frames",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "scoped-diagnostics", "clipId": "clip-idle", "frame": 1, "frames": [1] }
+    },
+    {
+      "name": "scoped-diagnostics-frames-without-clip",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "scoped-diagnostics", "frames": [1] }
     },
     {
       "name": "clips-eligibility-not-boolean",

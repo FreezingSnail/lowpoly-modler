@@ -244,11 +244,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Compact;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 415_691;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 470_657;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 68_566;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 69_315;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -1305,6 +1305,27 @@ fn reference_category(name: &str) -> &'static str {
         | "set-key"
         | "move-key"
         | "delete-key"
+        | "set-property-key"
+        | "replace-property-keys"
+        | "delete-property-key"
+        | "delete-property-track"
+        | "remap-clip-time"
+        | "create-bezier-route"
+        | "modify-bezier-route"
+        | "delete-bezier-route"
+        | "create-path-constraint"
+        | "modify-path-constraint"
+        | "delete-path-constraint"
+        | "create-camera-rig"
+        | "modify-camera-rig"
+        | "delete-camera-rig"
+        | "bake-camera-rig"
+        | "create-lamp"
+        | "patch-lamp"
+        | "attach-lamp"
+        | "aim-lamp"
+        | "convert-legacy-light"
+        | "delete-lamp"
         | "set-camera-key"
         | "replace-camera-keys"
         | "move-camera-key"
@@ -1990,6 +2011,36 @@ const REFERENCE_COMMAND_ALIASES: &[ReferenceCommandAlias] = &[
         note: "Use assign-material with a selector and materialId; create the material first with create-material.",
     },
     ReferenceCommandAlias {
+        alias: "make-route",
+        canonical: "create-bezier-route",
+        note: "Use create-bezier-route with a full route record (id, anchors with handles, optional distanceCurve).",
+    },
+    ReferenceCommandAlias {
+        alias: "new-route",
+        canonical: "create-bezier-route",
+        note: "Use create-bezier-route with a full route record (id, anchors with handles, optional distanceCurve).",
+    },
+    ReferenceCommandAlias {
+        alias: "make-constraint",
+        canonical: "create-path-constraint",
+        note: "Use create-path-constraint with a full constraint record (subjectId, pathRouteId or anchor, attitude).",
+    },
+    ReferenceCommandAlias {
+        alias: "make-camera-rig",
+        canonical: "create-camera-rig",
+        note: "Use create-camera-rig with a full rig record (cameraId, profile, channel drivers); bake with bake-camera-rig.",
+    },
+    ReferenceCommandAlias {
+        alias: "new-camera-rig",
+        canonical: "create-camera-rig",
+        note: "Use create-camera-rig with a full rig record (cameraId, profile, channel drivers); bake with bake-camera-rig.",
+    },
+    ReferenceCommandAlias {
+        alias: "bake-rig",
+        canonical: "bake-camera-rig",
+        note: "Use bake-camera-rig with a rigId and clipId; confirmReplace replaces existing in-range keys.",
+    },
+    ReferenceCommandAlias {
         alias: "set-keyframe",
         canonical: "set-key",
         note: "Use set-key with clipId, nodeId, frame, absolute position and XYZW rotation.",
@@ -2634,6 +2685,57 @@ const REFERENCE_INTENTS: &[ReferenceIntent] = &[
         when: "Creates a named reusable material with an optional appearance: unlit, emissive, emissiveStrength, mapTint, alphaMode, alphaCutoff, metallic, roughness and doubleSided. Assign faces with assign-material.",
         minimal: r#"{"type":"create-material","materialId":"mat-1","name":"Material 1","color":[200,200,200,255]}"#,
         example: Some("named-material"),
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "create-bezier-route",
+        phrases: &[
+            "create a bezier route",
+            "new bezier route",
+            "make a spline route",
+            "bezier path",
+            "editable path route",
+        ],
+        keywords: &[
+            "bezier", "route", "path", "spline", "anchors", "curve", "create", "make", "new",
+        ],
+        when: "Persists one reusable Bezier route record (anchors with absolute handles, optional distance curve) at format 45; path constraints and camera rigs reference it by id.",
+        minimal: r#"{"type":"create-bezier-route","route":{"version":1,"id":"route-1","name":"Route 1","closed":false,"space":"world","anchors":[{"id":"a0","position":{"x":0,"y":0,"z":0},"handleIn":{"x":-1,"y":0,"z":0},"handleOut":{"x":1,"y":0,"z":0}},{"id":"a1","position":{"x":3,"y":0,"z":0},"handleIn":{"x":2,"y":0,"z":0},"handleOut":{"x":4,"y":0,"z":0}}]}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "create-path-constraint",
+        phrases: &[
+            "create a path constraint",
+            "constrain subject to path",
+            "look-at constraint",
+            "socket constraint",
+            "follow path constraint",
+        ],
+        keywords: &[
+            "path", "constraint", "look-at", "socket", "subject", "route", "create", "bind",
+        ],
+        when: "Persists one path/look-at/socket constraint record at format 45, preflighted against the document and route collection; one active writer per subject.",
+        minimal: r#"{"type":"create-path-constraint","constraint":{"version":1,"id":"constraint-1","subjectId":"part-1","pathRouteId":"route-1","pathEndFrame":48,"attitude":"keep"}}"#,
+        example: None,
+        prerequisites: &[],
+    },
+    ReferenceIntent {
+        command: "create-camera-rig",
+        phrases: &[
+            "create a camera rig",
+            "chase camera rig",
+            "camera dolly rig",
+            "rail camera rig",
+            "handheld camera rig",
+        ],
+        keywords: &[
+            "camera", "rig", "chase", "dolly", "orbit", "crane", "rail", "handheld", "create",
+        ],
+        when: "Persists one editable camera rig source (profile plus one driver per channel) at format 45; bake it to editable keys with bake-camera-rig.",
+        minimal: r#"{"type":"create-camera-rig","rig":{"version":1,"id":"rig-1","cameraId":"cam-1","profile":"look-at","startFrame":0,"endFrame":48,"position":{"kind":"saved"},"aim":{"kind":"world","point":{"x":0,"y":0,"z":0}},"lens":{"kind":"saved"},"shift":{"kind":"saved"}}}"#,
+        example: None,
         prerequisites: &[],
     },
     ReferenceIntent {
@@ -3363,6 +3465,11 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["tracks", "cycles", "repeat"],
     },
     ReferenceQueryIntent {
+        kind: "shot-regions",
+        phrases: &["shot regions", "shots in clip", "marker ids", "timeline markers"],
+        keywords: &["shots", "cuts", "markers", "regions", "clip", "ids"],
+    },
+    ReferenceQueryIntent {
         kind: "clips",
         phrases: &["list clips", "animation clips", "clip list"],
         keywords: &["clip", "clips", "animation", "list", "library"],
@@ -3442,6 +3549,24 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
             "gaps",
             "isolation",
             "assembly",
+        ],
+    },
+    ReferenceQueryIntent {
+        kind: "scoped-diagnostics",
+        phrases: &[
+            "scoped diagnostics",
+            "surface diagnostics",
+            "fragile surfaces",
+            "shot-visible defects",
+        ],
+        keywords: &[
+            "diagnostics",
+            "fragile",
+            "surfaces",
+            "subpixel",
+            "depth",
+            "uv",
+            "shot",
         ],
     },
     ReferenceQueryIntent {
@@ -3591,9 +3716,59 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         keywords: &["skin", "authoring", "bind", "rig", "weights", "operations"],
     },
     ReferenceQueryIntent {
+        kind: "cinematic-bindings",
+        phrases: &[
+            "cinematic bindings",
+            "modlerCinematic annotations",
+            "resolve semantic subjects",
+            "fixture semantic id",
+        ],
+        keywords: &[
+            "cinematic",
+            "bindings",
+            "semantic",
+            "subjects",
+            "roles",
+            "cues",
+            "targets",
+        ],
+    },
+    ReferenceQueryIntent {
+        kind: "cinematic-plan",
+        phrases: &[
+            "plan cinematic operation",
+            "animate material wake cue",
+            "cinematic plan execute",
+            "sequence director plan",
+        ],
+        keywords: &[
+            "cinematic",
+            "plan",
+            "operation",
+            "sequence",
+            "director",
+            "wake",
+            "material",
+            "diff",
+            "handle",
+        ],
+    },
+    ReferenceQueryIntent {
         kind: "materials",
         phrases: &["list materials", "named materials", "material list"],
         keywords: &["materials", "named", "list", "appearance", "flags"],
+    },
+    ReferenceQueryIntent {
+        kind: "cinematic-records",
+        phrases: &[
+            "list cinematic records",
+            "bezier routes",
+            "path constraints",
+            "camera rigs list",
+        ],
+        keywords: &[
+            "cinematic", "records", "routes", "bezier", "constraints", "rigs", "list", "path",
+        ],
     },
     ReferenceQueryIntent {
         kind: "relief-pages",
@@ -5402,6 +5577,17 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
         "clip-track-summary" => vec![
             "kind", "revision", "clipId", "endFrame", "loop", "lanes", "items", "nextCursor",
         ],
+        "shot-regions" => vec![
+            "kind",
+            "revision",
+            "clipId",
+            "endFrame",
+            "fps",
+            "items",
+            "totalShotCount",
+            "totalMarkerCount",
+            "nextCursor",
+        ],
         "clips" => vec!["kind", "revision", "fps", "items", "nextCursor"],
         "keys" => vec!["kind", "revision", "clipId", "items", "nextCursor"],
         "face-paint" => vec![
@@ -5447,6 +5633,17 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "isolatedPartIdsTruncated",
             "hiddenPartIds",
             "hiddenPartIdsTruncated",
+            "nextCursor",
+        ],
+        "scoped-diagnostics" => vec![
+            "kind",
+            "revision",
+            "rows",
+            "total",
+            "counts",
+            "coverage",
+            "cameraKey",
+            "cacheKey",
             "nextCursor",
         ],
         "shared-rig" => vec!["kind", "revision", "rig", "items", "nextCursor"],
@@ -5632,7 +5829,31 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "clipSample",
             "nextCursor",
         ],
+        "cinematic-bindings" => vec![
+            "kind",
+            "revision",
+            "matchCount",
+            "totals",
+            "items",
+            "unresolvedReferences",
+            "unresolvedReferencesTruncated",
+            "ambiguities",
+            "nextCursor",
+        ],
+        "cinematic-plan" => vec![
+            "kind",
+            "action",
+            "revision",
+            "generation",
+            "plan",
+            "operations",
+            "handle",
+            "state",
+            "reconcile",
+            "execution",
+        ],
         "materials" => vec!["kind", "revision", "items", "nextCursor"],
+        "cinematic-records" => vec!["kind", "revision", "items", "nextCursor"],
         "relief-pages" => vec![
             "kind",
             "revision",
@@ -5903,6 +6124,18 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
             paginated: true,
             projection: None,
         },
+        "shot-regions" => ReferenceQueryMeta {
+            title: "Page shot regions and markers for one clip",
+            units: "Frames are integer 0..endFrame; ids and names are text; ranges are half-open [startFrame, endFrameExclusive).",
+            scope: "One existing clip named by required clipId; unknown clips reject unknown-clip. Shot rows derive from the stored camera-cut lane (persisted shot id or null, derived id, index, name, groupId, selected cameraId or null for the implicit no-cuts shot, implicit and zero-length terminal empty flags) followed by marker rows (id, name, frame) in frame order. Totals count rows before paging.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind and clipId until nextCursor is null. Cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows.",
+            notes: &[
+                "A repeated camera selection appears as distinct shot rows with distinct persisted ids when authored.",
+                "No limit or field-projection fields are accepted; unknown clipId rejects unknown-clip.",
+            ],
+            paginated: true,
+            projection: None,
+        },
         "clips" => ReferenceQueryMeta {
             title: "Page project clips",
             units: "fps is 24; frame indices are integers in 0..endFrame; clip fields carry no geometry units.",
@@ -5977,6 +6210,18 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
             notes: &[
                 "contact rows are confirmed graph edges, near-gap rows are candidates and clearance rows are intentional gaps.",
                 "Search truncation is explicit via search.truncated and incompleteReason; isolated/hidden lists carry exact totals.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "scoped-diagnostics" => ReferenceQueryMeta {
+            title: "Scoped surface diagnostics at shot resolution",
+            units: "Rows carry stable keys, classes, part/face ids, first/worst/last frames, witness points in meters, and min/max/at-worst measurements (pixels, NDC depth units, meters or UV area by class) with their declared thresholds. cameraKey/cacheKey fingerprint the measurement inputs; revision is the committed scene revision.",
+            scope: "Optional partIds scope (parts and/or groups). clipId requires frame or frames (at most 128 sampled frames); frames without a clip reject. The fragile stage needs exactly one camera form (camera or 1-16 cameras: named, sequence, pose or matrices) plus width/height (default 512); includeFragile:false runs the posed stage only. classes, defectOnly, hideIntentional and query filter rows after measurement; maxEvents bounds listed rows with suppression counted in coverage.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same query until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows.",
+            notes: &[
+                "Bounds alone never produce a row: depth ties need clipped pixel overlap, UV conflicts positive UV area, penetration triangle evidence.",
+                "Incomplete coverage stays unknown and is named in coverage.incompleteReasons; it is never an all-clear.",
             ],
             paginated: true,
             projection: None,
@@ -6179,6 +6424,39 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
                 "Read-only; never edits and never returns per-vertex weight rows or vertex positions.",
                 "Unknown part/group/clip ids reject unknown-part, unknown-group or unknown-clip; a cancelled or stale summary returns no partial page.",
             ],
+            paginated: true,
+            projection: None,
+        },
+        "cinematic-bindings" => ReferenceQueryMeta {
+            title: "Resolve cinematic subjects and targets from modlerCinematic annotations",
+            units: "Counts are integers; frame is a clip frame at 24 fps when a cue resolves to a marker; material ids are stable material ids and reasons are stable match tokens (role-match, owner-match, target-match, cue-match, semantic-id-match, explicit-node-id, annotated).",
+            scope: "Optional exact role, ownerId, targetId, cueId or semanticId filters (AND), optional sequenceId clip scoping cue resolution, and explicit nodeId/nodeIds subjects visible even without annotations. Rows carry claimed links plus resolved owner/targets, unresolved and duplicate references, cue resolution, cycle and ambiguity evidence, animated-state disagreements, and affected material consumers. Annotations are inert data; stable ids in rows determine later writes.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same filters until nextCursor is null; cursors and expectedRevision are pinned to the session revision and reject stale-revision. Pages hold at most 64 rows.",
+            notes: &[
+                "Read-only; never edits, executes annotation text, or treats names/labels/prose outside modlerCinematic as bindings.",
+                "Unknown explicit nodes reject unknown-node and an unknown sequenceId rejects unknown-clip; invalid annotations are reported per row (valid:false) and never produce a write set.",
+            ],
+            paginated: true,
+            projection: None,
+        },
+        "cinematic-plan" => ReferenceQueryMeta {
+            title: "Plan, inspect, reconcile or execute a bounded cinematic operation",
+            units: "Frames are clip frames at 24 fps unless the clip authors another rate; counts are integers; handle and digest are opaque plan pins (digest is 16 lowercase hex); plan status is ready, blocked or oversized with measured costs (commandCount, keyCount, laneCount, materialCount).",
+            scope: "Actions: plan (compile generation+revision+sequenceId+operation+version+range+explicit A1 targets+typed params into a short-lived handle and bounded diff; defaults resolve once), catalog (registry availability), status/cancel/reconcile by handle, and execute (lease-gated sequence-director dispatch applying the pinned plan as one native batch and one undo step). Reconcile decides uncertain acknowledgements from lane ground truth before any retry; cancel is closed for uncertain plans. Oversized plans return explicit split points (material-axis, or frame-axis when values per material exceed the batch cap) instead of partial writes.",
+            continuation: "Plans pin generation and revision; a stale plan rejects stale-revision/stale-generation for fresh inspection and is never replayed. Handles are short-lived in-memory records (bounded store, generation-purged); replan from a fresh cinematic-bindings resolution after expiry.",
+            notes: &[
+                "Execute accepts only handle/digest/generation pins: raw commands, chunks and caller-supplied role text are denied; the executing role binds from the writer lease principal (sequence-director) in the helper and desktop router.",
+                "Unknown operations reject operation-unavailable until their recipe lands; unavailable catalog rows advertise honestly. A role may propose out-of-scope work (the diff marks the owning role) but cannot execute denied targets.",
+            ],
+            paginated: false,
+            projection: None,
+        },
+        "cinematic-records" => ReferenceQueryMeta {
+            title: "Page persisted cinematic records (routes, constraints, rigs)",
+            units: "Frames are clip frames at the owning clip rate; counts are integers; ownedChannels lists rig channel names (position, aim, lens, shift, secondary).",
+            scope: "Whole project persisted records in kind order (routes, then constraints, then rigs), each sorted by id ascending: route name/closed/space/parent/anchorCount/distance-curve presence, constraint subject/clip scope/enabled/route/attitude, rig camera/clip scope/profile/range/enabled/owned channels. Read-only summaries; author records with create-bezier-route, create-path-constraint and create-camera-rig.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind until nextCursor is null; cursors are pinned to revision and reject stale-revision. Pages hold at most 64 rows and 4000 UTF-8 bytes; no limit field.",
+            notes: &["No scope or field-projection fields."],
             paginated: true,
             projection: None,
         },
@@ -7299,6 +7577,16 @@ impl SceneServer {
         if let (Some(role), Some(query_value)) = (self.enforcement_role(), query.as_ref()) {
             if let Err(denial) = specialist::validate_role_inspect_query(role, query_value) {
                 return specialist::role_denial_result(role, denial);
+            }
+            // Cinematic-plan execute (A3): lease-principal-gated dispatch.
+            // The configured specialist role is the lease principal here;
+            // caller role text and raw batches are denied inside the gate.
+            let cinematic_execute = query_value.get("kind").and_then(Value::as_str) == Some("cinematic-plan")
+                && query_value.get("action").and_then(Value::as_str) == Some("execute");
+            if cinematic_execute {
+                if let Err(denial) = specialist::validate_sequence_director_cinematic_execute(role, Some(role), query_value) {
+                    return specialist::role_denial_result(role, denial);
+                }
             }
         }
         let stable_kind = query
@@ -10310,6 +10598,7 @@ mod tests {
                 "#/$defs/uvLayoutQuery",
                 "#/$defs/intersectionsQuery",
                 "#/$defs/contactGraphQuery",
+                "#/$defs/scopedDiagnosticsQuery",
                 "#/$defs/sharedRigQuery",
                 "#/$defs/partTopologyQuery",
                 "#/$defs/partsQuery",
@@ -10327,7 +10616,10 @@ mod tests {
                 "#/$defs/nodeMetadataQuery",
                 "#/$defs/assetCheckQuery",
                 "#/$defs/skinAuthoringQuery",
+                "#/$defs/cinematicBindingsQuery",
+                "#/$defs/cinematicPlanQuery",
                 "#/$defs/materialsQuery",
+                "#/$defs/cinematicRecordsQuery",
                 "#/$defs/reliefPagesQuery",
                 "#/$defs/spatialQuery",
                 "#/$defs/motionAnalysisQuery",
@@ -10346,6 +10638,7 @@ mod tests {
                 "#/$defs/bulkEditPreviewQuery",
                 "#/$defs/editBatchPreflightQuery",
                 "#/$defs/weldPreviewQuery",
+                "#/$defs/shotRegionsQuery",
             ]
         );
         let defs = &schema["$defs"];
@@ -11060,6 +11353,16 @@ mod tests {
                 "set-key",
                 "move-key",
                 "delete-key",
+                "set-property-key",
+                "replace-property-keys",
+                "delete-property-key",
+                "delete-property-track",
+                "create-lamp",
+                "patch-lamp",
+                "attach-lamp",
+                "aim-lamp",
+                "convert-legacy-light",
+                "delete-lamp",
                 "make-face-paintable",
                 "draw-face-shape",
                 "set-group-pivot",
@@ -11168,7 +11471,18 @@ mod tests {
                 "move-camera-key",
                 "delete-camera-key",
                 "bind-camera",
-                "detach-camera"
+                "detach-camera",
+                "remap-clip-time",
+                "create-bezier-route",
+                "modify-bezier-route",
+                "delete-bezier-route",
+                "create-path-constraint",
+                "modify-path-constraint",
+                "delete-path-constraint",
+                "create-camera-rig",
+                "modify-camera-rig",
+                "delete-camera-rig",
+                "bake-camera-rig"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -11184,13 +11498,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 137 commands (149 $defs entries).
+        // envelope and all 158 commands (170 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 149);
+        assert_eq!(generated_defs.len(), 170);
 
         // Bounded relief commands (7t3.8): generation scope, height
         // shapes, strength/enabled/remove on one page; no PNG fields.
@@ -14500,7 +14814,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 137);
+        assert_eq!(expected.len(), 158);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -15194,7 +15508,7 @@ mod tests {
         let available = catalog_available_query_kinds();
         assert_eq!(
             available.len(),
-            46,
+            51,
             "every advertised query kind is covered"
         );
         let examples_registry: Value = serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
@@ -16714,6 +17028,7 @@ mod tests {
 
         for (query, kind) in [
             ("contact graph", "contact-graph"),
+            ("scoped diagnostics", "scoped-diagnostics"),
             ("find intersections", "intersections"),
             ("mesh topology", "part-topology"),
             ("what changed", "changes"),
@@ -16945,7 +17260,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 46);
+        assert_eq!(query_rows.len(), 51);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),
@@ -18101,7 +18416,7 @@ mod tests {
         let compact_caps = diagnose::extract_capabilities(apply_schema);
         assert_eq!(compact_caps.command_types, full_caps.command_types);
         assert_eq!(compact_caps.command_count, full_caps.command_count);
-        assert_eq!(full_caps.command_count, 137);
+        assert_eq!(full_caps.command_count, 158);
     }
 
     #[test]
@@ -23193,6 +23508,71 @@ mod tests {
         assert!(transport.assign_normal_map.lock().unwrap().is_none());
         assert!(transport.bake.lock().unwrap().is_none());
         assert!(transport.batch.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn cinematic_plan_execute_dispatch_is_sequence_director_lease_gated() {
+        // Validator unit checks: lease principal binds the role; caller
+        // text, raw batches and missing handles fail closed.
+        let execute_query = |extra: Value| {
+            let mut query = json!({
+                "kind": "cinematic-plan",
+                "action": "execute",
+                "handle": "cinematic-plan-0123456789abcdef",
+                "digest": "0123456789abcdef",
+            });
+            query.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            query.as_object().unwrap().clone()
+        };
+        let gate = specialist::validate_sequence_director_cinematic_execute;
+        type Role = specialist::SpecialistRole;
+        assert!(gate(Role::SequenceDirector, Some(Role::SequenceDirector), &execute_query(json!({}))).is_ok());
+        assert!(gate(Role::SequenceDirector, None, &execute_query(json!({}))).is_err());
+        assert!(gate(Role::SequenceDirector, Some(Role::Geometry), &execute_query(json!({}))).is_err());
+        assert!(gate(Role::Geometry, Some(Role::Geometry), &execute_query(json!({}))).is_err());
+        assert!(gate(Role::SequenceDirector, Some(Role::SequenceDirector), &execute_query(json!({"role": "geometry"}))).is_err());
+        assert!(gate(Role::SequenceDirector, Some(Role::SequenceDirector), &execute_query(json!({"commands": []}))).is_err());
+
+        let execute_args = json!({
+            "query": {
+                "kind": "cinematic-plan",
+                "action": "execute",
+                "handle": "cinematic-plan-0123456789abcdef",
+                "digest": "0123456789abcdef",
+            }
+        });
+
+        // Sequence-director host: the pinned execute forwards unchanged.
+        let transport = Arc::new(RecordingTransport::default());
+        *transport.inspect_reply.lock().unwrap() = Some(json!({
+            "kind": "cinematic-plan",
+            "action": "execute",
+            "revision": 1,
+            "execution": { "ok": true, "code": null, "handle": "cinematic-plan-0123456789abcdef", "revision": 1 }
+        }));
+        let director = specialist_role_server("sequence-director", transport.clone());
+        let forwarded = role_dispatch(&director, INSPECT_SCENE, execute_args.clone()).await;
+        assert_ne!(forwarded.is_error, Some(true), "{:?}", forwarded.structured_content);
+        assert!(transport.query.lock().unwrap().is_some(), "SD execute forwarded");
+
+        // Wrong-role host: denied before the transport is touched.
+        let geometry_transport = Arc::new(RecordingTransport::default());
+        let geometry = specialist_role_server("geometry", geometry_transport.clone());
+        let denied = role_dispatch(&geometry, INSPECT_SCENE, execute_args.clone()).await;
+        assert_role_denied(&denied, None, Some("cinematic-plan-0123456789abcdef"));
+        assert!(geometry_transport.query.lock().unwrap().is_none());
+
+        // Caller-supplied role text and raw commands are denied for SD too.
+        for arguments in [
+            json!({"query": {"kind": "cinematic-plan", "action": "execute", "handle": "cinematic-plan-0123456789abcdef", "role": "geometry"}}),
+            json!({"query": {"kind": "cinematic-plan", "action": "execute", "handle": "cinematic-plan-0123456789abcdef", "commands": [{"type": "set-property-key"}]}}),
+        ] {
+            let denied_transport = Arc::new(RecordingTransport::default());
+            let server = specialist_role_server("sequence-director", denied_transport.clone());
+            let denied = role_dispatch(&server, INSPECT_SCENE, arguments).await;
+            assert_role_denied(&denied, None, Some("geometry"));
+            assert!(denied_transport.query.lock().unwrap().is_none());
+        }
     }
 
     #[tokio::test]

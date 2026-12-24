@@ -603,6 +603,42 @@ impl WriteLeaseCoordinator {
         Ok(Some(lease))
     }
 
+    /// Begin one cinematic-plan execution context (A3). Only the
+    /// sequence-director principal may claim the writer lease for this
+    /// dispatch; every other role (and any second active writer) fails
+    /// closed. The lease's `role` is the principal later checked
+    /// pre-commit — caller/script text never binds it.
+    pub fn begin_cinematic_context(
+        &mut self,
+        role: SpecialistRole,
+        specialist_id: &str,
+        context_id: &str,
+    ) -> Result<WriteLease, OrchestrationError> {
+        if role != SpecialistRole::SequenceDirector {
+            return Err(writer_lost());
+        }
+        if let Some(active) = &self.active {
+            if active.context_id != context_id {
+                return Err(writer_conflict());
+            }
+        }
+        if self.released.contains_key(context_id) {
+            return Err(writer_lost());
+        }
+        let lease_id = format!("lease-{:04}", self.next_lease_seq);
+        self.next_lease_seq = self.next_lease_seq.saturating_add(1);
+        let lease = WriteLease {
+            lease_id,
+            run_id: self.run_id.clone(),
+            specialist_id: specialist_id.to_owned(),
+            role,
+            context_id: context_id.to_owned(),
+            project_generation: self.project_generation.clone(),
+        };
+        self.active = Some(lease.clone());
+        Ok(lease)
+    }
+
     /// Release the active writer lease owned by `context_id`, if any.
     pub fn finish_context(&mut self, context_id: &str) -> Option<WriteLease> {
         let owned = self
@@ -1030,6 +1066,7 @@ pub enum ContextPurpose {
     Stage,
     Review,
     Correction,
+    CinematicPlan,
 }
 
 impl ContextPurpose {
@@ -1039,6 +1076,7 @@ impl ContextPurpose {
             Self::Stage => "stage",
             Self::Review => "review",
             Self::Correction => "correction",
+            Self::CinematicPlan => "cinematic-plan",
         }
     }
 }
@@ -1180,6 +1218,14 @@ enum DispatchRequest {
     Correction {
         owner: SpecialistRole,
         routed: Vec<ScriptedFinding>,
+    },
+    /// A3 cinematic-plan execution dispatch: the sequence-director
+    /// executes one pinned plan under a writer lease whose principal
+    /// role is taken from the lease, never from caller/script text.
+    /// Seeded by tests/hosts; the stage flow never queues it implicitly.
+    #[allow(dead_code)]
+    CinematicPlan {
+        handle: String,
     },
 }
 
@@ -1372,9 +1418,13 @@ impl Replay {
         report
     }
 
-    fn run(mut self) -> Result<OrchestrationReport, OrchestrationError> {
+    fn run(self) -> Result<OrchestrationReport, OrchestrationError> {
+        self.run_queue(vec![DispatchRequest::Director])
+    }
+
+    fn run_queue(mut self, initial: Vec<DispatchRequest>) -> Result<OrchestrationReport, OrchestrationError> {
         let mut queue: VecDeque<DispatchRequest> = VecDeque::new();
-        queue.push_back(DispatchRequest::Director);
+        queue.extend(initial);
 
         while let Some(request) = queue.pop_front() {
             if self.contexts.len() >= MAX_MODE_C_CONTEXTS {
@@ -1390,12 +1440,14 @@ impl Replay {
                 DispatchRequest::Stage { index, .. } => self.config.stages[*index],
                 DispatchRequest::Review => SpecialistRole::Reviewer,
                 DispatchRequest::Correction { owner, .. } => *owner,
+                DispatchRequest::CinematicPlan { .. } => SpecialistRole::SequenceDirector,
             };
             let purpose = match &request {
                 DispatchRequest::Director => ContextPurpose::Director,
                 DispatchRequest::Stage { .. } => ContextPurpose::Stage,
                 DispatchRequest::Review => ContextPurpose::Review,
                 DispatchRequest::Correction { .. } => ContextPurpose::Correction,
+                DispatchRequest::CinematicPlan { .. } => ContextPurpose::CinematicPlan,
             };
             let routed: Vec<ScriptedFinding> = match &request {
                 DispatchRequest::Stage { routed, .. } => routed.clone(),
@@ -1433,9 +1485,32 @@ impl Replay {
             ]);
             let specialist_id = format!("specialist-{}-{role_hash:016x}", role.as_str());
 
-            let lease = self
-                .writer
-                .begin_context(role, &specialist_id, &context_id)?;
+            // Cinematic-plan dispatch claims the writer lease through the
+            // principal-bound path (sequence-director only, fail closed);
+            // ordinary contexts keep the authoring-role lease rules.
+            let lease = if purpose == ContextPurpose::CinematicPlan {
+                if let DispatchRequest::CinematicPlan { handle } = &request {
+                    if !is_safe_id(handle) {
+                        return Err(writer_lost());
+                    }
+                }
+                Some(
+                    self.writer
+                        .begin_cinematic_context(role, &specialist_id, &context_id)?,
+                )
+            } else {
+                self.writer.begin_context(role, &specialist_id, &context_id)?
+            };
+            // Pre-commit principal recheck for cinematic execution: the
+            // lease principal must still be the sequence-director and
+            // this context must still hold the write lease.
+            if purpose == ContextPurpose::CinematicPlan {
+                match &lease {
+                    Some(principal) if principal.role == SpecialistRole::SequenceDirector => {}
+                    _ => return Err(writer_lost()),
+                }
+                self.writer.check_write(&context_id)?;
+            }
             if let Some(lease) = &lease {
                 self.lease_transitions.push(WriteLeaseTransition {
                     action: "acquired".to_owned(),
@@ -1633,6 +1708,15 @@ impl Replay {
             }
         }
         // Empty queue after a pass path is handled by Complete above.
+        // A seeded cinematic-plan dispatch terminates the queue without
+        // a review pass: report completion of the dispatch itself
+        // (passed/complete stay false — no review claimed it).
+        if self.contexts.iter().any(|context| context.purpose == ContextPurpose::CinematicPlan) {
+            if self.script_index < self.script.len() {
+                return Err(unused_script());
+            }
+            return Ok(self.report_from_state(OrchestrationStatus::Completed));
+        }
         Err(script_invalid())
     }
 
@@ -1716,6 +1800,28 @@ impl Replay {
                 Ok(CompletedAction::Continue(next))
             }
             DispatchRequest::Review => self.handle_review(entry, context_id, context),
+            DispatchRequest::CinematicPlan { handle } => {
+                // Principal already rechecked pre-commit against the
+                // lease; the scripted context must still be the SD.
+                let principal = self.writer.active_writer().map(|lease| lease.role);
+                if role != SpecialistRole::SequenceDirector
+                    || principal != Some(SpecialistRole::SequenceDirector)
+                    || !is_safe_id(handle)
+                {
+                    return Err(writer_lost());
+                }
+                self.writer.check_write(context_id)?;
+                let handoff = entry.handoff.as_ref().ok_or_else(script_invalid)?;
+                if handoff.from_role != role {
+                    return Err(script_invalid());
+                }
+                let revision = entry.revision.ok_or_else(script_invalid)?;
+                self.validate_context_handoff(handoff, revision, role)?;
+                self.revision = self.revision.max(revision);
+                context.handoff_change_count = Some(handoff.changes.len());
+                context.handoff_outstanding_count = Some(handoff.outstanding_findings.len());
+                Ok(CompletedAction::Continue(Vec::new()))
+            }
             DispatchRequest::Correction { owner, .. } => {
                 if role != *owner {
                     return Err(script_invalid());
@@ -2804,5 +2910,82 @@ mod tests {
                 .code,
             codes::WRITE_OWNERSHIP_CONFLICT
         );
+    }
+
+    #[test]
+    fn cinematic_context_lease_is_principal_bound_and_fails_closed() {
+        // Wrong principals fail closed: only sequence-director may claim
+        // the cinematic execution lease.
+        for role in [
+            SpecialistRole::Director,
+            SpecialistRole::Geometry,
+            SpecialistRole::Animation,
+            SpecialistRole::Reviewer,
+        ] {
+            let mut coordinator = WriteLeaseCoordinator::new("run-test", "project#test.session.0");
+            let error = coordinator
+                .begin_cinematic_context(role, "specialist-x", "ctx-cine")
+                .expect_err("non-sequence-director principal fails closed");
+            assert_eq!(error.code, codes::WRITE_OWNERSHIP_LOST, "{role:?}");
+            assert!(coordinator.active_writer().is_none());
+        }
+
+        let mut coordinator = WriteLeaseCoordinator::new("run-test", "project#test.session.0");
+        let lease = coordinator
+            .begin_cinematic_context(SpecialistRole::SequenceDirector, "specialist-sd", "ctx-cine")
+            .expect("sequence-director principal acquires");
+        assert_eq!(lease.role, SpecialistRole::SequenceDirector);
+        assert!(coordinator.check_write("ctx-cine").is_ok());
+        // A second cinematic writer conflicts while the lease is held.
+        assert_eq!(
+            coordinator
+                .begin_cinematic_context(SpecialistRole::SequenceDirector, "specialist-sd-2", "ctx-other")
+                .unwrap_err()
+                .code,
+            codes::WRITE_OWNERSHIP_CONFLICT
+        );
+        let released = coordinator.finish_context("ctx-cine").expect("release");
+        assert_eq!(released.role, SpecialistRole::SequenceDirector);
+        assert_eq!(coordinator.check_write("ctx-cine").unwrap_err().code, codes::WRITE_OWNERSHIP_LOST);
+    }
+
+    #[test]
+    fn cinematic_plan_dispatch_runs_under_sequence_director_lease() {
+        let mut value = fixture_json();
+        let baseline = value["brief"]["baseline"].clone();
+        value["script"] = json!([{
+            "role": "sequence-director",
+            "status": "completed",
+            "revision": 7,
+            "usage": { "calls": 2, "tokens": 100, "costUsd": 0.001, "durationMs": 100 },
+            "handoff": {
+                "version": 1,
+                "fromRole": "sequence-director",
+                "nextRole": "reviewer",
+                "baseline": baseline,
+                "changes": [{
+                    "targetId": "mat-eye",
+                    "kind": "preserved",
+                    "summary": "Executed one pinned cinematic wake plan under the SD lease."
+                }],
+                "outstandingFindings": []
+            }
+        }]);
+        let input = ModeCFixtureInput::from_json_str(&value.to_string()).expect("SD fixture valid");
+        let report = Replay::new(input)
+            .run_queue(vec![DispatchRequest::CinematicPlan {
+                handle: "cinematic-plan-0123456789abcdef".to_owned(),
+            }])
+            .expect("cinematic dispatch runs");
+        assert_eq!(report.contexts.len(), 1);
+        let context = &report.contexts[0];
+        assert_eq!(context.role, SpecialistRole::SequenceDirector);
+        assert_eq!(context.purpose, ContextPurpose::CinematicPlan);
+        assert!(context.write_lease_id.is_some(), "lease-bound dispatch");
+        assert_eq!(report.write_leases.len(), 2);
+        assert_eq!(report.write_leases[0].action, "acquired");
+        assert_eq!(report.write_leases[0].role, SpecialistRole::SequenceDirector);
+        assert_eq!(report.write_leases[1].action, "released");
+        assert_eq!(report.write_leases[1].role, SpecialistRole::SequenceDirector);
     }
 }

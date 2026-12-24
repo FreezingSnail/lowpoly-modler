@@ -643,8 +643,15 @@ fn action_requires_write_ownership(
                 .and_then(Value::as_str)
                 == Some("commit")
         }
+        RequestAction::Inspect => {
+            // Cinematic-plan execute (A3) rides the inspect action but
+            // commits a write: it requires the same lease ownership.
+            query.is_some_and(|payload| {
+                payload.get("kind").and_then(Value::as_str) == Some("cinematic-plan")
+                    && payload.get("action").and_then(Value::as_str) == Some("execute")
+            })
+        }
         RequestAction::CameraView
-        | RequestAction::Inspect
         | RequestAction::Render
         | RequestAction::Export
         | RequestAction::SaveProject
@@ -662,6 +669,20 @@ fn payload_base_revision(
     insert_component: Option<&Map<String, Value>>,
     assign_normal_map: Option<&Map<String, Value>>,
 ) -> Option<u64> {
+    // Cinematic-plan execute pins `revision` (not `baseRevision`).
+    if action == RequestAction::Inspect {
+        if let Some(payload) = query {
+            let cinematic_execute = payload.get("kind").and_then(Value::as_str) == Some("cinematic-plan")
+                && payload.get("action").and_then(Value::as_str) == Some("execute");
+            if cinematic_execute {
+                return payload
+                    .get("revision")
+                    .and_then(Value::as_u64)
+                    .filter(|revision| *revision <= 9_007_199_254_740_991);
+            }
+        }
+        return None;
+    }
     let payload = match action {
         RequestAction::Apply => batch,
         RequestAction::BakeNormals => query,
@@ -1766,7 +1787,14 @@ impl SceneManager {
                 .and_then(|payload| payload.get("mode"))
                 .and_then(Value::as_str)
                 == Some("apply");
-        if (action == RequestAction::Apply || bake_commit || generated_apply)
+        let cinematic_execute = action == RequestAction::Inspect
+            && query
+                .as_ref()
+                .is_some_and(|payload| {
+                    payload.get("kind").and_then(Value::as_str) == Some("cinematic-plan")
+                        && payload.get("action").and_then(Value::as_str) == Some("execute")
+                });
+        if (action == RequestAction::Apply || bake_commit || generated_apply || cinematic_execute)
             && attachment.unknown_outcome
         {
             return Err(SceneFailure::new(
@@ -1803,7 +1831,13 @@ impl SceneManager {
         let mut ownership_lease_id: Option<String> = None;
         if let Some(delegation) = delegation {
             if write_action {
-                if !delegation.role.is_authoring() {
+                // Cinematic-plan execute (A3) is the one write a pinned
+                // read-only sequence-director may make, and only under a
+                // lease whose principal role is sequence-director (bound
+                // from the delegation frame, never caller text).
+                let cinematic_principal = cinematic_execute
+                    && delegation.role == DelegationRole::SequenceDirector;
+                if !delegation.role.is_authoring() && !cinematic_principal {
                     return Err(SceneFailure::new(
                         codes::WRITE_OWNERSHIP_CONFLICT,
                         "This delegated specialist role is read-only and cannot write.",
@@ -1903,7 +1937,7 @@ impl SceneManager {
                 key: key.clone(),
                 attachment_id: attachment_id.to_owned(),
                 action,
-                may_commit: bake_commit || generated_apply,
+                may_commit: bake_commit || generated_apply || cinematic_execute,
                 write_action: ownership_lease_id.is_some(),
                 recovery_inspect,
                 reply: sender,

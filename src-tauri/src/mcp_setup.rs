@@ -865,11 +865,12 @@ mod tests {
                 "surface",
                 "animation",
                 "cinematographer",
+                "sequence-director",
                 "reviewer"
             ]
         );
         assert!(capabilities.specialist_tools.is_empty());
-        assert_eq!(capabilities.capability_matrix.len(), 7);
+        assert_eq!(capabilities.capability_matrix.len(), 8);
         assert!(capabilities.config_error.is_none());
     }
 
@@ -911,7 +912,7 @@ mod tests {
         ] {
             assert!(capabilities.specialist_tools.contains(&name.to_owned()));
         }
-        assert_eq!(capabilities.absent_roles.len(), 7);
+        assert_eq!(capabilities.absent_roles.len(), 8);
     }
 
     #[test]
@@ -1015,7 +1016,7 @@ mod tests {
         assert!(!capabilities.single_session_launchable);
         assert!(!capabilities.review_available);
         assert!(capabilities.advertised_tools.is_empty());
-        assert_eq!(capabilities.absent_roles.len(), 7);
+        assert_eq!(capabilities.absent_roles.len(), 8);
         let error = capabilities.config_error.as_ref().expect("config error");
         assert_eq!(error.code, "invalid_specialist_config");
         let serialized = serde_json::to_string(&capabilities).unwrap();

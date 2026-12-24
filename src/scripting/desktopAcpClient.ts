@@ -121,6 +121,7 @@ export const ACP_SPECIALIST_ROLES = [
   'surface',
   'animation',
   'cinematographer',
+  'sequence-director',
   'reviewer',
 ] as const
 

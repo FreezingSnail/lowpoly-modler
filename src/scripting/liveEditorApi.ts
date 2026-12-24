@@ -62,6 +62,18 @@ import type {
   UvLayoutInspectionResult,
   AssetCheckInspectionResult,
   SkinAuthoringInspectionResult,
+  CinematicBindingsInspectionResult,
+  CinematicPlanExecuteResult,
+  CinematicPlanInspectionQuery,
+  CinematicPlanInspectionResult,
+  PropertyKeysInspectionResult,
+  PropertyKeysLaneRow,
+  ShotRegionsInspectionItem,
+  ShotRegionsInspectionResult,
+  TimeRemapDryRunSummary,
+  TimeRemapSummaryIssue,
+  LampInspectionResult,
+  PropertyCommandValue,
   FaceSelector,
   GradientStop,
   FacesInspectionResult,
@@ -71,6 +83,7 @@ import type {
   GeometryGroupBudgetRow,
   ExportBudgetInspectionResult,
   MaterialsInspectionResult,
+  CinematicRecordsInspectionResult,
   NodeMetadataInspectionResult,
   ScreenLayoutInspectionResult,
   ShotPlanInspectionResult,
@@ -226,6 +239,8 @@ import {
   validateEditBatch,
   validateEditBatchTransaction,
   validateInspectionQuery,
+  MAX_TIME_REMAP_SUMMARY_ISSUES,
+  MAX_TIME_REMAP_SUMMARY_LANES,
 } from './editDsl'
 import * as THREE from 'three'
 import {
@@ -439,6 +454,7 @@ import {
 } from '../editor/procedural/pairedControlSurfaceRecipe'
 import {
   PAIRED_CONTROL_SURFACES_RECIPE_VERSION,
+  type CurvedArmorRecipeRecord,
   type PairedControlSurfaceSide,
   type PairedControlSurfacesOwnership,
   type PairedControlSurfacesRecipeRecord,
@@ -524,11 +540,26 @@ import {
   MAX_CONFORM_WORK_PER_BATCH,
   countConformWork,
   planConform,
+  validateConformAnchorTriangleIndex,
   validateConformAxis,
   validateConformDirection,
   validateConformMaxDistance,
+  validateConformNormalOffset,
   type ConformTriangle,
 } from '../editor/procedural/conformPart'
+import {
+  CurvedArmorError,
+  planCurvedArmorReflow,
+  preflightCurvedArmorReflow,
+  type ArmorAffine,
+  type ArmorChildPlacement,
+  type ArmorSupportSnapshot,
+  type CurvedArmorBinding,
+  type CurvedArmorManualEditPolicy,
+  type CurvedArmorPreflightResult,
+  type CurvedArmorReflowInput,
+  type CurvedArmorReflowPlan,
+} from '../editor/procedural/curvedArmorBinding'
 import {
   BridgeLoopsError,
   countBridgeLoops,
@@ -559,6 +590,13 @@ import { insetFaceWithPaint } from '../editor/insetFacePaint'
 import { setFaceSmoothShading } from '../editor/faceShading'
 import { faceNormal, triangulateFace } from '../editor/faceGeometry'
 import { measureSurfaceEvidence } from './surfaceEvidence'
+import {
+  DiagnosticsExposureError,
+  createDiagnosticsExposureCache,
+  runDiagnosticsExposure,
+  toDiagnosticsInspectionPage,
+} from './diagnosticsExposure'
+import { createPosedSurfaceEvidenceCache } from './posedSurfaceEvidence'
 import { inspectSolidPalette, solidPaletteLookup } from './solidPalette'
 import { measureWorldSurface, roundSurfaceValue } from './worldSurfaceArea'
 import { cutFace } from '../editor/cutFace'
@@ -592,6 +630,7 @@ import {
   type CameraPoseKey,
   type CameraProjectionKind,
 } from '../editor/animationTypes'
+import { deriveShotRegions } from '../editor/shotRegions'
 import type { EditorSession } from '../editor/session'
 import {
   SessionCheckpointError,
@@ -643,7 +682,52 @@ import {
   setClipLength,
   setClipLoop,
   setKey,
+  deletePropertyKey,
+  deletePropertyTrack,
+  listPropertyTracks,
+  readPropertyValue,
+  replacePropertyKeys,
+  setPropertyKey,
+  applyTimeRemapPlan,
+  planDocumentTimeRemap,
+  type TimeRemapIssue,
+  type TimeRemapIssueCode,
+  type TimeRemapOperation,
+  type TimeRemapPlan,
+  type TimeRemapScope,
 } from '../editor/animationEdits'
+import {
+  PROJECT_PROPERTY_TARGET_ID,
+  clonePropertyTracks,
+  clonePropertyValue,
+  overlayPropertyValue,
+  propertyDescriptorFor,
+  propertyValueProblem,
+  resolvePropertyTracks,
+  samplePropertyTracks,
+  type PropertyDescriptor,
+} from '../editor/propertyLanes'
+import { LIGHT_PROPERTY_REGISTRY } from '../editor/lightEvaluation'
+import { MERGED_FOG_CINEMATIC_PROPERTY_REGISTRY } from '../viewport/orderedFog'
+import {
+  aimLamp,
+  attachLamp,
+  buildLampInspection,
+  convertLegacyLamp,
+  createLamp,
+  deleteLightPropertyKey,
+  deleteLightPropertyTrack,
+  lightPropertyAppliesToKind,
+  lightPropertyRestValue,
+  patchLamp,
+  removeLamp,
+  replaceLightPropertyKeys,
+  setLightPropertyKey,
+  type LampPatchInput,
+  type LampPatchPresetId,
+} from '../editor/lampAuthoring'
+import { documentTypedLights, nextTypedLightId } from '../editor/typedLights'
+import { resolveClipFps } from '../editor/clipClock'
 import {
   bindCameraToNodes,
   detachCameraBinding,
@@ -691,16 +775,30 @@ import {
   type SharedRigControlExportPath,
 } from '../export/sharedRigExport'
 import {
+  clipPoseOverrides,
+  documentClipCameraOptions,
   evaluateLoopClosure,
   normalizeQuaternion as normalizePoseQuaternion,
   resolveCameraTracks,
   resolveClipTracks,
-  sampleCameraTrack,
-  sampleClipCamera,
-  sampleClipPose,
   sampleSavedCamera,
-  type ResolvedClipTrack,
 } from '../editor/animationPose'
+import {
+  applyCameraRigBake,
+  cameraRigOwnedChannels,
+  CameraRigError,
+  normalizeCameraRigRecord,
+  preflightCameraRigs,
+  sampleClipCameraWithRigs,
+  type CameraRigRecord,
+} from '../editor/cameraRigs'
+import { normalizeBezierPathRecord } from '../editor/bezierRoutes'
+import {
+  PathConstraintError,
+  normalizePathConstraintRecord,
+  preflightPathConstraints,
+  type PathConstraintRecord,
+} from '../editor/pathConstraints'
 import {
   allocateUv,
   PaintAllocationError,
@@ -730,6 +828,22 @@ import {
   GameAssetAuthoringError,
   summarizeSkinAuthoring,
 } from './gameAssetAuthoring'
+import {
+  CinematicBindingsError,
+  discoverCinematicBindings,
+} from './cinematicBindings'
+import {
+  CinematicPlanStore,
+  CinematicPlannerError,
+  getCinematicOperation,
+  listCinematicOperations,
+  planCinematicOperation,
+  reconcileCinematicPlanOutcome,
+  validateCinematicCommandExpansion,
+  canonicalCinematicJson,
+  type CinematicPlan,
+  type CinematicPlanRequestInput,
+} from './cinematicPlanner'
 import { facePaintBounds, paintFacePixels } from '../paint/fillFace'
 import type { PixelPoint } from '../paint/pixelCoordinates'
 import { drawShapePixels, drawShapesPixels } from '../paint/shapes'
@@ -1637,6 +1751,28 @@ export interface LiveEditorApi {
     value: unknown,
     execution?: LiveEditorExecutionContext,
   ): Promise<EditBatchResult>
+  /**
+   * Cinematic plan (A3): compile a bounded operation request into a
+   * short-lived handle + diff without editing. The request mirrors the
+   * `cinematic-plan` inspection query (`plan` action); omitted
+   * generation/revision fill the current session pins once. Returns a
+   * discriminated result; expected failures never throw.
+   */
+  planCinematic?(
+    value: unknown,
+    execution?: LiveEditorExecutionContext,
+  ): { ok: boolean; code: string | null; message: string; revision: number; generation: string; plan: CinematicPlan | null }
+  /**
+   * Execute one pinned cinematic plan as exactly one native batch / one
+   * undo step under the session's exclusive editing guard. Accepts only
+   * `{handle, digest?, generation?, role?}` — raw commands are denied.
+   * Uncertain acknowledgements reconcile via the `cinematic-plan`
+   * query (`reconcile` action) before any retry.
+   */
+  executeCinematicPlan?(
+    value: unknown,
+    execution?: LiveEditorExecutionContext,
+  ): CinematicPlanExecuteResult
 }
 
 /** Minimal shape of the object that receives the installed API. */
@@ -1670,18 +1806,26 @@ interface PlannedBatch {
   }
   /** Cumulative iterative modifier work charged across this batch. */
   modifierWork: number
+  /** Bounded `remap-clip-time` dry-run summaries, in command order. */
+  timeRemapDryRuns: TimeRemapDryRunSummary[]
 }
 
 /** Insertion-ordered ID sets accumulated while planning one batch. */
 interface MutableAffected {
   partIds: Set<string>
   faceIds: Set<string>
+  lampIds: Set<string>
+  routeIds: Set<string>
+  constraintIds: Set<string>
+  rigIds: Set<string>
   groupIds: Set<string>
   clipIds: Set<string>
   textureIds: Set<string>
   materialIds: Set<string>
   cameraIds: Set<string>
   cameraEdits: CameraEditReceipt[]
+  /** Bounded dry-run summaries recorded by `remap-clip-time` dry runs. */
+  timeRemapDryRuns: TimeRemapDryRunSummary[]
   vertexIds: Set<string>
   sharedRigChanged: boolean
   paletteSkips?: { mapped: number; materialBound: number; alpha: number; missingSource: number }
@@ -1728,6 +1872,27 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'set-key',
   'move-key',
   'delete-key',
+  'set-property-key',
+  'replace-property-keys',
+  'delete-property-key',
+  'delete-property-track',
+  'remap-clip-time',
+  'create-lamp',
+  'patch-lamp',
+  'attach-lamp',
+  'aim-lamp',
+  'convert-legacy-light',
+  'delete-lamp',
+  'create-bezier-route',
+  'modify-bezier-route',
+  'delete-bezier-route',
+  'create-path-constraint',
+  'modify-path-constraint',
+  'delete-path-constraint',
+  'create-camera-rig',
+  'modify-camera-rig',
+  'delete-camera-rig',
+  'bake-camera-rig',
   'make-face-paintable',
   'draw-face-shape',
   'draw-height-shape',
@@ -2701,14 +2866,14 @@ function inspectCameraKeys(
           (candidate) => candidate.cameraId === camera!.id,
         )
         if (resolvedTrack !== undefined) {
-          const raw = sampleCameraTrack(resolvedTrack, camera!.id, query.frame)
-          const resolved = sampleClipCamera(document, clip, camera!.id, query.frame)!
+          // R2: rigs drive the sample when present; source labels honestly.
+          const resolved = sampleClipCameraWithRigs(document, clip, camera!.id, query.frame, documentClipCameraOptions(document, clip))!
           sampled = {
             cameraId: camera!.id,
             clipId: clip.id,
             frame: query.frame,
             coordinateSpace: 'world',
-            source: 'keys',
+            source: 'rigId' in resolved && resolved.rigId !== undefined ? 'rig' : 'keys',
             eye: { ...resolved.eye },
             rotation: { ...resolved.rotation },
             target: { ...resolved.target },
@@ -2717,20 +2882,23 @@ function inspectCameraKeys(
             projection,
             fovDegrees: resolved.fovDegrees,
             orthoHeight: resolved.orthoHeight,
-            shift: { x: raw.shift.x, y: raw.shift.y },
+            shift: { x: resolved.shift.x, y: resolved.shift.y },
           }
         }
       } else {
-        const resolved = sampleSavedCamera(document, camera!, {
-          clip,
-          frame: query.frame,
-        })
+        const rigSample = sampleClipCameraWithRigs(document, clip, camera!.id, query.frame, documentClipCameraOptions(document, clip))
+        const resolved = rigSample !== null && 'rigId' in rigSample && rigSample.rigId !== undefined
+          ? rigSample
+          : sampleSavedCamera(document, camera!, {
+              clip,
+              frame: query.frame,
+            })
         sampled = {
           cameraId: camera!.id,
           clipId: clip.id,
           frame: query.frame,
           coordinateSpace: 'world',
-          source: 'record',
+          source: 'rigId' in resolved && resolved.rigId !== undefined ? 'rig' : 'record',
           eye: { ...resolved.eye },
           rotation: { ...resolved.rotation },
           target: { ...resolved.target },
@@ -3316,6 +3484,56 @@ function inspectSkinAuthoring(
         failInspection('cancelled', 'inspection cancelled')
       }
       failInspection(error.code, error.message)
+    }
+    throw error
+  }
+}
+
+/**
+ * Cinematic-bindings discovery (A1): paged, revision-bound resolution of
+ * `modlerCinematic` annotations. The host pins the current session
+ * revision; a caller `expectedRevision` or cursor from another revision
+ * fails closed as `stale-revision` instead of serving a mixed page.
+ */
+function inspectCinematicBindings(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'cinematic-bindings' }>,
+  execution: LiveEditorExecutionContext = {},
+): CinematicBindingsInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  try {
+    return discoverCinematicBindings(document, revision, {
+      role: query.role,
+      ownerId: query.ownerId,
+      targetId: query.targetId,
+      cueId: query.cueId,
+      semanticId: query.semanticId,
+      sequenceId: query.sequenceId,
+      nodeId: query.nodeId,
+      nodeIds: query.nodeIds,
+      expectedRevision: query.expectedRevision,
+      cursor: query.cursor,
+      signal: execution.signal,
+      isCurrent: execution.isCurrent,
+    })
+  } catch (error) {
+    if (error instanceof CinematicBindingsError) {
+      if (error.code === 'cancelled') {
+        failInspection('cancelled', 'inspection cancelled')
+      }
+      // Discovery can only raise codes that are also inspection codes
+      // (stale/unknown/invalid); anything else is a defensive
+      // invalid-arguments rather than a leaked internal code.
+      failInspection(
+        error.code === 'stale-revision' ||
+          error.code === 'unknown-node' ||
+          error.code === 'unknown-clip' ||
+          error.code === 'invalid-arguments'
+          ? error.code
+          : 'invalid-arguments',
+        error.message,
+      )
     }
     throw error
   }
@@ -5232,12 +5450,17 @@ function resolveSpatialClip(document: ProjectDocument, clipId: string) {
   return clip!
 }
 
-/** Shared sampled-pose override map over resolved spatial/motion clip tracks. */
+/**
+ * Shared sampled-pose override map over a spatial/motion clip (1.17):
+ * composed sampling (nested → base → layers → constraints) so spatial
+ * queries, motion analysis and captures equal the evaluator exactly.
+ */
 function spatialPoseOverridesForTracks(
-  tracks: readonly ResolvedClipTrack[],
+  document: ProjectDocument,
+  clip: AnimationClip,
   frame: number,
 ): PoseOverrideMap {
-  return sampleClipPose(tracks, frame)
+  return clipPoseOverrides(document, clip, frame)
 }
 
 /**
@@ -5264,13 +5487,13 @@ function spatialPoseOverrides(
         `frame must be within the clip end frame ${clip.endFrame}`,
       )
     }
-    for (const [nodeId, pose] of spatialPoseOverridesForTracks(resolveClipTracks(document, clip), frame)) {
+    for (const [nodeId, pose] of spatialPoseOverridesForTracks(document, clip, frame)) {
       poses.set(nodeId, pose)
     }
     return poses
   }
   for (const clip of document.clips) {
-    for (const [nodeId, pose] of spatialPoseOverridesForTracks(resolveClipTracks(document, clip), frame)) {
+    for (const [nodeId, pose] of spatialPoseOverridesForTracks(document, clip, frame)) {
       poses.set(nodeId, pose)
     }
   }
@@ -5693,7 +5916,6 @@ function inspectMotionAnalysis(
     (total, descriptor) => total + descriptor.vertexCount,
     0,
   )
-  const resolvedTracks = resolveClipTracks(document, clip)
   const groupsById = buildGroupLookup(document)
   const accumulators: MotionTargetAccumulator[] = targetDescriptors.map((descriptor) => ({
     descriptor,
@@ -5784,7 +6006,7 @@ function inspectMotionAnalysis(
       gridCount,
       index,
     )
-    const poseOverrides = spatialPoseOverridesForTracks(resolvedTracks, frame)
+    const poseOverrides = spatialPoseOverridesForTracks(document, clip, frame)
     const matrixCache = new Map<string, THREE.Matrix4>()
     // qe2v: exact parent-world memo. For a clean (acyclic, fully resolvable)
     // chain terminating at the root, the premultiply sequence in
@@ -6882,6 +7104,74 @@ function inspectMaterials(
     revision,
     items,
     nextCursor: nextOffset < sorted.length ? { revision, offset: nextOffset } : null,
+  }
+}
+
+function inspectCinematicRecords(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'cinematic-records' }>,
+): CinematicRecordsInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const byId = (a: { id: string }, b: { id: string }): number =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  const rows: CinematicRecordsInspectionResult['items'] = [
+    ...(document.bezierRoutes ?? []).slice().sort(byId).map(
+      (route): CinematicRecordsInspectionResult['items'][number] => ({
+        recordKind: 'route',
+        id: route.id,
+        name: route.name,
+        closed: route.closed,
+        space: route.space,
+        parentId: route.parentId ?? null,
+        anchorCount: route.anchors.length,
+        hasDistanceCurve: route.distanceCurve !== undefined,
+      }),
+    ),
+    ...(document.pathConstraints ?? []).slice().sort(byId).map(
+      (record): CinematicRecordsInspectionResult['items'][number] => ({
+        recordKind: 'constraint',
+        id: record.id,
+        subjectId: record.subjectId,
+        clipId: record.clipId ?? null,
+        enabled: record.enabled !== false,
+        routeId: record.pathRouteId ?? null,
+        attitude: record.attitude ?? 'keep',
+      }),
+    ),
+    ...(document.cameraRigs ?? []).slice().sort(byId).map(
+      (rig): CinematicRecordsInspectionResult['items'][number] => ({
+        recordKind: 'rig',
+        id: rig.id,
+        cameraId: rig.cameraId,
+        clipId: rig.clipId ?? null,
+        profile: rig.profile,
+        enabled: rig.enabled !== false,
+        startFrame: rig.startFrame,
+        endFrame: rig.endFrame,
+        ownedChannels: [...cameraRigOwnedChannels(rig)],
+      }),
+    ),
+  ]
+  const offset = pageOffset(query.cursor, rows.length)
+  const items: CinematicRecordsInspectionResult['items'] = []
+  let pageBytes = 0
+  for (let i = offset; i < rows.length; i += 1) {
+    if (items.length >= MAX_INSPECTION_PAGE_ROWS) break
+    const row = rows[i]
+    const rowBytes = utf8ByteLength(JSON.stringify(row))
+    if (items.length > 0 && pageBytes + rowBytes > MAX_SUMMARY_GROUPS_PAGE_BYTES) {
+      break
+    }
+    items.push(row)
+    pageBytes += rowBytes
+  }
+  const nextOffset = offset + items.length
+  return {
+    kind: 'cinematic-records',
+    revision,
+    items,
+    nextCursor: nextOffset < rows.length ? { revision, offset: nextOffset } : null,
   }
 }
 
@@ -8600,6 +8890,10 @@ function inspectPrimitiveSegmentsPreview(
 type AffectedKind =
   | 'part'
   | 'face'
+  | 'lamp'
+  | 'route'
+  | 'constraint'
+  | 'rig'
   | 'group'
   | 'clip'
   | 'texture'
@@ -8617,9 +8911,17 @@ const AFFECTED_SET_BY_KIND: Record<
   | 'materialIds'
   | 'cameraIds'
   | 'vertexIds'
+  | 'lampIds'
+  | 'routeIds'
+  | 'constraintIds'
+  | 'rigIds'
 > = {
   part: 'partIds',
   face: 'faceIds',
+  lamp: 'lampIds',
+  route: 'routeIds',
+  constraint: 'constraintIds',
+  rig: 'rigIds',
   group: 'groupIds',
   clip: 'clipIds',
   texture: 'textureIds',
@@ -8662,6 +8964,18 @@ function affectedIds(affected: Required<Omit<EditBatchAffectedIds, 'paletteSkips
   }
   if (affected.vertexIds.length > 0) {
     result.vertexIds = affected.vertexIds
+  }
+  if (affected.lampIds !== undefined && affected.lampIds.length > 0) {
+    result.lampIds = affected.lampIds
+  }
+  if (affected.routeIds !== undefined && affected.routeIds.length > 0) {
+    result.routeIds = affected.routeIds
+  }
+  if (affected.constraintIds !== undefined && affected.constraintIds.length > 0) {
+    result.constraintIds = affected.constraintIds
+  }
+  if (affected.rigIds !== undefined && affected.rigIds.length > 0) {
+    result.rigIds = affected.rigIds
   }
   if (affected.sharedRigChanged) {
     result.sharedRigChanged = true
@@ -20570,6 +20884,11 @@ function applySetPresentation(
       ),
     )
   }
+  // R10/R07/R05/R09 wiring: `seededParticles`, `orderedFog`,
+  // `localFogVolumes`, `cinematicTone` and `contactAO` (when present)
+  // forward wholesale through the same patch (omitted = preserve,
+  // null = clear, supplied record replaces the whole field); nested
+  // exact-path validation already ran in `editDsl`.
   const candidate = patchProjectPresentation(working, command)
   // M02 cross-field: camera space requires a directional in the candidate
   // (existing or supplied this patch). patchProjectPresentation already
@@ -20639,6 +20958,10 @@ function applyUpdateMaterial(
 /**
  * `delete-material`: remove one material. Rejects with `material-in-use`
  * while any face still references it — detach those faces first.
+ * Typed material property lanes targeting the deleted material scrub in
+ * the same step (M03 parity with pose-track cleanup in `deleteNode`), so
+ * no clip can dangle a lane at the deleted material and fail validation
+ * at load; the whole batch remains one undo step.
  */
 function applyDeleteMaterial(
   working: ProjectDocument,
@@ -20663,11 +20986,26 @@ function applyDeleteMaterial(
     )
   }
   recordAffected(affected, 'material', command.materialId)
+  const clips = working.clips.map((clip) => {
+    const propertyTracks = (clip.propertyTracks ?? []).filter(
+      (lane) =>
+        !(lane.targetKind === 'material' && lane.targetId === command.materialId),
+    )
+    if (propertyTracks.length === (clip.propertyTracks?.length ?? 0)) return clip
+    recordAffected(affected, 'clip', clip.id)
+    if (propertyTracks.length === 0) {
+      const { propertyTracks: _removed, ...rest } = clip
+      void _removed
+      return rest
+    }
+    return { ...clip, propertyTracks }
+  })
   return {
     ...working,
     materials: workingMaterials(working).filter(
       (candidate) => candidate.id !== command.materialId,
     ),
+    ...(clips === working.clips ? {} : { clips }),
   }
 }
 
@@ -22042,7 +22380,8 @@ function applyUpdateClip(
         pose.id === command.capturePoseId || pose.name === name)) {
       fail(issue('edit-failed', commandPath, index, 'capturePoseId', 'Duplicate pose name or id, or frame outside clip'))
     }
-    const sample = sampleClipPose(resolveClipTracks(working, clip), command.poseFrame!)
+    // 1.17: captured poses come from the composed sampler.
+    const sample = clipPoseOverrides(working, clip, command.poseFrame!)
     const poses = new Map(working.groups.map(group => {
       const pose = sample.get(group.id)
       return [group.id, { position: pose?.position ?? group.position,
@@ -22365,6 +22704,1589 @@ function applyDeleteKey(
   )
   recordAffected(affected, 'clip', clip.id)
   return next
+}
+
+type PropertyCommandLike = {
+  clipId: string
+  targetKind: 'node' | 'material' | 'light' | 'project'
+  targetId: string
+  property: string
+}
+
+/** A5 atmosphere subset: the only project lanes the live dispatch writes. */
+const PROJECT_FOG_LANE_PROPERTIES = new Set([
+  'fogEnabled',
+  'fogDensity',
+  'fogHeightDensity',
+  'fogClearDistance',
+  'fogFarDistance',
+])
+
+function requirePropertyClipAndDescriptor(
+  working: ProjectDocument,
+  command: PropertyCommandLike,
+  index: number,
+): { clip: NonNullable<ReturnType<typeof findClip>>; descriptor: PropertyDescriptor } {
+  const commandPath = `commands[${index}]`
+  const clip = findClip(working, command.clipId)
+  if (clip === undefined) {
+    fail(issue('unknown-clip', `${commandPath}.clipId`, index, 'clipId', `unknown clip "${command.clipId}"`))
+  }
+  const descriptor =
+    command.targetKind === 'light'
+      ? propertyDescriptorFor('light', command.property, LIGHT_PROPERTY_REGISTRY)
+      : command.targetKind === 'project'
+        ? PROJECT_FOG_LANE_PROPERTIES.has(command.property)
+          ? propertyDescriptorFor('project', command.property, MERGED_FOG_CINEMATIC_PROPERTY_REGISTRY)
+          : undefined
+        : propertyDescriptorFor(command.targetKind, command.property)
+  if (descriptor === undefined) {
+    fail(
+      issue(
+        'invalid-property-lane',
+        `${commandPath}.property`,
+        index,
+        'property',
+        `unregistered property "${command.property}" for target kind "${command.targetKind}"`,
+      ),
+    )
+  }
+  if (command.targetKind === 'project') {
+    if (command.targetId !== PROJECT_PROPERTY_TARGET_ID) {
+      fail(issue('invalid-property-lane', `${commandPath}.targetId`, index, 'targetId', `project singleton lanes must target "${PROJECT_PROPERTY_TARGET_ID}"`))
+    }
+  } else if (command.targetKind === 'node') {
+    if (findNode(working, command.targetId) === undefined) {
+      fail(issue('unknown-node', `${commandPath}.targetId`, index, 'targetId', `unknown node "${command.targetId}"`))
+    }
+  } else if (command.targetKind === 'light') {
+    const lamp = documentTypedLights(working).find((entry) => entry.id === command.targetId)
+    if (lamp === undefined) {
+      fail(issue('unknown-lamp', `${commandPath}.targetId`, index, 'targetId', `unknown lamp "${command.targetId}"`))
+    }
+    if (!lightPropertyAppliesToKind(command.property, lamp!.kind)) {
+      fail(
+        issue(
+          'invalid-property-lane',
+          `${commandPath}.property`,
+          index,
+          'property',
+          `property "${command.property}" does not apply to ${lamp!.kind} lamp "${command.targetId}"`,
+        ),
+      )
+    }
+  } else {
+    const material = (working.materials ?? []).find((m) => m.id === command.targetId)
+    if (material === undefined) {
+      fail(issue('unknown-material', `${commandPath}.targetId`, index, 'targetId', `unknown material "${command.targetId}"`))
+    }
+    if (command.property === 'opacity' && material!.alphaMode === 'OPAQUE') {
+      fail(
+        issue(
+          'invalid-property-opacity-mode',
+          `${commandPath}.property`,
+          index,
+          'property',
+          `material "${command.targetId}" declares alphaMode OPAQUE; opacity keys are rejected on opaque materials — author a BLEND material or remove the explicit mode`,
+        ),
+      )
+    }
+  }
+  return { clip: clip!, descriptor: descriptor! }
+}
+
+function requirePropertyFrame(
+  clipEndFrame: number,
+  frame: number,
+  commandPath: string,
+  index: number,
+  field = 'frame',
+): void {
+  if (frame > clipEndFrame) {
+    fail(
+      issue(
+        'frame-out-of-range',
+        `${commandPath}.${field}`,
+        index,
+        field,
+        `frame ${frame} is outside the clip ending at ${clipEndFrame}`,
+      ),
+    )
+  }
+}
+
+function requirePropertyValue(
+  descriptor: PropertyDescriptor,
+  value: unknown,
+  commandPath: string,
+  index: number,
+  field = 'value',
+): void {
+  const problem = propertyValueProblem(descriptor, value)
+  if (problem !== null) {
+    fail(issue('invalid-property-value', `${commandPath}.${field}`, index, field, problem))
+  }
+}
+
+function applyPropertyCore(
+  index: number,
+  commandPath: string,
+  run: () => ProjectDocument,
+): ProjectDocument {
+  try {
+    return run()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Cannot edit property lane'
+    fail(issue('invalid-property-lane', commandPath, index, 'property', message))
+  }
+}
+
+/**
+ * A5 additive dispatch: project-singleton fog lanes. animationEdits'
+ * lane writers resolve only the built-in registry, so the merged
+ * fog registry lanes are written here with the same upsert semantics
+ * (sorted distinct keys, cap 1024, identical rewrite is a no-op) —
+ * consumed by the cinematic atmosphere planner, never a general
+ * presentation-global write path (subset enforced above).
+ */
+function withProjectPropertyLane(
+  working: ProjectDocument,
+  clipId: string,
+  lane: { targetKind: 'project'; targetId: string; property: string; keys: Array<{ frame: number; value: never; easing?: 'linear' | 'eased' }> },
+): ProjectDocument {
+  const clips = working.clips.map((clip) => {
+    if (clip.id !== clipId) return clip
+    const lanes = clonePropertyTracks(clip.propertyTracks ?? []).filter(
+      (entry) => !(entry.targetKind === lane.targetKind && entry.targetId === lane.targetId && entry.property === lane.property),
+    )
+    const sorted = [...lanes, lane as never].sort(
+      (a, b) =>
+        (a.targetKind < b.targetKind ? -1 : a.targetKind > b.targetKind ? 1 : 0) ||
+        (a.targetId < b.targetId ? -1 : a.targetId > b.targetId ? 1 : 0) ||
+        (a.property < b.property ? -1 : a.property > b.property ? 1 : 0),
+    )
+    const { propertyTracks: _ignored, ...rest } = clip
+    void _ignored
+    return sorted.length === 0 ? rest : { ...rest, propertyTracks: sorted }
+  })
+  return { ...working, clips }
+}
+
+function findProjectLane(working: ProjectDocument, clipId: string, property: string) {
+  const clip = working.clips.find((candidate) => candidate.id === clipId)
+  return (clip?.propertyTracks ?? []).find(
+    (lane) => lane.targetKind === 'project' && lane.targetId === PROJECT_PROPERTY_TARGET_ID && lane.property === property,
+  )
+}
+
+function applySetProjectPropertyKey(
+  working: ProjectDocument,
+  clipId: string,
+  property: string,
+  frame: number,
+  value: unknown,
+  easing?: 'linear' | 'eased',
+): ProjectDocument {
+  const existing = findProjectLane(working, clipId, property)
+  const stored = clonePropertyValue(value as never)
+  const key = { frame, value: stored, ...(easing === undefined ? {} : { easing }) }
+  const current = existing?.keys.find((candidate) => candidate.frame === frame)
+  if (current !== undefined && JSON.stringify(current.value) === JSON.stringify(stored) && (current.easing ?? undefined) === easing) {
+    return working
+  }
+  const keys = [
+    ...(existing?.keys.filter((candidate) => candidate.frame !== frame) ?? []),
+    key as never,
+  ].sort((a, b) => a.frame - b.frame)
+  if (keys.length > 1024) {
+    throw new Error(`Property lane for project target "${PROJECT_PROPERTY_TARGET_ID}" property "${property}" exceeds 1024 keys`)
+  }
+  return withProjectPropertyLane(working, clipId, {
+    targetKind: 'project',
+    targetId: PROJECT_PROPERTY_TARGET_ID,
+    property,
+    keys: keys as never,
+  })
+}
+
+function applyReplaceProjectPropertyKeys(
+  working: ProjectDocument,
+  clipId: string,
+  property: string,
+  keysIn: readonly { frame: number; value: unknown; easing?: 'linear' | 'eased' }[],
+): ProjectDocument {
+  const keys = keysIn
+    .map((key) => ({ frame: key.frame, value: clonePropertyValue(key.value as never), ...(key.easing === undefined ? {} : { easing: key.easing }) }))
+    .sort((a, b) => a.frame - b.frame)
+  return withProjectPropertyLane(working, clipId, {
+    targetKind: 'project',
+    targetId: PROJECT_PROPERTY_TARGET_ID,
+    property,
+    keys: keys as never,
+  })
+}
+
+function applyDeleteProjectPropertyKey(
+  working: ProjectDocument,
+  clipId: string,
+  property: string,
+  frame: number,
+): ProjectDocument {
+  const existing = findProjectLane(working, clipId, property)
+  if (existing === undefined) {
+    throw new Error(`no project property lane "${property}" for target "${PROJECT_PROPERTY_TARGET_ID}" in clip "${clipId}"`)
+  }
+  const keys = existing.keys.filter((key) => key.frame !== frame)
+  if (keys.length === existing.keys.length) {
+    throw new Error(`no property key at frame ${frame} for project property "${property}"`)
+  }
+  if (keys.length === 0) return applyDeleteProjectPropertyTrack(working, clipId, property)
+  return withProjectPropertyLane(working, clipId, {
+    targetKind: 'project',
+    targetId: PROJECT_PROPERTY_TARGET_ID,
+    property,
+    keys: keys as never,
+  })
+}
+
+function applyDeleteProjectPropertyTrack(
+  working: ProjectDocument,
+  clipId: string,
+  property: string,
+): ProjectDocument {
+  if (findProjectLane(working, clipId, property) === undefined) {
+    throw new Error(`no project property lane "${property}" for target "${PROJECT_PROPERTY_TARGET_ID}" in clip "${clipId}"`)
+  }
+  const clips = working.clips.map((clip) => {
+    if (clip.id !== clipId) return clip
+    const lanes = (clip.propertyTracks ?? []).filter(
+      (lane) => !(lane.targetKind === 'project' && lane.targetId === PROJECT_PROPERTY_TARGET_ID && lane.property === property),
+    )
+    const { propertyTracks: _ignored, ...rest } = clip
+    void _ignored
+    return lanes.length === 0 ? rest : { ...rest, propertyTracks: lanes }
+  })
+  return { ...working, clips }
+}
+
+function applySetPropertyKey(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-property-key' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { clip, descriptor } = requirePropertyClipAndDescriptor(working, command, index)
+  requirePropertyFrame(clip.endFrame, command.frame, commandPath, index)
+  requirePropertyValue(descriptor, command.value, commandPath, index)
+  if (command.easing !== undefined && descriptor.interpolation === 'stepped') {
+    fail(
+      issue(
+        'invalid-property-easing',
+        `${commandPath}.easing`,
+        index,
+        'easing',
+        `easing is incompatible with stepped property "${command.property}"`,
+      ),
+    )
+  }
+  const selector = { targetKind: command.targetKind, targetId: command.targetId, property: command.property }
+  const next =
+    command.targetKind === 'light'
+      ? applyPropertyCore(index, commandPath, () =>
+          setLightPropertyKey(
+            working,
+            clip.id,
+            command.targetId,
+            command.property,
+            command.frame,
+            command.value as never,
+            command.easing,
+          ),
+        )
+      : command.targetKind === 'project'
+        ? applyPropertyCore(index, commandPath, () =>
+            applySetProjectPropertyKey(working, clip.id, command.property, command.frame, command.value, command.easing),
+          )
+        : applyPropertyCore(index, commandPath, () =>
+            setPropertyKey(working, clip.id, selector, {
+              frame: command.frame,
+              value: command.value as never,
+              ...(command.easing === undefined ? {} : { easing: command.easing }),
+            }),
+          )
+  if (next !== working) recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
+function applyReplacePropertyKeys(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'replace-property-keys' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { clip, descriptor } = requirePropertyClipAndDescriptor(working, command, index)
+  for (const [keyIndex, key] of command.keys.entries()) {
+    requirePropertyFrame(clip.endFrame, key.frame, `${commandPath}.keys[${keyIndex}]`, index)
+    requirePropertyValue(descriptor, key.value, `${commandPath}.keys[${keyIndex}]`, index)
+    if (key.easing !== undefined && descriptor.interpolation === 'stepped') {
+      fail(
+        issue(
+          'invalid-property-easing',
+          `${commandPath}.keys[${keyIndex}].easing`,
+          index,
+          'easing',
+          `easing is incompatible with stepped property "${command.property}"`,
+        ),
+      )
+    }
+  }
+  const selector = { targetKind: command.targetKind, targetId: command.targetId, property: command.property }
+  const next =
+    command.targetKind === 'light'
+      ? applyPropertyCore(index, commandPath, () =>
+          replaceLightPropertyKeys(
+            working,
+            clip.id,
+            command.targetId,
+            command.property,
+            command.keys as never,
+          ),
+        )
+      : command.targetKind === 'project'
+        ? applyPropertyCore(index, commandPath, () =>
+            applyReplaceProjectPropertyKeys(working, clip.id, command.property, command.keys as never),
+          )
+        : applyPropertyCore(index, commandPath, () =>
+            replacePropertyKeys(working, clip.id, selector, command.keys as never),
+          )
+  if (next !== working) recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
+function applyDeletePropertyKey(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-property-key' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { clip } = requirePropertyClipAndDescriptor(working, command, index)
+  requirePropertyFrame(clip.endFrame, command.frame, commandPath, index)
+  const selector = { targetKind: command.targetKind, targetId: command.targetId, property: command.property }
+  const next =
+    command.targetKind === 'light'
+      ? applyPropertyCore(index, commandPath, () =>
+          deleteLightPropertyKey(
+            working,
+            clip.id,
+            command.targetId,
+            command.property,
+            command.frame,
+          ),
+        )
+      : command.targetKind === 'project'
+        ? applyPropertyCore(index, commandPath, () =>
+            applyDeleteProjectPropertyKey(working, clip.id, command.property, command.frame),
+          )
+        : applyPropertyCore(index, commandPath, () =>
+            deletePropertyKey(working, clip.id, selector, command.frame),
+          )
+  recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
+function applyDeletePropertyTrack(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-property-track' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const { clip } = requirePropertyClipAndDescriptor(working, command, index)
+  const selector = { targetKind: command.targetKind, targetId: command.targetId, property: command.property }
+  const next =
+    command.targetKind === 'light'
+      ? applyPropertyCore(index, commandPath, () =>
+          deleteLightPropertyTrack(
+            working,
+            clip.id,
+            command.targetId,
+            command.property,
+          ),
+        )
+      : command.targetKind === 'project'
+        ? applyPropertyCore(index, commandPath, () =>
+            applyDeleteProjectPropertyTrack(working, clip.id, command.property),
+          )
+        : applyPropertyCore(index, commandPath, () =>
+            deletePropertyTrack(working, clip.id, selector),
+          )
+  recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
+/**
+ * Planner -> DSL issue-code mapping for `remap-clip-time` (M04 phase 2).
+ * The codes named in the phase-2 spec map to their `invalid-time-remap*` /
+ * `time-remap-*` DSL codes; every other planner code (including the phase-1
+ * repair codes `invalid-hold-rational`, `hold-out-of-range`,
+ * `unknown-locked-lane`, `owner-kind-mismatch`, `unsorted-lane`,
+ * `stale-plan`, `remap-apply-failed` and `invalid-clip`) carries verbatim,
+ * and `unknown-clip`/`frame-out-of-range`/`invalid-frame` reuse the
+ * existing DSL codes. Messages always keep the planner code as a prefix.
+ */
+const TIME_REMAP_ISSUE_CODE_MAP: Partial<Record<TimeRemapIssueCode, EditDslIssueCode>> = {
+  'invalid-operation': 'invalid-time-remap',
+  'invalid-options': 'invalid-time-remap',
+  'key-collision': 'time-remap-key-collision',
+  'locked-dependency': 'time-remap-locked',
+  'displaced-frame-zero-cut': 'time-remap-frame-zero-cut',
+  'over-budget': 'time-remap-over-budget',
+  'unregistered-time-owner': 'time-remap-unregistered-owner',
+  'empty-scope': 'invalid-time-remap-scope',
+  'unknown-lane': 'invalid-time-remap-scope',
+  'fps-conversion-requires-all-lanes': 'invalid-time-remap-scope',
+  'out-of-range-after-remap': 'time-remap-out-of-range',
+}
+
+/** Map one planner issue code (plus the apply-time `stale-plan`) to its DSL code. */
+export function mapTimeRemapIssueCode(
+  code: TimeRemapIssueCode | 'stale-plan',
+): EditDslIssueCode {
+  return (
+    TIME_REMAP_ISSUE_CODE_MAP[code as TimeRemapIssueCode] ??
+    (code as EditDslIssueCode)
+  )
+}
+
+function timeRemapSummaryIssue(issueValue: TimeRemapIssue): TimeRemapSummaryIssue {
+  return {
+    code: mapTimeRemapIssueCode(issueValue.code),
+    plannerCode: issueValue.code,
+    message: issueValue.message,
+    ...(issueValue.laneId === undefined ? {} : { laneId: issueValue.laneId }),
+    ...(issueValue.ownerKind === undefined ? {} : { ownerKind: issueValue.ownerKind }),
+    ...(issueValue.sourceFrame === undefined ? {} : { sourceFrame: issueValue.sourceFrame }),
+    ...(issueValue.targetFrame === undefined ? {} : { targetFrame: issueValue.targetFrame }),
+  }
+}
+
+/**
+ * Bounded dry-run summary of one planner pass: errors, collisions and
+ * warnings capped at {@link MAX_TIME_REMAP_SUMMARY_ISSUES} rows each (the
+ * rest counted, never dropped), planner counts, before/after endpoints,
+ * untouched lanes and a capped lane list for scope discovery. Per-key
+ * entries and `nextClip` never ride the summary.
+ */
+function buildTimeRemapDryRunSummary(
+  plan: TimeRemapPlan,
+  command: Extract<EditCommand, { type: 'remap-clip-time' }>,
+): TimeRemapDryRunSummary {
+  const endpoint = (
+    value: TimeRemapPlan['before'],
+  ): TimeRemapDryRunSummary['before'] =>
+    value === null
+      ? null
+      : {
+          fps: value.fps,
+          endFrame: value.endFrame,
+          durationSeconds:
+            value.durationSeconds === null ? null : { ...value.durationSeconds },
+          loop: value.loop,
+        }
+  const listedLanes = plan.lanes.slice(0, MAX_TIME_REMAP_SUMMARY_LANES)
+  return {
+    clipId: plan.clipId,
+    operation: command.operation,
+    scope: command.scope ?? { kind: 'all' },
+    digest: plan.digest,
+    ok: plan.ok,
+    errors: plan.errors.slice(0, MAX_TIME_REMAP_SUMMARY_ISSUES).map(timeRemapSummaryIssue),
+    omittedErrorCount: Math.max(0, plan.errors.length - MAX_TIME_REMAP_SUMMARY_ISSUES),
+    collisions: plan.collisions
+      .slice(0, MAX_TIME_REMAP_SUMMARY_ISSUES)
+      .map((collision) => ({
+        laneId: collision.laneId,
+        ownerKind: collision.ownerKind,
+        targetFrame: collision.targetFrame,
+        sourceFrames: [...collision.sourceFrames],
+      })),
+    omittedCollisionCount: Math.max(0, plan.collisions.length - MAX_TIME_REMAP_SUMMARY_ISSUES),
+    warnings: plan.warnings.slice(0, MAX_TIME_REMAP_SUMMARY_ISSUES).map(timeRemapSummaryIssue),
+    omittedWarningCount:
+      plan.omittedWarningCount +
+      Math.max(0, plan.warnings.length - MAX_TIME_REMAP_SUMMARY_ISSUES),
+    counts: { ...plan.counts },
+    before: endpoint(plan.before),
+    after: endpoint(plan.after),
+    untouchedLaneIds: [...plan.untouchedLaneIds],
+    lanes: listedLanes.map((lane) => ({
+      laneId: lane.laneId,
+      ownerKind: lane.ownerKind,
+      inScope: lane.inScope,
+      distinctFrames: lane.distinctFrames,
+      keyCount: lane.entries.length,
+      movedCount: lane.movedCount,
+      unchangedCount: lane.unchangedCount,
+      maxAbsDisplacementFrames: lane.maxAbsDisplacementFrames,
+    })),
+    omittedLaneCount: Math.max(0, plan.lanes.length - listedLanes.length),
+  }
+}
+
+/**
+ * `remap-clip-time` (M04 phase 2): re-plan against the working document
+ * inside the batch — never a client-supplied plan — and either record a
+ * bounded dry-run summary without mutating (dry runs report planner
+ * refusals in the summary instead of failing the batch), or commit the
+ * planner's single clip replacement as one undo step. Identity remaps
+ * return the working document unchanged (no history entry). Any planner
+ * error on apply refuses the whole batch with the mapped DSL code,
+ * keeping the planner code in the message; `applyTimeRemapPlan`'s
+ * clock/content-digest guard maps residual staleness to `stale-plan`.
+ */
+function applyRemapClipTime(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'remap-clip-time' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const dryRun = command.dryRun === true
+  const scope: TimeRemapScope = command.scope ?? { kind: 'all' }
+  let plan: TimeRemapPlan
+  try {
+    plan = planDocumentTimeRemap(working, command.clipId, command.operation as TimeRemapOperation, {
+      scope,
+      ...(command.lockedLaneIds === undefined
+        ? {}
+        : { lockedLaneIds: command.lockedLaneIds }),
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Cannot plan time remap'
+    if (dryRun) {
+      affected.timeRemapDryRuns.push({
+        clipId: command.clipId,
+        operation: command.operation,
+        scope: command.scope ?? { kind: 'all' },
+        digest: '',
+        ok: false,
+        errors: [
+          {
+            code: 'remap-apply-failed',
+            plannerCode: 'remap-apply-failed',
+            message: `remap-apply-failed: ${message}`,
+          },
+        ],
+        omittedErrorCount: 0,
+        collisions: [],
+        omittedCollisionCount: 0,
+        warnings: [],
+        omittedWarningCount: 0,
+        counts: {
+          totalLanes: 0,
+          inScopeLanes: 0,
+          untouchedLanes: 0,
+          keysInScope: 0,
+          movedKeys: 0,
+          unchangedKeys: 0,
+          holdsInScope: 0,
+          holdsChanged: 0,
+          collisions: 0,
+          errors: 1,
+          warnings: 0,
+        },
+        before: null,
+        after: null,
+        untouchedLaneIds: [],
+        lanes: [],
+        omittedLaneCount: 0,
+      })
+      return working
+    }
+    fail(
+      issue(
+        'remap-apply-failed',
+        `${commandPath}.operation`,
+        index,
+        'operation',
+        `remap-apply-failed: ${message}`,
+      ),
+    )
+  }
+  if (dryRun) {
+    affected.timeRemapDryRuns.push(buildTimeRemapDryRunSummary(plan!, command))
+    return working
+  }
+  if (!plan!.ok || plan!.nextClip === null) {
+    const first: TimeRemapIssue = plan!.errors[0] ?? {
+      code: 'remap-apply-failed',
+      message: `time remap refused for clip "${command.clipId}"`,
+    }
+    const code = mapTimeRemapIssueCode(first.code)
+    const field =
+      code === 'unknown-clip' ||
+      code === 'invalid-clip' ||
+      code === 'invalid-clip-fps'
+        ? 'clipId'
+        : code === 'invalid-time-remap-scope'
+          ? 'scope'
+          : 'operation'
+    fail(
+      issue(
+        code,
+        `${commandPath}.${field}`,
+        index,
+        field,
+        `${first.code}: ${first.message}`,
+      ),
+    )
+  }
+  const identity =
+    plan!.counts.movedKeys === 0 &&
+    plan!.counts.holdsChanged === 0 &&
+    plan!.before !== null &&
+    plan!.after !== null &&
+    plan!.before.endFrame === plan!.after.endFrame &&
+    plan!.before.fps === plan!.after.fps
+  if (identity) return working
+  let next: ProjectDocument
+  try {
+    next = applyTimeRemapPlan(working, plan!)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Cannot apply time remap'
+    if (message.startsWith('stale-plan')) {
+      fail(
+        issue(
+          'stale-plan',
+          `${commandPath}.operation`,
+          index,
+          'operation',
+          message,
+        ),
+      )
+    }
+    const prefix = message.split(':')[0] as TimeRemapIssueCode
+    if (prefix in TIME_REMAP_ISSUE_CODE_MAP || prefix === 'unknown-clip') {
+      fail(
+        issue(
+          mapTimeRemapIssueCode(prefix),
+          `${commandPath}.operation`,
+          index,
+          'operation',
+          message,
+        ),
+      )
+    }
+    fail(
+      issue(
+        'remap-apply-failed',
+        `${commandPath}.operation`,
+        index,
+        'operation',
+        `remap-apply-failed: ${message}`,
+      ),
+    )
+  }
+  recordAffected(affected, 'clip', command.clipId)
+  return next!
+}
+
+/** Defined patch fields of a lamp command, as a lampAuthoring patch. */
+function lampPatchFieldsOf(command: {
+  preset?: string
+  name?: string
+  enabled?: boolean
+  intensity?: number
+  color?: LampPatchInput['color']
+  range?: number
+  innerAngleDegrees?: number
+  outerAngleDegrees?: number
+  width?: number
+  height?: number
+  shadowEnabled?: boolean
+  shadowWeight?: number
+}): LampPatchInput {
+  const patch: LampPatchInput = {}
+  if (command.name !== undefined) patch.name = command.name
+  if (command.enabled !== undefined) patch.enabled = command.enabled
+  if (command.intensity !== undefined) patch.intensity = command.intensity
+  if (command.color !== undefined) patch.color = command.color
+  if (command.range !== undefined) patch.range = command.range
+  if (command.innerAngleDegrees !== undefined) {
+    patch.innerAngleDegrees = command.innerAngleDegrees
+  }
+  if (command.outerAngleDegrees !== undefined) {
+    patch.outerAngleDegrees = command.outerAngleDegrees
+  }
+  if (command.width !== undefined) patch.width = command.width
+  if (command.height !== undefined) patch.height = command.height
+  if (command.shadowEnabled !== undefined) patch.shadowEnabled = command.shadowEnabled
+  if (command.shadowWeight !== undefined) patch.shadowWeight = command.shadowWeight
+  return patch
+}
+
+function applyLampCore(
+  index: number,
+  commandPath: string,
+  field: string,
+  run: () => ProjectDocument,
+): ProjectDocument {
+  try {
+    return run()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Cannot edit lamp'
+    if (/unknown lamp/.test(message)) {
+      fail(issue('unknown-lamp', `${commandPath}.lampId`, index, 'lampId', message))
+    }
+    if (/unknown (parent )?node/.test(message)) {
+      fail(issue('unknown-node', `${commandPath}.${field}`, index, field, message))
+    }
+    if (/duplicate/.test(message)) {
+      fail(issue('duplicate-id', `${commandPath}.${field}`, index, field, message))
+    }
+    fail(issue('invalid-lamp', `${commandPath}.${field}`, index, field, message))
+  }
+}
+
+function requireLampExists(
+  working: ProjectDocument,
+  lampId: string,
+  commandPath: string,
+  index: number,
+): void {
+  if (!documentTypedLights(working).some((lamp) => lamp.id === lampId)) {
+    fail(
+      issue(
+        'unknown-lamp',
+        `${commandPath}.lampId`,
+        index,
+        'lampId',
+        `unknown lamp "${lampId}"`,
+      ),
+    )
+  }
+}
+
+function requireLampNodeExists(
+  working: ProjectDocument,
+  nodeId: string | null | undefined,
+  commandPath: string,
+  index: number,
+  field: string,
+): void {
+  if (nodeId === undefined || nodeId === null) return
+  if (findNode(working, nodeId) === undefined) {
+    fail(
+      issue(
+        'unknown-node',
+        `${commandPath}.${field}`,
+        index,
+        field,
+        `unknown node "${nodeId}"`,
+      ),
+    )
+  }
+}
+
+function applyCreateLamp(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-lamp' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const lampId =
+    command.lampId ?? nextTypedLightId(documentTypedLights(working), command.kind)
+  if (documentTypedLights(working).some((lamp) => lamp.id === lampId)) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.lampId`,
+        index,
+        'lampId',
+        `duplicate lamp id "${lampId}"`,
+      ),
+    )
+  }
+  requireLampNodeExists(working, command.parentNodeId, commandPath, index, 'parentNodeId')
+  requireLampNodeExists(working, command.aimTargetNodeId, commandPath, index, 'aimTargetNodeId')
+  const next = applyLampCore(index, commandPath, 'lampId', () =>
+    createLamp(working, {
+      ...lampPatchFieldsOf(command),
+      lampId,
+      kind: command.kind,
+      preset: command.preset as LampPatchPresetId | undefined,
+      parentNodeId: command.parentNodeId ?? null,
+      ...(command.position === undefined ? {} : { position: command.position }),
+      ...(command.rotation === undefined ? {} : { rotation: command.rotation }),
+      ...(command.aimTargetNodeId === undefined
+        ? {}
+        : { aimTargetNodeId: command.aimTargetNodeId }),
+      ...(command.aimOffset === undefined ? {} : { aimOffset: command.aimOffset }),
+      ...(command.preserveWorld === undefined
+        ? {}
+        : { preserveWorld: command.preserveWorld }),
+      ...(command.worldPosition === undefined
+        ? {}
+        : { worldPosition: command.worldPosition }),
+      ...(command.worldRotation === undefined
+        ? {}
+        : { worldRotation: command.worldRotation }),
+    }),
+  )
+  recordAffected(affected, 'lamp', lampId)
+  return next
+}
+
+function applyPatchLamp(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'patch-lamp' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  requireLampExists(working, command.lampId, commandPath, index)
+  requireLampNodeExists(working, command.aimTargetNodeId, commandPath, index, 'aimTargetNodeId')
+  const next = applyLampCore(index, commandPath, 'lampId', () =>
+    patchLamp(
+      working,
+      command.lampId,
+      {
+        ...lampPatchFieldsOf(command),
+        ...(command.aimTargetNodeId === undefined
+          ? {}
+          : { aimTargetNodeId: command.aimTargetNodeId }),
+        ...(command.aimOffset === undefined ? {} : { aimOffset: command.aimOffset }),
+        ...(command.position === undefined ? {} : { position: command.position }),
+        ...(command.rotation === undefined ? {} : { rotation: command.rotation }),
+      },
+      { preset: command.preset as LampPatchPresetId | undefined },
+    ),
+  )
+  if (next !== working) recordAffected(affected, 'lamp', command.lampId)
+  return next
+}
+
+function applyAttachLamp(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'attach-lamp' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  requireLampExists(working, command.lampId, commandPath, index)
+  requireLampNodeExists(working, command.parentNodeId, commandPath, index, 'parentNodeId')
+  const next = applyLampCore(index, commandPath, 'parentNodeId', () =>
+    attachLamp(working, command.lampId, command.parentNodeId, {
+      preserveWorld: command.preserveWorld,
+    }),
+  )
+  if (next !== working) recordAffected(affected, 'lamp', command.lampId)
+  return next
+}
+
+function applyAimLamp(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'aim-lamp' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  requireLampExists(working, command.lampId, commandPath, index)
+  requireLampNodeExists(working, command.aimTargetNodeId, commandPath, index, 'aimTargetNodeId')
+  const next = applyLampCore(index, commandPath, 'aimTargetNodeId', () =>
+    aimLamp(working, command.lampId, command.aimTargetNodeId, command.aimOffset),
+  )
+  if (next !== working) recordAffected(affected, 'lamp', command.lampId)
+  return next
+}
+
+function applyConvertLegacyLight(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'convert-legacy-light' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const kind = command.kind ?? 'point'
+  const lampId =
+    command.lampId ?? nextTypedLightId(documentTypedLights(working), kind)
+  if (documentTypedLights(working).some((lamp) => lamp.id === lampId)) {
+    fail(
+      issue(
+        'duplicate-id',
+        `${commandPath}.lampId`,
+        index,
+        'lampId',
+        `duplicate lamp id "${lampId}"`,
+      ),
+    )
+  }
+  requireLampNodeExists(working, command.parentNodeId, commandPath, index, 'parentNodeId')
+  requireLampNodeExists(working, command.aimTargetNodeId, commandPath, index, 'aimTargetNodeId')
+  const next = applyLampCore(index, commandPath, 'legacyId', () =>
+    convertLegacyLamp(working, command.legacyId, {
+      ...lampPatchFieldsOf(command),
+      lampId,
+      kind,
+      preset: command.preset as LampPatchPresetId | undefined,
+      parentNodeId: command.parentNodeId ?? null,
+      ...(command.position === undefined ? {} : { position: command.position }),
+      ...(command.rotation === undefined ? {} : { rotation: command.rotation }),
+      ...(command.aimTargetNodeId === undefined
+        ? {}
+        : { aimTargetNodeId: command.aimTargetNodeId }),
+      ...(command.aimOffset === undefined ? {} : { aimOffset: command.aimOffset }),
+      ...(command.preserveWorld === undefined
+        ? {}
+        : { preserveWorld: command.preserveWorld }),
+      ...(command.worldPosition === undefined
+        ? {}
+        : { worldPosition: command.worldPosition }),
+      ...(command.worldRotation === undefined
+        ? {}
+        : { worldRotation: command.worldRotation }),
+    }),
+  )
+  recordAffected(affected, 'lamp', lampId)
+  return next
+}
+
+function applyDeleteLamp(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-lamp' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  requireLampExists(working, command.lampId, commandPath, index)
+  const next = applyLampCore(index, commandPath, 'lampId', () =>
+    removeLamp(working, command.lampId),
+  )
+  recordAffected(affected, 'lamp', command.lampId)
+  return next
+}
+
+/* ------------------------------------------------------------------------
+ * M08/M09/M10 cinematic records (1.17 repair R1): route/constraint/rig
+ * create/modify/delete plus rig bake. Records normalize through the
+ * editor validators, then preflight against the working document
+ * (routes, subjects, cameras, clips, ownership) before any write, so a
+ * batch refuses whole with session revision pinning intact.
+ * ---------------------------------------------------------------------- */
+
+function cinematicFail(
+  code: EditDslIssueCode,
+  commandPath: string,
+  index: number,
+  field: string,
+  message: string,
+): never {
+  return fail(issue(code, `${commandPath}.${field}`, index, field, message))
+}
+
+function normalizeRouteForCommand(
+  raw: unknown,
+  commandPath: string,
+  index: number,
+  field: string,
+) {
+  try {
+    return normalizeBezierPathRecord(raw)
+  } catch (error) {
+    return cinematicFail(
+      'invalid-bezier-route',
+      commandPath,
+      index,
+      field,
+      error instanceof Error ? error.message : 'invalid bezier route record',
+    )
+  }
+}
+
+function requireRouteParentExists(
+  working: ProjectDocument,
+  route: { space: string; parentId?: string },
+  commandPath: string,
+  index: number,
+  field: string,
+): void {
+  if (route.space !== 'local' || route.parentId === undefined) return
+  if (findNode(working, route.parentId) === undefined) {
+    cinematicFail('unknown-node', commandPath, index, field, `unknown route parent node "${route.parentId}"`)
+  }
+}
+
+function applyCreateBezierRoute(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-bezier-route' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const route = normalizeRouteForCommand(command.route, commandPath, index, 'route')
+  if ((working.bezierRoutes ?? []).some((entry) => entry.id === route.id)) {
+    cinematicFail('duplicate-id', commandPath, index, 'route', `duplicate bezier route id "${route.id}"`)
+  }
+  requireRouteParentExists(working, route, commandPath, index, 'route.parentId')
+  recordAffected(affected, 'route', route.id)
+  return { ...working, bezierRoutes: [...(working.bezierRoutes ?? []), route] }
+}
+
+function applyModifyBezierRoute(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'modify-bezier-route' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const routes = working.bezierRoutes ?? []
+  const existingIndex = routes.findIndex((entry) => entry.id === command.routeId)
+  if (existingIndex < 0) {
+    cinematicFail('unknown-route', commandPath, index, 'routeId', `unknown bezier route "${command.routeId}"`)
+  }
+  const route = normalizeRouteForCommand(command.route, commandPath, index, 'route')
+  if (route.id !== command.routeId) {
+    cinematicFail('invalid-bezier-route', commandPath, index, 'route.id', 'route record id must equal routeId')
+  }
+  requireRouteParentExists(working, route, commandPath, index, 'route.parentId')
+  const nextRoutes = [...routes]
+  nextRoutes[existingIndex] = route
+  recordAffected(affected, 'route', route.id)
+  return { ...working, bezierRoutes: nextRoutes }
+}
+
+function applyDeleteBezierRoute(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-bezier-route' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const routes = working.bezierRoutes ?? []
+  if (!routes.some((entry) => entry.id === command.routeId)) {
+    cinematicFail('unknown-route', commandPath, index, 'routeId', `unknown bezier route "${command.routeId}"`)
+  }
+  const referrers: string[] = []
+  for (const constraint of working.pathConstraints ?? []) {
+    if (constraint.pathRouteId === command.routeId) {
+      referrers.push(`path constraint "${constraint.id}"`)
+    }
+  }
+  for (const rig of working.cameraRigs ?? []) {
+    const viaPosition = rig.position.kind === 'path' && rig.position.routeId === command.routeId
+    const viaAim = rig.aim.kind === 'path-tangent' && rig.aim.routeId === command.routeId
+    if (viaPosition || viaAim) referrers.push(`camera rig "${rig.id}"`)
+  }
+  if (referrers.length > 0) {
+    cinematicFail(
+      'route-in-use',
+      commandPath,
+      index,
+      'routeId',
+      `cannot delete bezier route "${command.routeId}": still referenced by ${referrers.join(', ')}`,
+    )
+  }
+  const kept = routes.filter((entry) => entry.id !== command.routeId)
+  recordAffected(affected, 'route', command.routeId)
+  const next: ProjectDocument = { ...working }
+  if (kept.length === 0) delete next.bezierRoutes
+  else next.bezierRoutes = kept
+  return next
+}
+
+function constraintErrorCode(error: PathConstraintError): EditDslIssueCode {
+  switch (error.code) {
+    case 'UNKNOWN_SUBJECT':
+    case 'UNKNOWN_TARGET_NODE':
+    case 'UNKNOWN_ANCHOR_PART':
+      return 'unknown-node'
+    case 'UNKNOWN_CLIP':
+      return 'unknown-clip'
+    case 'ROUTE_MISSING':
+      return 'unknown-route'
+    case 'DUPLICATE_CONSTRAINT_ID':
+    case 'DUPLICATE_SUBJECT':
+      return 'duplicate-id'
+    default:
+      return 'invalid-path-constraint'
+  }
+}
+
+function preflightConstraintList(
+  working: ProjectDocument,
+  records: readonly PathConstraintRecord[],
+  commandPath: string,
+  index: number,
+  field: string,
+): void {
+  try {
+    preflightPathConstraints(records, working, working.bezierRoutes ?? [])
+  } catch (error) {
+    if (error instanceof PathConstraintError) {
+      cinematicFail(constraintErrorCode(error), commandPath, index, field, `[${error.code}] ${error.message}`)
+    }
+    throw error
+  }
+}
+
+function normalizeConstraintForCommand(
+  raw: unknown,
+  commandPath: string,
+  index: number,
+  field: string,
+) {
+  try {
+    return normalizePathConstraintRecord(raw)
+  } catch (error) {
+    return cinematicFail(
+      'invalid-path-constraint',
+      commandPath,
+      index,
+      field,
+      error instanceof Error ? error.message : 'invalid path constraint record',
+    )
+  }
+}
+
+function applyCreatePathConstraint(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-path-constraint' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const constraint = normalizeConstraintForCommand(command.constraint, commandPath, index, 'constraint')
+  const existing = working.pathConstraints ?? []
+  if (existing.some((entry) => entry.id === constraint.id)) {
+    cinematicFail('duplicate-id', commandPath, index, 'constraint', `duplicate path constraint id "${constraint.id}"`)
+  }
+  preflightConstraintList(working, [...existing, constraint], commandPath, index, 'constraint')
+  recordAffected(affected, 'constraint', constraint.id)
+  return { ...working, pathConstraints: [...existing, constraint] }
+}
+
+function applyModifyPathConstraint(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'modify-path-constraint' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const existing = working.pathConstraints ?? []
+  const existingIndex = existing.findIndex((entry) => entry.id === command.constraintId)
+  if (existingIndex < 0) {
+    cinematicFail('unknown-constraint', commandPath, index, 'constraintId', `unknown path constraint "${command.constraintId}"`)
+  }
+  const constraint = normalizeConstraintForCommand(command.constraint, commandPath, index, 'constraint')
+  if (constraint.id !== command.constraintId) {
+    cinematicFail('invalid-path-constraint', commandPath, index, 'constraint.id', 'constraint record id must equal constraintId')
+  }
+  const nextRecords = [...existing]
+  nextRecords[existingIndex] = constraint
+  preflightConstraintList(working, nextRecords, commandPath, index, 'constraint')
+  recordAffected(affected, 'constraint', constraint.id)
+  return { ...working, pathConstraints: nextRecords }
+}
+
+function applyDeletePathConstraint(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-path-constraint' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const existing = working.pathConstraints ?? []
+  if (!existing.some((entry) => entry.id === command.constraintId)) {
+    cinematicFail('unknown-constraint', commandPath, index, 'constraintId', `unknown path constraint "${command.constraintId}"`)
+  }
+  const kept = existing.filter((entry) => entry.id !== command.constraintId)
+  recordAffected(affected, 'constraint', command.constraintId)
+  const next: ProjectDocument = { ...working }
+  if (kept.length === 0) delete next.pathConstraints
+  else next.pathConstraints = kept
+  return next
+}
+
+function rigErrorCode(error: CameraRigError): EditDslIssueCode {
+  switch (error.code) {
+    case 'RIG_UNKNOWN_CAMERA':
+      return 'unknown-camera'
+    case 'RIG_UNKNOWN_CLIP':
+      return 'unknown-clip'
+    case 'RIG_UNKNOWN_ROUTE':
+      return 'unknown-route'
+    case 'RIG_UNKNOWN_SUBJECT':
+    case 'RIG_UNKNOWN_NODE':
+      return 'unknown-node'
+    case 'RIG_DUPLICATE_ID':
+    case 'RIG_DUPLICATE_OWNER':
+      return 'duplicate-id'
+    default:
+      return 'invalid-camera-rig'
+  }
+}
+
+function preflightRigList(
+  working: ProjectDocument,
+  records: readonly CameraRigRecord[],
+  commandPath: string,
+  index: number,
+  field: string,
+): void {
+  try {
+    preflightCameraRigs(working, records, { routes: working.bezierRoutes ?? [] })
+  } catch (error) {
+    if (error instanceof CameraRigError) {
+      cinematicFail(rigErrorCode(error), commandPath, index, field, `[${error.code}] ${error.message}`)
+    }
+    throw error
+  }
+}
+
+function normalizeRigForCommand(
+  raw: unknown,
+  commandPath: string,
+  index: number,
+  field: string,
+) {
+  try {
+    return normalizeCameraRigRecord(raw)
+  } catch (error) {
+    return cinematicFail(
+      'invalid-camera-rig',
+      commandPath,
+      index,
+      field,
+      error instanceof Error ? error.message : 'invalid camera rig record',
+    )
+  }
+}
+
+function applyCreateCameraRig(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-camera-rig' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const rig = normalizeRigForCommand(command.rig, commandPath, index, 'rig')
+  const existing = working.cameraRigs ?? []
+  if (existing.some((entry) => entry.id === rig.id)) {
+    cinematicFail('duplicate-id', commandPath, index, 'rig', `duplicate camera rig id "${rig.id}"`)
+  }
+  preflightRigList(working, [...existing, rig], commandPath, index, 'rig')
+  recordAffected(affected, 'rig', rig.id)
+  return { ...working, cameraRigs: [...existing, rig] }
+}
+
+function applyModifyCameraRig(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'modify-camera-rig' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const existing = working.cameraRigs ?? []
+  const existingIndex = existing.findIndex((entry) => entry.id === command.rigId)
+  if (existingIndex < 0) {
+    cinematicFail('unknown-rig', commandPath, index, 'rigId', `unknown camera rig "${command.rigId}"`)
+  }
+  const rig = normalizeRigForCommand(command.rig, commandPath, index, 'rig')
+  if (rig.id !== command.rigId) {
+    cinematicFail('invalid-camera-rig', commandPath, index, 'rig.id', 'rig record id must equal rigId')
+  }
+  const nextRecords = [...existing]
+  nextRecords[existingIndex] = rig
+  preflightRigList(working, nextRecords, commandPath, index, 'rig')
+  recordAffected(affected, 'rig', rig.id)
+  return { ...working, cameraRigs: nextRecords }
+}
+
+function applyDeleteCameraRig(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'delete-camera-rig' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const existing = working.cameraRigs ?? []
+  if (!existing.some((entry) => entry.id === command.rigId)) {
+    cinematicFail('unknown-rig', commandPath, index, 'rigId', `unknown camera rig "${command.rigId}"`)
+  }
+  const kept = existing.filter((entry) => entry.id !== command.rigId)
+  recordAffected(affected, 'rig', command.rigId)
+  const next: ProjectDocument = { ...working }
+  if (kept.length === 0) delete next.cameraRigs
+  else next.cameraRigs = kept
+  return next
+}
+
+function applyBakeCameraRig(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bake-camera-rig' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const rig = (working.cameraRigs ?? []).find((entry) => entry.id === command.rigId)
+  if (rig === undefined) {
+    cinematicFail('unknown-rig', commandPath, index, 'rigId', `unknown camera rig "${command.rigId}"`)
+  }
+  const clipId = command.clipId ?? rig!.clipId
+  if (clipId === undefined) {
+    cinematicFail('unknown-clip', commandPath, index, 'clipId', `bake-camera-rig requires clipId for unscoped rig "${command.rigId}"`)
+  }
+  const clip = working.clips.find((candidate) => candidate.id === clipId)
+  if (clip === undefined) {
+    cinematicFail('unknown-clip', commandPath, index, 'clipId', `unknown clip "${clipId}"`)
+  }
+  try {
+    const next = applyCameraRigBake(working, rig!, clip!, {
+      confirmReplace: command.confirmReplace === true,
+      routes: working.bezierRoutes ?? [],
+      pathConstraints: working.pathConstraints ?? [],
+    })
+    recordAffected(affected, 'rig', rig!.id)
+    recordAffected(affected, 'clip', clip!.id)
+    recordAffected(affected, 'camera', rig!.cameraId)
+    return next
+  } catch (error) {
+    if (error instanceof CameraRigError) {
+      return cinematicFail('invalid-camera-rig', commandPath, index, 'rigId', `[${error.code}] ${error.message}`)
+    }
+    throw error
+  }
+}
+
+/** Bounded sampled readback of typed lamps (R04 `lamps` query). */
+function inspectLamps(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'lamps' }>,
+): LampInspectionResult {
+  try {
+    const inspection = buildLampInspection(document, {
+      ...(query.clipId === undefined ? {} : { clipId: query.clipId }),
+      ...(query.frame === undefined ? {} : { frame: query.frame }),
+      ...(query.lampId === undefined ? {} : { lampId: query.lampId }),
+    })
+    return {
+      kind: 'lamps',
+      revision,
+      frame: inspection.frame,
+      clipId: inspection.clipId,
+      items: inspection.rows.map((row) => ({ ...row })),
+      totalCount: inspection.totalCount,
+      legacyPointCount: inspection.legacyPointCount,
+      localSlotsUsed: inspection.localSlotsUsed,
+      localSlotCapacity: inspection.localSlotCapacity,
+      directionalSlotsUsed: inspection.directionalSlotsUsed,
+      diagnostics: inspection.diagnostics.map((diagnostic) => ({ ...diagnostic })),
+      diagnosticsTruncated: inspection.diagnosticsTruncated,
+      orderedFogDensity: inspection.orderedFogDensity,
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Cannot inspect lamps'
+    if (/unknown lamp/.test(message)) {
+      failInspection('unknown-lamp', message)
+    }
+    if (/unknown clip/.test(message)) {
+      failInspection('unknown-clip', message)
+    }
+    failInspection('invalid-arguments', message)
+  }
+}
+
+const MAX_PROPERTY_KEYS_QUERY_KEYS = 4096
+
+function inspectPropertyKeys(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'property-keys' }>,
+): PropertyKeysInspectionResult {
+  const clip = document.clips.find((c) => c.id === query.clipId)
+  if (clip === undefined) {
+    failInspection('unknown-clip', `unknown clip "${query.clipId}"`)
+  }
+  const found = clip!
+  if (query.frame !== undefined && query.frame > found.endFrame) {
+    failInspection('invalid-arguments', `frame ${query.frame} is outside clip "${found.id}" ending at ${found.endFrame}`)
+  }
+  const lanes = listPropertyTracks(document, found.id).filter(
+    (lane) =>
+      (query.targetKind === undefined || lane.targetKind === query.targetKind) &&
+      (query.targetId === undefined || lane.targetId === query.targetId) &&
+      (query.property === undefined || lane.property === query.property),
+  )
+  const items: PropertyKeysLaneRow[] = []
+  let keyBudget = MAX_PROPERTY_KEYS_QUERY_KEYS
+  let truncated = false
+  for (const lane of lanes) {
+    if (keyBudget <= 0) {
+      truncated = true
+      break
+    }
+    const selector = { targetKind: lane.targetKind, targetId: lane.targetId, property: lane.property }
+    let descriptor: PropertyDescriptor | undefined
+    let restValue: PropertyKeysLaneRow['restValue'] = null
+    let consumerPartIds: string[] = []
+    let effective: PropertyKeysLaneRow['effective'] = null
+    try {
+      if (lane.targetKind === 'light') {
+        // R04: light lanes resolve against the R02 registry; the
+        // generic reader only knows node/material descriptors.
+        descriptor = propertyDescriptorFor(
+          'light',
+          lane.property,
+          LIGHT_PROPERTY_REGISTRY,
+        )
+        restValue = lightPropertyRestValue(
+          document,
+          lane.targetId,
+          lane.property,
+        ) as PropertyKeysLaneRow['restValue']
+        if (query.frame !== undefined) {
+          const tracks = resolvePropertyTracks(document, found, {
+            registry: LIGHT_PROPERTY_REGISTRY,
+            targetExists: (targetKind, targetId) =>
+              targetKind === 'light' &&
+              documentTypedLights(document).some((lamp) => lamp.id === targetId),
+          })
+          const overlay = samplePropertyTracks(tracks, query.frame)
+          const sampled = overlayPropertyValue(
+            overlay,
+            'light',
+            lane.targetId,
+            lane.property,
+          )
+          const frames = lane.keys.map((key) => key.frame)
+          effective = {
+            frame: query.frame,
+            value: (sampled ?? restValue) as PropertyCommandValue | null,
+            source: sampled === undefined ? 'rest' : 'key',
+            clamped:
+              frames.length > 0 &&
+              (query.frame < Math.min(...frames) ||
+                query.frame > Math.max(...frames)),
+          }
+        }
+      } else {
+        const readback =
+          query.frame === undefined
+            ? null
+            : readPropertyValue(document, found.id, selector, query.frame, {
+                registry: LIGHT_PROPERTY_REGISTRY,
+                targetExists: (targetKind, targetId) =>
+                  targetKind === 'light' &&
+                  documentTypedLights(document).some((lamp) => lamp.id === targetId),
+              })
+        descriptor = propertyDescriptorFor(lane.targetKind, lane.property)
+        restValue = (readback?.restValue ?? null) as PropertyKeysLaneRow['restValue']
+        consumerPartIds = [...(readback?.consumerPartIds ?? [])]
+        if (readback !== null) {
+          effective = {
+            frame: readback.frame,
+            value: readback.effectiveValue as PropertyCommandValue | null,
+            source: readback.source,
+            clamped: readback.clamped,
+          }
+        }
+      }
+    } catch {
+      // A lane whose target was deleted after authoring still lists its
+      // authored keys; readback fields stay null instead of failing the page.
+      descriptor =
+        lane.targetKind === 'light'
+          ? propertyDescriptorFor('light', lane.property, LIGHT_PROPERTY_REGISTRY)
+          : propertyDescriptorFor(lane.targetKind, lane.property)
+    }
+    const keys = lane.keys.slice(0, keyBudget).map((key) => ({
+      frame: key.frame,
+      value: key.value as never,
+      ...(key.easing === undefined ? {} : { easing: key.easing }),
+    }))
+    if (keys.length < lane.keys.length) truncated = true
+    keyBudget -= keys.length
+    items.push({
+      targetKind: lane.targetKind as PropertyKeysLaneRow['targetKind'],
+      targetId: lane.targetId,
+      property: lane.property,
+      valueKind: descriptor?.valueKind ?? 'unknown',
+      interpolation: descriptor?.interpolation ?? 'unknown',
+      overlayDestination: descriptor?.overlayDestination ?? 'unknown',
+      sharedScope: descriptor?.sharedScope ?? false,
+      consumerPartIds,
+      keys,
+      restValue,
+      effective,
+    })
+  }
+  return {
+    kind: 'property-keys',
+    revision,
+    clipId: found.id,
+    endFrame: found.endFrame,
+    fps: resolveClipFps(found),
+    items,
+    totalLaneCount: (found.propertyTracks ?? []).length,
+    truncated,
+  }
+}
+
+/**
+ * Paged shot-region + marker readback for one clip (M05). Shot rows are
+ * the half-open regions derived from the camera-cut lane (persisted shot
+ * id/name/group and camera selection exactly as stored on each cut),
+ * followed by marker rows in frame order, ids included; one shared
+ * cursor pages the combined stream at the inspection page cap.
+ */
+function inspectShotRegions(
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'shot-regions' }>,
+): ShotRegionsInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  const clip = resolveSpatialClip(document, query.clipId)
+  const shots = deriveShotRegions(clip).map<ShotRegionsInspectionItem>((region) => ({
+    type: 'shot',
+    shotId: region.shotId,
+    derivedId: region.derivedId,
+    index: region.index,
+    name: region.name,
+    groupId: region.groupId,
+    cameraId: region.cameraId,
+    startFrame: region.startFrame,
+    endFrameExclusive: region.endFrameExclusive,
+    implicit: region.implicit,
+    empty: region.empty,
+  }))
+  const markers = [...(clip.markers ?? [])]
+    .sort((a, b) => a.frame - b.frame || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map<ShotRegionsInspectionItem>((marker) => ({
+      type: 'marker',
+      id: marker.id,
+      name: marker.name,
+      frame: marker.frame,
+    }))
+  const rows = [...shots, ...markers]
+  const offset = pageOffset(query.cursor, rows.length)
+  const items = rows.slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
+  const nextOffset = offset + items.length
+  return {
+    kind: 'shot-regions',
+    revision,
+    clipId: clip.id,
+    endFrame: clip.endFrame,
+    fps: resolveClipFps(clip),
+    items,
+    totalShotCount: shots.length,
+    totalMarkerCount: markers.length,
+    nextCursor: nextOffset < rows.length ? { revision, offset: nextOffset } : null,
+  }
 }
 
 /**
@@ -25643,7 +27565,14 @@ function conformWorldMatrixSingular(matrix: THREE.Matrix4): boolean {
  * `invalid-topology`, and the source-count x target-triangles work
  * preflights the cumulative modifier-work cap before any ray runs.
  * Any missed vertex rejects `no-hit` on targetPartId before
- * anything is published (positions and paint untouched). Topology,
+ * anything is published (positions and paint untouched). The G4
+ * fields ride the same staged pass: `normalOffset` shifts each hit
+ * along its triangle normal, `frontFacingOnly` rejects a nearer
+ * back-facing hit as `back-facing-hit` on targetPartId (no tunneling
+ * to a farther front layer), and `anchorTriangleIndex` requires the
+ * saved anchor triangle to win (`anchor-changed` on
+ * anchorTriangleIndex) — none of these collapse into the generic
+ * collapsed-geometry report. Topology,
  * face ids, UV order, paint, materials, transforms, pivots and
  * parents are preserved — only source part-local positions change.
  * A face whose Newell normal collapses or inverts against its
@@ -25727,6 +27656,45 @@ function applyConformPart(
         index,
         'maxDistance',
         maxDistanceFound.message,
+      ),
+    )
+  }
+  if (command.normalOffset !== undefined) {
+    const found = validateConformNormalOffset(command.normalOffset)
+    if (found) {
+      fail(
+        issue(
+          'invalid-normal-offset',
+          `${commandPath}.normalOffset`,
+          index,
+          'normalOffset',
+          found.message,
+        ),
+      )
+    }
+  }
+  if (command.anchorTriangleIndex !== undefined) {
+    const found = validateConformAnchorTriangleIndex(command.anchorTriangleIndex)
+    if (found) {
+      fail(
+        issue(
+          'invalid-anchor-triangle',
+          `${commandPath}.anchorTriangleIndex`,
+          index,
+          'anchorTriangleIndex',
+          found.message,
+        ),
+      )
+    }
+  }
+  if (command.frontFacingOnly !== undefined && typeof command.frontFacingOnly !== 'boolean') {
+    fail(
+      issue(
+        'invalid-front-facing',
+        `${commandPath}.frontFacingOnly`,
+        index,
+        'frontFacingOnly',
+        'frontFacingOnly must be a boolean when set',
       ),
     )
   }
@@ -25879,6 +27847,13 @@ function applyConformPart(
         axis: command.axis,
         direction: command.direction,
         maxDistance: command.maxDistance,
+        ...(command.normalOffset === undefined ? {} : { normalOffset: command.normalOffset }),
+        ...(command.anchorTriangleIndex === undefined
+          ? {}
+          : { anchorTriangleIndex: command.anchorTriangleIndex }),
+        ...(command.frontFacingOnly === undefined
+          ? {}
+          : { frontFacingOnly: command.frontFacingOnly }),
       },
     )
   } catch (error) {
@@ -25910,6 +27885,63 @@ function applyConformPart(
             `${commandPath}.targetPartId`,
             index,
             'targetPartId',
+            error.message,
+          ),
+        )
+      }
+      // G4 gates map to their own codes/fields — never the generic
+      // collapsed-geometry fallthrough below.
+      if (error.code === 'back-facing-hit') {
+        fail(
+          issue(
+            'back-facing-hit',
+            `${commandPath}.targetPartId`,
+            index,
+            'targetPartId',
+            error.message,
+          ),
+        )
+      }
+      if (error.code === 'anchor-changed') {
+        fail(
+          issue(
+            'anchor-changed',
+            `${commandPath}.anchorTriangleIndex`,
+            index,
+            'anchorTriangleIndex',
+            error.message,
+          ),
+        )
+      }
+      if (error.code === 'invalid-normal-offset') {
+        fail(
+          issue(
+            'invalid-normal-offset',
+            `${commandPath}.normalOffset`,
+            index,
+            'normalOffset',
+            error.message,
+          ),
+        )
+      }
+      if (error.code === 'invalid-anchor-triangle') {
+        fail(
+          issue(
+            'invalid-anchor-triangle',
+            `${commandPath}.anchorTriangleIndex`,
+            index,
+            'anchorTriangleIndex',
+            error.message,
+          ),
+        )
+      }
+      if (error.code === 'invalid-front-facing') {
+        fail(
+          issue(
+            'invalid-front-facing',
+            `${commandPath}.frontFacingOnly`,
+            index,
+            'frontFacingOnly',
             error.message,
           ),
         )
@@ -25969,6 +28001,256 @@ function applyConformPart(
     recordAffected(affected, 'face', faceId)
   }
   return next
+}
+
+/* ------------------------------------------------------------------ */
+/* G4 curved armor: document snapshot/affine building and reflow.      */
+/* Bindings persist as `curved-armor` procedural recipe records; the   */
+/* pure planner (`curvedArmorBinding.ts`) owns geometry, this section  */
+/* owns document plumbing. Applying a reflow publishes child          */
+/* transforms plus updated binding baselines as one document, which a */
+/* session applies as exactly one undo step.                          */
+/* ------------------------------------------------------------------ */
+
+/** Options shared by the document-level curved-armor helpers. */
+export interface CurvedArmorDocumentReflowOptions {
+  manualEditPolicy?: CurvedArmorManualEditPolicy
+}
+
+function armorAffineFromMatrix4(matrix: THREE.Matrix4): ArmorAffine {
+  const e = matrix.elements
+  return {
+    linear: [e[0], e[4], e[8], e[1], e[5], e[9], e[2], e[6], e[10]],
+    translation: { x: e[12], y: e[13], z: e[14] },
+  }
+}
+
+function armorMissing(code: string, path: string, message: string, bindingId?: string): never {
+  throw new CurvedArmorError({ code, path, message }, bindingId)
+}
+
+/**
+ * Build the planner's support snapshot for one document part: every
+ * mesh face becomes a facet in part-local space; painted faces
+ * (`textureId !== null`) are flagged, and faces with fewer than three
+ * corners or repeated corners are marked non-manifold-safe so the
+ * planner's unsafe-painted-topology gate can reject them.
+ */
+export function buildCurvedArmorSupportSnapshot(
+  document: ProjectDocument,
+  supportId: string,
+): ArmorSupportSnapshot {
+  const part = document.parts.find((candidate) => candidate.id === supportId)
+  if (part === undefined) {
+    armorMissing('missing-support', 'supportId', `no part "${supportId}" to snapshot as a curved-armor support`)
+  }
+  const positionsById = new Map<string, { x: number; y: number; z: number }>()
+  for (const vertex of part!.mesh.vertices) {
+    if (!positionsById.has(vertex.id)) positionsById.set(vertex.id, vertex.position)
+  }
+  const facets = part!.mesh.faces.map((face) => {
+    const positions = face.vertexIds.map((vertexId) => {
+      const position = positionsById.get(vertexId)
+      if (position === undefined) {
+        armorMissing(
+          'invalid-topology',
+          'facet',
+          `support part "${supportId}" face "${face.id}" references unknown vertex "${vertexId}"`,
+        )
+      }
+      return { x: position!.x, y: position!.y, z: position!.z }
+    })
+    const manifoldSafe =
+      face.vertexIds.length >= 3 && new Set(face.vertexIds).size === face.vertexIds.length
+    return {
+      faceId: face.id,
+      vertexIds: [...face.vertexIds],
+      positions,
+      ...(face.textureId !== null ? { painted: true } : {}),
+      ...(manifoldSafe ? {} : { manifoldSafe: false }),
+    }
+  })
+  return { supportId, facets }
+}
+
+/** All persisted curved-armor bindings of a document, in recipe order. */
+export function curvedArmorBindingsFromDocument(
+  document: ProjectDocument,
+): CurvedArmorBinding[] {
+  const bindings: CurvedArmorBinding[] = []
+  for (const recipe of document.recipes ?? []) {
+    if (recipe.kind === 'curved-armor') {
+      bindings.push(...recipe.params.bindings)
+    }
+  }
+  return bindings
+}
+
+/**
+ * Assemble the planner input for a document: bindings from its
+ * `curved-armor` recipes, support snapshots and world affines from
+ * the parts' parent chains, and current child placements from the
+ * child parts' stored transforms (the drift evidence). Throws
+ * {@link CurvedArmorError} for missing supports/children before any
+ * geometry runs.
+ */
+export function buildCurvedArmorReflowInput(
+  document: ProjectDocument,
+  options: CurvedArmorDocumentReflowOptions = {},
+): CurvedArmorReflowInput {
+  const bindings = curvedArmorBindingsFromDocument(document)
+  const supports: ArmorSupportSnapshot[] = []
+  const supportWorldById = new Map<string, ArmorAffine>()
+  for (const supportId of [...new Set(bindings.map((binding) => binding.supportId))]) {
+    supports.push(buildCurvedArmorSupportSnapshot(document, supportId))
+    const supportPart = document.parts.find((candidate) => candidate.id === supportId)!
+    supportWorldById.set(
+      supportId,
+      armorAffineFromMatrix4(createPartWorldMatrix(supportPart, document)),
+    )
+  }
+  const childParentWorldByChildId = new Map<string, ArmorAffine>()
+  const currentChildPlacements = new Map<string, ArmorChildPlacement>()
+  for (const binding of bindings) {
+    const child = document.parts.find((candidate) => candidate.id === binding.childId)
+    if (child === undefined) {
+      armorMissing(
+        'missing-child',
+        'childId',
+        `bound child part "${binding.childId}" is missing from the document`,
+        binding.id,
+      )
+    }
+    childParentWorldByChildId.set(
+      binding.childId,
+      armorAffineFromMatrix4(createParentWorldMatrix(child!, document)),
+    )
+    const baseline = binding.lastGeneratedPlacement
+    currentChildPlacements.set(binding.childId, {
+      childId: binding.childId,
+      bindingId: binding.id,
+      position: { ...child!.position },
+      rotation: { ...child!.rotation },
+      scale: { ...child!.scale },
+      supportPoint: baseline ? { ...baseline.supportPoint } : { ...child!.position },
+      worldPoint: baseline ? { ...baseline.worldPoint } : { ...child!.position },
+      tangent: baseline ? { ...baseline.tangent } : { x: 1, y: 0, z: 0 },
+      normal: baseline ? { ...baseline.normal } : { x: 0, y: 1, z: 0 },
+      bitangent: baseline ? { ...baseline.bitangent } : { x: 0, y: 0, z: 1 },
+      facetId: baseline?.facetId ?? '',
+      clearance: baseline?.clearance ?? binding.clearance + binding.offset.y,
+      ...(baseline?.thetaUnwrapped === undefined ? {} : { thetaUnwrapped: baseline.thetaUnwrapped }),
+    })
+  }
+  return {
+    bindings,
+    supports,
+    supportWorldById,
+    childParentWorldByChildId,
+    currentChildPlacements,
+    ...(options.manualEditPolicy === undefined
+      ? {}
+      : { manualEditPolicy: options.manualEditPolicy }),
+  }
+}
+
+function curvedArmorDocumentAfterPlan(
+  document: ProjectDocument,
+  plan: CurvedArmorReflowPlan,
+): ProjectDocument {
+  const placementByChildId = new Map(
+    plan.placements.map((placement) => [placement.childId, placement] as const),
+  )
+  const nextBindingById = new Map(
+    plan.nextBindings.map((binding) => [binding.id, binding] as const),
+  )
+  const parts = document.parts.map((part) => {
+    const placement = placementByChildId.get(part.id)
+    if (placement === undefined) return part
+    return {
+      ...part,
+      position: { ...placement.position },
+      rotation: { ...placement.rotation },
+      scale: { ...placement.scale },
+    }
+  })
+  const recipes = (document.recipes ?? []).map((recipe) => {
+    if (recipe.kind !== 'curved-armor') return recipe
+    const bindings = recipe.params.bindings.map(
+      (binding) => nextBindingById.get(binding.id) ?? binding,
+    )
+    const nextRecipe: CurvedArmorRecipeRecord = {
+      kind: 'curved-armor',
+      version: recipe.version,
+      params: { bindings },
+      ownership: {
+        supportIds: [...new Set(bindings.map((binding) => binding.supportId))].sort(),
+        childIds: bindings.map((binding) => binding.childId),
+      },
+      signature: plan.digest,
+    }
+    return nextRecipe
+  })
+  return { ...document, parts, recipes }
+}
+
+/**
+ * Plan a curved-armor reflow against a document (preflight and apply
+ * share this core). Returns the planner plan plus the next document
+ * with child transforms and binding baselines/signatures updated.
+ * Throws {@link CurvedArmorError} atomically on any rejection.
+ */
+export function planCurvedArmorReflowForDocument(
+  document: ProjectDocument,
+  options: CurvedArmorDocumentReflowOptions = {},
+): { plan: CurvedArmorReflowPlan; document: ProjectDocument } {
+  const input = buildCurvedArmorReflowInput(document, options)
+  const plan = planCurvedArmorReflow(input)
+  return { plan, document: curvedArmorDocumentAfterPlan(document, plan) }
+}
+
+/**
+ * Preflight a document reflow: identical digest/placements to
+ * {@link planCurvedArmorReflowForDocument} on success, identical
+ * stable code on failure. Never throws for plan rejections.
+ */
+export function preflightCurvedArmorReflowForDocument(
+  document: ProjectDocument,
+  options: CurvedArmorDocumentReflowOptions = {},
+): CurvedArmorPreflightResult {
+  try {
+    const input = buildCurvedArmorReflowInput(document, options)
+    return preflightCurvedArmorReflow(input)
+  } catch (error) {
+    if (error instanceof CurvedArmorError) {
+      return {
+        ok: false,
+        code: error.code,
+        path: error.path,
+        message: error.message,
+        ...(error.bindingId === undefined ? {} : { bindingId: error.bindingId }),
+      }
+    }
+    throw error
+  }
+}
+
+/**
+ * Apply a document reflow through a session as exactly one edit
+ * (one undo step): child transforms and updated recipe baselines
+ * publish together. Returns the plan; throws {@link CurvedArmorError}
+ * atomically (session untouched) on any rejection.
+ */
+export function applyCurvedArmorReflow(
+  session: {
+    document: ProjectDocument
+    apply: (edit: (document: ProjectDocument) => ProjectDocument, label?: string) => boolean
+  },
+  options: CurvedArmorDocumentReflowOptions = {},
+): CurvedArmorReflowPlan {
+  const { plan, document: next } = planCurvedArmorReflowForDocument(session.document, options)
+  session.apply(() => next, plan.transaction.undoLabel)
+  return plan
 }
 
 /**
@@ -29420,6 +31702,18 @@ function linkedInstanceGuard(
     case 'delete-key':
       checkNode(command.nodeId, 'nodeId', true)
       return
+    case 'set-property-key':
+    case 'replace-property-keys':
+    case 'delete-property-key':
+    case 'delete-property-track':
+      // Node visibility lanes mirror set-key (root allowed); material lanes
+      // address no node, so the linked-instance guard does not apply.
+      if (command.targetKind === 'node') checkNode(command.targetId, 'targetId', true)
+      return
+    case 'remap-clip-time':
+      // Clip-global retiming addresses no single node; lane locks and
+      // collisions are the planner's native refusals (see applyRemapClipTime).
+      return
     case 'delete-part': {
       const rootId = descendantRoot.get(command.partId)
       if (rootId !== undefined) reject(command.partId, 'partId', rootId)
@@ -31058,6 +33352,48 @@ function applyPlannedCommand(
       return applyMoveKey(working, command, index, affected)
     case 'delete-key':
       return applyDeleteKey(working, command, index, affected)
+    case 'set-property-key':
+      return applySetPropertyKey(working, command, index, affected)
+    case 'replace-property-keys':
+      return applyReplacePropertyKeys(working, command, index, affected)
+    case 'delete-property-key':
+      return applyDeletePropertyKey(working, command, index, affected)
+    case 'delete-property-track':
+      return applyDeletePropertyTrack(working, command, index, affected)
+    case 'remap-clip-time':
+      return applyRemapClipTime(working, command, index, affected)
+    case 'create-lamp':
+      return applyCreateLamp(working, command, index, affected)
+    case 'create-bezier-route':
+      return applyCreateBezierRoute(working, command, index, affected)
+    case 'modify-bezier-route':
+      return applyModifyBezierRoute(working, command, index, affected)
+    case 'delete-bezier-route':
+      return applyDeleteBezierRoute(working, command, index, affected)
+    case 'create-path-constraint':
+      return applyCreatePathConstraint(working, command, index, affected)
+    case 'modify-path-constraint':
+      return applyModifyPathConstraint(working, command, index, affected)
+    case 'delete-path-constraint':
+      return applyDeletePathConstraint(working, command, index, affected)
+    case 'create-camera-rig':
+      return applyCreateCameraRig(working, command, index, affected)
+    case 'modify-camera-rig':
+      return applyModifyCameraRig(working, command, index, affected)
+    case 'delete-camera-rig':
+      return applyDeleteCameraRig(working, command, index, affected)
+    case 'bake-camera-rig':
+      return applyBakeCameraRig(working, command, index, affected)
+    case 'patch-lamp':
+      return applyPatchLamp(working, command, index, affected)
+    case 'attach-lamp':
+      return applyAttachLamp(working, command, index, affected)
+    case 'aim-lamp':
+      return applyAimLamp(working, command, index, affected)
+    case 'convert-legacy-light':
+      return applyConvertLegacyLight(working, command, index, affected)
+    case 'delete-lamp':
+      return applyDeleteLamp(working, command, index, affected)
     case 'make-face-paintable':
       return applyMakeFacePaintable(working, command, index, viewState, affected)
     case 'draw-face-shape':
@@ -31435,12 +33771,17 @@ function newMutableAffected(): MutableAffected {
   return {
     partIds: new Set<string>(),
     faceIds: new Set<string>(),
+    lampIds: new Set<string>(),
+    routeIds: new Set<string>(),
+    constraintIds: new Set<string>(),
+    rigIds: new Set<string>(),
     groupIds: new Set<string>(),
     clipIds: new Set<string>(),
     textureIds: new Set<string>(),
     materialIds: new Set<string>(),
     cameraIds: new Set<string>(),
     cameraEdits: [],
+    timeRemapDryRuns: [],
     vertexIds: new Set<string>(),
     sharedRigChanged: false,
     expansion: { generatedParts: 0, generatedFaces: 0, generatedVertices: 0 },
@@ -31490,6 +33831,10 @@ function finishPlannedBatch(
       ...(affected.paletteSkips ? { paletteSkips: affected.paletteSkips } : {}),
       partIds: [...affected.partIds],
       faceIds: [...affected.faceIds],
+      lampIds: [...affected.lampIds],
+      routeIds: [...affected.routeIds],
+      constraintIds: [...affected.constraintIds],
+      rigIds: [...affected.rigIds],
       groupIds: [...affected.groupIds],
       clipIds: [...affected.clipIds],
       textureIds: [...affected.textureIds],
@@ -31501,6 +33846,7 @@ function finishPlannedBatch(
     },
     expansion: { ...affected.expansion },
     modifierWork: affected.modifierWork,
+    timeRemapDryRuns: [...affected.timeRemapDryRuns],
   }
 }
 
@@ -32151,6 +34497,26 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'set-key',
   'move-key',
   'delete-key',
+  'set-property-key',
+  'replace-property-keys',
+  'delete-property-key',
+  'delete-property-track',
+  'create-lamp',
+  'patch-lamp',
+  'attach-lamp',
+  'aim-lamp',
+  'convert-legacy-light',
+  'delete-lamp',
+  'create-bezier-route',
+  'modify-bezier-route',
+  'delete-bezier-route',
+  'create-path-constraint',
+  'modify-path-constraint',
+  'delete-path-constraint',
+  'create-camera-rig',
+  'modify-camera-rig',
+  'delete-camera-rig',
+  'bake-camera-rig',
   'animate-rotation',
   'animate-orbit',
   'animate-oscillate',
@@ -32540,6 +34906,12 @@ export function createLiveEditorApi(
   options: LiveEditorApiOptions,
 ): LiveEditorApi {
   const { session, getSelection, getPartViewState } = options
+
+  // G3 scoped-diagnostics (phase 2b): session-owned caches shared by the
+  // fragile and posed stages across runs. Keys pin revision + camera
+  // inputs, so edits/camera changes miss by construction; never global.
+  const diagnosticsExposureCache = createDiagnosticsExposureCache()
+  const diagnosticsPosedCache = createPosedSurfaceEvidenceCache()
 
   const weldEvidence = new Map<string, Parameters<typeof rankPolygonSavings>[2]>()
   // W1: one idle motion-review slot per API instance. Leases are invalidated
@@ -33434,6 +35806,9 @@ export function createLiveEditorApi(
         ? affectedIds(planned.affected)
         : { partIds: [], faceIds: [] },
       label: transaction.label ?? null,
+      ...(planned.timeRemapDryRuns.length > 0
+        ? { timeRemapDryRuns: planned.timeRemapDryRuns }
+        : {}),
     }
     if (transaction.includeCompactResult === true && success.ok) {
       success.compact = compactEditResult(
@@ -33446,7 +35821,328 @@ export function createLiveEditorApi(
     return success
   }
 
+  // --- A3 cinematic planner: short-lived plan store + pinned execution ---
+  // The store holds canonical requests, expanded native commands and diffs
+  // only (no second scene). Execution runs under the session's existing
+  // exclusive editing guard (`session.isEditing`), recomputes the planner
+  // expansion against current state, preflights the complete pinned
+  // transaction through the native preflight, then applies exactly once
+  // through the ordinary execute path (one undo step).
+  const cinematicPlanStore = new CinematicPlanStore()
+  const isCinematicRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+
+  type CinematicPlanCreateResult = {
+    ok: boolean
+    code: string | null
+    message: string
+    revision: number
+    generation: string
+    plan: CinematicPlan | null
+  }
+
+  const createCinematicPlan = (
+    value: unknown,
+    execution?: LiveEditorExecutionContext,
+  ): CinematicPlanCreateResult => {
+    const generationNow = currentGenerationToken(session.committedDocument)
+    cinematicPlanStore.purgeGeneration(generationNow)
+    const failure = (code: string, message: string): CinematicPlanCreateResult => ({
+      ok: false, code, message, revision: session.revision, generation: generationNow, plan: null,
+    })
+    if (!isCinematicRecord(value)) return failure('invalid-arguments', 'cinematic plan request must be an object')
+    // Strict shaping at the direct API too: unknown fields (including
+    // raw `commands`/`chunks`) reject before any planning, exactly as
+    // the inspection-query validator rejects them on the helper path.
+    const PLAN_REQUEST_FIELDS = new Set([
+      'kind', 'action', 'generation', 'revision', 'sequenceId', 'operation',
+      'operationVersion', 'role', 'nodeIds', 'semanticId', 'cueId', 'ownerId',
+      'targetId', 'subjectRole', 'range', 'params',
+    ])
+    const unknownFields = Object.keys(value).filter((key) => !PLAN_REQUEST_FIELDS.has(key))
+    if (unknownFields.length > 0) {
+      return failure('invalid-arguments', `cinematic plan request has unknown field(s): ${unknownFields.join(', ')}; raw commands/chunks are denied`)
+    }
+    if (value.kind !== undefined && value.kind !== 'cinematic-plan') {
+      return failure('invalid-arguments', 'cinematic plan request kind must be "cinematic-plan"')
+    }
+    if (value.action !== undefined && value.action !== 'plan') {
+      return failure('invalid-arguments', 'direct cinematic plan requests use action "plan" only')
+    }
+    const raw: Record<string, unknown> = { ...value }
+    delete raw.kind
+    delete raw.action
+    const input: CinematicPlanRequestInput = {
+      generation: typeof raw.generation === 'string' ? raw.generation : generationNow,
+      revision: typeof raw.revision === 'number' ? raw.revision : session.revision,
+      sequenceId: raw.sequenceId as string,
+      operation: raw.operation as string,
+      ...(raw.operationVersion !== undefined ? { operationVersion: raw.operationVersion as number } : {}),
+      ...(raw.role !== undefined ? { role: raw.role as string } : {}),
+      ...(raw.nodeIds !== undefined ? { nodeIds: raw.nodeIds as string[] } : {}),
+      ...(raw.semanticId !== undefined ? { semanticId: raw.semanticId as string } : {}),
+      ...(raw.cueId !== undefined ? { cueId: raw.cueId as string } : {}),
+      ...(raw.ownerId !== undefined ? { ownerId: raw.ownerId as string } : {}),
+      ...(raw.targetId !== undefined ? { targetId: raw.targetId as string } : {}),
+      ...(raw.subjectRole !== undefined ? { subjectRole: raw.subjectRole as string } : {}),
+      ...(raw.range !== undefined ? { range: raw.range as { startFrame: number; endFrame: number } } : {}),
+      params: (raw.params ?? {}) as Record<string, unknown>,
+    }
+    try {
+      const plan = planCinematicOperation(session.committedDocument, session.revision, generationNow, input, {
+        lockedPartIds: getPartViewState?.().lockedPartIds ?? [],
+        ...(execution?.signal !== undefined ? { signal: execution.signal } : {}),
+        ...(execution?.isCurrent !== undefined ? { isCurrent: execution.isCurrent } : {}),
+      })
+      cinematicPlanStore.put(plan)
+      return { ok: true, code: null, message: `cinematic plan ${plan.handle} (${plan.status})`, revision: session.revision, generation: generationNow, plan }
+    } catch (error) {
+      if (error instanceof CinematicPlannerError) return failure(error.code, error.message)
+      return failure('invalid-arguments', error instanceof Error ? error.message : 'cinematic planning failed')
+    }
+  }
+
+  const executeCinematicPlanImpl = (
+    value: unknown,
+    execution?: LiveEditorExecutionContext,
+  ): CinematicPlanExecuteResult => {
+    const generationNow = currentGenerationToken(session.committedDocument)
+    const base: Omit<CinematicPlanExecuteResult, 'ok' | 'code' | 'message'> = {
+      handle: null, digest: null, revision: session.revision, generation: generationNow,
+      affectedClipIds: [], conflicts: [], splits: [], costs: null,
+    }
+    const failure = (code: CinematicPlanExecuteResult['code'], message: string, extra: Partial<CinematicPlanExecuteResult> = {}): CinematicPlanExecuteResult => ({
+      ...base, ...extra, ok: false, code, message,
+    })
+    if (!isCinematicRecord(value)) return failure('invalid-arguments', 'cinematic plan execution request must be an object')
+    const extraKeys = Object.keys(value).filter((key) => !['handle', 'digest', 'generation', 'role'].includes(key))
+    if (extraKeys.length > 0) {
+      return failure('invalid-arguments', `cinematic plan execution accepts only handle/digest/generation/role; raw fields denied: ${extraKeys.join(', ')}`)
+    }
+    const handle = value.handle
+    if (typeof handle !== 'string' || handle.length === 0) {
+      return failure('invalid-arguments', 'cinematic plan execution requires a plan handle')
+    }
+    cinematicPlanStore.purgeGeneration(generationNow)
+    const record = cinematicPlanStore.get(handle)
+    if (record === undefined) {
+      return failure('unknown-plan', `unknown or expired cinematic plan handle "${handle}"; inspect freshly and replan`, { handle })
+    }
+    const pinned = { handle: record.handle, digest: record.digest }
+    if (typeof value.generation === 'string' && value.generation !== record.generation) {
+      return failure('stale-generation', `plan generation "${record.generation}" is stale (supplied "${value.generation}", current "${generationNow}"); inspect freshly`, pinned)
+    }
+    if (record.generation !== generationNow) {
+      return failure('stale-generation', `plan generation "${record.generation}" is stale (current "${generationNow}"); inspect freshly`, pinned)
+    }
+    if (record.state === 'executed') {
+      return failure('already-executed', `cinematic plan ${handle} already executed at revision ${record.resultRevision}; reconcile instead of re-applying`, pinned)
+    }
+    if (record.state === 'cancelled') {
+      return failure('cancelled-plan', `cinematic plan ${handle} was cancelled; replan freshly`, pinned)
+    }
+    if (record.state === 'uncertain') {
+      // Explicit reconcile-first denial: the previous acknowledgement
+      // was lost, so execution is refused until ground truth decides
+      // whether the transaction applied.
+      return failure('uncertain', `cinematic plan ${handle} has an uncertain outcome; reconcile it via the cinematic-plan reconcile action before any retry — execution denied`, pinned)
+    }
+    if (session.isEditing) {
+      return failure('editor-busy', 'the exclusive editing lease is held by an active transaction; finish it before executing a cinematic plan', pinned)
+    }
+    if (execution?.signal?.aborted) {
+      return failure('invalid-batch', 'cinematic plan execution was cancelled before commit; nothing was applied', pinned)
+    }
+    const role = typeof value.role === 'string' ? value.role : record.role
+    let definition: ReturnType<typeof getCinematicOperation>
+    try {
+      definition = getCinematicOperation(record.operation, record.request.operationVersion)
+    } catch (error) {
+      return failure('invalid-arguments', error instanceof Error ? error.message : 'unknown cinematic operation', pinned)
+    }
+    if (!definition.authorizedRoles.includes(role)) {
+      return failure('denied-role', `role "${role}" may propose "${record.operation}" (owner: ${definition.ownerRole}) but cannot execute denied targets; route execution to ${definition.authorizedRoles.join(', ')}`, pinned)
+    }
+    // Recompute the expansion against current state and verify the pin.
+    let recomputed: CinematicPlan
+    try {
+      const rq = record.request
+      recomputed = planCinematicOperation(session.committedDocument, session.revision, generationNow, {
+        generation: rq.generation,
+        revision: rq.revision,
+        sequenceId: rq.sequenceId,
+        operation: rq.operation,
+        operationVersion: rq.operationVersion,
+        role: rq.role,
+        range: rq.range,
+        params: rq.params,
+        ...(rq.nodeIds !== null ? { nodeIds: rq.nodeIds } : {}),
+        ...(rq.semanticId !== null ? { semanticId: rq.semanticId } : {}),
+        ...(rq.cueId !== null ? { cueId: rq.cueId } : {}),
+        ...(rq.ownerId !== null ? { ownerId: rq.ownerId } : {}),
+        ...(rq.targetId !== null ? { targetId: rq.targetId } : {}),
+        ...(rq.subjectRole !== null ? { subjectRole: rq.subjectRole } : {}),
+      }, {
+        lockedPartIds: getPartViewState?.().lockedPartIds ?? [],
+      })
+    } catch (error) {
+      if (error instanceof CinematicPlannerError) {
+        const code = error.code === 'stale-generation' ? 'stale-generation'
+          : error.code === 'stale-revision' ? 'stale-revision' : 'invalid-arguments'
+        return failure(code, `${error.message} (fresh inspection required)`, pinned)
+      }
+      throw error
+    }
+    const suppliedDigest = typeof value.digest === 'string' ? value.digest : undefined
+    if (suppliedDigest !== undefined && suppliedDigest !== record.digest) {
+      return failure('mismatched-plan', `supplied digest ${suppliedDigest} does not match pinned plan digest ${record.digest}; inspect freshly and replan`, pinned)
+    }
+    // Current-state truth first: a plan that is oversized/blocked *now*
+    // (e.g. a consumer locked after planning) reports that denial even
+    // though its digest also moved, instead of a generic mismatch.
+    if (recomputed.status === 'oversized') {
+      return failure('oversized', `cinematic plan exceeds ${recomputed.diff.limits.maxCommands} commands (${recomputed.costs.commandCount}); replan one explicit split — no partial writes`, { ...pinned, splits: recomputed.splits, costs: recomputed.costs, conflicts: recomputed.diff.conflicts })
+    }
+    if (recomputed.status === 'blocked') {
+      return failure('conflict', `cinematic plan is blocked by ${recomputed.diff.conflicts.length} conflict(s); nothing was applied`, { ...pinned, conflicts: recomputed.diff.conflicts, costs: recomputed.costs })
+    }
+    if (recomputed.digest !== record.digest) {
+      return failure('mismatched-plan', `cinematic plan ${handle} no longer matches current state (pinned ${record.digest}, recomputed ${recomputed.digest}); inspect freshly and replan`, pinned)
+    }
+    if (canonicalCinematicJson(recomputed.commands) !== canonicalCinematicJson(record.plan.commands)) {
+      return failure('mismatched-plan', `cinematic plan ${handle} expansion changed under its digest; inspect freshly and replan`, pinned)
+    }
+    const expansionIssues = validateCinematicCommandExpansion(recomputed.commands, definition, recomputed)
+    if (expansionIssues.length > 0) {
+      const first = expansionIssues[0]
+      return failure(first.code === 'denied-target' ? 'denied-target' : 'denied-command', `${first.message} (${first.path}); nothing was applied`, pinned)
+    }
+    // Preflight the complete pinned native transaction before any write.
+    const preflight = inspectEditBatchPreflight(
+      session.committedDocument, session.revision,
+      { kind: 'edit-batch-preflight', baseRevision: session.revision, commands: recomputed.commands },
+      getPartViewState?.() ?? EMPTY_PART_VIEW_STATE, session.isEditing,
+    )
+    if (!preflight.ok) {
+      const first = preflight.issues[0]
+      return failure('invalid-batch', first ? `${first.message} (${first.path}); nothing was applied` : 'native preflight rejected the cinematic transaction; nothing was applied', pinned)
+    }
+    // Pre-commit binding/grant/deadline recheck: the execution binding
+    // (lease principal currency, deadline, cancellation) must still
+    // hold immediately before the single api.execute. A lost binding
+    // here applied nothing, so the plan returns to `planned`.
+    if (execution?.signal?.aborted
+      || (execution?.deadlineAt !== undefined && (options.now ?? Date.now)() > execution.deadlineAt)
+      || (execution?.isCurrent !== undefined && !execution.isCurrent())) {
+      return failure('binding-lost', 'cinematic plan execution binding was lost before commit (grant/deadline/cancellation); nothing was applied', pinned)
+    }
+    // Uncertain until the commit is acknowledged: a lost ack reconciles
+    // against the lanes instead of blindly retrying.
+    cinematicPlanStore.setState(handle, 'uncertain')
+    const appliedResult = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      label: `cinematic-plan ${record.operation}`,
+      commands: recomputed.commands,
+    })
+    if (!appliedResult.ok) {
+      cinematicPlanStore.setState(handle, 'planned')
+      return failure(appliedResult.code === 'stale-revision' ? 'stale-revision' : 'invalid-batch',
+        `native transaction failed before commit (${appliedResult.code}); nothing was applied`, pinned)
+    }
+    if (execution?.isCurrent !== undefined && !execution.isCurrent()) {
+      return {
+        ok: false, code: 'uncertain',
+        handle: record.handle, digest: record.digest, revision: session.revision,
+        generation: currentGenerationToken(session.committedDocument),
+        affectedClipIds: [record.sequenceId], conflicts: [], splits: [], costs: recomputed.costs,
+        message: 'cinematic plan applied but the acknowledgement is uncertain; reconcile this handle before any retry',
+      }
+    }
+    cinematicPlanStore.setState(handle, 'executed', session.revision)
+    return {
+      ok: true, code: null,
+      message: `cinematic plan ${handle} applied as one transaction (one undo step)`,
+      handle: record.handle, digest: record.digest, revision: session.revision,
+      generation: currentGenerationToken(session.committedDocument),
+      affectedClipIds: [record.sequenceId], conflicts: [], splits: [], costs: recomputed.costs,
+    }
+  }
+
+  const inspectCinematicPlan = (
+    query: CinematicPlanInspectionQuery,
+    execution?: LiveEditorExecutionContext,
+  ): CinematicPlanInspectionResult => {
+    const generationNow = currentGenerationToken(session.committedDocument)
+    const action = query.action ?? 'plan'
+    const blank = (extra: Partial<CinematicPlanInspectionResult>): CinematicPlanInspectionResult => ({
+      kind: 'cinematic-plan', action, revision: session.revision, generation: generationNow,
+      plan: null, operations: null, handle: null, state: null, reconcile: null, execution: null, ...extra,
+    })
+    if (action === 'catalog') {
+      return blank({ operations: listCinematicOperations() })
+    }
+    if (action === 'execute') {
+      // Lease-gated helper path: the Rust helper + desktop router admit
+      // this action only for a sequence-director lease principal, and
+      // the helper rejects caller-supplied `role` text. The executing
+      // role is therefore bound here to the lease principal
+      // (`sequence-director`), never to query text.
+      const executionResult = executeCinematicPlanImpl({
+        handle: query.handle,
+        ...(query.digest !== undefined ? { digest: query.digest } : {}),
+        ...(query.generation !== undefined ? { generation: query.generation } : {}),
+        role: 'sequence-director',
+      }, execution)
+      const after = query.handle !== undefined ? cinematicPlanStore.get(query.handle) : undefined
+      return blank({
+        plan: after?.plan ?? null,
+        handle: executionResult.handle,
+        state: after?.state ?? null,
+        execution: executionResult,
+      })
+    }
+    if (action === 'status' || action === 'cancel' || action === 'reconcile') {
+      cinematicPlanStore.purgeGeneration(generationNow)
+      const record = query.handle !== undefined ? cinematicPlanStore.get(query.handle) : undefined
+      if (record === undefined) {
+        failInspection('invalid-arguments', `unknown or expired cinematic plan handle "${query.handle ?? ''}"`)
+      }
+      const found = record!
+      // Cancel is closed for `uncertain`: outcome unknown until
+      // reconcile decides applied/not-applied. Only a cleanly planned
+      // record (nothing applied, nothing uncertain) may cancel.
+      if (action === 'cancel' && found.state === 'planned') {
+        cinematicPlanStore.setState(found.handle, 'cancelled')
+      }
+      let reconcile: CinematicPlanInspectionResult['reconcile'] = null
+      if (action === 'reconcile') {
+        reconcile = reconcileCinematicPlanOutcome(session.committedDocument, found.plan, session.revision)
+        if (reconcile.status === 'applied') cinematicPlanStore.setState(found.handle, 'executed', session.revision)
+        else if (reconcile.status === 'not-applied' && found.state === 'uncertain') cinematicPlanStore.setState(found.handle, 'planned')
+      }
+      return blank({ plan: found.plan, handle: found.handle, state: found.state, reconcile })
+    }
+    const created = createCinematicPlan(query, execution)
+    if (!created.ok || created.plan === null) {
+      const code = created.code ?? 'invalid-arguments'
+      const inspectionCode = code === 'stale-generation' || code === 'stale-revision' ? 'stale-revision'
+        : code === 'unknown-clip' ? 'unknown-clip'
+        : code === 'unknown-node' ? 'unknown-node'
+        : 'invalid-arguments'
+      failInspection(inspectionCode, created.message)
+    }
+    const plan = created.plan!
+    return blank({ plan, handle: plan.handle, state: cinematicPlanStore.get(plan.handle)?.state ?? 'planned' })
+  }
+
   const api: LiveEditorApi = {
+    planCinematic(value: unknown, execution?: LiveEditorExecutionContext) {
+      return createCinematicPlan(value, execution)
+    },
+    executeCinematicPlan(value: unknown, execution?: LiveEditorExecutionContext) {
+      return executeCinematicPlanImpl(value, execution)
+    },
     disconnectJobs(owner) {
       const key = JSON.stringify([owner, currentGenerationToken(session.committedDocument)])
       jobs.disconnect(key)
@@ -33605,6 +36301,8 @@ export function createLiveEditorApi(
           return inspectShotPlan(document, revision, query, (getPartViewState?.() ?? EMPTY_PART_VIEW_STATE).hiddenPartIds)
         case 'materials':
           return inspectMaterials(document, revision, query)
+        case 'cinematic-records':
+          return inspectCinematicRecords(document, revision, query)
         case 'relief-pages':
           return inspectReliefPages(document, revision, query)
         case 'instances':
@@ -33743,6 +36441,16 @@ export function createLiveEditorApi(
           return inspectAssetCheck(document, revision, query)
         case 'skin-authoring':
           return inspectSkinAuthoring(document, revision, query, execution)
+        case 'cinematic-bindings':
+          return inspectCinematicBindings(document, revision, query, execution)
+        case 'cinematic-plan':
+          return inspectCinematicPlan(query, execution)
+        case 'property-keys':
+          return inspectPropertyKeys(document, revision, query)
+        case 'shot-regions':
+          return inspectShotRegions(document, revision, query)
+        case 'lamps':
+          return inspectLamps(document, revision, query)
         case 'intersections':
           return inspectIntersections(document, revision, query)
         case 'contact-graph':
@@ -33760,6 +36468,76 @@ export function createLiveEditorApi(
             }
             throw error
           }
+        case 'scoped-diagnostics': {
+          // G3 (phase 2b): bounded posed+fragile diagnostics, published
+          // as one revision-pinned page. Fail closed: a foreign-revision
+          // cursor and any kernel stale/cancelled error reject before
+          // rows are returned; session caches are keyed by revision +
+          // camera inputs inside the exposure layer.
+          try {
+            requireCursorRevision(query.cursor, revision)
+            const result = runDiagnosticsExposure(
+              document,
+              {
+                revision,
+                clipId: query.clipId ?? null,
+                ...(query.frames !== undefined
+                  ? { frames: query.frames }
+                  : query.frame !== undefined ? { frame: query.frame } : {}),
+                width: query.width ?? 512,
+                height: query.height ?? 512,
+                ...(query.cameras !== undefined
+                  ? { cameras: query.cameras }
+                  : query.camera !== undefined ? { camera: query.camera } : {}),
+                ...(query.partIds !== undefined ? { partIds: query.partIds } : {}),
+                ...(query.maxEvents !== undefined ? { maxEvents: query.maxEvents } : {}),
+                ...(query.maxIssues !== undefined ? { maxIssues: query.maxIssues } : {}),
+                ...(query.thinStripThresholdPx !== undefined
+                  ? { thinStripThresholdPx: query.thinStripThresholdPx } : {}),
+                ...(query.depthTieThresholdNdc !== undefined
+                  ? { depthTieThresholdNdc: query.depthTieThresholdNdc } : {}),
+                ...(query.toleranceM !== undefined ? { toleranceM: query.toleranceM } : {}),
+                ...(query.clearanceM !== undefined ? { clearanceM: query.clearanceM } : {}),
+                ...(query.detailPairs !== undefined ? { detailPairs: query.detailPairs } : {}),
+                ...(query.intentionalContacts !== undefined
+                  ? { intentionalContacts: query.intentionalContacts } : {}),
+                ...(query.includeFragile !== undefined ? { includeFragile: query.includeFragile } : {}),
+                ...(query.includePosed !== undefined ? { includePosed: query.includePosed } : {}),
+              },
+              {
+                signal: execution?.signal,
+                isCurrent: execution?.isCurrent,
+                expectedRevision: revision,
+                cache: diagnosticsExposureCache,
+                posedCache: diagnosticsPosedCache,
+              },
+            )
+            return toDiagnosticsInspectionPage({
+              revision,
+              events: result.events,
+              coverageReasons: result.coverage.incompleteReasons,
+              cameraKey: result.cameraKey,
+              cacheKey: result.cacheKey,
+              cursor: query.cursor,
+              filter: {
+                ...(query.classes !== undefined ? { classes: query.classes } : {}),
+                ...(query.defectOnly !== undefined ? { defectOnly: query.defectOnly } : {}),
+                ...(query.hideIntentional !== undefined ? { hideIntentional: query.hideIntentional } : {}),
+                ...(query.query !== undefined ? { query: query.query } : {}),
+              },
+            })
+          } catch (error) {
+            if (error instanceof DiagnosticsExposureError) {
+              failInspection(
+                error.code === 'cancelled'
+                  ? 'cancelled'
+                  : error.code === 'stale-revision' ? 'stale-revision' : 'invalid-arguments',
+                error.message,
+              )
+            }
+            throw error
+          }
+        }
         case 'shared-rig':
           return inspectSharedRig(document, revision, query)
         case 'part-topology':
@@ -35701,6 +38479,18 @@ export function createLiveEditorApi(
           warnings: [],
         } as unknown as Parameters<typeof appendImportedModel>[1])
         if (remapped.clips.length) next.clips = [...next.clips, ...remapped.clips]
+        // R3 (1.17 repair): remapped routes/constraints merge with the
+        // fragment; the validation below rejects the insert atomically
+        // if any rekeyed reference dangles.
+        if ((remapped.bezierRoutes?.length ?? 0) > 0) {
+          next.bezierRoutes = [...(next.bezierRoutes ?? []), ...remapped.bezierRoutes!]
+        }
+        if ((remapped.pathConstraints?.length ?? 0) > 0) {
+          next.pathConstraints = [
+            ...(next.pathConstraints ?? []),
+            ...remapped.pathConstraints!,
+          ]
+        }
         if (validateProjectDocument(next).length > 0) {
           finish('failed')
           return
@@ -36336,6 +39126,9 @@ export function createLiveEditorApi(
           ? affectedIds(planned.affected)
           : { partIds: [], faceIds: [] },
         label: batch.label ?? null,
+        ...(planned.timeRemapDryRuns.length > 0
+          ? { timeRemapDryRuns: planned.timeRemapDryRuns }
+          : {}),
       }
       if (batch.includeCompactResult === true && success.ok) {
         success.compact = compactEditResult(
@@ -36669,6 +39462,9 @@ export function createLiveEditorApi(
           ? affectedIds(planned.affected)
           : { partIds: [], faceIds: [] },
         label: batch.label ?? null,
+        ...(planned.timeRemapDryRuns.length > 0
+          ? { timeRemapDryRuns: planned.timeRemapDryRuns }
+          : {}),
       }
       if (batch.includeCompactResult === true && success.ok) {
         success.compact = compactEditResult(

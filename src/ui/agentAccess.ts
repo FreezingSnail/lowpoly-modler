@@ -47,6 +47,7 @@ const SPECIALIST_ROLES = [
   'surface',
   'animation',
   'cinematographer',
+  'sequence-director',
   'reviewer',
 ] as const
 
@@ -351,6 +352,25 @@ export const SPECIALIST_ROLE_MATRIX: McpRoleCapability[] = [
     ],
     roleGuidance:
       'Cinematographer: edit saved cameras, bindings and camera keys on existing clips; read subjects and preview shots; no model keys, geometry, materials, lighting, save, export or files.',
+  },
+  {
+    role: 'sequence-director',
+    readOnly: true,
+    authoring: false,
+    exportAuthorized: false,
+    allowedTools: [
+      'inspect_scene',
+      'render_scene',
+      'snapshot_project',
+      'get_modeling_reference',
+      'render_preview',
+      'inspect_object',
+      'review_model',
+    ],
+    allowedCommandCount: 0,
+    authoringPaths: ['inspect', 'render', 'review', 'sequence-planning'],
+    roleGuidance:
+      'Sequence-director: planning and review only; inspect, render and review to coordinate narrative timing; no raw edit batches, authoring commands, save, export or file operations.',
   },
   {
     role: 'reviewer',

@@ -1111,6 +1111,82 @@ fn delegated_writers_race_at_one_revision_and_only_owner_commits() {
 }
 
 #[test]
+fn cinematic_execute_is_sequence_director_lease_bound() {
+    let manager = manager();
+    let (snapshot, sink) = register(&manager, "main", 1);
+    let director = attach_delegated(
+        &manager,
+        DelegationRole::SequenceDirector,
+        "run-1",
+        "sequence-director-a",
+    );
+    let reviewer = attach_delegated(&manager, DelegationRole::Reviewer, "run-1", "reviewer-a");
+    let execute_query = || {
+        Map::from_iter([
+            ("kind".to_owned(), Value::String("cinematic-plan".to_owned())),
+            ("action".to_owned(), Value::String("execute".to_owned())),
+            (
+                "handle".to_owned(),
+                Value::String("cinematic-plan-0123456789abcdef".to_owned()),
+            ),
+            ("revision".to_owned(), Value::from(7)),
+        ])
+    };
+
+    // Wrong principal: reviewer cinematic execute fails closed, unforwarded.
+    let error = manager
+        .dispatch(
+            &reviewer,
+            "cine-reviewer",
+            RequestAction::Inspect,
+            None,
+            Some(execute_query()),
+            now_millis() + 5_000,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, codes::WRITE_OWNERSHIP_CONFLICT);
+    assert!(sink.requests().is_empty());
+
+    // Sequence-director principal: lease issued with the principal role
+    // and the request forwarded under ownership.
+    let receiver = manager
+        .dispatch(
+            &director,
+            "cine-execute",
+            RequestAction::Inspect,
+            None,
+            Some(execute_query()),
+            now_millis() + 5_000,
+        )
+        .unwrap();
+    let forwarded = sink.requests().pop().unwrap();
+    assert_eq!(forwarded.request_id, "cine-execute");
+    assert!(forwarded.ownership_lease_id.is_some());
+    let state = manager.snapshot("main", &snapshot.registration_id).unwrap();
+    let lease = state.delegated_write_owner.expect("SD lease");
+    assert_eq!(lease.role, "sequence-director");
+    assert_eq!(lease.attachment_id, director);
+    reply_result(
+        &manager,
+        "main",
+        &snapshot.registration_id,
+        1,
+        &director,
+        "cine-execute",
+        8,
+    )
+    .unwrap();
+    match receiver.recv_timeout(Duration::from_millis(50)).unwrap() {
+        ReplyOutcome::Result(data) => assert_eq!(data["revision"], 8),
+        other => panic!("expected SD execute result, got {other:?}"),
+    }
+
+    // SD still cannot raw-write through Apply.
+    let error = dispatch_apply(&manager, &director, "apply-sd", 8).unwrap_err();
+    assert_eq!(error.code, codes::WRITE_OWNERSHIP_CONFLICT);
+}
+
+#[test]
 fn pinned_parallel_delegated_readers_are_allowed() {
     let manager = manager();
     let (snapshot, sink) = register(&manager, "main", 1);

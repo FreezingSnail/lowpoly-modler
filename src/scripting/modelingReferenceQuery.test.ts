@@ -38,6 +38,7 @@ const PAGINATED = new Set([
   'uv-layout',
   'intersections',
   'contact-graph',
+  'scoped-diagnostics',
   'shared-rig',
   'part-topology',
   'parts',
@@ -47,6 +48,7 @@ const PAGINATED = new Set([
   'simplify-preview',
   'pack-preview',
   'primitive-segments-preview',
+  'cinematic-bindings',
   'materials',
   'relief-pages',
   'spatial',
@@ -55,6 +57,7 @@ const PAGINATED = new Set([
   'cameras',
   'camera-keys',
   'instances',
+  'shot-regions',
 ])
 
 function advertisedKinds(): string[] {
@@ -294,7 +297,7 @@ const examples = (
 describe('published inspection query recipes', () => {
   it('covers every advertised kind with parser-valid examples and next pages', () => {
     const kinds = advertisedKinds()
-    expect(kinds.length).toBe(46)
+    expect(kinds.length).toBe(51)
     expect(Object.keys(examples).sort()).toEqual([...kinds].sort())
     for (const kind of kinds) {
       const example = examples[kind]

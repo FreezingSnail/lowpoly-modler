@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "role": "sequence-director",
+  "brief": {
+    "version": 1,
+    "userIntent": "Plan the escort sequence timing across cameras, lights and motion, then hand scoped work to the owning specialists without editing the model.",
+    "units": {
+      "length": "meters",
+      "up": "+Y",
+      "forward": "+Z"
+    },
+    "palette": [
+      {
+        "id": "case",
+        "color": "#556070"
+      },
+      {
+        "id": "trim",
+        "color": "#c8963c"
+      }
+    ],
+    "stage": "sequence-director",
+    "objective": "Coordinate story beats, linked cues and timing as planning only; geometry, surface, animation and cinematographer own their writes.",
+    "protectedLandmarks": [
+      {
+        "id": "part-window",
+        "description": "Front window opening"
+      }
+    ],
+    "stableIds": [
+      "part-window",
+      "part-indicator",
+      "group-kiosk"
+    ],
+    "approvedCheckpoints": [
+      {
+        "id": "brief-approved",
+        "label": "User brief approved"
+      }
+    ],
+    "viewReferences": [
+      {
+        "id": "escort-start",
+        "view": "front",
+        "clipId": "clip-escort",
+        "frame": 0
+      },
+      {
+        "id": "escort-end",
+        "view": "three-quarter",
+        "clipId": "clip-escort",
+        "frame": 24
+      }
+    ],
+    "baseline": {
+      "projectName": "Kiosk",
+      "generation": "project#1.1.session.0",
+      "revision": 10
+    }
+  }
+}

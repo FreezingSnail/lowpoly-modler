@@ -428,7 +428,7 @@ fn guided_motion_session_surfaces_bounded_status_and_never_grants_role_from_meta
 
     let capabilities = harness.manager.profiles().capabilities;
     assert_eq!(capabilities.catalog_profile, "compact");
-    assert_eq!(capabilities.base_tool_count, 21);
+    assert_eq!(capabilities.base_tool_count, 22);
     assert_eq!(capabilities.mode, MODE_GUIDED_SINGLE_CONTEXT);
     assert_eq!(capabilities.configuration, "configured");
     assert!(!capabilities.role_configured);
@@ -438,10 +438,10 @@ fn guided_motion_session_surfaces_bounded_status_and_never_grants_role_from_meta
     assert_eq!(capabilities.writer_ownership, "single-native-grant");
     assert!(!capabilities.requires_host_orchestration);
     assert!(capabilities.single_session_launchable);
-    assert_eq!(capabilities.advertised_tools.len(), 25);
+    assert_eq!(capabilities.advertised_tools.len(), 26);
     assert_eq!(capabilities.specialist_tools.len(), 4);
-    assert_eq!(capabilities.absent_roles.len(), 7);
-    assert_eq!(capabilities.capability_matrix.len(), 7);
+    assert_eq!(capabilities.absent_roles.len(), 8);
+    assert_eq!(capabilities.capability_matrix.len(), 8);
     assert!(capabilities.config_error.is_none());
     let capabilities_json = serde_json::to_string(&capabilities).unwrap();
     assert!(!capabilities_json.contains(&config_path.to_string_lossy().to_string()));
@@ -908,8 +908,8 @@ fn role_cinematographer_session_surfaces_camera_only_capabilities_and_keeps_fixe
     assert!(!capabilities.advertised_tools.contains(&"style_parts".to_owned()));
     assert!(capabilities.absent_roles.contains(&"animation".to_owned()));
     assert!(!capabilities.absent_roles.contains(&"cinematographer".to_owned()));
-    assert_eq!(capabilities.absent_roles.len(), 6);
-    assert_eq!(capabilities.capability_matrix.len(), 7);
+    assert_eq!(capabilities.absent_roles.len(), 7);
+    assert_eq!(capabilities.capability_matrix.len(), 8);
     let camera_row = capabilities
         .capability_matrix
         .iter()
@@ -1130,7 +1130,7 @@ fn invalid_specialist_config_surfaces_safe_capabilities_and_fails_closed() {
     assert!(!capabilities.review_available);
     assert!(!capabilities.single_session_launchable);
     assert!(capabilities.advertised_tools.is_empty());
-    assert_eq!(capabilities.absent_roles.len(), 7);
+    assert_eq!(capabilities.absent_roles.len(), 8);
     let error = capabilities.config_error.as_ref().expect("config error");
     assert_eq!(error.code, "invalid_specialist_config");
     let config_path_text = config_path.to_string_lossy().to_string();
@@ -1266,7 +1266,7 @@ fn unconfigured_acp_session_keeps_exact_compact_args_and_no_specialist_status() 
     assert!(profiles.specialist.is_none());
     let capabilities = profiles.capabilities;
     assert_eq!(capabilities.catalog_profile, "compact");
-    assert_eq!(capabilities.base_tool_count, 21);
+    assert_eq!(capabilities.base_tool_count, 22);
     assert_eq!(capabilities.mode, "standard");
     assert_eq!(capabilities.configuration, "unconfigured");
     assert!(!capabilities.role_configured);
@@ -1276,7 +1276,7 @@ fn unconfigured_acp_session_keeps_exact_compact_args_and_no_specialist_status() 
     assert_eq!(capabilities.writer_ownership, "single-native-grant");
     assert!(!capabilities.requires_host_orchestration);
     assert!(capabilities.single_session_launchable);
-    assert_eq!(capabilities.advertised_tools.len(), 21);
+    assert_eq!(capabilities.advertised_tools.len(), 22);
     assert_eq!(
         capabilities.advertised_tools,
         CatalogProfile::Compact
@@ -1286,7 +1286,7 @@ fn unconfigured_acp_session_keeps_exact_compact_args_and_no_specialist_status() 
             .collect::<Vec<_>>()
     );
     assert!(capabilities.specialist_tools.is_empty());
-    assert_eq!(capabilities.absent_roles.len(), 7);
+    assert_eq!(capabilities.absent_roles.len(), 8);
     let capabilities_json = serde_json::to_string(&capabilities).unwrap();
     assert!(!capabilities_json.contains("specialist-config.json"));
     assert!(!capabilities_json.contains(&dir.0.to_string_lossy().to_string()));

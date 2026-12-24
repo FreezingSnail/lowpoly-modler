@@ -6,6 +6,7 @@ import {
   createIdentityTransform,
   createPart,
   createProject,
+  validateProjectDocument,
   type Face,
   type MappedFace,
   type PartRecord,
@@ -13966,6 +13967,583 @@ describe('set-presentation (R12)', () => {
   })
 })
 
+// --- R06/R07 wiring fog authoring (lowpoly-modler-5pss.3.21) ---
+describe('set-presentation orderedFog/localFogVolumes (3.21)', () => {
+  const orderedFog = {
+    enabled: true,
+    density: 0.12,
+    clearDistance: 4,
+    farDistance: 40,
+    levels: 6,
+    tint: [200, 210, 220] as const,
+  }
+  const localFogVolumes = {
+    enabled: true,
+    maxSamplesPerRay: 6,
+    tier: 'marched' as const,
+    volumes: [
+      {
+        id: 'bank-1',
+        kind: 'box' as const,
+        density: 0.2,
+        softness: 0.4,
+        center: { x: 0, y: 1, z: 0 },
+        halfExtents: { x: 2, y: 1, z: 2 },
+      },
+      {
+        id: 'shaft-1',
+        kind: 'cone' as const,
+        density: 0.05,
+        lightId: 'spot-1',
+      },
+    ],
+  }
+
+  it('patches both records, preserves on omission, clears with null, undoes', () => {
+    const start = createProject({ id: 'project-321', name: '3.21' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const set = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-presentation',
+          orderedFog,
+          localFogVolumes,
+        },
+      ],
+    })
+    expect(set.ok).toBe(true)
+    expect(session.document.presentation?.orderedFog).toEqual(orderedFog)
+    expect(session.document.presentation?.localFogVolumes).toEqual(
+      localFogVolumes,
+    )
+
+    const patch = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', orderedFog: { density: 0.2 } }],
+    })
+    expect(patch.ok).toBe(true)
+    // Ordered fog replaces wholesale; local fog preserves on omission.
+    expect(session.document.presentation?.orderedFog).toEqual({ density: 0.2 })
+    expect(session.document.presentation?.localFogVolumes).toEqual(
+      localFogVolumes,
+    )
+
+    const cleared = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [
+        { type: 'set-presentation', orderedFog: null, localFogVolumes: null },
+      ],
+    })
+    expect(cleared.ok).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation?.localFogVolumes).toEqual(
+      localFogVolumes,
+    )
+  })
+
+  it('rejects malformed fog records at exact sub-paths atomically', () => {
+    const start = createProject({ id: 'project-321-bad', name: '3.21 bad' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const cases: Array<readonly [string, Record<string, unknown>]> = [
+      [
+        'commands[0].orderedFog.farDistance',
+        { type: 'set-presentation', orderedFog: { clearDistance: 10, farDistance: 5 } },
+      ],
+      [
+        'commands[0].orderedFog.density',
+        { type: 'set-presentation', orderedFog: { density: 9 } },
+      ],
+      [
+        'commands[0].orderedFog.tint[1]',
+        { type: 'set-presentation', orderedFog: { tint: [0, 300, 0] } },
+      ],
+      [
+        'commands[0].localFogVolumes.volumes[0].density',
+        {
+          type: 'set-presentation',
+          localFogVolumes: {
+            volumes: [
+              {
+                id: 'b',
+                kind: 'box',
+                density: 9,
+                center: { x: 0, y: 0, z: 0 },
+                halfExtents: { x: 1, y: 1, z: 1 },
+              },
+            ],
+          },
+        },
+      ],
+      [
+        'commands[0].localFogVolumes.volumes[0].halfExtents',
+        {
+          type: 'set-presentation',
+          localFogVolumes: {
+            volumes: [{ id: 'b', kind: 'box', center: { x: 0, y: 0, z: 0 } }],
+          },
+        },
+      ],
+      [
+        'commands[0].localFogVolumes.volumes[0].direction',
+        {
+          type: 'set-presentation',
+          localFogVolumes: {
+            volumes: [
+              {
+                id: 'c',
+                kind: 'cone',
+                apex: { x: 0, y: 0, z: 0 },
+                range: 5,
+              },
+            ],
+          },
+        },
+      ],
+      [
+        'commands[0].localFogVolumes.volumes[1].id',
+        {
+          type: 'set-presentation',
+          localFogVolumes: {
+            volumes: [
+              {
+                id: 'dup',
+                kind: 'sphere',
+                center: { x: 0, y: 0, z: 0 },
+                radius: 1,
+              },
+              {
+                id: 'dup',
+                kind: 'sphere',
+                center: { x: 0, y: 0, z: 0 },
+                radius: 1,
+              },
+            ],
+          },
+        },
+      ],
+      [
+        'commands[0].localFogVolumes.volumes',
+        {
+          type: 'set-presentation',
+          localFogVolumes: { volumes: [] },
+        },
+      ],
+    ]
+    for (const [path, command] of cases) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [command as never],
+      })
+      expect(result.ok, path).toBe(false)
+      expect(JSON.stringify(result)).toContain(path)
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+    }
+  })
+
+  it('accepts a shaft cone omitting apex/direction/range and a center-alias cone', () => {
+    const start = createProject({ id: 'project-321-cones', name: '3.21 cones' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-presentation',
+          localFogVolumes: {
+            volumes: [
+              { id: 'shaft', kind: 'cone', lightId: 'spot-1' },
+              {
+                id: 'cone',
+                kind: 'cone',
+                center: { x: 0, y: 2, z: 0 },
+                direction: { x: 0, y: -1, z: 0 },
+                range: 8,
+              },
+            ],
+          },
+        },
+      ],
+    })
+    expect(result.ok).toBe(true)
+    expect(session.document.presentation?.localFogVolumes?.volumes).toHaveLength(2)
+  })
+})
+
+// --- R05 cinematic tone authoring (lowpoly-modler-5pss.3.14) ---
+describe('set-presentation cinematicTone (3.14)', () => {
+  const cinematicTone = {
+    enabled: true,
+    blackPoint: 0.05,
+    shadowFloor: 0.1,
+    exposure: 1.4,
+    shoulder: 0.6,
+    bands: 12,
+    strength: 0.8,
+    cellPx: 3,
+    restCellSize: 0.05,
+    anchor: 'screen' as const,
+    localCoupling: 'legacy' as const,
+  }
+
+  it('patches the record, preserves on omission, clears with null, undoes', () => {
+    const start = createProject({ id: 'project-314', name: '3.14' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const set = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-presentation', cinematicTone }],
+    })
+    expect(set.ok).toBe(true)
+    expect(session.document.presentation?.cinematicTone).toEqual(cinematicTone)
+
+    const patch = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [
+        { type: 'set-presentation', cinematicTone: { exposure: 2 } },
+      ],
+    })
+    expect(patch.ok).toBe(true)
+    // The tone record replaces wholesale; other fields preserve by omission.
+    expect(session.document.presentation?.cinematicTone).toEqual({
+      exposure: 2,
+    })
+
+    const cleared = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', cinematicTone: null }],
+    })
+    expect(cleared.ok).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation?.cinematicTone).toEqual({
+      exposure: 2,
+    })
+  })
+
+  it('accepts an empty record (all defaults) and boundary values', () => {
+    const start = createProject({ id: 'project-314-empty', name: '3.14 empty' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-presentation',
+          cinematicTone: {
+            blackPoint: 0.999,
+            shadowFloor: 0,
+            exposure: 32,
+            bands: 2,
+            cellPx: 16,
+            restCellSize: 10,
+          },
+        },
+      ],
+    })
+    expect(result.ok).toBe(true)
+    expect(session.document.presentation?.cinematicTone?.bands).toBe(2)
+  })
+
+  it('rejects malformed tone records at exact sub-paths atomically', () => {
+    const start = createProject({ id: 'project-314-bad', name: '3.14 bad' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const cases: Array<readonly [string, Record<string, unknown>]> = [
+      [
+        'commands[0].cinematicTone.blackPoint',
+        { type: 'set-presentation', cinematicTone: { blackPoint: 1 } },
+      ],
+      [
+        'commands[0].cinematicTone.shadowFloor',
+        { type: 'set-presentation', cinematicTone: { shadowFloor: -0.1 } },
+      ],
+      [
+        'commands[0].cinematicTone.exposure',
+        { type: 'set-presentation', cinematicTone: { exposure: 33 } },
+      ],
+      [
+        'commands[0].cinematicTone.shoulder',
+        { type: 'set-presentation', cinematicTone: { shoulder: 1.5 } },
+      ],
+      [
+        'commands[0].cinematicTone.bands',
+        { type: 'set-presentation', cinematicTone: { bands: 2.5 } },
+      ],
+      [
+        'commands[0].cinematicTone.bands',
+        { type: 'set-presentation', cinematicTone: { bands: 1 } },
+      ],
+      [
+        'commands[0].cinematicTone.strength',
+        { type: 'set-presentation', cinematicTone: { strength: 2 } },
+      ],
+      [
+        'commands[0].cinematicTone.cellPx',
+        { type: 'set-presentation', cinematicTone: { cellPx: 0 } },
+      ],
+      [
+        'commands[0].cinematicTone.restCellSize',
+        { type: 'set-presentation', cinematicTone: { restCellSize: 0 } },
+      ],
+      [
+        'commands[0].cinematicTone.anchor',
+        { type: 'set-presentation', cinematicTone: { anchor: 'world' } },
+      ],
+      [
+        'commands[0].cinematicTone.localCoupling',
+        { type: 'set-presentation', cinematicTone: { localCoupling: 'coupled' } },
+      ],
+      [
+        'commands[0].cinematicTone.enabled',
+        { type: 'set-presentation', cinematicTone: { enabled: 'yes' } },
+      ],
+      [
+        'commands[0].cinematicTone',
+        { type: 'set-presentation', cinematicTone: { unknownField: 1 } },
+      ],
+      [
+        'commands[0].cinematicTone',
+        { type: 'set-presentation', cinematicTone: 7 },
+      ],
+    ]
+    for (const [path, command] of cases) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [command as never],
+      })
+      expect(result.ok, path).toBe(false)
+      expect(JSON.stringify(result)).toContain(path)
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+    }
+  })
+
+  it('keeps cinematic project lanes unauthorable via property commands (boundary premise, 3.14 §3)', () => {
+    // Tone *lanes* (`cinematicExposure` etc.) have no property-command
+    // authoring path: the live project dispatch accepts only the fog
+    // subset, so no authored document can carry a tone lane. That is
+    // why the document/manifest boundary registries deliberately keep
+    // rejecting tone lanes instead of composing the cinematic registry.
+    const start = createProject({
+      id: 'project-314-lanes',
+      name: '3.14 lanes',
+      clips: [
+        { id: 'clip-tone', name: 'Tone', endFrame: 24, loop: false, tracks: [] },
+      ],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'set-property-key',
+          clipId: 'clip-tone',
+          targetKind: 'project',
+          targetId: 'project',
+          property: 'cinematicExposure',
+          frame: 0,
+          value: 2,
+        } as never,
+      ],
+    })
+    expect(result.ok).toBe(false)
+    expect(JSON.stringify(result)).toContain('commands[0].property')
+    expect(session.revision).toBe(0)
+    expect(session.document.clips[0].propertyTracks).toBeUndefined()
+  })
+})
+
+describe('set-presentation seededParticles (3.24)', () => {
+  const seededParticles = {
+    enabled: true,
+    maxLiveParticles: 512,
+    levels: 4,
+    orderedStrength: 0.9,
+    emitters: [
+      {
+        id: 'dust-1',
+        preset: 'dust' as const,
+        spawnRate: 24,
+        lifetimeSeconds: 6,
+        drag: 0.05,
+        peakAlpha: 0.35,
+        startSize: 0.015,
+        endSize: 0.03,
+      },
+      { id: 'jet-1', preset: 'exhaust' as const, parentId: null },
+    ],
+  }
+
+  it('patches the config, preserves on omission, clears with null, undoes', () => {
+    const start = createProject({ id: 'project-324', name: '3.24' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+
+    const set = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'set-presentation', seededParticles }],
+    })
+    expect(set.ok).toBe(true)
+    expect(session.document.presentation?.seededParticles).toEqual(
+      seededParticles,
+    )
+
+    // Full-record replace semantics: a later patch replaces wholesale.
+    const patch = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [
+        {
+          type: 'set-presentation',
+          seededParticles: { emitters: [{ id: 'haze-1', preset: 'haze' }] },
+        },
+      ],
+    })
+    expect(patch.ok).toBe(true)
+    expect(session.document.presentation?.seededParticles).toEqual({
+      emitters: [{ id: 'haze-1', preset: 'haze' }],
+    })
+
+    const cleared = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{ type: 'set-presentation', seededParticles: null }],
+    })
+    expect(cleared.ok).toBe(true)
+    expect(session.document.presentation).toBeUndefined()
+
+    expect(session.undo()).toBe(true)
+    expect(session.document.presentation?.seededParticles).toEqual({
+      emitters: [{ id: 'haze-1', preset: 'haze' }],
+    })
+  })
+
+  it('rejects malformed configs at exact nested paths atomically', () => {
+    const start = createProject({ id: 'project-324-bad', name: '3.24 bad' })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const cases: Array<readonly [string, Record<string, unknown>]> = [
+      [
+        'commands[0].seededParticles.emitters[0].spawnRate',
+        {
+          type: 'set-presentation',
+          seededParticles: { emitters: [{ id: 'dust-1', spawnRate: 999 }] },
+        },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].lifetimeSeconds',
+        {
+          type: 'set-presentation',
+          seededParticles: {
+            emitters: [{ id: 'dust-1', lifetimeSeconds: 31 }],
+          },
+        },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0].preset',
+        {
+          type: 'set-presentation',
+          seededParticles: { emitters: [{ id: 'dust-1', preset: 'smoke' }] },
+        },
+      ],
+      [
+        'commands[0].seededParticles.emitters',
+        { type: 'set-presentation', seededParticles: { emitters: [] } },
+      ],
+      [
+        'commands[0].seededParticles.emitters[0]',
+        {
+          type: 'set-presentation',
+          seededParticles: { emitters: [{ id: 'dust-1', bogus: 1 }] },
+        },
+      ],
+    ]
+    for (const [path, command] of cases) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [command as never],
+      })
+      expect(result.ok, path).toBe(false)
+      expect(JSON.stringify(result)).toContain(path)
+      expect(session.document).toBe(start)
+      expect(session.revision).toBe(0)
+    }
+  })
+
+  it('keeps seeded lanes unauthorable via property commands (boundary premise, 3.24 §4)', () => {
+    // Seeded *lanes* (`vfx` per-emitter + project `seededParticles*`)
+    // have no property-command authoring path: the DSL selector rejects
+    // the `vfx` target kind and the live project dispatch accepts only
+    // the fog subset, so no authored document can carry a seeded lane.
+    // That is why the document/manifest boundary registries keep
+    // rejecting seeded lanes instead of composing the merged seeded
+    // registry (pinned in document/projectManifest tests).
+    const start = createProject({
+      id: 'project-324-lanes',
+      name: '3.24 lanes',
+      clips: [
+        { id: 'clip-seeded', name: 'Seeded', endFrame: 24, loop: false, tracks: [] },
+      ],
+    })
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const cases: Array<Record<string, unknown>> = [
+      {
+        type: 'set-property-key',
+        clipId: 'clip-seeded',
+        targetKind: 'vfx',
+        targetId: 'dust-1',
+        property: 'seededParticleSpawnRate',
+        frame: 0,
+        value: 3,
+      },
+      {
+        type: 'set-property-key',
+        clipId: 'clip-seeded',
+        targetKind: 'project',
+        targetId: 'project',
+        property: 'seededParticlesEnabled',
+        frame: 0,
+        value: true,
+      },
+    ]
+    for (const command of cases) {
+      const result = api.execute({
+        dslVersion: 1,
+        baseRevision: 0,
+        commands: [command as never],
+      })
+      expect(result.ok).toBe(false)
+      expect(JSON.stringify(result)).toContain('commands[0]')
+      expect(session.revision).toBe(0)
+      expect(session.document.clips[0].propertyTracks).toBeUndefined()
+    }
+  })
+})
+
 // --- R13 presentation outlines (completion hunk) ---
 describe('set-presentation outlines (R13)', () => {
   it('patches outlines, clears with null, removes record when empty, undoes', () => {
@@ -16312,5 +16890,253 @@ describe('save-camera camera-lane reference protection (FL8.10)', () => {
     })
     expect(session.document).toBe(start)
     expect(session.revision).toBe(0)
+  })
+})
+
+describe('cinematic records commands and inspection (1.17 repair R1)', () => {
+  const routeRecord = (id: string) => ({
+    version: 1,
+    id,
+    name: `Route ${id}`,
+    closed: false,
+    space: 'world',
+    anchors: [
+      {
+        id: 'a0',
+        position: { x: 0, y: 0, z: 0 },
+        handleIn: { x: -1, y: 0, z: 0 },
+        handleOut: { x: 1, y: 0, z: 0 },
+      },
+      {
+        id: 'a1',
+        position: { x: 3, y: 0, z: 0 },
+        handleIn: { x: 2, y: 0, z: 0 },
+        handleOut: { x: 4, y: 0, z: 0 },
+      },
+    ],
+  })
+  const rigRecord = (id: string): import('../editor/cameraRigs').CameraRigRecord => ({
+    version: 1,
+    id,
+    cameraId: 'cam-1',
+    clipId: 'clip-main',
+    profile: 'look-at',
+    startFrame: 0,
+    endFrame: 48,
+    position: { kind: 'saved' },
+    aim: { kind: 'world', point: { x: 0, y: 0, z: 0 } },
+    lens: { kind: 'saved' },
+    shift: { kind: 'saved' },
+  })
+
+  function rigDocument() {
+    return createProject({
+      groups: [createGroup({ id: 'pod', name: 'Pod' })],
+      parts: [],
+      cameras: [
+        {
+          id: 'cam-1',
+          name: 'Cam',
+          position: { x: 0, y: 2, z: 10 },
+          target: { x: 0, y: 0, z: 0 },
+          projection: 'perspective',
+          fovDegrees: 50,
+        },
+      ],
+      clips: [
+        {
+          id: 'clip-main',
+          name: 'Main',
+          endFrame: 48,
+          loop: false,
+          tracks: [
+            {
+              nodeId: 'pod',
+              keys: [
+                { frame: 0, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+                { frame: 48, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+  }
+
+  it('creates route+constraint+rig in one batch (one undo), inspects, then deletes clean', () => {
+    const start = rigDocument()
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const created = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        { type: 'create-bezier-route', route: routeRecord('route-1') },
+        {
+          type: 'create-path-constraint',
+          constraint: {
+            version: 1,
+            id: 'constraint-1',
+            subjectId: 'pod',
+            clipId: 'clip-main',
+            pathRouteId: 'route-1',
+            pathEndFrame: 48,
+            attitude: 'keep',
+          },
+        },
+        { type: 'create-camera-rig', rig: rigRecord('rig-1') },
+      ],
+    })
+    expect(created).toMatchObject({ ok: true, revision: 1 })
+    expect(created.ok && created.affected.routeIds).toEqual(['route-1'])
+    expect(created.ok && created.affected.constraintIds).toEqual(['constraint-1'])
+    expect(created.ok && created.affected.rigIds).toEqual(['rig-1'])
+    expect(session.document.bezierRoutes).toHaveLength(1)
+    expect(validateProjectDocument(session.document)).toEqual([])
+
+    const inspected = api.inspectDetails({ kind: 'cinematic-records' })
+    expect(inspected.kind).toBe('cinematic-records')
+    if (inspected.kind === 'cinematic-records') {
+      expect(inspected.items.map((row) => row.recordKind)).toEqual([
+        'route',
+        'constraint',
+        'rig',
+      ])
+      expect(inspected.nextCursor).toBeNull()
+    }
+
+    // Route delete refuses while referenced.
+    const refused = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [{ type: 'delete-bezier-route', routeId: 'route-1' }],
+    })
+    expect(refused.ok).toBe(false)
+    if (!refused.ok) {
+      expect(refused.issues[0].code).toBe('route-in-use')
+    }
+    expect(session.revision).toBe(1)
+
+    // Modify rig, delete all records: fields omitted when emptied.
+    const cleaned = api.execute({
+      dslVersion: 1,
+      baseRevision: 1,
+      commands: [
+        {
+          type: 'modify-camera-rig',
+          rigId: 'rig-1',
+          rig: { ...rigRecord('rig-1'), endFrame: 96 },
+        },
+        { type: 'delete-camera-rig', rigId: 'rig-1' },
+        { type: 'delete-path-constraint', constraintId: 'constraint-1' },
+        { type: 'delete-bezier-route', routeId: 'route-1' },
+      ],
+    })
+    expect(cleaned).toMatchObject({ ok: true, revision: 2 })
+    expect(session.document.cameraRigs).toBeUndefined()
+    expect(session.document.pathConstraints).toBeUndefined()
+    expect(session.document.bezierRoutes).toBeUndefined()
+    expect(validateProjectDocument(session.document)).toEqual([])
+
+    // One undo per batch: undo twice returns to the start document.
+    expect(session.undo()).toBe(true)
+    expect(session.document.cameraRigs).toHaveLength(1)
+    expect(session.undo()).toBe(true)
+    expect(session.document.bezierRoutes).toBeUndefined()
+  })
+
+  it('rejects stale revisions, duplicates and dangling references with coded issues', () => {
+    const session = new EditorSession(rigDocument())
+    const api = createLiveEditorApi({ session })
+    const stale = api.execute({
+      dslVersion: 1,
+      baseRevision: 9,
+      commands: [{ type: 'create-bezier-route', route: routeRecord('route-1') }],
+    })
+    expect(stale.ok).toBe(false)
+    if (!stale.ok) expect(stale.code).toBe('stale-revision')
+
+    const unknownRoute = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'create-path-constraint',
+          constraint: {
+            version: 1,
+            id: 'constraint-x',
+            subjectId: 'pod',
+            pathRouteId: 'missing-route',
+            pathEndFrame: 48,
+            attitude: 'keep',
+          },
+        },
+      ],
+    })
+    expect(unknownRoute.ok).toBe(false)
+    if (!unknownRoute.ok) expect(unknownRoute.issues[0].code).toBe('unknown-route')
+
+    const unknownCamera = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [
+        {
+          type: 'create-camera-rig',
+          rig: { ...rigRecord('rig-x'), cameraId: 'missing-cam' },
+        },
+      ],
+    })
+    expect(unknownCamera.ok).toBe(false)
+    if (!unknownCamera.ok) expect(unknownCamera.issues[0].code).toBe('unknown-camera')
+    expect(session.revision).toBe(0)
+  })
+
+  it('bakes a rig to editable camera keys in one undo step', () => {
+    const start = {
+      ...rigDocument(),
+      cameraRigs: [rigRecord('rig-1')],
+    }
+    const session = new EditorSession(start)
+    const api = createLiveEditorApi({ session })
+    const baked = api.execute({
+      dslVersion: 1,
+      baseRevision: 0,
+      commands: [{ type: 'bake-camera-rig', rigId: 'rig-1' }],
+    })
+    expect(baked).toMatchObject({ ok: true, revision: 1 })
+    const clip = session.document.clips[0]
+    expect(clip.cameraTracks?.find((track) => track.cameraId === 'cam-1')?.keys.length).toBeGreaterThanOrEqual(2)
+    // Rig source retained unchanged.
+    expect(session.document.cameraRigs).toHaveLength(1)
+    expect(session.undo()).toBe(true)
+    expect(session.document.clips[0].cameraTracks).toBeUndefined()
+  })
+
+  it('pages cinematic-records inspection with revision-pinned cursors', () => {
+    const routes = Array.from({ length: 70 }, (_, i) => routeRecord(`route-${String(i).padStart(3, '0')}`))
+    const session = new EditorSession({
+      ...rigDocument(),
+      bezierRoutes: routes,
+    } as ProjectDocument)
+    const api = createLiveEditorApi({ session })
+    const seen: string[] = []
+    let cursor: { revision: number; offset: number } | null | undefined
+    let pages = 0
+    do {
+      const page = api.inspectDetails(
+        cursor === undefined ? { kind: 'cinematic-records' } : { kind: 'cinematic-records', cursor },
+      )
+      expect(page.kind).toBe('cinematic-records')
+      if (page.kind !== 'cinematic-records') return
+      expect(page.items.length).toBeGreaterThan(0)
+      expect(page.items.length).toBeLessThanOrEqual(64)
+      seen.push(...page.items.map((row) => row.id))
+      cursor = page.nextCursor
+      pages += 1
+    } while (cursor !== null)
+    expect(pages).toBeGreaterThan(1)
+    expect(seen).toHaveLength(70)
+    expect(seen[0]).toBe('route-000')
+    expect(seen[69]).toBe('route-069')
   })
 })

@@ -26,13 +26,14 @@ pub const MODE_ISOLATED_SPECIALISTS: &str = "isolated-specialists";
 const WORKFLOW_ISOLATED_SPECIALISTS: &str = "isolated-specialists";
 
 /// Closed specialist roles (matches the helper capability matrix).
-pub const SPECIALIST_ROLES: [&str; 7] = [
+pub const SPECIALIST_ROLES: [&str; 8] = [
     "director",
     "blockout",
     "geometry",
     "surface",
     "animation",
     "cinematographer",
+    "sequence-director",
     "reviewer",
 ];
 const FINDING_SEVERITIES: [&str; 3] = ["info", "warning", "blocking"];
@@ -458,6 +459,23 @@ mod tests {
             Some("cinematographer")
         );
         assert_eq!(camera.mcp_args().len(), 2);
+
+        let sequence = AcpSpecialistHost::load(&fixture(
+            "specialist-config-role-sequence-director.json",
+        ))
+        .unwrap();
+        assert_eq!(sequence.initial_status().mode, MODE_ROLE_FILTERED);
+        assert!(sequence.initial_status().role_configured);
+        assert_eq!(
+            sequence.initial_status().role.as_deref(),
+            Some("sequence-director")
+        );
+        assert_eq!(
+            sequence.initial_status().active_role.as_deref(),
+            Some("sequence-director")
+        );
+        assert_eq!(sequence.initial_status().revision, Some(10));
+        assert_eq!(sequence.mcp_args().len(), 2);
     }
 
     #[test]
@@ -532,5 +550,52 @@ mod tests {
         assert_eq!(fixed.active_role.as_deref(), Some("animation"));
         assert_eq!(fixed.stage.as_deref(), Some("reviewer"));
         assert_eq!(fixed.revision, Some(11));
+    }
+
+    #[test]
+    fn sequence_director_status_updates_stay_bounded_and_never_grant_role() {
+        assert!(SPECIALIST_ROLES.contains(&"sequence-director"));
+        let host = AcpSpecialistHost::load(&fixture(
+            "specialist-config-role-sequence-director.json",
+        ))
+        .unwrap();
+        let mut status = host.initial_status().clone();
+        // Display-only stage/finding updates accept the planning role, and
+        // findings may route timing work to it; trusted role stays fixed.
+        assert!(status.merge_update(&serde_json::json!({
+            "role": "director",
+            "roleConfigured": false,
+            "activeRole": "director",
+            "stage": "sequence-director",
+            "revision": 11,
+            "findings": [{
+                "code": "delayed-awakening",
+                "severity": "warning",
+                "ownerRole": "sequence-director",
+                "affectedIds": ["clip-escort"]
+            }]
+        })));
+        assert_eq!(status.role.as_deref(), Some("sequence-director"));
+        assert!(status.role_configured);
+        assert_eq!(status.active_role.as_deref(), Some("sequence-director"));
+        assert_eq!(status.stage.as_deref(), Some("sequence-director"));
+        assert_eq!(status.revision, Some(11));
+        assert_eq!(status.findings.len(), 1);
+        assert_eq!(
+            status.findings[0].owner_role.as_deref(),
+            Some("sequence-director")
+        );
+        // Unknown roles fail closed and leave status untouched.
+        let before = status.clone();
+        assert!(!status.merge_update(&serde_json::json!({
+            "stage": "sequence-directox",
+            "findings": [{
+                "code": "delayed-awakening",
+                "severity": "warning",
+                "ownerRole": "wizard",
+                "affectedIds": ["clip-escort"]
+            }]
+        })));
+        assert_eq!(status, before);
     }
 }

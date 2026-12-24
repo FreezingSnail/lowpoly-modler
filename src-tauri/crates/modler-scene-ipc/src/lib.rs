@@ -80,6 +80,7 @@ pub enum DelegationRole {
     Surface,
     Animation,
     Cinematographer,
+    SequenceDirector,
     Reviewer,
 }
 
@@ -92,6 +93,7 @@ impl DelegationRole {
             Self::Surface => "surface",
             Self::Animation => "animation",
             Self::Cinematographer => "cinematographer",
+            Self::SequenceDirector => "sequence-director",
             Self::Reviewer => "reviewer",
         }
     }
@@ -104,13 +106,15 @@ impl DelegationRole {
             "surface" => Some(Self::Surface),
             "animation" => Some(Self::Animation),
             "cinematographer" => Some(Self::Cinematographer),
+            "sequence-director" => Some(Self::SequenceDirector),
             "reviewer" => Some(Self::Reviewer),
             _ => None,
         }
     }
 
     /// Only designated authoring artists participate as delegated writers.
-    /// Director/read-only reviewer remain pinned readers.
+    /// Director, planning-only sequence-director and read-only reviewer
+    /// remain pinned readers.
     pub const fn is_authoring(self) -> bool {
         matches!(
             self,
@@ -1331,7 +1335,28 @@ mod tests {
         assert!(DelegationRole::Animation.is_authoring());
         assert!(DelegationRole::Cinematographer.is_authoring());
         assert!(!DelegationRole::Director.is_authoring());
+        assert!(!DelegationRole::SequenceDirector.is_authoring());
         assert!(!DelegationRole::Reviewer.is_authoring());
+        assert_eq!(
+            DelegationRole::parse("sequence-director"),
+            Some(DelegationRole::SequenceDirector)
+        );
+        assert_eq!(
+            DelegationRole::SequenceDirector.as_str(),
+            "sequence-director"
+        );
+        // The planning-only role round-trips through the kebab-case wire name.
+        let frame = DelegationFrame {
+            version: DELEGATION_VERSION,
+            run_id: "run-seq".to_owned(),
+            specialist_id: "sequence-director-a".to_owned(),
+            role: DelegationRole::SequenceDirector,
+        };
+        assert!(frame.validate().is_ok());
+        let encoded = serde_json::to_value(&frame).unwrap();
+        assert_eq!(encoded["role"], "sequence-director");
+        let decoded: DelegationFrame = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, frame);
         assert_eq!(
             DelegationRole::parse("reviewer"),
             Some(DelegationRole::Reviewer)

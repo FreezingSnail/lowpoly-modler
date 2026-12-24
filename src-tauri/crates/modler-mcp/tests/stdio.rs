@@ -542,7 +542,7 @@ fn detached_server_initializes_and_lists_tools() {
         assert_text_matches_structured(&page);
         let structured = &page["structuredContent"];
         assert_eq!(structured["topic"], "index");
-        assert_eq!(structured["total"], 137);
+        assert_eq!(structured["total"], 158);
         for row in structured["commands"].as_array().unwrap() {
             names.push(row["name"].as_str().unwrap().to_owned());
             assert!(!row["category"].as_str().unwrap().is_empty());
@@ -553,7 +553,7 @@ fn detached_server_initializes_and_lists_tools() {
             None => break,
         }
     }
-    assert_eq!(names.len(), 137);
+    assert_eq!(names.len(), 158);
     assert!(names.iter().any(|name| name == "animate-rotation"));
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len(), "each command must appear once");
@@ -676,7 +676,7 @@ fn staged_helper_smoke_test_covers_catalog_same_batch_and_unavailable_app() {
     let tools = detached.request("tools/list", json!({}));
     assert_eq!(
         tools["result"]["tools"].as_array().unwrap().len(),
-        modler_mcp::COMPACT_TOOL_NAMES.len(),
+        modler_mcp::CatalogProfile::Compact.tool_names().len(),
         "staged sidecar must be restaged when its catalog is stale"
     );
     let inspect = detached.call_tool("inspect_scene", json!({}));
@@ -1145,7 +1145,7 @@ fn bundled_helper_discovery_and_clean_exit_without_node_on_path() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
+    assert_eq!(names, modler_mcp::CatalogProfile::Compact.tool_names());
     let stderr = client.finish();
     assert!(
         !stderr.to_ascii_lowercase().contains("npm"),
@@ -1510,7 +1510,7 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
+    assert_eq!(names, modler_mcp::CatalogProfile::Compact.tool_names());
     let apply = tools.iter().find(|tool| tool["name"] == "apply_edits").unwrap();
     assert!(apply["inputSchema"].get("$defs").is_none());
     assert!(apply["inputSchema"]["properties"]["commands"]["items"]
@@ -1518,7 +1518,7 @@ fn compact_profile_serves_offline_discovery_and_disconnected_errors() {
         .is_none());
     assert_eq!(
         apply["inputSchema"]["required"],
-        json!(["dslVersion", "baseRevision", "commands"])
+        json!(["dslVersion", "baseRevision"])
     );
     assert!(apply["inputSchema"]["examples"][0]["commands"].is_array());
     let inspect_schema = &tools.iter().find(|tool| tool["name"] == "inspect_scene").unwrap()
@@ -3368,12 +3368,15 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
     full.initialize();
     let full_listed = full.request("tools/list", json!({}));
     let full_tools = full_listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(full_tools.len(), 14);
+    assert_eq!(
+        full_tools.len(),
+        modler_mcp::CatalogProfile::Full.tool_names().len()
+    );
     let full_names: Vec<_> = full_tools
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(full_names, modler_mcp::EXPECTED_TOOL_NAMES);
+    assert_eq!(full_names, modler_mcp::CatalogProfile::Full.tool_names());
     assert!(!full_names.contains(&"create_part"));
     assert!(!full_names.contains(&"repeat"));
     assert!(!full_names.contains(&"build_assembly"));
@@ -3385,9 +3388,9 @@ fn tools_list_utf8_wire_bytes_are_measured_and_compact_reduces_them() {
     let compact_listed = compact.request("tools/list", json!({}));
     assert_eq!(
         compact_listed["result"]["tools"].as_array().unwrap().len(),
-        modler_mcp::COMPACT_TOOL_NAMES.len()
+        modler_mcp::CatalogProfile::Compact.tool_names().len()
     );
-    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES.len(), 22);
+    assert_eq!(modler_mcp::COMPACT_TOOL_NAMES_WITHOUT_GENERATED.len(), 22);
     let compact_bytes = compact.lines.last().expect("compact tools/list line").len();
     compact.finish();
 
@@ -3419,19 +3422,19 @@ fn external_setup_profile_examples_select_named_catalog_and_diagnose_mismatch() 
         (
             vec![],
             modler_mcp::CatalogProfile::Compact,
-            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+            modler_mcp::CatalogProfile::Compact.tool_names().to_vec(),
             modler_mcp::COMPACT_TOOLS_LIST_WIRE_BYTES,
         ),
         (
             vec!["--profile", "full"],
             modler_mcp::CatalogProfile::Full,
-            modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
+            modler_mcp::CatalogProfile::Full.tool_names().to_vec(),
             modler_mcp::FULL_TOOLS_LIST_WIRE_BYTES,
         ),
         (
             vec!["--profile", "compact"],
             modler_mcp::CatalogProfile::Compact,
-            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+            modler_mcp::CatalogProfile::Compact.tool_names().to_vec(),
             modler_mcp::COMPACT_TOOLS_LIST_WIRE_BYTES,
         ),
     ];
@@ -4547,7 +4550,7 @@ fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, modler_mcp::EXPECTED_TOOL_NAMES);
+    assert_eq!(names, modler_mcp::CatalogProfile::Full.tool_names());
     assert!(!names.iter().any(|name| name.starts_with("specialist_")));
     let unknown = full.request(
         "tools/call",
@@ -4567,7 +4570,7 @@ fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
+    assert_eq!(names, modler_mcp::CatalogProfile::Compact.tool_names());
     assert!(!names.iter().any(|name| name.starts_with("specialist_")));
     compact.finish();
 
@@ -4592,7 +4595,7 @@ fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    let mut expected = modler_mcp::EXPECTED_TOOL_NAMES.to_vec();
+    let mut expected = modler_mcp::CatalogProfile::Full.tool_names().to_vec();
     expected.extend(["specialist_brief", "specialist_handoff", "specialist_resume", "specialist_review"]);
     assert_eq!(names, expected);
     configured.finish();
@@ -4612,7 +4615,7 @@ fn specialist_tools_are_opt_in_and_paths_preserve_unconfigured_catalogs() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    let mut expected = modler_mcp::COMPACT_TOOL_NAMES.to_vec();
+    let mut expected = modler_mcp::CatalogProfile::Compact.tool_names().to_vec();
     expected.extend(["specialist_brief", "specialist_handoff", "specialist_resume", "specialist_review"]);
     assert_eq!(names, expected);
     configured_compact.finish();
@@ -4902,6 +4905,19 @@ fn role_expected_tools(role: &str) -> Vec<&'static str> {
             "specialist_resume",
             "specialist_review",
         ],
+        "sequence-director" => vec![
+            "inspect_scene",
+            "render_scene",
+            "snapshot_project",
+            "get_modeling_reference",
+            "render_preview",
+            "inspect_object",
+            "review_model",
+            "specialist_brief",
+            "specialist_handoff",
+            "specialist_resume",
+            "specialist_review",
+        ],
         "reviewer" => vec![
             "inspect_scene",
             "render_scene",
@@ -4929,6 +4945,7 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         "surface",
         "animation",
         "cinematographer",
+        "sequence-director",
         "reviewer",
     ];
     let mut tools_bytes = std::collections::BTreeMap::new();
@@ -4955,7 +4972,10 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         assert_eq!(meta["roleConfigured"], true);
         assert_eq!(meta["catalogFiltered"], true);
         assert_eq!(meta["catalogProfile"], "compact");
-        assert_eq!(meta["readOnly"], role == "reviewer");
+        assert_eq!(
+            meta["readOnly"],
+            matches!(role, "reviewer" | "sequence-director")
+        );
         assert_eq!(meta["exportAuthorized"], role == "director");
         assert_eq!(
             meta["exportAuthorization"],
@@ -4972,7 +4992,7 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         assert_eq!(meta["allowedCommands"], json!(expected_matrix_role.commands));
         assert_eq!(
             meta["capabilityMatrix"].as_array().unwrap().len(),
-            7,
+            8,
             "capability matrix advertised"
         );
         let instructions = init["result"]["instructions"].as_str().unwrap();
@@ -4987,11 +5007,11 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, role_expected_tools(role), "{role} tools/list snapshot");
-        if role == "reviewer" {
+        if matches!(role, "reviewer" | "sequence-director") {
             for tool in tools {
                 assert_eq!(
                     tool["annotations"]["readOnlyHint"], true,
-                    "reviewer tool {} must be read-only",
+                    "{role} tool {} must be read-only",
                     tool["name"]
                 );
             }
@@ -5089,15 +5109,16 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         assert_eq!(denied["structuredContent"]["role"], role);
         client.finish();
     }
-    assert_eq!(tools_bytes.len(), 7);
+    assert_eq!(tools_bytes.len(), 8);
     // Snapshot the measured role tools/list UTF-8 wire bytes.
-    assert_eq!(tools_bytes["director"], 37034);
-    assert_eq!(tools_bytes["blockout"], 52752);
-    assert_eq!(tools_bytes["geometry"], 63519);
-    assert_eq!(tools_bytes["surface"], 46206);
-    assert_eq!(tools_bytes["animation"], 38234);
-    assert_eq!(tools_bytes["cinematographer"], 38117);
-    assert_eq!(tools_bytes["reviewer"], 34514);
+    assert_eq!(tools_bytes["director"], 37197);
+    assert_eq!(tools_bytes["blockout"], 53018);
+    assert_eq!(tools_bytes["geometry"], 63785);
+    assert_eq!(tools_bytes["surface"], 46494);
+    assert_eq!(tools_bytes["animation"], 38811);
+    assert_eq!(tools_bytes["cinematographer"], 38383);
+    assert_eq!(tools_bytes["sequence-director"], 34677);
+    assert_eq!(tools_bytes["reviewer"], 34677);
     // Snapshot the measured role reference JSON-RPC response wire bytes.
     for (key, bytes) in [
         ("director:index", 618),
@@ -5117,24 +5138,29 @@ fn specialist_role_compact_catalogs_and_offline_references_are_snapshotted() {
         ("geometry:intent", 7_708),
         ("geometry:command", 7_950),
         ("geometry:denied", 1_095),
-        ("surface:index", 11_008),
+        ("surface:index", 11_284),
         ("surface:query", 5_384),
         ("surface:examples", 8_918),
         ("surface:intent", 3_984),
-        ("surface:command", 5_268),
+        ("surface:command", 5_314),
         ("surface:denied", 933),
-        ("animation:index", 4_520),
-        ("animation:query", 5_608),
-        ("animation:examples", 3_102),
-        ("animation:intent", 4_226),
-        ("animation:command", 6_234),
-        ("animation:denied", 1_157),
+        ("animation:index", 7_646),
+        ("animation:query", 5_946),
+        ("animation:examples", 3_440),
+        ("animation:intent", 4_564),
+        ("animation:command", 6_616),
+        ("animation:denied", 1_495),
         ("cinematographer:index", 3_388),
         ("cinematographer:query", 5_556),
         ("cinematographer:examples", 1_646),
         ("cinematographer:intent", 4_174),
         ("cinematographer:command", 7_524),
         ("cinematographer:denied", 1_105),
+        ("sequence-director:index", 752),
+        ("sequence-director:query", 5_550),
+        ("sequence-director:examples", 1_640),
+        ("sequence-director:intent", 4_168),
+        ("sequence-director:denied", 1_099),
         ("reviewer:index", 578),
         ("reviewer:query", 5_376),
         ("reviewer:examples", 1_466),
@@ -5660,7 +5686,7 @@ fn specialist_cinematographer_authors_camera_move_previews_hands_off_routes_fres
     assert_eq!(meta["authoring"], true);
     assert_eq!(meta["exportAuthorized"], false);
     assert!(meta["exportAuthorization"].is_null());
-    assert_eq!(meta["capabilityMatrix"].as_array().unwrap().len(), 7);
+    assert_eq!(meta["capabilityMatrix"].as_array().unwrap().len(), 8);
     assert_eq!(
         meta["allowedCommands"],
         json!([
@@ -6077,7 +6103,10 @@ fn specialist_cinematographer_authors_camera_move_previews_hands_off_routes_fres
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(legacy_names, modler_mcp::COMPACT_TOOL_NAMES);
+    assert_eq!(
+        legacy_names,
+        modler_mcp::CatalogProfile::Compact.tool_names()
+    );
     let unknown = legacy.request(
         "tools/call",
         json!({ "name": "specialist_brief", "arguments": {} }),
@@ -6134,12 +6163,12 @@ fn unconfigured_catalogs_and_configured_legacy_instructions_stay_byte_identical(
         (
             vec!["--profile", "full"],
             modler_mcp::FULL_TOOLS_LIST_WIRE_BYTES,
-            modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
+            modler_mcp::CatalogProfile::Full.tool_names().to_vec(),
         ),
         (
             vec!["--profile", "compact"],
             modler_mcp::COMPACT_TOOLS_LIST_WIRE_BYTES,
-            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+            modler_mcp::CatalogProfile::Compact.tool_names().to_vec(),
         ),
     ] {
         let mut client = McpClient::spawn_profile(None, &args, None);
@@ -6166,10 +6195,10 @@ fn unconfigured_catalogs_and_configured_legacy_instructions_stay_byte_identical(
     // tools and the exact legacy instructions; it advertises role metadata
     // with roleConfigured/catalogFiltered false.
     for (args, base_tools) in [
-        (vec!["--profile", "full"], modler_mcp::EXPECTED_TOOL_NAMES.to_vec()),
+        (vec!["--profile", "full"], modler_mcp::CatalogProfile::Full.tool_names().to_vec()),
         (
             vec!["--profile", "compact"],
-            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+            modler_mcp::CatalogProfile::Compact.tool_names().to_vec(),
         ),
     ] {
         let mut client = McpClient::spawn_profile_with_specialist(
@@ -7341,9 +7370,9 @@ fn specialist_surface_kiosk_paints_unmapped_faces_and_guards_keys_and_bakes_over
     assert_eq!(prompt["activeRole"], "surface");
     assert_eq!(prompt["exportAuthorized"], false);
     assert_eq!(prompt["approvalChanged"], false);
-    assert_eq!(brief_line_bytes, 34_068);
-    assert_eq!(prompt["textBytes"], 3_525);
-    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 15_492);
+    assert_eq!(brief_line_bytes, 34_156);
+    assert_eq!(prompt["textBytes"], 3_546);
+    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 15_535);
     assert_eq!(serde_json::to_string(&prompt["sections"]).unwrap().len(), 10_504);
     assert_eq!(
         prompt["allowedTools"],
@@ -7739,8 +7768,11 @@ fn kiosk_review_correction_loop_runs_over_compact_stdio() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
-    assert_eq!(names.len(), 22);
+    assert_eq!(names, modler_mcp::CatalogProfile::Compact.tool_names());
+    assert_eq!(
+        names.len(),
+        modler_mcp::CatalogProfile::Compact.tool_names().len()
+    );
 
     // 1. Summary first at revision 0.
     let summary = client.call_tool(
@@ -8266,12 +8298,12 @@ fn kiosk_loop_profiles_keep_full_and_compact_contracts() {
     for (args, expected_tools, expected_profile) in [
         (
             vec!["--profile", "full"],
-            modler_mcp::EXPECTED_TOOL_NAMES.to_vec(),
+            modler_mcp::CatalogProfile::Full.tool_names().to_vec(),
             "full",
         ),
         (
             vec!["--profile", "compact"],
-            modler_mcp::COMPACT_TOOL_NAMES.to_vec(),
+            modler_mcp::CatalogProfile::Compact.tool_names().to_vec(),
             "compact",
         ),
     ] {
@@ -8340,7 +8372,7 @@ fn ordinary_session_completes_brief_without_handoffs_or_stage_guidance_over_stdi
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, modler_mcp::COMPACT_TOOL_NAMES);
+    assert_eq!(names, modler_mcp::CatalogProfile::Compact.tool_names());
     assert!(!names.iter().any(|name| name.starts_with("specialist_")));
 
     let summary = client.call_tool(
@@ -8412,7 +8444,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    let mut expected_names: Vec<&str> = modler_mcp::COMPACT_TOOL_NAMES.to_vec();
+    let mut expected_names: Vec<&str> = modler_mcp::CatalogProfile::Compact.tool_names().to_vec();
     expected_names.extend([
         "specialist_brief",
         "specialist_handoff",
@@ -8460,10 +8492,10 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 77_896);
-    assert_eq!(initial_brief_line_bytes, 25_300);
-    assert_eq!(initial_prompt_text_bytes, 2_630);
-    assert_eq!(initial_prompt_json_bytes, 11_208);
+    assert_eq!(initial_list_bytes, 78_741);
+    assert_eq!(initial_brief_line_bytes, 25_412);
+    assert_eq!(initial_prompt_text_bytes, 2_657);
+    assert_eq!(initial_prompt_json_bytes, 11_263);
     assert_eq!(initial_sections_bytes, 6_072);
     assert!(prompt["text"].as_str().unwrap().len() <= modler_mcp::specialist::MAX_SPECIALIST_PROMPT_BYTES);
     assert_eq!(prompt["truncated"], false);
@@ -8517,7 +8549,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     assert_eq!(geometry_prompt["nextStage"], "surface");
     assert!(geometry_prompt["sections"].get("formDevelopment").is_some());
     assert_eq!(geometry_prompt["truncated"], false);
-    assert_eq!(geometry_prompt["textBytes"], 4_028);
+    assert_eq!(geometry_prompt["textBytes"], 4_055);
 
     // Geometry stage with its own executable batch and approved views.
     let geometry_batch: Value = fixture("specialist-kiosk-geometry-batch.json");
@@ -8546,7 +8578,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     assert!(surface_prompt["sections"].get("paintingRecipes").is_some());
     assert_eq!(surface_prompt["truncated"], false);
     assert!(surface_prompt["textBytes"].as_u64().unwrap() <= 4096);
-    assert_eq!(surface_prompt["textBytes"], 4_019);
+    assert_eq!(surface_prompt["textBytes"], 4_040);
 
     // Surface stage; same tool catalog remains available.
     let surface_batch: Value = fixture("specialist-kiosk-surface-batch.json");
@@ -8733,7 +8765,7 @@ fn guided_motion_brief_adds_animation_stage_while_static_brief_stays_unchanged_o
     assert!(motion_text.contains("blockout -> geometry -> surface -> animation -> reviewer"));
     assert!(motion_prompt["truncated"].as_bool() == Some(false));
     assert!(motion_text.len() <= modler_mcp::specialist::MAX_SPECIALIST_PROMPT_BYTES);
-    assert_eq!(motion_prompt["textBytes"], 2_694);
+    assert_eq!(motion_prompt["textBytes"], 2_721);
     motion.finish();
 
     let mut still = McpClient::spawn_profile_with_specialist(
@@ -8751,7 +8783,7 @@ fn guided_motion_brief_adds_animation_stage_while_static_brief_stays_unchanged_o
         still_prompt["stageSequence"],
         json!(["blockout", "geometry", "surface", "reviewer"])
     );
-    assert_eq!(still_prompt["textBytes"], 2_630);
+    assert_eq!(still_prompt["textBytes"], 2_657);
     assert_eq!(still_prompt["truncated"], false);
     let still_text = still_prompt["text"].as_str().unwrap();
     assert!(!still_text.contains("surface -> animation"));
@@ -8805,10 +8837,10 @@ fn specialist_animation_kiosk_loops_indicator_samples_poses_and_requests_geometr
     assert_eq!(prompt["approvalSource"], "trusted-host-config");
     assert_eq!(prompt["approvalChanged"], false);
     // Measured configured animation prompt byte snapshot.
-    assert_eq!(brief_line_bytes, 29_733);
-    assert_eq!(prompt["textBytes"], 3_026);
-    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 13_310);
-    assert_eq!(serde_json::to_string(&prompt["sections"]).unwrap().len(), 9_240);
+    assert_eq!(brief_line_bytes, 32_301);
+    assert_eq!(prompt["textBytes"], 3_332);
+    assert_eq!(serde_json::to_string(prompt).unwrap().len(), 14_574);
+    assert_eq!(serde_json::to_string(&prompt["sections"]).unwrap().len(), 10_056);
     assert_eq!(prompt["truncated"], false);
     assert_eq!(
         prompt["allowedTools"],
@@ -8864,7 +8896,11 @@ fn specialist_animation_kiosk_loops_indicator_samples_poses_and_requests_geometr
         "build_assembly",
         "create_part",
         "assemble",
-        "repeat",
+        // The repeat *tool* must not leak; the allowed repeat-node-tracks
+        // *command* legitimately contains the substring, so match the
+        // comma/period-delimited tool name in the rendered lists.
+        "repeat,",
+        "repeat.",
     ] {
         assert!(
             !prompt_text.contains(forbidden),
@@ -8887,7 +8923,8 @@ fn specialist_animation_kiosk_loops_indicator_samples_poses_and_requests_geometr
         "clip-setup",
         "keying",
         "motion-bake",
-        "shared-rigs"
+        "shared-rigs",
+        "skin-authoring"
     ]));
     let recipes: Vec<&str> = prompt["sections"]["animationRecipes"]["recipes"]
         .as_array()
