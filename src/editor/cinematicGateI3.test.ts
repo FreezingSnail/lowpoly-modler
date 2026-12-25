@@ -8,9 +8,10 @@
  * throwing guards in every session; every report records `renderCalls: 0` and
  * `filesCreated: 0`. Named-host GPU/native capture parity (C-R12-3), live
  * viewport playback (1.3.1), particle GPU depth (3.23), contact-AO GPU
- * (3.26), sky background consumer (3.29), near-plane derivation (3.30,
- * referred to as 4.30 in the I3 task note) and shot-analysis wire registration
- * (4.6.1) are explicitly UNAVAILABLE with reasons — never silent passes.
+ * (3.26), sky background consumer (3.29) and near-plane derivation (3.30,
+ * referred to as 4.30 in the I3 task note) are explicitly UNAVAILABLE with
+ * reasons — never silent passes. Shot-analysis wire registration (4.6.1) is
+ * PASS with live-API parity asserted below.
  *
  * Published evidence: docs/planning/2026-12-24-cinematics/evidence/7.4.md.
  */
@@ -173,9 +174,11 @@ const CUE_MARKERS = [
 ] as const
 
 /**
- * Host quality / parity matrix. Every row is an explicit UNAVAILABLE with the
- * blocking bead or probe requirement; no row is inferred from TypeScript
- * tests. C-R12-3 gates any dressed-sequence cross-host claim.
+ * Host quality / parity matrix. Named-host GPU/parity rows are explicit
+ * UNAVAILABLE with the blocking bead or probe requirement; no host pixel claim
+ * is inferred from TypeScript tests. The 4.6.1 wire-registration row is PASS
+ * from the registered query and live-API parity tests. C-R12-3 gates any
+ * dressed-sequence cross-host claim.
  */
 const HOST_QUALITY_MATRIX = [
   {
@@ -228,9 +231,9 @@ const HOST_QUALITY_MATRIX = [
   },
   {
     capability: '4.6.1 shot-analysis wire registration',
-    status: 'UNAVAILABLE',
-    reason: 'Bead lowpoly-modler-5pss.4.6.1 OPEN; A6 is consumed as a TypeScript library only, no advertised inspection kind.',
-    requiredProbe: 'editDsl/liveEditorApi/schema/Rust registration of shot-analysis',
+    status: 'PASS',
+    reason: 'Bead lowpoly-modler-5pss.4.6.1 registration landed: editDsl validator/allowed-fields/types, liveEditorApi dispatch with live revision provider and error mapping, scene-tools.schema.json def+oneOf, Rust reference intent/meta/counts 51->52, fixtures, and src/scripting/shotAnalysisDsl.test.ts live-API parity.',
+    requiredProbe: 'Registered end-to-end; no host GPU probe required.',
   },
 ] as const
 
@@ -930,7 +933,7 @@ function buildQualifiedRun(): QualificationRun {
     requests: 1, expandedCommands: 1, elapsedMs: 0, revision: session.revision,
   })
 
-  // Phase 4: independent review (A6/A7/A8/A9 library paths only; 4.6.1 open).
+  // Phase 4: independent review (A6 library + registered 4.6.1 wire path; A7/A8/A9 library).
   const qrev = session.revision
   const qdoc = session.committedDocument
   const a6 = analyzeShotRange(qdoc, {
@@ -1559,7 +1562,8 @@ describe('I3 fully dressed dithered sequence (clean I0 clone + R11 + G8)', () =>
 
     // Required C-R12-3 named-host probe is absent: no dressed-sequence cross-host claim.
     expect(HOST_QUALITY_MATRIX.find((r) => r.capability.startsWith('C-R12-3'))?.status).toBe('UNAVAILABLE')
-    expect(HOST_QUALITY_MATRIX.every((r) => r.status === 'UNAVAILABLE')).toBe(true)
+    expect(HOST_QUALITY_MATRIX.find((r) => r.capability === '4.6.1 shot-analysis wire registration')?.status).toBe('PASS')
+    expect(HOST_QUALITY_MATRIX.filter((r) => r.status !== 'PASS').every((r) => r.status === 'UNAVAILABLE')).toBe(true)
     console.info('[I3 C-R12-3 headless pins]', JSON.stringify(rows))
   })
 
@@ -1899,9 +1903,19 @@ describe('I3 fully dressed dithered sequence (clean I0 clone + R11 + G8)', () =>
     expect(run.coverage.a6Findings).not.toContain('depth-unavailable')
     expect(run.coverage.a6Verdict).not.toBe('pass')
 
-    // 4.6.1: library-only consumption; no advertised inspection wire kind.
-    expect(INSPECTION_QUERY_ALLOWED_FIELDS['shot-analysis']).toBeUndefined()
+    // 4.6.1: advertised inspection wire kind with live-API parity.
+    expect(INSPECTION_QUERY_ALLOWED_FIELDS['shot-analysis']).toBeDefined()
     expect(INSPECTION_QUERY_ALLOWED_FIELDS['shot-plan']).toBeDefined()
+    const wireA6 = run.api.inspectDetails({
+      kind: 'shot-analysis' as const,
+      baseRevision: run.session.revision, clipId: CLIP_ID,
+      source: { kind: 'sequence' as const }, subjectIds: ['grp-craft'],
+      width: 256, height: 256, maxSamples: 48,
+    }) as import('../scripting/editDsl').ShotAnalysisInspectionResult
+    expect(wireA6.kind).toBe('shot-analysis')
+    expect(wireA6.verdict).toBe(rigPose.verdict)
+    expect(wireA6.coverage).toEqual(rigPose.coverage)
+    expect(wireA6.findings).toEqual(rigPose.findings)
     expect(getCinematicOperation('generate-surface-details').available).toBe(false)
     expect(listCinematicOperations().filter((op) => op.available)).toHaveLength(7)
 

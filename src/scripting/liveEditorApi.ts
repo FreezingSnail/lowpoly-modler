@@ -87,6 +87,7 @@ import type {
   NodeMetadataInspectionResult,
   ScreenLayoutInspectionResult,
   ShotPlanInspectionResult,
+  ShotAnalysisInspectionResult,
   SpatialInspectionResult,
   SpatialNodeRow,
   SpatialRowsInspectionResult,
@@ -624,7 +625,6 @@ import {
   mirrorPart,
 } from '../editor/copyPart'
 import {
-  ANIMATION_FPS,
   cameraProjectionFor,
   type AnimationClip,
   type CameraPoseKey,
@@ -832,6 +832,11 @@ import {
   CinematicBindingsError,
   discoverCinematicBindings,
 } from './cinematicBindings'
+import {
+  analyzeShotRange,
+  ShotAnalysisError,
+  type ShotAnalysisReport,
+} from './shotAnalysis'
 import {
   CinematicPlanStore,
   CinematicPlannerError,
@@ -2688,6 +2693,7 @@ function inspectClips(
     const closure = clip.loop ? evaluateLoopClosure(document, clip) : null
     const row: SceneInspectionClip = {
       ...(clip.markers?.length ? { markers: clip.markers.map((m) => ({ ...m })) } : {}),
+      ...(clip.fps === undefined ? {} : { fps: clip.fps }),
       clipId: clip.id,
       name: clip.name,
       endFrame: clip.endFrame,
@@ -2708,11 +2714,12 @@ function inspectClips(
     return row
   })
   const nextOffset = offset + items.length
+  const rates = [...new Set(page.map((clip) => resolveClipFps(clip)))]
 
   return {
     kind: 'clips',
     revision,
-    fps: ANIMATION_FPS,
+    fps: rates.length === 1 ? rates[0]! : null,
     items,
     nextCursor:
       nextOffset < document.clips.length
@@ -6929,6 +6936,103 @@ function inspectShotPlan(
       'invalid-arguments',
       error instanceof Error ? error.message : 'shot-plan arguments are invalid.',
     )
+  }
+}
+
+/**
+ * A6 / 4.6 shot-analysis query: render-free framing and motion analysis over
+ * the displayed shot range at the live session revision. The revision provider
+ * reads `session.revision` on every sample so a moved pin discards the run;
+ * hidden part ids come from read-only host view state. `cursor` pages `samples`
+ * at the inspection page cap while coverage and findings stay whole. Never
+ * touches selection, playhead, history or dirty state.
+ */
+function inspectShotAnalysis(
+  session: EditorSession,
+  document: ProjectDocument,
+  revision: number,
+  query: Extract<SceneInspectionQuery, { kind: 'shot-analysis' }>,
+  hiddenPartIds: ReadonlySet<string>,
+  execution: LiveEditorExecutionContext = {},
+): ShotAnalysisInspectionResult {
+  requireCursorRevision(query.cursor, revision)
+  if (query.baseRevision !== undefined && query.baseRevision !== revision) {
+    failInspection(
+      'stale-revision',
+      `shot-analysis baseRevision ${query.baseRevision} does not match current revision ${revision}.`,
+    )
+  }
+  if (query.expectedRevision !== undefined && query.expectedRevision !== revision) {
+    failInspection(
+      'stale-revision',
+      `shot-analysis expectedRevision ${query.expectedRevision} does not match current revision ${revision}.`,
+    )
+  }
+  let report: ShotAnalysisReport
+  try {
+    report = analyzeShotRange(
+      document,
+      {
+        baseRevision: revision,
+        clipId: query.clipId,
+        subjectIds: [...query.subjectIds],
+        hiddenPartIds: [...hiddenPartIds],
+        ...(query.source === undefined ? {} : { source: query.source }),
+        ...(query.width === undefined ? {} : { width: query.width }),
+        ...(query.height === undefined ? {} : { height: query.height }),
+        ...(query.repeat === undefined ? {} : { repeat: query.repeat }),
+        ...(query.frameStep === undefined ? {} : { frameStep: query.frameStep }),
+        ...(query.fps === undefined ? {} : { fps: query.fps }),
+        ...(query.startFrame === undefined ? {} : { startFrame: query.startFrame }),
+        ...(query.endFrame === undefined ? {} : { endFrame: query.endFrame }),
+        ...(query.speed === undefined ? {} : { speed: query.speed }),
+        ...(query.direction === undefined ? {} : { direction: query.direction }),
+        ...(query.maxSamples === undefined ? {} : { maxSamples: query.maxSamples }),
+        ...(query.maxVertexSamples === undefined ? {} : { maxVertexSamples: query.maxVertexSamples }),
+        ...(query.safeInset === undefined ? {} : { safeInset: query.safeInset }),
+        ...(query.thresholds === undefined ? {} : { thresholds: { ...query.thresholds } }),
+        ...(query.deliberateExceptions === undefined
+          ? {} : { deliberateExceptions: query.deliberateExceptions.map(e => ({ ...e })) }),
+        ...(query.deliberateCropSubjectIds === undefined
+          ? {} : { deliberateCropSubjectIds: [...query.deliberateCropSubjectIds] }),
+        ...(query.beats === undefined
+          ? {} : { beats: query.beats.map(beat => ({ ...beat })) }),
+        ...(query.cuts === undefined ? {} : { cuts: [...query.cuts] }),
+      },
+      {
+        signal: execution.signal,
+        // LIVE session revision provider, rechecked before every sample.
+        currentRevision: () => session.revision,
+        isCurrent: () =>
+          session.revision === revision
+          && session.committedDocument === document
+          && execution.signal?.aborted !== true
+          && execution.isCurrent?.() !== false,
+      },
+    )
+  } catch (error) {
+    if (error instanceof ShotAnalysisError) {
+      const code: InspectionErrorCode =
+        error.code === 'cancelled'
+          ? 'cancelled'
+          : error.code === 'stale-revision'
+            ? 'stale-revision'
+            : 'invalid-arguments'
+      failInspection(code, error.message)
+    }
+    throw error
+  }
+  const offset = pageOffset(query.cursor, report.samples.length)
+  const samples = report.samples.slice(offset, offset + MAX_INSPECTION_PAGE_ROWS)
+  const nextOffset = offset + samples.length
+  return {
+    ...report,
+    kind: 'shot-analysis',
+    revision,
+    samples,
+    nextCursor: nextOffset < report.samples.length
+      ? { revision, offset: nextOffset }
+      : null,
   }
 }
 
@@ -23181,20 +23285,15 @@ function timeRemapSummaryIssue(issueValue: TimeRemapIssue): TimeRemapSummaryIssu
  * {@link MAX_TIME_REMAP_SUMMARY_ISSUES} with the rest counted. Keep bounded
  * and pure: derived only from the already-computed planner pass.
  */
-export interface TimeRemapDryRunDisclosure {
-  maxNarrowRampDisplacement: TimeRemapPlan['maxNarrowRampDisplacement']
-  narrowRampDisplacements: TimeRemapPlan['narrowRampDisplacements']
-  omittedNarrowRampCount: number
-}
+export type TimeRemapDryRunDisclosure = Pick<
+  TimeRemapDryRunSummary,
+  'maxNarrowRampDisplacement' | 'narrowRampDisplacements' | 'omittedNarrowRampCount'
+>
 
 /** Add exact narrow-ramp rational fields to a bounded summary warning row. */
 function timeRemapDisclosureIssue(
   issue: TimeRemapIssue,
-): TimeRemapSummaryIssue & {
-  exactNextTargetFrames?: TimeRemapIssue['exactNextTargetFrames']
-  roundedSpanFrames?: number
-  maxFractionalDisplacement?: TimeRemapIssue['maxFractionalDisplacement']
-} {
+): TimeRemapSummaryIssue {
   return {
     ...timeRemapSummaryIssue(issue),
     ...(issue.exactNextTargetFrames === undefined
@@ -23218,7 +23317,7 @@ function timeRemapDisclosureIssue(
 function buildTimeRemapDryRunSummary(
   plan: TimeRemapPlan,
   command: Extract<EditCommand, { type: 'remap-clip-time' }>,
-): TimeRemapDryRunSummary & TimeRemapDryRunDisclosure {
+): TimeRemapDryRunSummary {
   const endpoint = (
     value: TimeRemapPlan['before'],
   ): TimeRemapDryRunSummary['before'] =>
@@ -23332,6 +23431,9 @@ function applyRemapClipTime(
         omittedCollisionCount: 0,
         warnings: [],
         omittedWarningCount: 0,
+        maxNarrowRampDisplacement: { numerator: 0, denominator: 1 },
+        narrowRampDisplacements: [],
+        omittedNarrowRampCount: 0,
         counts: {
           totalLanes: 0,
           inScopeLanes: 0,
@@ -23341,6 +23443,8 @@ function applyRemapClipTime(
           unchangedKeys: 0,
           holdsInScope: 0,
           holdsChanged: 0,
+          narrowRampsInScope: 0,
+          narrowRampsDisplaced: 0,
           collisions: 0,
           errors: 1,
           warnings: 0,
@@ -36346,6 +36450,15 @@ export function createLiveEditorApi(
           return inspectAnimationPreview(document, revision, query)
         case 'shot-plan':
           return inspectShotPlan(document, revision, query, (getPartViewState?.() ?? EMPTY_PART_VIEW_STATE).hiddenPartIds)
+        case 'shot-analysis':
+          return inspectShotAnalysis(
+            session,
+            document,
+            revision,
+            query,
+            (getPartViewState?.() ?? EMPTY_PART_VIEW_STATE).hiddenPartIds,
+            execution,
+          )
         case 'materials':
           return inspectMaterials(document, revision, query)
         case 'cinematic-records':

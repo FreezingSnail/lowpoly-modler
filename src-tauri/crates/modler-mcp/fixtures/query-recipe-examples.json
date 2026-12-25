@@ -1747,6 +1747,49 @@
         ]
       }
     },
+    "shot-analysis": {
+      "query": {
+        "kind": "shot-analysis",
+        "clipId": "clip-idle",
+        "subjectIds": ["part-sign"],
+        "source": { "kind": "camera", "cameraId": "camera-front" },
+        "width": 256,
+        "height": 256,
+        "maxSamples": 16,
+        "thresholds": {
+          "maxWorldSpeedMps": 1,
+          "maxProjectedJumpPxPerStep": 64
+        }
+      },
+      "result": {
+        "kind": "shot-analysis",
+        "revision": 0,
+        "clipId": "clip-idle",
+        "verdict": "sampled-pass",
+        "coverage": {
+          "status": "complete-sampled",
+          "scheduled": 25,
+          "selected": 16,
+          "inspected": 16,
+          "omitted": 9,
+          "unavailable": 0,
+          "uniqueEvaluations": 1,
+          "dedupedOutputs": 15,
+          "mandatorySelected": 2,
+          "mandatoryOmitted": 0,
+          "vertexSamples": 8,
+          "vertexBudget": 4000000,
+          "inspectedSampleIds": [],
+          "omittedSampleIds": [],
+          "omittedSampleIdsTruncated": false,
+          "unavailableSampleIds": [],
+          "unavailableReasons": [],
+          "incompleteReasons": []
+        },
+        "findings": [],
+        "nextCursor": null
+      }
+    },
     "instances": {
       "query": { "kind": "instances" },
       "result": {

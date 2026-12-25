@@ -797,6 +797,7 @@ describe('MCP scene tool schema', () => {
       '#/$defs/savedPosesQuery',
       '#/$defs/posePreviewQuery',
       '#/$defs/shotPlanQuery',
+      '#/$defs/shotAnalysisQuery',
       '#/$defs/instancesQuery',
       '#/$defs/lightingQuery',
       '#/$defs/bulkEditPreviewQuery',
@@ -1562,6 +1563,30 @@ describe('MCP scene tool schema', () => {
         'alphaPolicy',
       ]),
     )
+    const shotAnalysisQuery = object(definitions.shotAnalysisQuery)
+    expect(shotAnalysisQuery.required).toEqual(['kind', 'clipId', 'subjectIds'])
+    expect(shotAnalysisQuery.additionalProperties).toBe(false)
+    expect(object(object(shotAnalysisQuery.properties).kind).const).toBe('shot-analysis')
+    expect(object(object(shotAnalysisQuery.properties).subjectIds)).toMatchObject({
+      type: 'array', minItems: 1, maxItems: 16,
+    })
+    expect(object(object(shotAnalysisQuery.properties).cursor).$ref).toBe(
+      '#/$defs/inspectionCursor',
+    )
+    expect(object(object(shotAnalysisQuery.properties).maxSamples)).toMatchObject({
+      type: 'integer', minimum: 1, maximum: 1024,
+    })
+    expect(object(object(shotAnalysisQuery.properties).safeInset)).toMatchObject({
+      type: 'number', minimum: 0, exclusiveMaximum: 0.5,
+    })
+    expect(shotAnalysisQuery.description).toContain('Read-only render-free')
+    expect(Object.keys(object(shotAnalysisQuery.properties))).toEqual([
+      'kind', 'baseRevision', 'expectedRevision', 'clipId', 'source',
+      'subjectIds', 'width', 'height', 'repeat', 'frameStep', 'fps',
+      'startFrame', 'endFrame', 'speed', 'direction', 'maxSamples',
+      'maxVertexSamples', 'safeInset', 'thresholds', 'deliberateExceptions',
+      'deliberateCropSubjectIds', 'beats', 'cuts', 'cursor',
+    ])
     expect(inspect.description).toContain('materials query')
     expect(inspect.inputSchema.description).toContain('materials query')
     const instancesQuery = object(definitions.instancesQuery)

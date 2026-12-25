@@ -3973,6 +3973,25 @@ const REFERENCE_QUERY_INTENTS: &[ReferenceQueryIntent] = &[
         ],
     },
     ReferenceQueryIntent {
+        kind: "shot-analysis",
+        phrases: &[
+            "shot analysis",
+            "validate shot",
+            "framing and motion analysis",
+            "render-free shot review",
+        ],
+        keywords: &[
+            "shot-analysis",
+            "validate",
+            "framing",
+            "motion",
+            "clearance",
+            "jump",
+            "drift",
+            "verdict",
+        ],
+    },
+    ReferenceQueryIntent {
         kind: "instances",
         phrases: &["linked instances", "instance list", "linked copies"],
         keywords: &["instances", "linked", "copies", "status", "stale"],
@@ -6010,6 +6029,28 @@ fn reference_query_result_fields(kind: &str) -> Vec<&'static str> {
             "settings",
             "cells",
         ],
+        "shot-analysis" => vec![
+            "kind",
+            "revision",
+            "nextCursor",
+            "clipId",
+            "gate",
+            "source",
+            "timing",
+            "verdict",
+            "verdictBasis",
+            "coverage",
+            "thresholds",
+            "units",
+            "caveats",
+            "samples",
+            "derivatives",
+            "accelerations",
+            "cutTransitions",
+            "findings",
+            "beats",
+            "nextInspection",
+        ],
         "instances" => vec!["kind", "revision", "items", "nextCursor"],
         "lighting" => vec!["kind", "revision", "authored", "effective"],
         "bulk-edit-preview" => vec![
@@ -6608,6 +6649,19 @@ fn reference_query_meta(kind: &str) -> Option<ReferenceQueryMeta> {
                 "Returned settings are normalized dialog settings (dimensions, background, repeat, frameStep/fps/effectiveFps, range, speed, direction, paletteBudget/paletteColors, dither, alphaPolicy, frameCount, duration, filename); no file write or external process is implicit.",
             ],
             paginated: false,
+            projection: None,
+        },
+        "shot-analysis" => ReferenceQueryMeta {
+            title: "Analyze framing and motion across shot boundaries without rendering",
+            units: "gate/sample bounds/edge clearance/projected drift in pixels (gate 1..1024); subject and camera speeds in meters/second, acceleration in meters/second^2, angular rates in degrees/second, camera travel in meters; frames and coverage/vertex counts are integers.",
+            scope: "Required clipId and 1..16 distinct subjectIds (stored part/group ids); optional baseRevision/expectedRevision pin the caller's revision and reject stale-revision. source selects fit, sequence, saved cameraId (animated?) or a viewport pose; omitted uses sequence when the clip has camera cuts, else fit (which reports samples unavailable, never a pass). Output-clock fields repeat/frameStep/fps/startFrame/endFrame/speed/direction follow the shared GIF schedule; maxSamples (1..1024, default 128), maxVertexSamples, safeInset [0,0.5), thresholds, deliberateExceptions, deliberateCropSubjectIds, caller beats and extra cuts are bounded. Hidden part ids come from host view state, never wire input.",
+            continuation: "Reuse nextCursor verbatim as cursor with the same kind, clipId, subjectIds and other analysis fields until nextCursor is null. Cursors are pinned to revision and reject stale-revision; cursor pages sample rows at the inspection page cap while coverage, derivatives, findings and beats stay whole.",
+            notes: &[
+                "Read-only and render-free: never allocates WebGL/PNG pixels, writes files or media, or changes revision, selection, playhead, dirty state or Undo history.",
+                "Verdict order is fail > unknown > sampled-pass; a sampled pass makes no claim about unseen frames, missing coverage can never pass, and bounds never establish occlusion.",
+                "Derivatives split at authored cuts and use elapsed display time; pairs spanning omitted outputs are interval averages and never produce jump findings. Cancellation and moved revisions discard the run rather than returning partial results.",
+            ],
+            paginated: true,
             projection: None,
         },
         "instances" => ReferenceQueryMeta {
@@ -10633,6 +10687,7 @@ mod tests {
                 "#/$defs/savedPosesQuery",
                 "#/$defs/posePreviewQuery",
                 "#/$defs/shotPlanQuery",
+                "#/$defs/shotAnalysisQuery",
                 "#/$defs/instancesQuery",
                 "#/$defs/lightingQuery",
                 "#/$defs/bulkEditPreviewQuery",
@@ -15508,7 +15563,7 @@ mod tests {
         let available = catalog_available_query_kinds();
         assert_eq!(
             available.len(),
-            51,
+            52,
             "every advertised query kind is covered"
         );
         let examples_registry: Value = serde_json::from_str(QUERY_RECIPE_EXAMPLES).unwrap();
@@ -17260,7 +17315,7 @@ mod tests {
             assert!(COMPACT_TOOL_NAMES.contains(&row.name.as_str()));
         }
         let query_rows = reference_query_rows();
-        assert_eq!(query_rows.len(), 51);
+        assert_eq!(query_rows.len(), 52);
         for row in &query_rows {
             assert!(
                 reference_query_intent(&row.kind).is_some(),

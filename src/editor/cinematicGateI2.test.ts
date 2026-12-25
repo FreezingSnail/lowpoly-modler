@@ -13,9 +13,9 @@
  * The M11 F1 gap (v45 collection records are not M04 time owners) requires an
  * explicit compensating `modify-camera-rig` batch after every retime/rate
  * conversion; this suite measures and publishes those exact commands rather
- * than hiding them. A6 `analyzeShotRange` is consumed as a library (A6
- * registration 4.6.1 remains open) — no `shot-analysis` wire query is
- * claimed. No live scene, render, snapshot, export or GPU presentation is
+ * than hiding them. A6 `analyzeShotRange` is consumed both as a library and
+ * through the registered `shot-analysis` wire query (4.6.1), with live-API
+ * parity asserted below. No live scene, render, snapshot, export or GPU presentation is
  * used; headless CPU measurements and UNAVAILABLE desktop/GPU evidence are
  * recorded in docs/planning/2026-12-24-cinematics/evidence/7.3.md.
  */
@@ -1039,7 +1039,7 @@ describe('I2 reversibility, archive reload and unchanged unrelated state', () =>
 })
 
 describe('I2 diagnostics: framing/rig comparison, registration pins and headless CPU timing', () => {
-  it('publishes sampled framing/rig values and documents the F1 + A6 registration gaps', () => {
+  it('publishes sampled framing/rig values and documents the F1 gap + A6 registration', () => {
     const t0 = performance.now()
     const base = buildDirectorCut24()
     const tAuthor = performance.now() - t0
@@ -1059,9 +1059,27 @@ describe('I2 diagnostics: framing/rig comparison, registration pins and headless
     expect(outcome.compensation.map((c) => (c as { rigId?: string }).rigId)).toEqual([
       RIG_CHASE, RIG_SCAN, RIG_PULLBACK,
     ])
-    // A6 registration 4.6.1: library path only, no advertised wire query.
-    expect(INSPECTION_QUERY_ALLOWED_FIELDS['shot-analysis']).toBeUndefined()
+    // A6 registration 4.6.1: advertised wire query with live-API parity.
+    expect(INSPECTION_QUERY_ALLOWED_FIELDS['shot-analysis']).toBeDefined()
     expect(INSPECTION_QUERY_ALLOWED_FIELDS['shot-plan']).toBeDefined()
+    const wireQuery = {
+      kind: 'shot-analysis' as const,
+      baseRevision: outcome.session.revision,
+      clipId: CLIP_ID,
+      source: { kind: 'sequence' as const },
+      subjectIds: [CRAFT_ID],
+      width: 256,
+      height: 256,
+      maxSamples: 32,
+    }
+    const wire = outcome.api.inspectDetails(wireQuery) as import('../scripting/editDsl').ShotAnalysisInspectionResult
+    const direct = analyzeShotRange(after, wireQuery, {
+      currentRevision: () => outcome.session.revision,
+    })
+    expect(wire.kind).toBe('shot-analysis')
+    expect(wire.verdict).toBe(direct.verdict)
+    expect(wire.coverage).toEqual(direct.coverage)
+    expect(wire.findings).toEqual(direct.findings)
     console.info(
       `[I2 retime-diag] movedLanes=${outcome.timeDiff.movedLanes.length} ` +
       `untouched=${outcome.timeDiff.untouchedLaneIds.length} linkedCues=${outcome.timeDiff.linkedCues.length} ` +

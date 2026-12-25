@@ -5846,6 +5846,8 @@ export type SceneInspectionLibraryEligibility =
 /** One clip row returned by a clips inspection query. */
 export interface SceneInspectionClip {
   markers?: import('../editor/animationTypes').TimelineMarker[]
+  /** Authored clip rate; omitted for legacy 24 fps clips. */
+  fps?: import('../editor/animationTypes').ClipFps
   clipId: string
   name: string
   endFrame: number
@@ -6543,6 +6545,73 @@ export interface ShotPlanInspectionQuery {
   paletteBudget?: 'low' | 'high'
   dither?: boolean
   alphaPolicy?: 'binary' | 'composite'
+}
+
+/**
+ * Render-free framing and motion analysis across shot boundaries (A6 / 4.6):
+ * resolves the displayed GIF-plan schedule, authored cuts, camera/lens and
+ * explicit subjects at a pinned revision, then measures projected bounds,
+ * signed edge clearance, world/camera speeds, accelerations, shortest-arc
+ * angular rates, camera travel and projected drift with units. The response
+ * carries honest coverage counts, threshold sources, deliberate exceptions,
+ * per-beat worst frames, findings with bounded follow-up inspections and a
+ * rigorous verdict (`fail` > `unknown` > `sampled-pass`). `cursor` pages
+ * `samples` at the inspection page cap while coverage and findings stay intact.
+ * Hidden part ids are host view state and never a wire input.
+ */
+export interface ShotAnalysisInspectionQuery {
+  kind: 'shot-analysis'
+  /** Optional revision pin; mismatch rejects stale-revision. */
+  baseRevision?: number
+  /** Optional expected revision pin for the caller's current document. */
+  expectedRevision?: number
+  /** Committed clip driving the output clock, authored cuts and beat ranges. */
+  clipId: string
+  /** Shot framing source; omitted uses a sequence when the clip has cuts, else fit. */
+  source?: import('../export/shotResolution').ShotSource
+  /** 1-16 distinct stored part/group ids. */
+  subjectIds: string[]
+  width?: number
+  height?: number
+  repeat?: boolean
+  frameStep?: number
+  fps?: number
+  startFrame?: number
+  endFrame?: number
+  speed?: number
+  direction?: import('../export/gifPlan').GifDirection
+  /** Inspected-sample budget (1-1024, default 128). */
+  maxSamples?: number
+  /** Projected-vertex budget across unique evaluations. */
+  maxVertexSamples?: number
+  /** Safe-inset fraction of the gate in [0, 0.5); default 0.05. */
+  safeInset?: number
+  thresholds?: {
+    maxWorldSpeedMps?: number
+    maxAccelerationMps2?: number
+    maxAngularRateDegPerSec?: number
+    maxCameraSpeedMps?: number
+    maxProjectedDriftPxPerSec?: number
+    maxProjectedJumpPxPerStep?: number
+    maxCameraJumpMPerStep?: number
+  }
+  deliberateExceptions?: Array<{
+    kind?: string
+    subjectId?: string
+    shotId?: string
+    sourceFrame?: number
+    outputIndex?: number
+    reason: string
+  }>
+  deliberateCropSubjectIds?: string[]
+  beats?: Array<{
+    id: string
+    startFrame: number
+    endFrameExclusive: number
+    name?: string
+  }>
+  cuts?: number[]
+  cursor?: SceneInspectionCursor
 }
 
 /**
@@ -8356,6 +8425,12 @@ export const MAX_TIME_REMAP_SUMMARY_ISSUES = 64
 /** Max lane rows listed in one time-remap dry-run summary. */
 export const MAX_TIME_REMAP_SUMMARY_LANES = 256
 
+/** Exact reduced rational `{ numerator, denominator }` (e.g. 1/2). */
+export interface TimeRemapRational {
+  numerator: number
+  denominator: number
+}
+
 /** One bounded issue row of a time-remap dry-run summary. */
 export interface TimeRemapSummaryIssue {
   /** Mapped DSL issue code (see the `remap-clip-time` runtime rule). */
@@ -8367,6 +8442,25 @@ export interface TimeRemapSummaryIssue {
   ownerKind?: string
   sourceFrame?: number
   targetFrame?: number
+  /** Exact next mapped output frame on a `narrow-ramp-displacement` warning. */
+  exactNextTargetFrames?: TimeRemapRational
+  /** Rounded output span on a `narrow-ramp-displacement` warning. */
+  roundedSpanFrames?: number
+  /** Exact rational bound on fractional interpolation displacement. */
+  maxFractionalDisplacement?: TimeRemapRational
+}
+
+/** One bounded row of exact narrow-ramp fractional displacement disclosure (1.22 / F3). */
+export interface TimeRemapNarrowRampDisclosureRow {
+  laneId: string
+  ownerKind: string
+  sourceFrame: number
+  targetFrame: number
+  nextTargetFrame: number
+  exactTargetFrames: TimeRemapRational
+  exactNextTargetFrames: TimeRemapRational
+  roundedSpanFrames: number
+  maxFractionalDisplacement: TimeRemapRational
 }
 
 /** One collision row of a time-remap dry-run summary. */
@@ -8411,6 +8505,8 @@ export interface TimeRemapSummaryCounts {
   unchangedKeys: number
   holdsInScope: number
   holdsChanged: number
+  narrowRampsInScope: number
+  narrowRampsDisplaced: number
   collisions: number
   errors: number
   warnings: number
@@ -8421,10 +8517,11 @@ export interface TimeRemapSummaryCounts {
  * (M04 phase 2), defined alongside the property-keys result types: the
  * planner's errors, collisions and rounding warnings capped at
  * {@link MAX_TIME_REMAP_SUMMARY_ISSUES} listed rows (the rest counted in
- * the omitted fields, never silently dropped), planner counts,
- * before/after clock endpoints, untouched lanes and a capped lane list
- * for building an explicit selected scope. Never carries per-key entries
- * or the planned replacement clip.
+ * the omitted fields, never silently dropped), exact narrow-ramp fractional
+ * displacement disclosure (1.22 / F3), planner counts, before/after clock
+ * endpoints, untouched lanes and a capped lane list for building an explicit
+ * selected scope. Never carries per-key entries or the planned replacement
+ * clip.
  */
 export interface TimeRemapDryRunSummary {
   clipId: string
@@ -8441,6 +8538,12 @@ export interface TimeRemapDryRunSummary {
   warnings: TimeRemapSummaryIssue[]
   /** Planner warnings beyond the listed rows (including planner-side omission). */
   omittedWarningCount: number
+  /** Exact reduced rational upper bound on interpolation displacement. */
+  maxNarrowRampDisplacement: TimeRemapRational
+  /** Displaced narrow ramps capped at {@link MAX_TIME_REMAP_SUMMARY_ISSUES}. */
+  narrowRampDisplacements: TimeRemapNarrowRampDisclosureRow[]
+  /** Displaced rows beyond the listed cap, plus planner-side omission. */
+  omittedNarrowRampCount: number
   counts: TimeRemapSummaryCounts
   before: TimeRemapSummaryEndpoint | null
   after: TimeRemapSummaryEndpoint | null
@@ -8752,6 +8855,7 @@ export type SceneInspectionQuery =
   | PartTopologyInspectionQuery
   | AnimationPreviewQuery
   | ShotPlanInspectionQuery
+  | ShotAnalysisInspectionQuery
 
 export interface ClipTrackSummaryResult {
   kind: 'clip-track-summary'
@@ -8774,7 +8878,8 @@ export interface ClipTrackSummaryResult {
 export interface ClipsInspectionResult {
   kind: 'clips'
   revision: ProjectRevision
-  fps: typeof ANIMATION_FPS
+  /** Uniform authored rate across this page, or `null` when clips disagree. */
+  fps: import('../editor/animationTypes').ClipFps | null
   items: SceneInspectionClip[]
   nextCursor: SceneInspectionCursor | null
 }
@@ -10241,6 +10346,18 @@ export interface ShotPlanInspectionResult {
   cells: ShotPlanCell[]
 }
 
+/**
+ * Result of a shot-analysis query (A6 / 4.6): the analyzeShotRange report at
+ * the live revision, with `samples` paged by `cursor` while coverage,
+ * derivatives, accelerations, cut transitions, findings, beats and the next
+ * inspection remain whole.
+ */
+export type ShotAnalysisInspectionResult = {
+  kind: 'shot-analysis'
+  revision: ProjectRevision
+  nextCursor: SceneInspectionCursor | null
+} & Omit<import('./shotAnalysis').ShotAnalysisReport, 'kind' | 'revision'>
+
 /** Single-node spatial result: the node row plus its sampled clip/frame echo (N06). */
 export interface SpatialInspectionResult extends SpatialNodeRow {
   kind: 'spatial'
@@ -10321,6 +10438,7 @@ export type SceneInspectionQueryResult =
   | ScreenLayoutInspectionResult
   | AnimationPreviewResult
   | ShotPlanInspectionResult
+  | ShotAnalysisInspectionResult
 
 /** Stable machine-readable inspection failure categories. */
 export type InspectionErrorCode =
@@ -32758,6 +32876,276 @@ export function validateInspectionQuery(value: unknown): InspectionQueryIssue[] 
       }
       return issues
     }
+    case 'shot-analysis': {
+      const allowed = [
+        'kind',
+        'baseRevision',
+        'expectedRevision',
+        'clipId',
+        'source',
+        'subjectIds',
+        'width',
+        'height',
+        'repeat',
+        'frameStep',
+        'fps',
+        'startFrame',
+        'endFrame',
+        'speed',
+        'direction',
+        'maxSamples',
+        'maxVertexSamples',
+        'safeInset',
+        'thresholds',
+        'deliberateExceptions',
+        'deliberateCropSubjectIds',
+        'beats',
+        'cuts',
+        'cursor',
+      ]
+      for (const field of Object.keys(value)) {
+        if (!allowed.includes(field)) {
+          issues.push(
+            inspectionQueryIssue(field, field, `unknown query field "${field}"`),
+          )
+        }
+      }
+      for (const field of ['baseRevision', 'expectedRevision'] as const) {
+        if (field in value && !isRevision(value[field])) {
+          issues.push(
+            inspectionQueryIssue(
+              field,
+              field,
+              `expected a non-negative safe integer ${field}`,
+            ),
+          )
+        }
+      }
+      if (!('clipId' in value)) {
+        issues.push(inspectionQueryIssue('clipId', 'clipId', 'missing clipId'))
+      } else {
+        validateInspectionReference(value.clipId, 'clipId', 'clipId', issues)
+      }
+      if ('source' in value) {
+        const source = value.source
+        if (!isRecord(source)) {
+          issues.push(inspectionQueryIssue('source', 'source', 'expected a shot source object'))
+        } else if (
+          source.kind !== 'fit'
+          && source.kind !== 'sequence'
+          && source.kind !== 'camera'
+          && source.kind !== 'viewport'
+        ) {
+          issues.push(inspectionQueryIssue('source.kind', 'source', "expected source kind 'fit', 'sequence', 'camera' or 'viewport'"))
+        } else if (source.kind === 'fit' || source.kind === 'sequence') {
+          if (Object.keys(source).length !== 1) {
+            issues.push(inspectionQueryIssue('source', 'source', `${source.kind} source accepts only kind`))
+          }
+        } else if (source.kind === 'camera') {
+          if (Object.keys(source).some(k => !['kind', 'cameraId', 'animated'].includes(k))) {
+            issues.push(inspectionQueryIssue('source', 'source', 'unknown camera source field'))
+          }
+          validateInspectionReference(source.cameraId, 'source.cameraId', 'source', issues)
+          if ('animated' in source && typeof source.animated !== 'boolean') {
+            issues.push(inspectionQueryIssue('source.animated', 'source', 'expected a boolean animated value'))
+          }
+        } else {
+          const poseFields = [
+            'position', 'target', 'up', 'quaternion', 'projection', 'fovDegrees',
+            'orthoHeight', 'near', 'far', 'shift', 'aspect',
+          ]
+          const pose = source.pose
+          if (Object.keys(source).some(k => !['kind', 'pose'].includes(k))
+              || !isRecord(pose)
+              || Object.keys(pose).some(k => !poseFields.includes(k))) {
+            issues.push(inspectionQueryIssue('source.pose', 'source', 'viewport source requires a fixed camera pose'))
+          } else {
+            const vec3 = (v: unknown): boolean =>
+              isRecord(v) && Object.keys(v).length === 3 && ['x', 'y', 'z'].every(axis => isFiniteNumber(v[axis]))
+            if (!vec3(pose.position) || !vec3(pose.target)) {
+              issues.push(inspectionQueryIssue('source.pose', 'source', 'expected finite xyz position and target'))
+            }
+            if ('up' in pose && !vec3(pose.up)) {
+              issues.push(inspectionQueryIssue('source.pose.up', 'source', 'expected a finite xyz up vector'))
+            }
+            if ('quaternion' in pose) {
+              const q = pose.quaternion
+              if (!isRecord(q) || Object.keys(q).length !== 4
+                  || !['x', 'y', 'z', 'w'].every(axis => isFiniteNumber(q[axis]))) {
+                issues.push(inspectionQueryIssue('source.pose.quaternion', 'source', 'expected a finite xyzw quaternion'))
+              }
+            }
+            if ('projection' in pose && pose.projection !== 'perspective' && pose.projection !== 'orthographic') {
+              issues.push(inspectionQueryIssue('source.pose.projection', 'source', "expected 'perspective' or 'orthographic'"))
+            }
+            for (const field of ['fovDegrees', 'orthoHeight', 'near', 'far', 'aspect'] as const) {
+              if (field in pose && (!isFiniteNumber(pose[field]) || pose[field] <= 0)) {
+                issues.push(inspectionQueryIssue(`source.pose.${field}`, 'source', `expected a finite positive ${field}`))
+              }
+            }
+            if ('shift' in pose && (!isRecord(pose.shift)
+                || Object.keys(pose.shift).length !== 2
+                || !isFiniteNumber(pose.shift.x) || !isFiniteNumber(pose.shift.y))) {
+              issues.push(inspectionQueryIssue('source.pose.shift', 'source', 'expected a finite {x, y} framing shift'))
+            }
+          }
+        }
+      }
+      let subjectIds: string[] = []
+      if (!('subjectIds' in value)) {
+        issues.push(inspectionQueryIssue('subjectIds', 'subjectIds', 'missing subjectIds'))
+      } else if (!Array.isArray(value.subjectIds) || value.subjectIds.length < 1 || value.subjectIds.length > 16) {
+        issues.push(inspectionQueryIssue('subjectIds', 'subjectIds', 'expected 1 to 16 subject ids'))
+      } else {
+        const seen = new Set<string>()
+        value.subjectIds.forEach((id, index) => {
+          validateInspectionReference(id, `subjectIds[${index}]`, 'subjectIds', issues)
+          if (typeof id === 'string') {
+            if (seen.has(id)) {
+              issues.push(inspectionQueryIssue(`subjectIds[${index}]`, 'subjectIds', `duplicate subject id "${id}"`))
+            }
+            seen.add(id)
+            subjectIds.push(id)
+          }
+        })
+      }
+      for (const field of ['width', 'height', 'maxSamples'] as const) {
+        if (field in value) {
+          const n = value[field]
+          if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > 1024) {
+            issues.push(inspectionQueryIssue(field, field, `expected a safe integer ${field} from 1 to 1024`))
+          }
+        }
+      }
+      if ('maxVertexSamples' in value && !isRevision(value.maxVertexSamples)) {
+        issues.push(inspectionQueryIssue('maxVertexSamples', 'maxVertexSamples', 'expected a non-negative safe integer maxVertexSamples'))
+      }
+      if ('safeInset' in value && (!isFiniteNumber(value.safeInset) || value.safeInset < 0 || value.safeInset >= 0.5)) {
+        issues.push(inspectionQueryIssue('safeInset', 'safeInset', 'expected a finite safeInset in [0, 0.5)'))
+      }
+      if ('repeat' in value && typeof value.repeat !== 'boolean') {
+        issues.push(inspectionQueryIssue('repeat', 'repeat', 'expected a boolean repeat'))
+      }
+      if ('frameStep' in value && (!Number.isSafeInteger(value.frameStep) || (value.frameStep as number) < 1)) {
+        issues.push(inspectionQueryIssue('frameStep', 'frameStep', 'expected a positive safe integer frameStep'))
+      }
+      for (const field of ['fps', 'speed'] as const) {
+        if (field in value && (!isFiniteNumber(value[field]) || value[field] <= 0)) {
+          issues.push(inspectionQueryIssue(field, field, `expected a finite positive ${field}`))
+        }
+      }
+      if ('startFrame' in value && !isRevision(value.startFrame)) {
+        issues.push(inspectionQueryIssue('startFrame', 'startFrame', 'expected a non-negative safe integer startFrame'))
+      }
+      if ('endFrame' in value && (!Number.isSafeInteger(value.endFrame) || (value.endFrame as number) < 1)) {
+        issues.push(inspectionQueryIssue('endFrame', 'endFrame', 'expected a positive safe integer endFrame'))
+      }
+      if ('direction' in value && !['forward', 'reverse', 'bounce'].includes(value.direction as string)) {
+        issues.push(inspectionQueryIssue('direction', 'direction', "expected direction 'forward', 'reverse' or 'bounce'"))
+      }
+      const thresholdFields = [
+        'maxWorldSpeedMps', 'maxAccelerationMps2', 'maxAngularRateDegPerSec',
+        'maxCameraSpeedMps', 'maxProjectedDriftPxPerSec',
+        'maxProjectedJumpPxPerStep', 'maxCameraJumpMPerStep',
+      ]
+      if ('thresholds' in value) {
+        const thresholds = value.thresholds
+        if (!isRecord(thresholds) || Object.keys(thresholds).some(k => !thresholdFields.includes(k))) {
+          issues.push(inspectionQueryIssue('thresholds', 'thresholds', 'unknown shot-analysis threshold field'))
+        } else {
+          for (const [key, n] of Object.entries(thresholds)) {
+            if (!isFiniteNumber(n) || n < 0) {
+              issues.push(inspectionQueryIssue(`thresholds.${key}`, 'thresholds', 'expected a finite non-negative threshold'))
+            }
+          }
+        }
+      }
+      const exceptionFields = ['kind', 'subjectId', 'shotId', 'sourceFrame', 'outputIndex', 'reason']
+      if ('deliberateExceptions' in value) {
+        const exceptions = value.deliberateExceptions
+        if (!Array.isArray(exceptions) || exceptions.length > 64) {
+          issues.push(inspectionQueryIssue('deliberateExceptions', 'deliberateExceptions', 'expected at most 64 deliberate exceptions'))
+        } else {
+          exceptions.forEach((entry, index) => {
+            const path = `deliberateExceptions[${index}]`
+            if (!isRecord(entry) || Object.keys(entry).some(k => !exceptionFields.includes(k))) {
+              issues.push(inspectionQueryIssue(path, 'deliberateExceptions', 'expected a deliberate exception object'))
+              return
+            }
+            if (typeof entry.reason !== 'string' || entry.reason.trim().length === 0 || [...entry.reason].length > 240) {
+              issues.push(inspectionQueryIssue(`${path}.reason`, 'deliberateExceptions', 'expected a nonblank reason of at most 240 code points'))
+            }
+            for (const field of ['kind', 'subjectId', 'shotId'] as const) {
+              if (field in entry && (typeof entry[field] !== 'string'
+                  || entry[field].trim().length === 0 || [...(entry[field] as string)].length > 120)) {
+                issues.push(inspectionQueryIssue(`${path}.${field}`, 'deliberateExceptions', `expected a nonblank ${field} of at most 120 code points`))
+              }
+            }
+            for (const field of ['sourceFrame', 'outputIndex'] as const) {
+              if (field in entry && !isRevision(entry[field])) {
+                issues.push(inspectionQueryIssue(`${path}.${field}`, 'deliberateExceptions', `expected a non-negative safe integer ${field}`))
+              }
+            }
+          })
+        }
+      }
+      if ('deliberateCropSubjectIds' in value) {
+        const cropIds = value.deliberateCropSubjectIds
+        if (!Array.isArray(cropIds) || cropIds.length > 16) {
+          issues.push(inspectionQueryIssue('deliberateCropSubjectIds', 'deliberateCropSubjectIds', 'expected at most 16 declared subject ids'))
+        } else {
+          cropIds.forEach((id, index) => {
+            validateInspectionReference(id, `deliberateCropSubjectIds[${index}]`, 'deliberateCropSubjectIds', issues)
+            if (typeof id === 'string' && subjectIds.length > 0 && !subjectIds.includes(id)) {
+              issues.push(inspectionQueryIssue(`deliberateCropSubjectIds[${index}]`, 'deliberateCropSubjectIds', `crop subject "${id}" is not a declared subject`))
+            }
+          })
+        }
+      }
+      if ('beats' in value) {
+        const beats = value.beats
+        const beatFields = ['id', 'startFrame', 'endFrameExclusive', 'name']
+        if (!Array.isArray(beats) || beats.length > 64) {
+          issues.push(inspectionQueryIssue('beats', 'beats', 'expected at most 64 ordered beats'))
+        } else {
+          let prevEnd = -1
+          const seen = new Set<string>()
+          beats.forEach((beat, index) => {
+            const path = `beats[${index}]`
+            if (!isRecord(beat) || Object.keys(beat).some(k => !beatFields.includes(k))) {
+              issues.push(inspectionQueryIssue(path, 'beats', 'expected a beat object'))
+              return
+            }
+            validateInspectionReference(beat.id, `${path}.id`, 'beats', issues)
+            if (typeof beat.id === 'string') {
+              if (seen.has(beat.id)) issues.push(inspectionQueryIssue(`${path}.id`, 'beats', `duplicate beat id "${beat.id}"`))
+              seen.add(beat.id)
+            }
+            if (!isRevision(beat.startFrame) || (!Number.isSafeInteger(beat.endFrameExclusive)
+                || (beat.endFrameExclusive as number) <= (beat.startFrame as number))) {
+              issues.push(inspectionQueryIssue(path, 'beats', 'expected ordered integer beat frames'))
+            } else if ((beat.startFrame as number) < prevEnd) {
+              issues.push(inspectionQueryIssue(path, 'beats', 'beats must be ordered and non-overlapping'))
+            } else {
+              prevEnd = beat.endFrameExclusive as number
+            }
+            if ('name' in beat && (typeof beat.name !== 'string' || beat.name.trim().length === 0 || [...beat.name].length > 120)) {
+              issues.push(inspectionQueryIssue(`${path}.name`, 'beats', 'expected a nonblank name of at most 120 code points'))
+            }
+          })
+        }
+      }
+      if ('cuts' in value) {
+        const cuts = value.cuts
+        if (!Array.isArray(cuts) || cuts.length > 128
+            || cuts.some(frame => !isRevision(frame))
+            || cuts.some((frame, index) => index > 0 && (frame as number) < (cuts[index - 1] as number))) {
+          issues.push(inspectionQueryIssue('cuts', 'cuts', 'expected up to 128 ordered non-negative integer cut frames'))
+        }
+      }
+      if ('cursor' in value) validateInspectionCursor(value.cursor, 'cursor', issues)
+      return issues
+    }
     default:
       issues.push(
         inspectionQueryIssue(
@@ -32972,6 +33360,32 @@ export const INSPECTION_QUERY_ALLOWED_FIELDS: Readonly<
     'dither',
     'alphaPolicy',
   ],
+  'shot-analysis': [
+    'kind',
+    'baseRevision',
+    'expectedRevision',
+    'clipId',
+    'source',
+    'subjectIds',
+    'width',
+    'height',
+    'repeat',
+    'frameStep',
+    'fps',
+    'startFrame',
+    'endFrame',
+    'speed',
+    'direction',
+    'maxSamples',
+    'maxVertexSamples',
+    'safeInset',
+    'thresholds',
+    'deliberateExceptions',
+    'deliberateCropSubjectIds',
+    'beats',
+    'cuts',
+    'cursor',
+  ],
 }
 
 const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
@@ -33024,6 +33438,22 @@ const KNOWN_INSPECTION_FIELD_NAMES: ReadonlySet<string> = new Set([
   'paletteBudget',
   'dither',
   'alphaPolicy',
+  'source',
+  'pose',
+  'subjectIds',
+  'maxSamples',
+  'maxVertexSamples',
+  'safeInset',
+  'thresholds',
+  'deliberateExceptions',
+  'deliberateCropSubjectIds',
+  'beats',
+  'cuts',
+  'startFrame',
+  'endFrameExclusive',
+  'outputIndex',
+  'reason',
+  'shift',
 ])
 
 /** Sanitized rejection explanation safe to surface to MCP callers. */

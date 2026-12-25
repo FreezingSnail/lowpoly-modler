@@ -1392,6 +1392,84 @@
       }
     },
     {
+      "name": "recipe-shot-analysis-example",
+      "query": {
+        "kind": "shot-analysis",
+        "clipId": "clip-idle",
+        "subjectIds": ["part-sign"],
+        "source": { "kind": "camera", "cameraId": "camera-front" },
+        "width": 256,
+        "height": 256,
+        "maxSamples": 16,
+        "thresholds": {
+          "maxWorldSpeedMps": 1,
+          "maxProjectedJumpPxPerStep": 64
+        }
+      }
+    },
+    {
+      "name": "recipe-shot-analysis-next-page",
+      "query": {
+        "kind": "shot-analysis",
+        "clipId": "clip-idle",
+        "subjectIds": ["part-sign"],
+        "source": { "kind": "camera", "cameraId": "camera-front" },
+        "width": 256,
+        "height": 256,
+        "maxSamples": 16,
+        "thresholds": {
+          "maxWorldSpeedMps": 1,
+          "maxProjectedJumpPxPerStep": 64
+        },
+        "cursor": { "revision": 3, "offset": 64 }
+      }
+    },
+    {
+      "name": "shot-analysis-cursor",
+      "query": {
+        "kind": "shot-analysis",
+        "clipId": "clip-idle",
+        "subjectIds": ["part-sign"],
+        "cursor": { "revision": 3, "offset": 1 }
+      }
+    },
+    {
+      "name": "shot-analysis-full-scope",
+      "query": {
+        "kind": "shot-analysis",
+        "baseRevision": 7,
+        "expectedRevision": 7,
+        "clipId": "clip-idle",
+        "source": { "kind": "viewport", "pose": {
+          "position": { "x": 0, "y": 2, "z": 10 },
+          "target": { "x": 0, "y": 0, "z": 0 },
+          "projection": "perspective",
+          "fovDegrees": 50,
+          "shift": { "x": 0.1, "y": 0 }
+        } },
+        "subjectIds": ["part-sign", "group-building"],
+        "repeat": true,
+        "frameStep": 2,
+        "fps": 12,
+        "startFrame": 0,
+        "endFrame": 24,
+        "speed": 1,
+        "direction": "forward",
+        "maxSamples": 32,
+        "maxVertexSamples": 100000,
+        "safeInset": 0.05,
+        "deliberateCropSubjectIds": ["part-sign"],
+        "deliberateExceptions": [
+          { "kind": "unmarked-jump", "subjectId": "part-sign", "sourceFrame": 12, "reason": "teleport gag" }
+        ],
+        "beats": [
+          { "id": "beat-a", "startFrame": 0, "endFrameExclusive": 12, "name": "Approach" },
+          { "id": "beat-b", "startFrame": 12, "endFrameExclusive": 24 }
+        ],
+        "cuts": [12]
+      }
+    },
+    {
       "name": "recipe-instances-example",
       "query": {
         "kind": "instances"
@@ -2439,6 +2517,71 @@
         "views": [{ "view": "front", "frame": 0 }],
         "width": 2048
       }
+    },
+    {
+      "name": "shot-analysis-missing-subjects",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle" }
+    },
+    {
+      "name": "shot-analysis-duplicate-subjects",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign", "part-sign"] }
+    },
+    {
+      "name": "shot-analysis-unknown-field",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "hiddenPartIds": ["part-wall"] }
+    },
+    {
+      "name": "shot-analysis-oversized-gate",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "width": 2048 }
+    },
+    {
+      "name": "shot-analysis-invalid-max-samples",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "maxSamples": 1025 }
+    },
+    {
+      "name": "shot-analysis-invalid-safe-inset",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "safeInset": 0.5 }
+    },
+    {
+      "name": "shot-analysis-negative-threshold",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "thresholds": { "maxWorldSpeedMps": -1 } }
+    },
+    {
+      "name": "shot-analysis-blank-exception-reason",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "deliberateExceptions": [{ "reason": "  " }] }
+    },
+    {
+      "name": "shot-analysis-unknown-crop-subject",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "deliberateCropSubjectIds": ["part-wall"] }
+    },
+    {
+      "name": "shot-analysis-overlapping-beats",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "beats": [{ "id": "a", "startFrame": 0, "endFrameExclusive": 12 }, { "id": "b", "startFrame": 10, "endFrameExclusive": 20 }] }
+    },
+    {
+      "name": "shot-analysis-unordered-cuts",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "cuts": [12, 6] }
+    },
+    {
+      "name": "shot-analysis-invalid-cursor",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "cursor": { "revision": 3, "offset": 0 } }
+    },
+    {
+      "name": "shot-analysis-unknown-source-kind",
+      "expectedCodes": ["invalid-arguments"],
+      "query": { "kind": "shot-analysis", "clipId": "clip-idle", "subjectIds": ["part-sign"], "source": { "kind": "unsupported" } }
     }
   ]
 }

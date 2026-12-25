@@ -167,6 +167,9 @@
                 "$ref": "#/$defs/shotPlanQuery"
               },
               {
+                "$ref": "#/$defs/shotAnalysisQuery"
+              },
+              {
                 "$ref": "#/$defs/instancesQuery"
               },
               {
@@ -2133,6 +2136,180 @@
                   "composite"
                 ]
               }
+            }
+          },
+          "shotAnalysisQuery": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "clipId",
+              "subjectIds"
+            ],
+            "description": "Read-only render-free framing and motion analysis across shot boundaries (A6 / 4.6). Resolves the displayed GIF schedule, authored cuts, camera/lens and explicit subjects at a pinned revision, then measures projected bounds, signed edge clearance in px, world/camera speeds in m/s, acceleration in m/s^2, shortest-arc angular rate in deg/s, camera travel in metres and projected drift in px with honest coverage counts, threshold sources, deliberate exceptions, per-beat worst frames, bounded next inspections and a fail > unknown > sampled-pass verdict. Cursor pages sample rows at the inspection page cap; coverage and findings stay whole. Never renders pixels or mutates revision, selection, playhead or history.",
+            "properties": {
+              "kind": {
+                "const": "shot-analysis"
+              },
+              "baseRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "expectedRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "source": {
+                "description": "Shot framing source; omitted uses sequence when the clip has camera cuts, otherwise fit.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind"],
+                    "properties": { "kind": { "const": "fit" } }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind"],
+                    "properties": { "kind": { "const": "sequence" } }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "cameraId"],
+                    "properties": {
+                      "kind": { "const": "camera" },
+                      "cameraId": { "$ref": "#/$defs/referenceId" },
+                      "animated": { "type": "boolean" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "pose"],
+                    "properties": {
+                      "kind": { "const": "viewport" },
+                      "pose": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["position", "target"],
+                        "properties": {
+                          "position": { "$ref": "#/$defs/vec3" },
+                          "target": { "$ref": "#/$defs/vec3" },
+                          "up": { "$ref": "#/$defs/vec3" },
+                          "quaternion": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["x", "y", "z", "w"],
+                            "properties": {
+                              "x": { "type": "number" },
+                              "y": { "type": "number" },
+                              "z": { "type": "number" },
+                              "w": { "type": "number" }
+                            }
+                          },
+                          "projection": { "type": "string", "enum": ["perspective", "orthographic"] },
+                          "fovDegrees": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 180 },
+                          "orthoHeight": { "type": "number", "exclusiveMinimum": 0 },
+                          "near": { "type": "number", "exclusiveMinimum": 0 },
+                          "far": { "type": "number", "exclusiveMinimum": 0 },
+                          "aspect": { "type": "number", "exclusiveMinimum": 0 },
+                          "shift": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["x", "y"],
+                            "properties": {
+                              "x": { "type": "number" },
+                              "y": { "type": "number" }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "subjectIds": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "items": { "$ref": "#/$defs/referenceId" },
+                "description": "Distinct stored part/group ids to measure."
+              },
+              "width": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 512 },
+              "height": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 512 },
+              "repeat": { "type": "boolean" },
+              "frameStep": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "fps": { "type": "number", "exclusiveMinimum": 0 },
+              "startFrame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "endFrame": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "speed": { "type": "number", "exclusiveMinimum": 0 },
+              "direction": { "type": "string", "enum": ["forward", "reverse", "bounce"] },
+              "maxSamples": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 128 },
+              "maxVertexSamples": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "safeInset": { "type": "number", "minimum": 0, "exclusiveMaximum": 0.5, "default": 0.05 },
+              "thresholds": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "maxWorldSpeedMps": { "type": "number", "minimum": 0 },
+                  "maxAccelerationMps2": { "type": "number", "minimum": 0 },
+                  "maxAngularRateDegPerSec": { "type": "number", "minimum": 0 },
+                  "maxCameraSpeedMps": { "type": "number", "minimum": 0 },
+                  "maxProjectedDriftPxPerSec": { "type": "number", "minimum": 0 },
+                  "maxProjectedJumpPxPerStep": { "type": "number", "minimum": 0 },
+                  "maxCameraJumpMPerStep": { "type": "number", "minimum": 0 }
+                }
+              },
+              "deliberateExceptions": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["reason"],
+                  "properties": {
+                    "kind": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "subjectId": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "shotId": { "type": "string", "minLength": 1, "maxLength": 120 },
+                    "sourceFrame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                    "outputIndex": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                    "reason": { "type": "string", "minLength": 1, "maxLength": 240 }
+                  }
+                }
+              },
+              "deliberateCropSubjectIds": {
+                "type": "array",
+                "maxItems": 16,
+                "items": { "$ref": "#/$defs/referenceId" }
+              },
+              "beats": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "startFrame", "endFrameExclusive"],
+                  "properties": {
+                    "id": { "$ref": "#/$defs/referenceId" },
+                    "startFrame": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                    "endFrameExclusive": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 120 }
+                  }
+                }
+              },
+              "cuts": {
+                "type": "array",
+                "maxItems": 128,
+                "items": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              },
+              "cursor": { "$ref": "#/$defs/inspectionCursor" }
             }
           },
           "instancesQuery": {
