@@ -244,11 +244,11 @@ pub const DEFAULT_CATALOG_PROFILE: CatalogProfile = CatalogProfile::Compact;
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the full profile. Pinned as a
 /// regression baseline; see docs/desktop-mcp.md for the compact comparison.
-pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 470_657;
+pub const FULL_TOOLS_LIST_WIRE_BYTES: usize = 488_613;
 
 /// Measured UTF-8 wire bytes of one `tools/list` JSON-RPC response line
 /// (without the trailing newline) served by the compact profile.
-pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 69_315;
+pub const COMPACT_TOOLS_LIST_WIRE_BYTES: usize = 69_548;
 
 /// Version of the offline modeling-reference index. Cursors are bound to
 /// this version (and to fingerprints of the index rows), so a cursor minted
@@ -1320,6 +1320,7 @@ fn reference_category(name: &str) -> &'static str {
         | "modify-camera-rig"
         | "delete-camera-rig"
         | "bake-camera-rig"
+        | "bake-path-constraints"
         | "create-lamp"
         | "patch-lamp"
         | "attach-lamp"
@@ -1365,6 +1366,7 @@ fn reference_category(name: &str) -> &'static str {
         | "set-face-shading"
         | "cut-face"
         | "bevel-edge"
+        | "create-supported-aperture"
         | "create-paired-control-surfaces" => "geometry",
         "linear-array"
         | "radial-array"
@@ -1397,10 +1399,13 @@ fn reference_category(name: &str) -> &'static str {
         | "bind-procedural-chain"
         | "transfer-weights"
         | "replace-component"
-        | "exchange-weighted-module" => "rig",
-        "set-metadata" | "set-asset-profile" | "set-sheet-layout" | "set-presentation" => {
-            "metadata"
-        }
+        | "exchange-weighted-module"
+        | "bind-curved-armor"
+        | "reflow-curved-armor"
+        | "detach-curved-armor"
+        | "pin-curved-armor" => "rig",
+        "set-metadata" | "set-asset-profile" | "set-sheet-layout" | "set-presentation"
+        | "apply-art-profile" => "metadata",
         "project-uv" | "transform-uv" => "uv",
         _ => "edit",
     }
@@ -11541,6 +11546,13 @@ mod tests {
                 "modify-camera-rig",
                 "delete-camera-rig",
                 "bake-camera-rig",
+                "bake-path-constraints",
+                "apply-art-profile",
+                "create-supported-aperture",
+                "bind-curved-armor",
+                "reflow-curved-armor",
+                "detach-curved-armor",
+                "pin-curved-armor",
                 "set-animation-layer-muted",
                 "bake-animation-layers",
                 "set-scalar-curve-handle"
@@ -11559,13 +11571,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 161 commands (173 $defs entries).
+        // envelope and all 168 commands (180 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 173);
+        assert_eq!(generated_defs.len(), 180);
 
         // Bounded relief commands (7t3.8): generation scope, height
         // shapes, strength/enabled/remove on one page; no PNG fields.
@@ -14897,7 +14909,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 161);
+        assert_eq!(expected.len(), 168);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -18499,7 +18511,7 @@ mod tests {
         let compact_caps = diagnose::extract_capabilities(apply_schema);
         assert_eq!(compact_caps.command_types, full_caps.command_types);
         assert_eq!(compact_caps.command_count, full_caps.command_count);
-        assert_eq!(full_caps.command_count, 161);
+        assert_eq!(full_caps.command_count, 168);
     }
 
     #[test]

@@ -542,7 +542,7 @@ fn detached_server_initializes_and_lists_tools() {
         assert_text_matches_structured(&page);
         let structured = &page["structuredContent"];
         assert_eq!(structured["topic"], "index");
-        assert_eq!(structured["total"], 161);
+        assert_eq!(structured["total"], 168);
         for row in structured["commands"].as_array().unwrap() {
             names.push(row["name"].as_str().unwrap().to_owned());
             assert!(!row["category"].as_str().unwrap().is_empty());
@@ -553,7 +553,7 @@ fn detached_server_initializes_and_lists_tools() {
             None => break,
         }
     }
-    assert_eq!(names.len(), 161);
+    assert_eq!(names.len(), 168);
     assert!(names.iter().any(|name| name == "animate-rotation"));
     let unique: std::collections::BTreeSet<_> = names.iter().collect();
     assert_eq!(unique.len(), names.len(), "each command must appear once");
@@ -8492,7 +8492,7 @@ fn guided_single_context_completes_brief_across_stages_without_losing_tool_acces
     let initial_prompt_json_bytes = serde_json::to_string(prompt).unwrap().len();
     let initial_sections_bytes =
         serde_json::to_string(&prompt["sections"]).unwrap().len();
-    assert_eq!(initial_list_bytes, 78_741);
+    assert_eq!(initial_list_bytes, 78_974);
     assert_eq!(initial_brief_line_bytes, 25_412);
     assert_eq!(initial_prompt_text_bytes, 2_657);
     assert_eq!(initial_prompt_json_bytes, 11_263);
