@@ -61,7 +61,7 @@ duplicate-instance sharing and `sourceUnchanged: true` (`evidence/6.7.md`).
 | D2 TRS/event bake | `planRuntimeSequenceBake`, `replayRuntimeBakeEvents`, adaptive error-bounded TRS, half-open events/cuts | `runtime-sequence-bake@1` | `evidence/6.2.md`, `src/export/runtimeSequenceBake.ts` | Pure native-vs-bake parity (parented rigid <= `1e-6 m` / `0.000039°`, skinned `0 m`, 24/60 fps, reverse/repeat/terminal hold). Not an engine sample. |
 | D3 shot camera/light sidecars | `planShotCameraLightExport`, `validateShotCameraLightExport`, `lightingLimitations.ts` verbatim pairing | `shot-camera-light-export@1`, `schema v1` | `evidence/6.3.md`, `src/export/shotCameraLightExport.ts`, `src/export/lightingLimitations.ts` | Parse-back aim/FOV/eye/focus/emissive/opacity/light parity (`0` measured error at rounded precision), explicit `unsupportedLights` with `downgradedToPoint: false`, no silent loss. Not host playback. |
 | D4 prefab family + budgets | `planPrefabFamilyDelivery`, shared asset, sockets/clips, LOD qualification, estimated vs measured split | `prefab-family-delivery@1`, `schema v1` | `evidence/6.4.md`, `src/export/prefabFamilyDelivery.ts` | Two instances share `prefab:<familyId>` with clip/socket identity; unqualified LOD excluded; `sourcesMutated: false`, `previousOutputsIntact: true`, cancellation safe. No `.prefab`/`.tscn`/`.uasset` emitted; runtime draw calls `null` without a host map. |
-| R11 art profiles / native-only lighting | `ART_PROFILE_LIBRARY_VERSION=1`, `summarizeNativeOnlyLightingEffects`, CPU/headless cost harness | `ART_PROFILE_LIBRARY_VERSION = 1` | `evidence/3.11.md`, `src/viewport/artProfiles.ts`, `src/export/lightingLimitations.ts` | Resolve-level diagnostics and CPU mirror percentiles. GPU shader compile, GPU 720p frame time and GPU contact-AO/particle depth are UNAVAILABLE; `16.7 ms` is target-not-claim. |
+| R11 art profiles / native-only lighting | `ART_PROFILE_LIBRARY_VERSION=1`, `summarizeNativeOnlyLightingEffects`, CPU/headless cost harness | `ART_PROFILE_LIBRARY_VERSION = 1` | `evidence/3.11.md`, `evidence/3.23.md`, `evidence/3.26.md`, `evidence/3.29.md`, `src/viewport/artProfiles.ts`, `src/export/lightingLimitations.ts` | Resolve-level diagnostics and CPU mirror percentiles. Code-side half-res particle depth FBO (`3.23`), AO depth/normal targets (`3.26`) and sky background pass (`3.29`) landed with headless/synthetic parity, but no named desktop/WebGL GPU host ran; GPU shader compile, GPU 720p frame time, particle/AO/sky GPU pixel parity are UNAVAILABLE (`7.7`); `16.7 ms` is target-not-claim. |
 
 ## Feature matrix
 
@@ -386,9 +386,13 @@ reported as playback.
   errors, importer path, plugin versions and duplicate-instance identity:**
   no editor binary; `hostVerified: false`, `comparison.status: 'UNVERIFIED'`,
   `-NullRHI` excludes viewport framing so PASS is impossible (`evidence/6.7.md`).
-- **GPU shader compile, GPU frame time @1280×720, particle depth target and
-  contact-AO GPU:** UNAVAILABLE; CPU mirror percentiles only and `16.7 ms` is
-  target-not-claim (`evidence/3.11.md`).
+- **GPU shader compile, GPU frame time @1280×720, particle depth, contact-AO
+  GPU and sky pass pixels:** UNAVAILABLE. Code-side half-res particle opaque
+  depth FBO (`3.23`), AO depth/normal targets (`3.26`) and `orderedFogBackground`
+  sky pass (`3.29`) landed with headless/synthetic parity, but their GL targets
+  and shaders were never exercised on a live desktop/WebGL host; CPU mirror
+  percentiles only and `16.7 ms` is target-not-claim (`evidence/3.11.md`,
+  `evidence/3.23.md`, `evidence/3.26.md`, `evidence/3.29.md`, `evidence/7.7.md`).
 
 ## Validation of this matrix
 
