@@ -416,10 +416,23 @@ export function shotCameraPoseFromSample(
 }
 
 /**
- * Safe clip range derived from scene depth (R04): corner depths of
- * `fitBounds` along the view direction give `near` = half the closest
- * in-front corner and `far` = twice the farthest, so every in-front
- * corner lies inside. Throws `RangeError` when no corner is in front.
+ * Fraction of the eye-to-target (aim) distance used as the near-plane cap
+ * when a camera is inside the coarse framed bounds (F-I3-2 / 3.30).
+ * Matches the viewport's aim-distance-anchored near model so subject-relative
+ * rig cameras keep their target inside the depth range.
+ */
+export const SUBJECT_RELATIVE_NEAR_DISTANCE_FRACTION = 0.01
+
+/**
+ * Safe clip range derived from scene depth (R04, repaired in 3.30):
+ * corner depths of `fitBounds` along the view direction give `far` = twice
+ * the farthest corner, while `near` = half the closest in-front corner for
+ * legacy outside-bounds cameras. When the bounds straddle the camera (some
+ * corners behind it), that closest *box corner* can lie far beyond a
+ * subject-relative aim point, so `near` is additionally capped to a small
+ * fraction of the eye-to-target distance (1%, floored at 1 mm). `far` still
+ * covers the full in-front scene bounds. Throws `RangeError` when no corner
+ * is in front.
  */
 export function deriveSceneClipRange(
   position: Vec3,
@@ -434,12 +447,15 @@ export function deriveSceneClipRange(
   }
   viewDirection.divideScalar(distance)
   const depths: number[] = []
+  let straddles = false
   for (const x of [fitBounds.min.x, fitBounds.max.x]) {
     for (const y of [fitBounds.min.y, fitBounds.max.y]) {
       for (const z of [fitBounds.min.z, fitBounds.max.z]) {
         const depth = new THREE.Vector3(x, y, z).sub(from).dot(viewDirection)
         if (depth > 0) {
           depths.push(depth)
+        } else {
+          straddles = true
         }
       }
     }
@@ -449,8 +465,15 @@ export function deriveSceneClipRange(
       'Camera does not face the scene bounds: no corner is in front of it.',
     )
   }
+  const boundsNear = Math.min(...depths) / 2
+  const near = straddles
+    ? Math.min(
+        boundsNear,
+        Math.max(1e-3, distance * SUBJECT_RELATIVE_NEAR_DISTANCE_FRACTION),
+      )
+    : boundsNear
   return {
-    near: Math.min(...depths) / 2,
+    near,
     far: Math.max(...depths) * 2,
     distance,
   }

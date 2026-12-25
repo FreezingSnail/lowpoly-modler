@@ -918,7 +918,10 @@ describe('I2 shot samples via analyzeShotRange (A6 library path)', () => {
         expect(report.coverage.omitted).toBeGreaterThan(0)
         expect(report.coverage.scheduled).toBe(report.timing.endFrame + 1) // half-open outputs + independent terminal sample
         expect(['sampled-pass', 'fail', 'unknown']).toContain(report.verdict)
-        expect(report.coverage.incompleteReasons.length).toBeGreaterThan(0)
+        // 3.30: with subject-relevant near/far all selected samples evaluate;
+        // omitted non-anchor outputs are disclosed by coverage.omitted.
+        expect(report.coverage.incompleteReasons).toEqual([])
+        expect(report.findings.some((f) => f.kind === 'depth-unavailable')).toBe(false)
         expect(report.cutTransitions.length).toBeGreaterThan(0)
         expect(report.beats.length).toBeGreaterThan(0)
         for (const beat of report.beats) {
@@ -1128,17 +1131,31 @@ describe('I2 diagnostics: framing/rig comparison, registration pins and headless
         `fov=${sa.camera.fovDegrees?.toFixed(1)} shift=(${sa.camera.shift.x.toFixed(2)},${sa.camera.shift.y.toFixed(2)}) ` +
         `status=${status(sa)} clearance=${clearance(sa)?.toFixed(1) ?? 'n/a'}px`,
       )
+      // 3.30: subject-relative rigs measure the craft; relay/eye remain
+      // deliberately off-frame (negative clearance) with depth available.
+      if (rigB.rigId !== undefined) {
+        expect(status(sb), `rig subject measured before @${row.before24}`).toBe('measured')
+        expect(status(sa), `rig subject measured after @${row.after24}`).toBe('measured')
+      }
+      if (sb.cameraId === CAMERA_RELAY || sb.cameraId === CAMERA_EYE) {
+        expect(status(sb), `off-frame saved camera @${row.before24}`).toBe('measured')
+        expect(clearance(sb), `off-frame saved camera clearance @${row.before24}`).toBeLessThan(0)
+        expect(status(sa), `off-frame saved camera @${row.after24}`).toBe('measured')
+        expect(clearance(sa), `off-frame saved camera clearance @${row.after24}`).toBeLessThan(0)
+      }
     }
 
-    // F2: near/far derivation from full-scene bounds clips subject-relative
-    // rig cameras; measured here so the A6 outside-clip finding is attributed.
+    // 3.30 (F2): when coarse scene bounds straddle a subject-relative rig
+    // camera, near is capped to the aim distance instead of the closest
+    // far-away box corner; far still covers the full scene bounds.
     const sceneBounds = visiblePosedBounds(before)
     if (sceneBounds === null) throw new Error('expected non-empty visible scene bounds')
     for (const frame of [192, 300, 672]) {
       const shot = sampleShotCameraRig(before, clipOf(before), frame, documentClipCameraOptions(before, clipOf(before)))
       const range = deriveSceneClipRange(shot.pose.eye, shot.pose.target, sceneBounds)
       const subjectDist = vecDist(shot.pose.eye, shot.pose.target)
-      expect(range.near, `F2 near-plane exceeds subject distance @${frame}`).toBeGreaterThan(subjectDist)
+      expect(range.near, `F2 near-plane exceeds subject distance @${frame}`).toBeLessThan(subjectDist)
+      expect(range.far, `F2 far-plane below subject distance @${frame}`).toBeGreaterThan(subjectDist)
       console.info(
         `[I2 near-plane] frame ${frame} ${shot.rigId}: near=${range.near.toFixed(3)} far=${range.far.toFixed(3)} ` +
         `aimDistance=${subjectDist.toFixed(3)} clipped=${range.near > subjectDist}`,
