@@ -10,6 +10,7 @@ import {
   type Transform,
 } from '../editor/document'
 import type { AnimationClip } from '../editor/animationTypes'
+import type { ClipFps } from '../editor/clipClock'
 import { createBoxMesh } from '../editor/primitives'
 import {
   clipPoseOverrides,
@@ -152,6 +153,13 @@ class FakeRenderer {
     directionSpaceCamera: number
     grainProfileActive: number
   } | null> = []
+  readonly fogFrames: Array<{
+    active: number
+    density: number
+    screenHeight: number
+    pixelRatio: number
+    time: number
+  } | null> = []
   readonly keyedPaintBytesByFrame: Array<number | null> = []
   readonly names = new Set<string>()
   disposed = false
@@ -195,6 +203,7 @@ class FakeRenderer {
     this.keyedPaintBytesByFrame.push(keyedPaintByte)
     // D04: record the shared grain-frame uniforms live at render time.
     let grainFrame: (typeof this.grainFrames)[number] = null
+    let fogFrame: (typeof this.fogFrames)[number] = null
     scene.traverse((object) => {
       if (grainFrame !== null || !(object instanceof THREE.Mesh)) return
       const materials = Array.isArray(object.material)
@@ -211,11 +220,21 @@ class FakeRenderer {
             directionSpaceCamera: uniforms.uDirectionSpaceCamera.value as number,
             grainProfileActive: uniforms.uGrainProfileActive.value as number,
           }
+          if (uniforms.uOrderedFogActive !== undefined) {
+            fogFrame = {
+              active: uniforms.uOrderedFogActive.value as number,
+              density: uniforms.uOrderedFogParamsA.value.x as number,
+              screenHeight: uniforms.uOrderedFogScreenHeight.value as number,
+              pixelRatio: uniforms.uOrderedFogPixelRatio.value as number,
+              time: uniforms.uOrderedFogTime.value as number,
+            }
+          }
           break
         }
       }
     })
     this.grainFrames.push(grainFrame)
+    this.fogFrames.push(fogFrame)
     this.projections.push([...camera.projectionMatrix.elements])
     this.viewMatrices.push([...camera.matrixWorldInverse.elements])
     this.cameraPositions.push(camera.position.toArray())
@@ -2761,5 +2780,115 @@ describe('hard-cut sequence shot source (FL8.19)', () => {
         { size: 256, source: { kind: 'sequence' } },
       ),
     ).toThrow(/unknown camera/)
+  })
+})
+
+describe('capture-time ordered fog (3.18 C1)', () => {
+  function foggedFixture(fps?: ClipFps) {
+    const { document: base, clip: sourceClip } = animatedFixture()
+    const clip: AnimationClip = {
+      ...sourceClip,
+      id: 'clip-fog-time',
+      endFrame: 48,
+      ...(fps === undefined ? {} : { fps }),
+    }
+    const document: ProjectDocument = {
+      ...base,
+      presentation: {
+        orderedFog: {
+          density: 0.06,
+          levels: 4,
+          driftX: 2,
+          driftY: -1,
+        },
+      },
+      clips: [clip],
+    }
+    return { document, clip }
+  }
+
+  it('pushes absolute fog time per sampled frame with repeat-seek parity (frame 24 @ 24fps = 1s)', async () => {
+    stubCanvas()
+    const { document, clip } = foggedFixture(24)
+    const snapshot = snapshotFor(document, clip)
+    const fake = new FakeRenderer()
+    const session = await openGifCaptureSession(snapshot, {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    try {
+      // Palette samples and final capture frames share captureFrame.
+      for (const frame of [0, 24, 24, 0, 12, 48]) {
+        session.captureFrame(frame)
+      }
+      expect(fake.fogFrames).toHaveLength(6)
+      for (const frame of fake.fogFrames) {
+        expect(frame).not.toBeNull()
+        expect(frame!.active).toBe(1)
+        expect(frame!.density).toBeCloseTo(0.06, 12)
+        // Logical output-cell height and captures' pixel ratio stay intact.
+        expect(frame!.screenHeight).toBe(session.height)
+        expect(frame!.pixelRatio).toBe(1)
+      }
+      expect(fake.fogFrames.map((frame) => frame!.time)).toEqual([
+        0, 1, 1, 0, 0.5, 2,
+      ])
+    } finally {
+      session.dispose()
+    }
+  })
+
+  it('advances fog time across planned capture samples and leaves legacy unfogged captures byte-identical', async () => {
+    stubCanvas()
+    const { document, clip } = foggedFixture(24)
+    const plan = planGifExport(document, clip.id, {
+      size: 256,
+      frameStep: 8,
+      endFrame: 25,
+    })
+    const fake = new FakeRenderer()
+    const result = await captureAnimationGifFrames(
+      { ...snapshotFor(document, clip), plan },
+      { rendererFactory: () => fake as unknown as THREE.WebGLRenderer },
+    )
+    expect(result.frames.map((entry) => entry.frame)).toEqual([0, 8, 16, 24])
+    expect(fake.fogFrames.map((frame) => frame!.time)).toEqual([
+      0, 8 / 24, 16 / 24, 1,
+    ])
+    expect(fake.fogFrames.map((frame) => frame!.time)).toEqual(
+      result.frames.map((entry) => entry.frame / 24),
+    )
+
+    // A legacy document with no orderedFog record stays inactive; the
+    // uniform push cannot alter its captured RGBA bytes.
+    const legacyDocument: ProjectDocument = {
+      ...document,
+      presentation: undefined,
+    }
+    const legacyFake = new FakeRenderer()
+    const legacyResult = await captureAnimationGifFrames(
+      { ...snapshotFor(legacyDocument, clip), plan },
+      { rendererFactory: () => legacyFake as unknown as THREE.WebGLRenderer },
+    )
+    for (const frame of legacyFake.fogFrames) {
+      expect(frame!.active).toBe(0)
+    }
+    expect(legacyResult.frames.map((entry) => entry.rgba)).toEqual(
+      result.frames.map((entry) => entry.rgba),
+    )
+  })
+
+  it('uses the authored clip rate when fps is omitted (legacy 24 fps)', async () => {
+    stubCanvas()
+    const { document, clip } = foggedFixture()
+    const fake = new FakeRenderer()
+    const session = await openGifCaptureSession(snapshotFor(document, clip), {
+      rendererFactory: () => fake as unknown as THREE.WebGLRenderer,
+    })
+    try {
+      session.captureFrame(24)
+      expect(fake.fogFrames[0]!.time).toBe(1)
+    } finally {
+      session.dispose()
+    }
   })
 })

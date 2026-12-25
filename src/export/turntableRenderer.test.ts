@@ -8,6 +8,8 @@ import {
   type Transform,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
+import { frameToSeconds, resolveClipFps } from '../editor/clipClock'
+import type { AnimationClip } from '../editor/animationTypes'
 import {
   ANIMATION_FIXTURE_CLIP_NAMES,
   ANIMATION_FIXTURE_NODE_IDS,
@@ -93,6 +95,13 @@ class FakeRenderer {
     grainProfileActive: number
     ditherEnabled: number
   } | null> = []
+  readonly fogFrames: Array<{
+    active: number
+    density: number
+    screenHeight: number
+    pixelRatio: number
+    time: number
+  } | null> = []
   readonly names = new Set<string>()
   clearCalls = 0
   renderCount = 0
@@ -142,6 +151,7 @@ class FakeRenderer {
 
     // D04: record the shared grain-frame uniforms live at render time.
     let grainFrame: (typeof this.grainFrames)[number] = null
+    let fogFrame: (typeof this.fogFrames)[number] = null
     scene.traverse((object) => {
       if (grainFrame !== null || !(object instanceof THREE.Mesh)) return
       const materials = Array.isArray(object.material)
@@ -159,11 +169,21 @@ class FakeRenderer {
             grainProfileActive: uniforms.uGrainProfileActive.value as number,
             ditherEnabled: uniforms.uDitherEnabled.value as number,
           }
+          if (uniforms.uOrderedFogActive !== undefined) {
+            fogFrame = {
+              active: uniforms.uOrderedFogActive.value as number,
+              density: uniforms.uOrderedFogParamsA.value.x as number,
+              screenHeight: uniforms.uOrderedFogScreenHeight.value as number,
+              pixelRatio: uniforms.uOrderedFogPixelRatio.value as number,
+              time: uniforms.uOrderedFogTime.value as number,
+            }
+          }
           break
         }
       }
     })
     this.grainFrames.push(grainFrame)
+    this.fogFrames.push(fogFrame)
 
     const pivot = scene.getObjectByName('TurntablePivot')
     this.pivotRotations.push(pivot?.rotation.y ?? Number.NaN)
@@ -706,5 +726,90 @@ describe('glow reporting (M10)', () => {
     expect(result.glow.applied).toBe(false)
     expect(result.glow.reason).toBe('target-too-small')
     expect(result.frames).toHaveLength(2)
+  })
+})
+
+describe('capture-time ordered fog (3.18 C1)', () => {
+  const clip: AnimationClip = {
+    id: 'clip-fog-time',
+    name: 'Fog time',
+    fps: 24,
+    endFrame: 48,
+    loop: true,
+    tracks: [],
+  }
+
+  function foggedDocument() {
+    const { document } = createOffsetFixture()
+    return {
+      ...document,
+      presentation: {
+        orderedFog: {
+          density: 0.06,
+          levels: 4,
+          driftX: 2,
+          driftY: -1,
+        },
+      },
+    }
+  }
+
+  it('pushes absolute fog time from the sampled clip frame across angle frames with repeat-seek parity', async () => {
+    stubCanvas()
+    const document = foggedDocument()
+    const fps = resolveClipFps(clip)
+    for (const [frame, expectedTime] of [
+      [0, 0],
+      [24, 1],
+      [24, 1],
+      [0, 0],
+    ] as const) {
+      const fake = new FakeRenderer()
+      const result = await renderTurntableFrames(
+        snapshot({
+          document,
+          lightSample: { clip, frame },
+        }),
+        { rendererFactory: fakeFactory(fake) },
+      )
+      expect(result.frames).toHaveLength(4)
+      expect(fake.fogFrames).toHaveLength(4)
+      for (const fogFrame of fake.fogFrames) {
+        expect(fogFrame).not.toBeNull()
+        expect(fogFrame!.active).toBe(1)
+        expect(fogFrame!.density).toBeCloseTo(0.06, 12)
+        expect(fogFrame!.screenHeight).toBe(48)
+        expect(fogFrame!.pixelRatio).toBe(1)
+        expect(fogFrame!.time).toBe(frameToSeconds(frame, fps))
+        expect(fogFrame!.time).toBe(expectedTime)
+      }
+    }
+  })
+
+  it('keeps legacy rest/static captures inactive and byte-identical', async () => {
+    stubCanvas()
+    const foggedFake = new FakeRenderer()
+    const document = foggedDocument()
+    const atFrame24 = await renderTurntableFrames(
+      snapshot({
+        document,
+        lightSample: { clip, frame: 24 },
+      }),
+      { rendererFactory: fakeFactory(foggedFake) },
+    )
+    expect(foggedFake.fogFrames[0]!.time).toBe(1)
+
+    const legacyFake = new FakeRenderer()
+    const legacy = await renderTurntableFrames(
+      snapshot({ document: createOffsetFixture().document }),
+      { rendererFactory: fakeFactory(legacyFake) },
+    )
+    for (const fogFrame of legacyFake.fogFrames) {
+      expect(fogFrame!.active).toBe(0)
+      expect(fogFrame!.time).toBe(0)
+    }
+    expect(legacy.frames.map((entry) => entry.rgba)).toEqual(
+      atFrame24.frames.map((entry) => entry.rgba),
+    )
   })
 })

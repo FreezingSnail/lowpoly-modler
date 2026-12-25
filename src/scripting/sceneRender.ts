@@ -5394,6 +5394,16 @@ export async function renderScenePng(
         document,
         hiddenPartIds: snapshotHiddenPartIds,
         poseOverrides,
+        ...(request.clipId !== undefined && request.frame !== undefined
+          ? (() => {
+              const sampleClip = document.clips.find(
+                (candidate) => candidate.id === request.clipId,
+              )
+              return sampleClip === undefined
+                ? {}
+                : { lightSample: { clip: sampleClip, frame: request.frame } }
+            })()
+          : {}),
         headingDegrees,
         tiltDegrees: request.tiltDegrees,
         framingBounds,

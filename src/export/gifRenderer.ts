@@ -31,6 +31,7 @@ import {
 import { pathConstraintsForClip } from '../editor/pathConstraints'
 import type { ProjectDocument } from '../editor/document'
 import { evaluateTextureKeys } from '../editor/textureKeys'
+import { frameToSeconds, resolveClipFps } from '../editor/clipClock'
 import { DocumentScene } from '../viewport/sceneObjects'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
 import {
@@ -640,6 +641,10 @@ export async function openGifCaptureSession(
   // clipPoseOverrides), incl. layer/instance-only nodes. Plain clips
   // keep the cached-track fast path (identical poses).
   const tracks = resolveClipTracks(snapshot.document, snapshot.clip)
+  // R06 wiring: absolute timeline time uses the clip's authored rate
+  // (legacy clips resolve to 24 fps), never the output/GIF rate or
+  // wall-clock time, so identical source frames push identical fog time.
+  const authoredFps = resolveClipFps(snapshot.clip)
   const needsComposed = (snapshot.clip.layers?.length ?? 0) > 0
     || (snapshot.clip.instances?.length ?? 0) > 0
     || pathConstraintsForClip(snapshot.document.pathConstraints ?? [], snapshot.clip.id).length > 0
@@ -895,6 +900,12 @@ export async function openGifCaptureSession(
       // and optics for this source frame first, then update lighting
       // from that same camera. Captured frames stay pre-palette RGBA.
       activeDocumentScene.setLightingFrame(frameCamera, plan.height)
+      // R06 capture wiring: push absolute fog time (`frame / authoredFps`
+      // via clipClock) for every sampled frame — palette samples and final
+      // capture frames alike — so ordered-fog cell drift / world-anchored
+      // noise advances with the clip instead of freezing at t=0. Never
+      // wall-clock: repeated seeks to the same frame stay bit-identical.
+      activeDocumentScene.setOrderedFogTime(frameToSeconds(frame, authoredFps))
 
       renderer.setRenderTarget(activeRenderTarget)
       renderer.clear(true, true, true)

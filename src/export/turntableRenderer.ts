@@ -14,6 +14,7 @@
  */
 
 import * as THREE from 'three'
+import { frameToSeconds, tryResolveClipFps } from '../editor/clipClock'
 import type { ProjectDocument } from '../editor/document'
 import {
   collectOutlineSegments,
@@ -518,6 +519,24 @@ export async function renderTurntableFrames(
     // wiring: the shader's locked branch reads the saved vector directly
     // in view space, while a world sun sees this camera's viewMatrix.
     documentScene.setLightingFrame(camera, settings.cellHeight)
+    // R06 capture wiring: push absolute fog time (`frame / authoredFps`
+    // via clipClock) from the snapshot's sampled light/clip frame. The
+    // camera is fixed and every angle frame captures the same clip sample,
+    // so one uniform-only push before the angle loop covers all sampled
+    // frames without allocating materials. Rest/static captures with no
+    // clip/frame sample push 0 (legacy byte-identical); never wall-clock,
+    // so repeated seeks to the same sample are bit-identical.
+    const fogSample = snapshot.lightSample
+    const fogAuthoredFps =
+      fogSample?.clip === undefined ? null : tryResolveClipFps(fogSample.clip)
+    documentScene.setOrderedFogTime(
+      fogSample !== undefined &&
+        fogSample.frame !== undefined &&
+        Number.isFinite(fogSample.frame) &&
+        fogAuthoredFps !== null
+        ? frameToSeconds(fogSample.frame, fogAuthoredFps)
+        : 0,
+    )
 
     const frames: TurntableFrame[] = []
     const bottomUp = new Uint8Array(
