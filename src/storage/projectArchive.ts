@@ -109,7 +109,9 @@ export function encodeProjectArchiveFromManifest(
     }
   }
 
-  return zipSync(entries)
+  // Deterministic archive bytes: fflate defaults ZIP mtime to Date.now(),
+  // which otherwise varies across 2-second boundaries on identical content.
+  return zipSync(entries, { mtime: new Date(1980, 0, 1, 0, 0, 0) })
 }
 
 /** Encode a project and its textures as a `.lowpoly` ZIP payload. */

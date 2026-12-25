@@ -4476,7 +4476,15 @@ export class DocumentScene {
         (clipHasLocalFogLanes ||
           clipHasSeededParticleLanes ||
           clipHasContactAOLanes ||
-          clipHasAnimationLayers)
+          clipHasAnimationLayers ||
+          // F-I3-1: any project-singleton lane (ordered fog, cinematic
+          // tone, light globals) must take the merged composed registry
+          // branch; otherwise a fog-only clip silently degrades to rest
+          // lighting and loses its spot intensity/visibility lanes.
+          sample.clip.propertyTracks?.some(
+            (lane) =>
+              lane.targetKind === 'project' || lane.targetKind === 'vfx',
+          ) === true)
       ) {
         // R07 merged threading (clip branch): the light-only
         // `evaluateClipLightRig` registry cannot resolve `vfx`
