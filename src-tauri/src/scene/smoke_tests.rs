@@ -227,11 +227,30 @@ impl Mcp {
     }
 
     fn call(&mut self, name: &str, arguments: Value) -> Value {
-        self.request(
+        let mut result = self.request(
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
         )["result"]
-            .clone()
+            .clone();
+        if name == "inspect_scene" && result["isError"] == false {
+            // inspect_scene success is TOON 4.4 text-only: no structuredContent.
+            // Assert the wire contract, then decode the text via the official
+            // reader into a test-local structuredContent view for assertions.
+            assert!(
+                result.get("structuredContent").is_none(),
+                "inspect_scene success must not carry structuredContent: {result}"
+            );
+            let content = result["content"].as_array().expect("content array");
+            assert_eq!(content.len(), 1, "inspect_scene must emit one text block");
+            assert_eq!(content[0]["type"], "text");
+            let text = content[0]["text"].as_str().expect("text content");
+            assert!(
+                text.starts_with("# TOON 4.4\n"),
+                "inspect_scene text must be a TOON 4.4 document: {text}"
+            );
+            result["structuredContent"] = decode_inspection_text(text);
+        }
+        result
     }
 
     fn finish(mut self) {
@@ -247,6 +266,38 @@ impl Mcp {
             .unwrap();
         assert!(status.success(), "modler-mcp failed: {stderr}");
     }
+}
+
+fn decode_inspection_text(text: &str) -> Value {
+    let mut decoder = Command::new("node")
+        .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."))
+        .args([
+            "--input-type=module",
+            "-e",
+            r#"
+                import { inspectionData } from './scripts/inspection-result.mjs'
+                import { readFileSync } from 'node:fs'
+                process.stdout.write(JSON.stringify(inspectionData(readFileSync(0, 'utf8'))))
+            "#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("node TOON decoder should start");
+    decoder
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    let output = decoder.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "TOON decode failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("decoded TOON must be JSON")
 }
 
 fn mcp_binary() -> PathBuf {
@@ -511,6 +562,50 @@ fn real_stdio_mcp_reconnects_to_a_new_editor_session_on_summary() {
     assert_eq!(recovered["isError"], false, "{recovered}");
     assert_eq!(recovered["structuredContent"]["revision"], 0);
     assert_ne!(grant_id(&manager, &current.registration_id), old_grant);
+
+    mcp.finish();
+    stop.store(true, Ordering::SeqCst);
+    renderer.join().unwrap();
+    manager.shutdown();
+}
+
+#[test]
+fn inspect_scene_success_is_toon_text_only_and_carries_revision_in_text() {
+    let fixture = Fixture::new();
+    let manager = SceneManager::new(config(&fixture.path));
+    let sink = Arc::new(Sink::default());
+    let registration = manager.register("main", 1, "Smoke".to_owned(), sink.clone());
+    start_server(manager.clone()).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let renderer = spawn_renderer(
+        manager.clone(),
+        registration.registration_id.clone(),
+        sink,
+        Arc::new(Mutex::new(FakeScene {
+            revision: 7,
+            has_part: true,
+        })),
+        Arc::new(AtomicBool::new(false)),
+        stop.clone(),
+    );
+
+    let mut mcp = Mcp::spawn(&fixture.path);
+    mcp.initialize();
+    let raw = mcp.request(
+        "tools/call",
+        json!({ "name": "inspect_scene", "arguments": { "query": { "kind": "summary" } } }),
+    );
+    let result = &raw["result"];
+    assert_eq!(result["isError"], false, "{raw}");
+    assert!(result.get("structuredContent").is_none(), "{raw}");
+    let content = result["content"].as_array().expect("content array");
+    assert_eq!(content.len(), 1);
+    assert_eq!(content[0]["type"], "text");
+    let text = content[0]["text"].as_str().expect("text content");
+    assert!(text.starts_with("# TOON 4.4\n"), "{text}");
+    assert!(text.lines().any(|line| line == "revision: 7"), "{text}");
+    assert_eq!(decode_inspection_text(text)["revision"], 7);
 
     mcp.finish();
     stop.store(true, Ordering::SeqCst);
