@@ -789,6 +789,13 @@ describe('M11 deterministic discovery sequence', () => {
     expect(dryRun?.ok).toBe(true)
     expect(dryRun?.before?.endFrame).toBe(M11_END_FRAME)
     expect(dryRun?.after?.endFrame).toBe(M11_RETIMED_END_FRAME)
+    // 1.20: v45 document-level time owners are surfaced by the dry run.
+    expect(dryRun?.lanes.map((lane) => [lane.laneId, lane.ownerKind, lane.inScope])).toEqual(
+      expect.arrayContaining([
+        [`path-constraint:${M11_CONSTRAINT_ID}`, 'path-constraint', true],
+        [`camera-rig:${M11_RIG_ID}`, 'camera-rig', true],
+      ]),
+    )
 
     const applied = api.execute({
       dslVersion: 1,
@@ -800,34 +807,28 @@ describe('M11 deterministic discovery sequence', () => {
       }],
     })
     expect(applied.ok).toBe(true)
+    expect(session.revision).toBe(revBefore + 1) // one undo step across clip + v45 collections
     expect(clipOf(session.document).endFrame).toBe(M11_RETIMED_END_FRAME)
     expect(clipOf(session.document).cameraCuts?.map((c) => c.frame)).toEqual(M11_CUTS.map(cueRemap))
-
-    // 1.17 gap: v45 document records are not M04 time owners. Retiming the
-    // M09 constraint end frame and M10 rig range explicitly through native
-    // modify commands preserves world-space alignment (the M08 route without
-    // a distance curve scales linearly to the new pathEndFrame). Reported as
-    // a precise fix in evidence/1.11.md.
-    const fix = api.execute({
-      dslVersion: 1,
-      baseRevision: session.revision,
-      commands: [
-        { type: 'modify-path-constraint', constraintId: M11_CONSTRAINT_ID, constraint: {
-          ...baseline.pathConstraints![0],
-          pathStartFrame: 0,
-          pathEndFrame: M11_RETIMED_END_FRAME,
-        } },
-        { type: 'modify-camera-rig', rigId: M11_RIG_ID, rig: {
-          ...baseline.cameraRigs![0],
-          startFrame: cueRemap(72),
-          endFrame: M11_RETIMED_END_FRAME,
-        } },
-      ],
+    expect(session.document.pathConstraints?.[0]).toMatchObject({
+      id: M11_CONSTRAINT_ID,
+      pathStartFrame: cueRemap(0),
+      pathEndFrame: M11_RETIMED_END_FRAME,
     })
-    if (!fix.ok) throw new Error(fix.issues.map((i) => i.message).join('; '))
+    expect(session.document.cameraRigs?.[0]).toMatchObject({
+      id: M11_RIG_ID,
+      startFrame: cueRemap(72),
+      endFrame: M11_RETIMED_END_FRAME,
+    })
     expect(validateProjectDocument(session.document)).toEqual([])
 
     const retimed = session.document
+    // One undo/redo restores clip + v45 collections atomically.
+    expect(session.undo()).toBe(true)
+    expect(session.document).toEqual(baseline)
+    expect(session.redo()).toBe(true)
+    expect(session.document).toEqual(retimed)
+
     const retimedClip = clipOf(retimed)
     const expectedCues = (upToFrame: number) => [
       ...baselineClip.markers?.filter((m) => m.frame <= upToFrame).map((m) => `${m.id}@${cueRemap(m.frame)}`) ?? [],
@@ -984,5 +985,37 @@ describe('M11 deterministic discovery sequence', () => {
     expect(final60.ok).toBe(true)
     expect(clipOf(session.document).endFrame).toBe(M11_60FPS_END_FRAME)
     expect(clipOf(session.document).endFrame / 60).toBe(12)
+    const doc60 = session.document
+    expect(validateProjectDocument(doc60)).toEqual([])
+    expect(doc60.pathConstraints?.[0]).toMatchObject({
+      pathStartFrame: 0,
+      pathEndFrame: M11_60FPS_END_FRAME,
+    })
+    expect(doc60.cameraRigs?.[0]).toMatchObject({
+      startFrame: cueRemap(72) * 2.5,
+      endFrame: M11_60FPS_END_FRAME,
+    })
+    // Runtime sampled poses, camera rig and light alignment at 60 fps after
+    // the 4 s retime (24 fps -> 60 fps conversion of the retimed master).
+    const relayLanes = Array.from(
+      { length: M11_RELAY_COUNT },
+      (_, n) => `material:${m11RelayMaterialId(n + 1)}:emissiveStrength`,
+    )
+    const cuesUpTo = (c: typeof retimedClip, upTo: number) => [
+      ...(c.markers ?? []).filter((m) => m.frame <= upTo).map((m) => `${m.id}@${m.frame}`),
+      ...(c.cameraCuts ?? []).filter((x) => x.frame <= upTo).map((x) => `${x.cameraId}@${x.frame}`),
+    ].sort()
+    const clip60 = clipOf(doc60)
+    for (const frame of sampleFrames) {
+      const mapped24 = remapAt(frame)
+      const mapped60 = mapped24 * 2.5
+      expectSignatureEqual(
+        m11Signature(doc60, M11_CLIP_ID, mapped60),
+        m11Signature(nestedDoc, M11_CLIP_ID, mapped24),
+        `60 fps runtime alignment @${frame} -> ${mapped60}`,
+        cuesUpTo(clip60, mapped60),
+        relayLanes,
+      )
+    }
   })
 })

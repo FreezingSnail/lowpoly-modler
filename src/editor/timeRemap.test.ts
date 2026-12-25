@@ -9,6 +9,8 @@ import {
   type Quaternion,
 } from './document'
 import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
+import { createBezierPathRecord } from './bezierRoutes'
+import { createLiveEditorApi } from '../scripting/liveEditorApi'
 import type { AnimationClip, CameraPoseKey, PoseKey } from './animationTypes'
 import { planTimeRemap as planFromAnimationEdits } from './animationEdits'
 import { EditorSession } from './session'
@@ -16,9 +18,15 @@ import {
   applyTimeRemap,
   applyTimeRemapPlan,
   applyTimeRemapToClip,
+  BEZIER_ROUTE_TIME_OWNER_KIND,
+  BUILT_IN_TIME_OWNERS,
+  CAMERA_RIG_TIME_OWNER_KIND,
   clipContentDigest,
   createTimeOwnerRegistry,
+  documentOwnerDigest,
+  enumerateDocumentTimeLanes,
   enumerateTimeLanes,
+  PATH_CONSTRAINT_TIME_OWNER_KIND,
   planDocumentTimeRemap,
   planTimeRemap,
   timeRemapEdit,
@@ -1073,5 +1081,394 @@ describe('narrow-ramp fractional displacement disclosure (1.22 / F3)', () => {
     expect(plan.warnings.length).toBeLessThanOrEqual(256)
     expect(plan.counts.warnings).toBeGreaterThan(plan.warnings.length)
     expect(plan.maxNarrowRampDisplacement).toEqual({ numerator: 1, denominator: 2 })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// M11 F1 / 1.20: document-level time owners for v45 collections.
+// ---------------------------------------------------------------------------
+
+function v45Document(options: {
+  readonly distanceCurve?: readonly import('./bezierRoutes').BezierDistanceKey[]
+  readonly extraConstraintOrigin?: number
+  readonly lockCamera?: boolean
+} = {}): ProjectDocument {
+  const route = createBezierPathRecord({
+    id: 'route-sweep',
+    name: 'Sweep',
+    space: 'world',
+    points: [
+      { x: 0, y: 0, z: 0 },
+      { x: 4, y: 0, z: 2 },
+      { x: 8, y: 0, z: 0 },
+    ],
+    distanceCurve:
+      options.distanceCurve ??
+      [
+        { id: 'd0', timeSeconds: 0, distanceMeters: 0 },
+        { id: 'd1', timeSeconds: 3.5, distanceMeters: 4.5 },
+        { id: 'd2', timeSeconds: 7, distanceMeters: 9 },
+      ],
+  })
+  const unrelatedRoute = createBezierPathRecord({
+    id: 'route-unrelated',
+    name: 'Unrelated',
+    space: 'world',
+    points: [
+      { x: 0, y: 1, z: 0 },
+      { x: 2, y: 1, z: 0 },
+    ],
+    distanceCurve: [
+      { id: 'u0', timeSeconds: 0, distanceMeters: 0 },
+      { id: 'u1', timeSeconds: 4, distanceMeters: 2 },
+    ],
+  })
+  const doc = createProject({
+    id: 'v45-project',
+    groups: [createGroup({ id: 'grp-craft', name: 'Craft' })],
+    parts: [createPart({ id: 'part-craft', name: 'Craft' })],
+    cameras: [
+      {
+        id: 'cam-hero',
+        name: 'Hero',
+        position: { x: 0, y: 4, z: 12 },
+        target: { x: 0, y: 0, z: 0 },
+        ...(options.lockCamera === true ? { locked: true } : {}),
+      },
+      {
+        id: 'cam-chase',
+        name: 'Chase',
+        position: { x: 0, y: 3, z: -12 },
+        target: { x: 0, y: 0, z: 0 },
+      },
+    ],
+    clips: [
+      {
+        id: 'clip-main',
+        name: 'Main',
+        endFrame: 192,
+        loop: false,
+        tracks: [{ nodeId: 'part-craft', keys: [0, 96, 192].map(poseKey) }],
+      },
+    ],
+  })
+  return {
+    ...doc,
+    bezierRoutes: [route, unrelatedRoute],
+    pathConstraints: [
+      {
+        version: 1,
+        id: 'constraint-craft',
+        subjectId: 'part-craft',
+        clipId: 'clip-main',
+        pathRouteId: 'route-sweep',
+        pathStartFrame: 24,
+        pathEndFrame: 192,
+        attitude: 'keep',
+      },
+      ...(options.extraConstraintOrigin === undefined
+        ? []
+        : [
+            {
+              version: 1 as const,
+              id: 'constraint-other',
+              subjectId: 'part-craft',
+              clipId: 'clip-main',
+              pathRouteId: 'route-sweep',
+              pathStartFrame: options.extraConstraintOrigin,
+              pathEndFrame: 192,
+              attitude: 'keep' as const,
+            },
+          ]),
+    ],
+    cameraRigs: [
+      {
+        version: 1,
+        id: 'rig-rail',
+        cameraId: 'cam-hero',
+        clipId: 'clip-main',
+        profile: 'rail',
+        startFrame: 72,
+        endFrame: 192,
+        position: {
+          kind: 'path',
+          routeId: 'route-sweep',
+          startFrame: 24,
+          endFrame: 192,
+        },
+        aim: { kind: 'saved' },
+        lens: { kind: 'saved' },
+        shift: { kind: 'saved' },
+      },
+      {
+        version: 1,
+        id: 'rig-chase',
+        cameraId: 'cam-chase',
+        clipId: 'clip-main',
+        profile: 'chase',
+        startFrame: 96,
+        endFrame: 192,
+        position: {
+          kind: 'subject',
+          subjectId: 'part-craft',
+          offset: { x: 0, y: 2, z: -5 },
+        },
+        aim: { kind: 'subject', subjectId: 'part-craft' },
+        lens: { kind: 'saved' },
+        shift: { kind: 'saved' },
+      },
+    ],
+  }
+}
+
+describe('document-level time owners (M11 F1 / 1.20)', () => {
+  it('registers v45 collection owners in the built-in registry without changing clip lane enumeration', () => {
+    const doc = v45Document()
+    expect(validateProjectDocument(doc)).toEqual([])
+    expect(BUILT_IN_TIME_OWNERS.map((owner) => owner.kind)).toEqual(
+      expect.arrayContaining([
+        CAMERA_RIG_TIME_OWNER_KIND,
+        PATH_CONSTRAINT_TIME_OWNER_KIND,
+        BEZIER_ROUTE_TIME_OWNER_KIND,
+      ]),
+    )
+    const clipLanes = enumerateTimeLanes(doc.clips[0])
+    expect(clipLanes.lanes.map((lane) => lane.laneId)).toEqual([
+      'clip-clock',
+      'pose:part-craft',
+    ])
+    const docLanes = enumerateDocumentTimeLanes(doc, 'clip-main')
+    expect(docLanes.unregistered).toEqual([])
+    expect(docLanes.lanes.map((lane) => lane.laneId)).toEqual([
+      'camera-rig:rig-rail',
+      'camera-rig:rig-chase',
+      'path-constraint:constraint-craft',
+      'bezier-route:route-sweep',
+    ])
+    expect(docLanes.lanes.map((lane) => lane.ownerKind)).toEqual([
+      'camera-rig',
+      'camera-rig',
+      'path-constraint',
+      'bezier-route',
+    ])
+    expect(documentOwnerDigest(doc, 'clip-main')).not.toBe('')
+  })
+
+  it('converts fps on v45 frames while preserving authored route seconds exactly', () => {
+    const doc = v45Document()
+    const session = new EditorSession(structuredClone(doc))
+    const api = createLiveEditorApi({ session })
+    const result = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [
+        {
+          type: 'remap-clip-time',
+          clipId: 'clip-main',
+          operation: { kind: 'convert-fps', targetFps: 60 },
+        },
+      ],
+    })
+    expect(result.ok).toBe(true)
+    expect(session.revision).toBe(1)
+    const next = session.document
+    expect(validateProjectDocument(next)).toEqual([])
+    expect(next.pathConstraints![0]).toMatchObject({
+      pathStartFrame: 60,
+      pathEndFrame: 480,
+    })
+    expect(next.cameraRigs![0]).toMatchObject({
+      startFrame: 180,
+      endFrame: 480,
+      position: { kind: 'path', routeId: 'route-sweep', startFrame: 60, endFrame: 480 },
+    })
+    expect(next.cameraRigs![1]).toMatchObject({
+      startFrame: 240,
+      endFrame: 480,
+    })
+    expect(next.bezierRoutes![0].distanceCurve?.map((k) => k.timeSeconds)).toEqual([
+      0, 3.5, 7,
+    ])
+    // Unrelated route stays byte-identical.
+    expect(next.bezierRoutes![1]).toEqual(doc.bezierRoutes![1])
+    // One undo restores clip and v45 collections together.
+    expect(session.undo()).toBe(true)
+    expect(session.document).toEqual(doc)
+  })
+
+  it('retimes v45 frames and distance-curve seconds by exact rational stretch and ripple', () => {
+    const doc = v45Document()
+    const stretch = applyTimeRemap(doc, 'clip-main', {
+      kind: 'stretch-interval',
+      startFrame: 0,
+      endFrameExclusive: 192,
+      durationFrames: 288,
+    })
+    expect(validateProjectDocument(stretch)).toEqual([])
+    expect(stretch.pathConstraints![0]).toMatchObject({
+      pathStartFrame: 36,
+      pathEndFrame: 288,
+    })
+    expect(stretch.cameraRigs![0]).toMatchObject({
+      startFrame: 108,
+      endFrame: 288,
+      position: { kind: 'path', routeId: 'route-sweep', startFrame: 36, endFrame: 288 },
+    })
+    expect(stretch.cameraRigs![1]).toMatchObject({ startFrame: 144, endFrame: 288 })
+    expect(stretch.bezierRoutes![0].distanceCurve?.map((k) => k.timeSeconds)).toEqual([
+      0, 5.25, 10.5,
+    ])
+
+    const ripple = applyTimeRemap(doc, 'clip-main', {
+      kind: 'insert-gap',
+      atFrame: 96,
+      durationFrames: 96,
+    })
+    expect(validateProjectDocument(ripple)).toEqual([])
+    expect(ripple.pathConstraints![0]).toMatchObject({
+      pathStartFrame: 24,
+      pathEndFrame: 288,
+    })
+    expect(ripple.cameraRigs![0]).toMatchObject({
+      startFrame: 72,
+      endFrame: 288,
+      position: { kind: 'path', routeId: 'route-sweep', startFrame: 24, endFrame: 288 },
+    })
+    expect(ripple.cameraRigs![1]).toMatchObject({ startFrame: 192, endFrame: 288 })
+    // Exact origin 24, exact frames [24, 108, 192] -> [24, 204, 288] @24 fps.
+    expect(ripple.bezierRoutes![0].distanceCurve?.map((k) => k.timeSeconds)).toEqual([
+      0, 7.5, 11,
+    ])
+  })
+
+  it('surfaces document owners and rounding displacement in dry-run summaries', () => {
+    const doc = v45Document({
+      distanceCurve: [
+        { id: 'd0', timeSeconds: 0, distanceMeters: 0 },
+        { id: 'd1', timeSeconds: 0.1, distanceMeters: 1 },
+        { id: 'd2', timeSeconds: 7, distanceMeters: 9 },
+      ],
+    })
+    const session = new EditorSession(structuredClone(doc))
+    const api = createLiveEditorApi({ session })
+    const operation = {
+      kind: 'stretch-interval' as const,
+      startFrame: 0,
+      endFrameExclusive: 192,
+      durationFrames: 288,
+    }
+    const dry = api.execute({
+      dslVersion: 1,
+      baseRevision: session.revision,
+      commands: [{ type: 'remap-clip-time', clipId: 'clip-main', operation, dryRun: true }],
+    })
+    expect(dry.ok).toBe(true)
+    expect(session.revision).toBe(0)
+    expect(session.document).toEqual(doc)
+    const summary = dry.ok ? dry.timeRemapDryRuns![0] : null
+    expect(summary?.ok).toBe(true)
+    expect(summary?.lanes.map((lane) => lane.laneId)).toEqual(
+      expect.arrayContaining([
+        'camera-rig:rig-rail',
+        'camera-rig:rig-chase',
+        'path-constraint:constraint-craft',
+        'bezier-route:route-sweep',
+      ]),
+    )
+    expect(summary?.counts.totalLanes).toBe(6)
+    expect(summary?.counts.movedKeys).toBeGreaterThan(0)
+    expect(summary?.warnings).toContainEqual(
+      expect.objectContaining({
+        code: 'rounding-displacement',
+        laneId: 'bezier-route:route-sweep',
+        message: expect.stringContaining('displacement 0.4 frames'),
+      }),
+    )
+  })
+
+  it('refuses doc-lane collisions, locks, protected lanes, budgets and ambiguous origins atomically', () => {
+    const doc = v45Document()
+    const session = new EditorSession(structuredClone(doc))
+    const api = createLiveEditorApi({ session })
+    const stretch = {
+      kind: 'stretch-interval' as const,
+      startFrame: 0,
+      endFrameExclusive: 192,
+      durationFrames: 288,
+    }
+    const execute = (extra: Record<string, unknown> = {}) =>
+      api.execute({
+        dslVersion: 1,
+        baseRevision: session.revision,
+        commands: [{ type: 'remap-clip-time', clipId: 'clip-main', operation: stretch, ...extra }],
+      })
+
+    const locked = execute({ lockedLaneIds: ['camera-rig:rig-chase'] })
+    expect(locked.ok).toBe(false)
+    expect(locked.ok || locked.issues.map((i) => i.code)).toContain('time-remap-locked')
+    expect(session.revision).toBe(0)
+
+    const protectedRig = execute({ lockedLaneIds: ['camera-rig:rig-rail'] })
+    expect(protectedRig.ok).toBe(false)
+    expect(protectedRig.ok || protectedRig.issues.map((i) => i.code)).toContain('time-remap-locked')
+
+    const collided = execute({
+      operation: {
+        kind: 'stretch-interval',
+        startFrame: 0,
+        endFrameExclusive: 192,
+        durationFrames: 1,
+      },
+    })
+    expect(collided.ok).toBe(false)
+    expect(collided.ok || collided.issues.map((i) => i.code)).toContain('time-remap-key-collision')
+    expect(session.document).toEqual(doc)
+
+    const budgetPlan = planDocumentTimeRemap(doc, 'clip-main', stretch, {
+      maxMovedKeys: 2,
+    })
+    expect(budgetPlan.ok).toBe(false)
+    expect(budgetPlan.errors).toContainEqual(
+      expect.objectContaining({ code: 'over-budget' }),
+    )
+
+    const docPlan = planDocumentTimeRemap(doc, 'clip-main', stretch)
+    expect(docPlan.ok).toBe(true)
+    expect(() =>
+      applyTimeRemapPlan(
+        {
+          ...doc,
+          cameraRigs: doc.cameraRigs!.map((rig) =>
+            rig.id === 'rig-chase' ? { ...rig, startFrame: 100 } : rig,
+          ),
+        },
+        docPlan,
+      ),
+    ).toThrow(/stale-plan.*v45 collection records/)
+
+    const optOut = planDocumentTimeRemap(doc, 'clip-main', stretch, {
+      excludeDocumentOwners: true,
+    })
+    expect(optOut.ok).toBe(true)
+    const optOutDoc = applyTimeRemapPlan(doc, optOut)
+    expect(optOutDoc.cameraRigs).toEqual(doc.cameraRigs)
+    expect(optOutDoc.pathConstraints).toEqual(doc.pathConstraints)
+    expect(optOutDoc.bezierRoutes).toEqual(doc.bezierRoutes)
+
+    // Locked camera propagates its lock to bound v45 rigs.
+    const lockedCameraDoc = v45Document({ lockCamera: true })
+    const cameraLockPlan = planDocumentTimeRemap(lockedCameraDoc, 'clip-main', stretch)
+    expect(cameraLockPlan.ok).toBe(false)
+    expect(cameraLockPlan.errors).toContainEqual(
+      expect.objectContaining({ code: 'locked-dependency', laneId: 'camera-rig:rig-rail' }),
+    )
+
+    // Two distinct motion origins for one route refuse rather than pick one.
+    const ambiguous = v45Document({ extraConstraintOrigin: 48 })
+    const ambiguousPlan = planDocumentTimeRemap(ambiguous, 'clip-main', stretch)
+    expect(ambiguousPlan.ok).toBe(false)
+    expect(ambiguousPlan.errors).toContainEqual(
+      expect.objectContaining({ code: 'duplicate-lane', laneId: 'bezier-route:route-sweep' }),
+    )
   })
 })

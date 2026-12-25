@@ -28,6 +28,10 @@
  * nested clip instances (M07: instance starts, plus exact span/rate
  * rescaling when a cross-clip hint is supplied — see
  * {@link NESTED_INSTANCE_TIME_OWNER}),
+ * document-level v45 collections (M08 route `distanceCurve.timeSeconds`,
+ * M09 `pathConstraints.pathStartFrame/pathEndFrame`, M10
+ * `cameraRigs.startFrame/endFrame` plus path-driver frames — see
+ * {@link DOCUMENT_TIME_OWNERS}),
  * and the clip clock itself (`fps` + `endFrame`). A lane whose owner kind has no registered
  * remapper in the supplied registry refuses the whole plan by name
  * (`unregistered-time-owner`); later lanes register against the same contract
@@ -38,10 +42,12 @@
  *
  * `planTimeRemap` / `planDocumentTimeRemap` are pure dry runs: they list
  * errors, collisions, rounding warnings and before/after endpoints and never
- * mutate the input. `applyTimeRemap` returns a new document whose single
- * replaced clip is the plan's `nextClip`, so routing it through
- * `EditorSession.apply` is exactly one undo step (undo restores the original
- * keys and clock together). Distinct keys collapsing onto one lane/frame,
+ * mutate the input. `applyTimeRemap` returns a new document whose clip and
+ * clip-scoped v45 records are rebuilt together in `nextDocument`, so routing
+ * it through `EditorSession.apply` is exactly one undo step (undo restores
+ * the original keys, records and clock together). Document owners follow the
+ * clip clock under both `all` and clip-authored `selected` scopes; explicit
+ * {@link TimeRemapOptions.excludeDocumentOwners} opts out. Distinct keys collapsing onto one lane/frame,
  * locked camera lanes, negative or out-of-range time, a displaced frame-zero
  * cut and over-budget moves all abort with no data loss; distinct marker ids
  * may coincide. Phase 2 (pinned DSL dry-run/apply commands) is queued behind
@@ -62,6 +68,8 @@ import {
 } from './clipClock'
 import { clonePropertyValue } from './propertyLanes'
 import type { DocumentEdit } from './session'
+import type { BezierDistanceKey } from './bezierRoutes'
+import type { CameraRigRecord } from './cameraRigs'
 
 /** Total moved keys one remap transaction may touch (the animate-* budget). */
 export const MAX_TIME_REMAP_MOVED_KEYS = 8192
@@ -330,6 +338,14 @@ export interface TimeLaneSpec {
   readonly frames: readonly number[]
   readonly holds?: readonly TimeLaneHoldSpec[]
   readonly easedSegments?: readonly TimeLaneEasedSegment[]
+  /**
+   * Exact source-clock frame positions for continuous authored time (M08
+   * `distanceCurve.timeSeconds`). When present, document-level planning maps
+   * these exact rationals instead of the rounded integer `frames`.
+   */
+  readonly exactFrames?: readonly Rational[]
+  /** Exact source-clock origin frame of a relative continuous lane. */
+  readonly exactOriginFrame?: Rational
 }
 
 /**
@@ -353,6 +369,8 @@ export interface TimeRemapContext {
   readonly afterFps: ClipFps | undefined
   /** Exact mapped output frames for an absolute source frame (may be fractional for hold ends). */
   mapFrameExact(frame: number): Rational
+  /** Exact mapped output frames for an absolute rational source frame (v45 distance curves). */
+  mapFrameExactRational(frame: Rational): Rational
   /** Nearest-integer (ties up) mapped frame for an absolute source frame. */
   mapFrameRounded(frame: number): number
   /** Exact mapped output frames at `keyFrame + offset` (hold endpoints). */
@@ -377,6 +395,25 @@ export interface TimeOwnerRemapper {
     mapped: ReadonlyMap<number, number>,
     ctx: TimeRemapContext,
   ): AnimationClip
+  /**
+   * Optional document-level lanes (v45 collections scoped to the remapped
+   * clip). Enumerated by `enumerateDocumentTimeLanes` and planned by
+   * `planDocumentTimeRemap` inside the same single-mapping transaction.
+   */
+  readonly documentLanes?: (
+    document: ProjectDocument,
+    clipId: string,
+    hint?: TimeOwnerLaneHint,
+  ) => readonly TimeLaneSpec[]
+  /** Rebuild one document-level lane from its source->target frame map. */
+  readonly applyDocumentLane?: (
+    document: ProjectDocument,
+    lane: TimeLaneSpec,
+    mapped: ReadonlyMap<number, number>,
+    ctx: TimeRemapContext,
+    /** Rounded output frame for each `exactFrames` entry, in order. */
+    exactMapped?: readonly number[],
+  ) => ProjectDocument
 }
 
 function byFrame<T extends { readonly frame: number }>(left: T, right: T): number {
@@ -890,6 +927,297 @@ const clipClockRemapper: TimeOwnerRemapper = {
   }),
 }
 
+// ---------------------------------------------------------------------------
+// Document-level time owners (v45 M08/M09/M10 collections).
+//
+// These collections live on `ProjectDocument`, not on `AnimationClip`, so
+// their lanes are enumerated by `enumerateDocumentTimeLanes` and planned by
+// `planDocumentTimeRemap` inside the same single-mapping transaction. Their
+// remappers are registered in `BUILT_IN_TIME_OWNERS` alongside clip owners,
+// so every live remap path (which passes no custom registry) inherits them.
+// ---------------------------------------------------------------------------
+
+function documentScopedToClip(
+  record: { readonly clipId?: string },
+  clipId: string,
+): boolean {
+  return record.clipId === undefined || record.clipId === clipId
+}
+
+function cloneBezierDistanceKey(key: BezierDistanceKey): BezierDistanceKey {
+  return {
+    id: key.id,
+    timeSeconds: key.timeSeconds,
+    distanceMeters: key.distanceMeters,
+    ...(key.easing === undefined ? {} : { easing: key.easing }),
+  }
+}
+
+function cloneCameraRigForRemap(rig: CameraRigRecord): CameraRigRecord {
+  return {
+    ...rig,
+    position:
+      rig.position.kind === 'path'
+        ? {
+            ...rig.position,
+            ...(rig.position.offset === undefined
+              ? {}
+              : { offset: { ...rig.position.offset } }),
+          }
+        : rig.position,
+  }
+}
+
+/** Owner kind of the built-in M10 camera-rig time owner. */
+export const CAMERA_RIG_TIME_OWNER_KIND = 'camera-rig'
+
+/** Document-level M10 rig owner: `startFrame`/`endFrame` and path-driver frames. */
+export const CAMERA_RIG_TIME_OWNER: TimeOwnerRemapper = {
+  kind: CAMERA_RIG_TIME_OWNER_KIND,
+  lanes: () => [],
+  applyLane: (clip) => clip,
+  documentLanes: (document, clipId) =>
+    (document.cameraRigs ?? [])
+      .filter((rig) => documentScopedToClip(rig, clipId))
+      .map((rig) => {
+        const frames = [rig.startFrame, rig.endFrame]
+        if (rig.position.kind === 'path') {
+          if (rig.position.startFrame !== undefined) frames.push(rig.position.startFrame)
+          if (rig.position.endFrame !== undefined) frames.push(rig.position.endFrame)
+        }
+        return {
+          laneId: `camera-rig:${rig.id}`,
+          ownerKind: CAMERA_RIG_TIME_OWNER_KIND,
+          distinctFrames: true,
+          targetId: rig.id,
+          frames: [...new Set(frames)].sort((a, b) => a - b),
+        }
+      }),
+  applyDocumentLane: (document, lane, mapped, ctx) => {
+    if (document.cameraRigs === undefined) return document
+    const rigId = lane.targetId ?? ''
+    return {
+      ...document,
+      cameraRigs: document.cameraRigs.map((rig) => {
+        if (rig.id !== rigId) return cloneCameraRigForRemap(rig)
+        const startFrame = mapped.get(rig.startFrame) ?? ctx.mapFrameRounded(rig.startFrame)
+        const endFrame = mapped.get(rig.endFrame) ?? ctx.mapFrameRounded(rig.endFrame)
+        const position =
+          rig.position.kind === 'path'
+            ? {
+                ...rig.position,
+                ...(rig.position.startFrame === undefined
+                  ? {}
+                  : {
+                      startFrame:
+                        mapped.get(rig.position.startFrame) ??
+                        ctx.mapFrameRounded(rig.position.startFrame),
+                    }),
+                ...(rig.position.endFrame === undefined
+                  ? {}
+                  : {
+                      endFrame:
+                        mapped.get(rig.position.endFrame) ??
+                        ctx.mapFrameRounded(rig.position.endFrame),
+                    }),
+              }
+            : rig.position
+        return { ...cloneCameraRigForRemap(rig), startFrame, endFrame, position }
+      }),
+    }
+  },
+}
+
+/** Owner kind of the built-in M09 path-constraint time owner. */
+export const PATH_CONSTRAINT_TIME_OWNER_KIND = 'path-constraint'
+
+/** Document-level M09 constraint owner: `pathStartFrame`/`pathEndFrame`. */
+export const PATH_CONSTRAINT_TIME_OWNER: TimeOwnerRemapper = {
+  kind: PATH_CONSTRAINT_TIME_OWNER_KIND,
+  lanes: () => [],
+  applyLane: (clip) => clip,
+  documentLanes: (document, clipId) =>
+    (document.pathConstraints ?? [])
+      .filter((constraint) => documentScopedToClip(constraint, clipId))
+      .map((constraint) => {
+        const start = constraint.pathStartFrame ?? 0
+        const frames =
+          constraint.pathEndFrame === undefined
+            ? [start]
+            : [...new Set([start, constraint.pathEndFrame])].sort((a, b) => a - b)
+        return {
+          laneId: `path-constraint:${constraint.id}`,
+          ownerKind: PATH_CONSTRAINT_TIME_OWNER_KIND,
+          distinctFrames: true,
+          targetId: constraint.id,
+          frames,
+        }
+      }),
+  applyDocumentLane: (document, lane, mapped, ctx) => {
+    if (document.pathConstraints === undefined) return document
+    const constraintId = lane.targetId ?? ''
+    return {
+      ...document,
+      pathConstraints: document.pathConstraints.map((constraint) => {
+        if (constraint.id !== constraintId) return constraint
+        return {
+          ...constraint,
+          ...(constraint.pathStartFrame === undefined
+            ? {}
+            : {
+                pathStartFrame:
+                  mapped.get(constraint.pathStartFrame) ??
+                  ctx.mapFrameRounded(constraint.pathStartFrame),
+              }),
+          ...(constraint.pathEndFrame === undefined
+            ? {}
+            : {
+                pathEndFrame:
+                  mapped.get(constraint.pathEndFrame) ??
+                  ctx.mapFrameRounded(constraint.pathEndFrame),
+              }),
+        }
+      }),
+    }
+  },
+}
+
+/** Owner kind of the built-in M08 Bezier-route time owner. */
+export const BEZIER_ROUTE_TIME_OWNER_KIND = 'bezier-route'
+
+/**
+ * Exact source-clock frame positions of a route's distance curve relative to
+ * one motion origin (`pathStartFrame` / rig path-driver `startFrame`).
+ * `timeSeconds` is an authored decimal, so parsing it as an exact decimal
+ * rational keeps the absolute frame mapping free of float drift.
+ */
+function exactDistanceCurveFrames(
+  curve: readonly BezierDistanceKey[],
+  originFrame: number,
+  sourceFps: ClipFps,
+): readonly Rational[] {
+  const fps = bigInt(sourceFps)
+  const origin = bigInt(originFrame)
+  return curve.map((key) => {
+    const seconds = numberToRational(key.timeSeconds)
+    const exact = addRational(origin, mulRational(seconds, fps))
+    const publicValue = toPublicRational(exact)
+    if (publicValue === null) {
+      throw new Error(
+        `range-overflow: distance curve key "${key.id}" at ${key.timeSeconds}s exceeds the safe rational frame range`,
+      )
+    }
+    return publicValue
+  })
+}
+
+/**
+ * Document-level M08 route owner: `distanceCurve[].timeSeconds` for routes
+ * referenced by clip-scoped constraints or rig path drivers. Times are
+ * relative to the referencing motion start (`pathStartFrame` /
+ * `position.startFrame` fallback `rig.startFrame`), converted to exact
+ * source-clock frames, mapped through the one transaction mapping, and
+ * re-expressed as output-clock seconds `(mappedFrame - mappedOrigin) /
+ * outputFps`. FPS conversion therefore preserves authored seconds while
+ * stretch/ripple retimes them exactly. Multiple distinct motion origins for
+ * one route yield duplicate lanes and refuse the remap rather than picking an
+ * arbitrary origin.
+ */
+export const BEZIER_ROUTE_TIME_OWNER: TimeOwnerRemapper = {
+  kind: BEZIER_ROUTE_TIME_OWNER_KIND,
+  lanes: () => [],
+  applyLane: (clip) => clip,
+  documentLanes: (document, clipId, hint) => {
+    const sourceFps =
+      hint?.clipsById?.get(clipId) !== undefined
+        ? tryResolveClipFps(hint.clipsById.get(clipId)!)
+        : null
+    if (sourceFps === null || (document.bezierRoutes ?? []).length === 0) return []
+    const originsByRoute = new Map<string, Set<number>>()
+    const add = (routeId: string, originFrame: number): void => {
+      const origins = originsByRoute.get(routeId) ?? new Set<number>()
+      origins.add(originFrame)
+      originsByRoute.set(routeId, origins)
+    }
+    for (const constraint of document.pathConstraints ?? []) {
+      if (!documentScopedToClip(constraint, clipId) || constraint.pathRouteId === undefined) {
+        continue
+      }
+      add(constraint.pathRouteId, constraint.pathStartFrame ?? 0)
+    }
+    for (const rig of document.cameraRigs ?? []) {
+      if (!documentScopedToClip(rig, clipId) || rig.position.kind !== 'path') continue
+      add(rig.position.routeId, rig.position.startFrame ?? rig.startFrame)
+    }
+    const lanes: TimeLaneSpec[] = []
+    for (const route of document.bezierRoutes ?? []) {
+      if (route.distanceCurve === undefined) continue
+      const origins = originsByRoute.get(route.id)
+      if (origins === undefined) continue
+      for (const originFrame of origins) {
+        const exactFrames = exactDistanceCurveFrames(route.distanceCurve, originFrame, sourceFps)
+        lanes.push({
+          laneId: `bezier-route:${route.id}`,
+          ownerKind: BEZIER_ROUTE_TIME_OWNER_KIND,
+          // Exact-frame collision detection applies instead of integer distinctness.
+          distinctFrames: false,
+          targetId: JSON.stringify([route.id, originFrame]),
+          exactOriginFrame: { numerator: originFrame, denominator: 1 },
+          exactFrames,
+          frames: exactFrames.map((frame) =>
+            Math.round(frame.numerator / frame.denominator),
+          ),
+        })
+      }
+    }
+    return lanes
+  },
+  applyDocumentLane: (document, lane, _mapped, ctx, exactMapped) => {
+    if (document.bezierRoutes === undefined || exactMapped === undefined) return document
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(lane.targetId ?? '[]')
+    } catch {
+      parsed = []
+    }
+    const parts = Array.isArray(parsed) ? parsed : []
+    const routeId = typeof parts[0] === 'string' ? parts[0] : ''
+    const originFrame = typeof parts[1] === 'number' ? parts[1] : 0
+    const mappedOrigin = ctx.mapFrameRounded(originFrame)
+    const times = exactMapped.map((frame) => (frame - mappedOrigin) / ctx.outputFps)
+    let previous = -1
+    for (const time of times) {
+      if (!Number.isFinite(time) || time < 0 || !(time > previous)) {
+        throw new Error(
+          `bezier route "${routeId}" distance curve maps to non-increasing timeSeconds (${time}); refusing instead of writing an invalid curve`,
+        )
+      }
+      previous = time
+    }
+    return {
+      ...document,
+      bezierRoutes: document.bezierRoutes.map((route) =>
+        route.id !== routeId || route.distanceCurve === undefined
+          ? route
+          : {
+              ...route,
+              distanceCurve: route.distanceCurve.map((key, index) => ({
+                ...cloneBezierDistanceKey(key),
+                timeSeconds: times[index],
+              })),
+            },
+      ),
+    }
+  },
+}
+
+/** All v45 document-level time owners, in enumeration order. */
+export const DOCUMENT_TIME_OWNERS: readonly TimeOwnerRemapper[] = [
+  CAMERA_RIG_TIME_OWNER,
+  PATH_CONSTRAINT_TIME_OWNER,
+  BEZIER_ROUTE_TIME_OWNER,
+]
+
 /** The built-in time owners, in enumeration order. */
 export const BUILT_IN_TIME_OWNERS: readonly TimeOwnerRemapper[] = [
   clipClockRemapper,
@@ -901,6 +1229,7 @@ export const BUILT_IN_TIME_OWNERS: readonly TimeOwnerRemapper[] = [
   propertyTrackRemapper,
   ANIMATION_LAYER_TIME_OWNER,
   NESTED_INSTANCE_TIME_OWNER,
+  ...DOCUMENT_TIME_OWNERS,
 ]
 
 /** The built-in registry used when no extension registry is supplied. */
@@ -988,6 +1317,90 @@ export function enumerateTimeLanes(
   return { lanes, unregistered, remapperKinds }
 }
 
+/**
+ * Enumerate document-level v45 collection lanes scoped to `clipId` through
+ * `registry`, plus `unregistered` when a populated document owner kind has
+ * no registered remapper. Pure read; clips without v45 collections return
+ * empty lanes.
+ */
+export function enumerateDocumentTimeLanes(
+  document: ProjectDocument,
+  clipId: string,
+  registry: ReadonlyMap<string, TimeOwnerRemapper> = TIME_OWNER_REGISTRY,
+  hint?: TimeOwnerLaneHint,
+): EnumeratedTimeLanes {
+  const lanes: TimeLaneSpec[] = []
+  const remapperKinds = new Map<string, string>()
+  // Document owners need the clip's fps to convert distance-curve seconds to
+  // exact frames; default the cross-clip hint from the document's own clips.
+  const effectiveHint: TimeOwnerLaneHint = {
+    ...(hint?.clipsById === undefined
+      ? {
+          clipsById: new Map(
+            ((document?.clips ?? []) as readonly AnimationClip[]).map(
+              (candidate) => [candidate.id, candidate] as const,
+            ),
+          ),
+        }
+      : { clipsById: hint.clipsById }),
+  }
+  if (document !== null && typeof document === 'object') {
+    for (const remapper of registry.values()) {
+      if (remapper.documentLanes === undefined) continue
+      for (const lane of remapper.documentLanes(document, clipId, effectiveHint)) {
+        lanes.push(lane)
+        if (!remapperKinds.has(lane.laneId)) remapperKinds.set(lane.laneId, remapper.kind)
+      }
+    }
+  }
+  const unregistered: UnregisteredTimeOwner[] = []
+  for (const builtin of DOCUMENT_TIME_OWNERS) {
+    if (registry.has(builtin.kind) || builtin.documentLanes === undefined) continue
+    const present = builtin.documentLanes(document, clipId, effectiveHint)
+    if (present.length > 0) {
+      unregistered.push({
+        ownerKind: builtin.kind,
+        laneIds: present.map((lane) => lane.laneId),
+      })
+    }
+  }
+  return { lanes, unregistered, remapperKinds }
+}
+
+/** Stable digest of the v45 collection records scoped to one clip (stale-plan guard). */
+export function documentOwnerDigest(
+  document: ProjectDocument,
+  clipId: string,
+): string {
+  if (document === null || typeof document !== 'object') return ''
+  const scoped = {
+    bezierRoutes: (document.bezierRoutes ?? []).filter((route) =>
+      (document.pathConstraints ?? []).some(
+        (c) => documentScopedToClip(c, clipId) && c.pathRouteId === route.id,
+      ) ||
+      (document.cameraRigs ?? []).some(
+        (r) =>
+          documentScopedToClip(r, clipId) &&
+          r.position.kind === 'path' &&
+          r.position.routeId === route.id,
+      ),
+    ),
+    pathConstraints: (document.pathConstraints ?? []).filter((c) =>
+      documentScopedToClip(c, clipId),
+    ),
+    cameraRigs: (document.cameraRigs ?? []).filter((r) =>
+      documentScopedToClip(r, clipId),
+    ),
+  }
+  const text = stableStringify(scoped)
+  let hash = 0xcbf29ce4n
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= BigInt(text.charCodeAt(index))
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn
+  }
+  return hash.toString(16).padStart(16, '0')
+}
+
 // ---------------------------------------------------------------------------
 // Planner types.
 // ---------------------------------------------------------------------------
@@ -1014,6 +1427,12 @@ export interface TimeRemapOptions {
    * supplies it automatically from the document.
    */
   readonly clipsById?: ReadonlyMap<string, AnimationClip>
+  /**
+   * Opt out of document-level v45 collection owners for `planDocumentTimeRemap`
+   * (clip-only plans have no document anyway). Default false: document owners
+   * follow the clip clock under both `all` and clip-authored `selected` scopes.
+   */
+  readonly excludeDocumentOwners?: boolean
 }
 
 export type TimeRemapIssueCode =
@@ -1186,6 +1605,12 @@ export interface TimeRemapPlan {
   readonly before: TimeRemapEndpoint | null
   readonly after: TimeRemapEndpoint | null
   readonly nextClip: AnimationClip | null
+  /** Exact mapping context, used by document-level time owners (null on failure). */
+  readonly timeContext: TimeRemapContext | null
+  /** Full document rebuilt together when document owners are in scope (clip-only plans: null). */
+  readonly nextDocument: ProjectDocument | null
+  /** Digest of clip-scoped v45 records at plan time ('' when no document was supplied). */
+  readonly documentOwnerDigest: string
 }
 
 // ---------------------------------------------------------------------------
@@ -1252,6 +1677,9 @@ function failurePlan(
     before,
     after: null,
     nextClip: null,
+    timeContext: null,
+    nextDocument: null,
+    documentOwnerDigest: '',
   }
 }
 
@@ -1541,6 +1969,14 @@ export function planTimeRemap(
       operation?.kind === 'convert-fps' && !identityConversion && outputFps !== null
         ? outputFps
         : undefined,
+    mapFrameExactRational: (frame) => {
+      if (mapping === null) throw new Error('no time mapping is available')
+      const rational = bigRational(BigInt(frame.numerator), BigInt(frame.denominator))
+      return toPublicRational(mapExact(mapping, rational)) ?? {
+        numerator: 0,
+        denominator: 1,
+      }
+    },
     mapFrameExact: (frame) => {
       if (mapping === null) throw new Error('no time mapping is available')
       const rational = tryNumberToRational(frame)
@@ -2195,12 +2631,188 @@ export function planTimeRemap(
     before,
     after,
     nextClip,
+    timeContext: ctx,
+    nextDocument: null,
+    documentOwnerDigest: '',
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Document-level lane planning (v45 collections, one transaction).
+// ---------------------------------------------------------------------------
+
+interface DocumentLanePlanningResult {
+  readonly lanePlan: TimeRemapLanePlan
+  readonly frameMap: ReadonlyMap<number, number>
+  readonly exactMapped?: readonly number[]
+  readonly errors: readonly TimeRemapIssue[]
+  readonly pushWarning: (issue: TimeRemapIssue) => void
+  readonly collision: TimeRemapCollision | null
+}
+
+/**
+ * Map one document-level lane through the same exact absolute mapping as clip
+ * lanes, reporting collisions, rounding displacement, locks and budgets with
+ * the same coded issues. Continuous (`exactFrames`) lanes map exact rational
+ * times and check target-frame collapse on the rounded output frames.
+ */
+function planDocumentLane(
+  spec: TimeLaneSpec,
+  enumeratingKind: string | undefined,
+  clipId: string,
+  ctx: TimeRemapContext,
+  inScope: boolean,
+  pushWarning: (issue: TimeRemapIssue) => void,
+): DocumentLanePlanningResult {
+  const errors: TimeRemapIssue[] = []
+  const entries: TimeRemapEntry[] = []
+  const frameMap = new Map<number, number>()
+  const exactMapped: number[] = []
+  const targetsByFrame = new Map<number, number[]>()
+  const exactSourceFrames = spec.exactFrames
+  const count =
+    exactSourceFrames === undefined ? spec.frames.length : exactSourceFrames.length
+  let moved = 0
+  let maxDisplacement: BigRational = { n: 0n, d: 1n }
+  let collision: TimeRemapCollision | null = null
+
+  if (enumeratingKind !== spec.ownerKind) {
+    errors.push({
+      code: 'owner-kind-mismatch',
+      laneId: spec.laneId,
+      ownerKind: spec.ownerKind,
+      message: `document time lane "${spec.laneId}" declares owner kind "${spec.ownerKind}" but was enumerated by remapper "${enumeratingKind ?? 'unknown'}"`,
+    })
+  }
+
+  for (let index = 0; index < count; index += 1) {
+    let sourceNumber: number
+    let exact: Rational
+    let rounded: number
+    if (exactSourceFrames !== undefined) {
+      const rationalFrame = exactSourceFrames[index]
+      sourceNumber = Math.round(
+        rationalFrame.numerator / rationalFrame.denominator,
+      )
+      exact = ctx.mapFrameExactRational(rationalFrame)
+      rounded = Number(
+        roundRatioHalfUp(BigInt(exact.numerator), BigInt(exact.denominator)),
+      )
+      exactMapped.push(rounded)
+    } else {
+      sourceNumber = spec.frames[index]
+      if (!Number.isSafeInteger(sourceNumber)) {
+        errors.push({
+          code: 'invalid-frame',
+          laneId: spec.laneId,
+          ownerKind: spec.ownerKind,
+          sourceFrame: sourceNumber,
+          message: `document lane "${spec.laneId}" carries a non-integer key frame ${String(sourceNumber)}; refusing to remap invalid authored time`,
+        })
+        continue
+      }
+      if (sourceNumber < 0) {
+        errors.push({
+          code: 'negative-time',
+          laneId: spec.laneId,
+          ownerKind: spec.ownerKind,
+          sourceFrame: sourceNumber,
+          message: `document lane "${spec.laneId}" carries negative time at frame ${sourceNumber}; refusing to remap`,
+        })
+        continue
+      }
+      exact = ctx.mapFrameExact(sourceNumber)
+      rounded = ctx.mapFrameRounded(sourceNumber)
+    }
+    const exactBig = bigRational(BigInt(exact.numerator), BigInt(exact.denominator))
+    const displacement = subRational(bigInt(rounded), exactBig)
+    const absDisplacement: BigRational =
+      displacement.n < 0n ? { n: -displacement.n, d: displacement.d } : displacement
+    if (compareRational(absDisplacement, maxDisplacement) > 0) {
+      maxDisplacement = absDisplacement
+    }
+    const displacementFrames = rationalToNumber(displacement)
+    entries.push({
+      sourceFrame: sourceNumber,
+      targetFrame: rounded,
+      exactTargetFrames: exact,
+      displacementFrames,
+    })
+    frameMap.set(sourceNumber, rounded)
+    if (rounded !== sourceNumber) moved += 1
+    if (spec.distinctFrames || exactSourceFrames !== undefined) {
+      const group = targetsByFrame.get(rounded) ?? []
+      group.push(sourceNumber)
+      targetsByFrame.set(rounded, group)
+    }
+    if (inScope && displacement.n !== 0n) {
+      pushWarning({
+        code: 'rounding-displacement',
+        laneId: spec.laneId,
+        ownerKind: spec.ownerKind,
+        sourceFrame: sourceNumber,
+        targetFrame: rounded,
+        exactTargetFrames: exact,
+        displacementFrames,
+        message: `document time lane "${spec.laneId}" frame ${sourceNumber} maps to exact ${exact.numerator}/${exact.denominator} and rounds to ${rounded} (displacement ${displacementFrames} frames) on clip "${clipId}"`,
+      })
+    }
+  }
+
+  if (exactSourceFrames !== undefined && spec.exactOriginFrame === undefined) {
+    errors.push({
+      code: 'invalid-frame',
+      laneId: spec.laneId,
+      ownerKind: spec.ownerKind,
+      message: `continuous document lane "${spec.laneId}" is missing its exact origin frame; refusing`,
+    })
+  }
+
+  for (const [targetFrame, sourceFrames] of targetsByFrame) {
+    if (sourceFrames.length < 2) continue
+    const sorted = [...sourceFrames].sort((a, b) => a - b)
+    collision = {
+      laneId: spec.laneId,
+      ownerKind: spec.ownerKind,
+      targetFrame,
+      sourceFrames: sorted,
+    }
+    errors.push({
+      code: 'key-collision',
+      laneId: spec.laneId,
+      ownerKind: spec.ownerKind,
+      targetFrame,
+      message: `distinct times ${sorted.join(', ')} on document lane "${spec.laneId}" of clip "${clipId}" collapse onto frame ${targetFrame}; refusing instead of silently merging them`,
+    })
+  }
+
+  return {
+    lanePlan: {
+      laneId: spec.laneId,
+      ownerKind: spec.ownerKind,
+      inScope,
+      distinctFrames: spec.distinctFrames,
+      entries,
+      holds: [],
+      movedCount: moved,
+      unchangedCount: entries.length - moved,
+      maxAbsDisplacementFrames: rationalToNumber(maxDisplacement),
+      maxNarrowRampFractionalDisplacement: { numerator: 0, denominator: 1 },
+    },
+    frameMap,
+    ...(exactMapped.length > 0 ? { exactMapped } : {}),
+    errors,
+    pushWarning,
+    collision,
   }
 }
 
 /**
  * Plan a remap of a clip inside a document (dry run). Locked camera records
- * contribute their `camera:<id>` lanes as locked dependencies. An unknown
+ * contribute their `camera:<id>` lanes as locked dependencies; v45 document
+ * collections scoped to `clipId` are registered document time owners and
+ * remapped in the same single-mapping transaction, so `nextDocument` carries
+ * both the replaced clip and the retimed routes/constraints/rigs. An unknown
  * clip id is a structured plan error, not a throw.
  */
 export function planDocumentTimeRemap(
@@ -2226,19 +2838,252 @@ export function planDocumentTimeRemap(
   const lockedCameraIds = new Set(
     (document.cameras ?? []).filter((camera) => camera.locked === true).map((c) => c.id),
   )
-  const lockedLaneIds = [
-    ...(options.lockedLaneIds ?? []),
-    ...(clip.cameraTracks ?? [])
-      .filter((track) => lockedCameraIds.has(track.cameraId))
-      .map((track) => `camera:${track.cameraId}`),
-  ]
-  // M07: document remaps always carry the cross-clip hint so nested
-  // instance spans/rates remap exactly; caller-supplied entries win.
+  const registry = options.registry ?? TIME_OWNER_REGISTRY
   const clipsById = new Map<string, AnimationClip>(
     (document?.clips ?? []).map((candidate) => [candidate.id, candidate] as const),
   )
   for (const [id, candidate] of options.clipsById ?? []) clipsById.set(id, candidate)
-  return planTimeRemap(clip, operation, { ...options, lockedLaneIds, clipsById })
+  const clipLaneIds = new Set(
+    enumerateTimeLanes(clip, registry, { clipsById }).lanes.map((lane) => lane.laneId),
+  )
+  // Document-scoped lock ids are validated by the document-lane planner;
+  // passing them to the clip planner would raise a false unknown-locked-lane.
+  const clipLockedLaneIds = [
+    ...(options.lockedLaneIds ?? []).filter((laneId) => clipLaneIds.has(laneId)),
+    ...(clip.cameraTracks ?? [])
+      .filter((track) => lockedCameraIds.has(track.cameraId))
+      .map((track) => `camera:${track.cameraId}`),
+  ]
+  // Locked cameras also lock the v45 rigs bound to them.
+  const documentLockedLaneIds = [
+    ...(options.lockedLaneIds ?? []),
+    ...(document.cameraRigs ?? [])
+      .filter((rig) => documentScopedToClip(rig, clipId) && lockedCameraIds.has(rig.cameraId))
+      .map((rig) => `camera-rig:${rig.id}`),
+  ]
+  // M07: document remaps always carry the cross-clip hint so nested
+  // instance spans/rates remap exactly; caller-supplied entries win.
+  const base = planTimeRemap(clip, operation, {
+    ...options,
+    lockedLaneIds: clipLockedLaneIds,
+    clipsById,
+  })
+  const ownerDigest = documentOwnerDigest(document, clipId)
+  if (options.excludeDocumentOwners === true || base.timeContext === null || !base.ok) {
+    return {
+      ...base,
+      documentOwnerDigest: options.excludeDocumentOwners === true ? '' : ownerDigest,
+      nextDocument:
+        base.ok && base.nextClip !== null
+          ? {
+              ...document,
+              clips: document.clips.map((candidate) =>
+                candidate.id === clipId ? base.nextClip! : candidate,
+              ),
+            }
+          : null,
+    }
+  }
+
+  const ctx = base.timeContext
+  const maxMovedKeys = options.maxMovedKeys ?? MAX_TIME_REMAP_MOVED_KEYS
+  const maxMovedKeysPerLane =
+    options.maxMovedKeysPerLane ?? MAX_TIME_REMAP_MOVED_KEYS_PER_LANE
+  let enumerated: EnumeratedTimeLanes
+  try {
+    enumerated = enumerateDocumentTimeLanes(document, clipId, registry, { clipsById })
+  } catch (error) {
+    return {
+      ...base,
+      ok: false,
+      errors: [
+        ...base.errors,
+        {
+          code: 'remap-apply-failed',
+          message: `document time lane enumeration failed for clip "${clipId}": ${error instanceof Error ? error.message : String(error)}`,
+        },
+      ],
+      nextClip: null,
+      nextDocument: null,
+      documentOwnerDigest: ownerDigest,
+    }
+  }
+  const docErrors: TimeRemapIssue[] = []
+  const docWarnings: TimeRemapIssue[] = []
+  let omittedDocWarnings = 0
+  const pushDocWarning = (issue: TimeRemapIssue): void => {
+    if (base.warnings.length + docWarnings.length < MAX_TIME_REMAP_WARNINGS) {
+      docWarnings.push(issue)
+    } else {
+      omittedDocWarnings += 1
+    }
+  }
+  for (const owner of enumerated.unregistered) {
+    docErrors.push({
+      code: 'unregistered-time-owner',
+      ownerKind: owner.ownerKind,
+      laneIds: owner.laneIds,
+      message: `document carries time owner "${owner.ownerKind}" (lanes: ${owner.laneIds.join(', ')}) but no remapper is registered for it in the supplied registry`,
+    })
+  }
+  const specs = enumerated.lanes
+  const seen = new Set<string>()
+  for (const spec of specs) {
+    if (seen.has(spec.laneId)) {
+      docErrors.push({
+        code: 'duplicate-lane',
+        laneId: spec.laneId,
+        message: `document time lane "${spec.laneId}" is enumerated more than once with distinct time origins; refusing to pick an arbitrary origin`,
+      })
+    }
+    seen.add(spec.laneId)
+  }
+  const scope = options.scope ?? { kind: 'all' }
+  const selected = new Set(scope.kind === 'selected' ? scope.laneIds : [])
+  const explicitDocSelection =
+    scope.kind === 'selected' && specs.some((spec) => selected.has(spec.laneId))
+  const locked = new Set(documentLockedLaneIds)
+  for (const laneId of locked) {
+    if (!seen.has(laneId) && !clipLaneIds.has(laneId)) {
+      docErrors.push({
+        code: 'unknown-locked-lane',
+        laneId,
+        message: `locked lane "${laneId}" does not exist on clip "${clipId}" or its document time owners; lock ids are refused when unknown`,
+      })
+    }
+  }
+
+  const docLanePlans: TimeRemapLanePlan[] = []
+  const docCollisions: TimeRemapCollision[] = []
+  const docUntouched: string[] = []
+  const results: Array<{ readonly spec: TimeLaneSpec; readonly result: DocumentLanePlanningResult }> = []
+  let docMovedKeys = 0
+  let docKeysInScope = 0
+  for (const spec of specs) {
+    const inScope =
+      scope.kind === 'all' ||
+      (explicitDocSelection ? selected.has(spec.laneId) : true)
+    if (!inScope) docUntouched.push(spec.laneId)
+    const result = planDocumentLane(
+      spec,
+      enumerated.remapperKinds.get(spec.laneId),
+      clipId,
+      ctx,
+      inScope,
+      pushDocWarning,
+    )
+    results.push({ spec, result })
+    docLanePlans.push(result.lanePlan)
+    if (result.collision !== null) docCollisions.push(result.collision)
+    docErrors.push(...result.errors)
+    if (inScope) {
+      docKeysInScope += result.lanePlan.entries.length
+      docMovedKeys += result.lanePlan.movedCount
+      if (result.lanePlan.movedCount > maxMovedKeysPerLane) {
+        docErrors.push({
+          code: 'over-budget',
+          laneId: spec.laneId,
+          ownerKind: spec.ownerKind,
+          message: `document lane "${spec.laneId}" on clip "${clipId}" would move ${result.lanePlan.movedCount} keys, exceeding the per-lane moved-key budget of ${maxMovedKeysPerLane}`,
+        })
+      }
+      if (locked.has(spec.laneId) && result.lanePlan.movedCount > 0) {
+        docErrors.push({
+          code: 'locked-dependency',
+          laneId: spec.laneId,
+          ownerKind: spec.ownerKind,
+          message: `document lane "${spec.laneId}" on clip "${clipId}" is locked (a locked dependency) and would move ${result.lanePlan.movedCount} of its keys; unlock it or exclude the lane from scope`,
+        })
+      }
+    } else {
+      const stranded = spec.frames.filter(
+        (frame) => Number.isSafeInteger(frame) && frame > ctx.afterEndFrame,
+      )
+      if (stranded.length > 0) {
+        docErrors.push({
+          code: 'out-of-range-after-remap',
+          laneId: spec.laneId,
+          ownerKind: spec.ownerKind,
+          sourceFrame: stranded[0],
+          message: `untouched document lane "${spec.laneId}" on clip "${clipId}" keeps frames up to ${stranded[stranded.length - 1]} but the remapped clip ends at ${ctx.afterEndFrame}`,
+        })
+      }
+    }
+  }
+  if (base.counts.movedKeys + docMovedKeys > maxMovedKeys) {
+    docErrors.push({
+      code: 'over-budget',
+      message: `remapping clip "${clipId}" and its document time owners would move ${base.counts.movedKeys + docMovedKeys} keys in total (${base.counts.movedKeys} clip + ${docMovedKeys} v45), exceeding the moved-key budget of ${maxMovedKeys}`,
+    })
+  }
+
+  const ok = docErrors.length === 0
+  let nextDocument: ProjectDocument | null = null
+  if (ok && base.nextClip !== null) {
+    try {
+      let next: ProjectDocument = {
+        ...document,
+        clips: document.clips.map((candidate) =>
+          candidate.id === clipId ? base.nextClip! : candidate,
+        ),
+      }
+      for (const { spec, result } of results) {
+        const inScope = result.lanePlan.inScope
+        if (!inScope) continue
+        const enumeratingKind = enumerated.remapperKinds.get(spec.laneId)
+        const remapper =
+          enumeratingKind === undefined ? undefined : registry.get(enumeratingKind)
+        if (remapper?.applyDocumentLane === undefined) {
+          throw new Error(
+            `no document remapper registered for kind "${enumeratingKind ?? 'unknown'}" of lane "${spec.laneId}"`,
+          )
+        }
+        next = remapper.applyDocumentLane(
+          next,
+          spec,
+          result.frameMap,
+          ctx,
+          result.exactMapped,
+        )
+      }
+      nextDocument = next
+    } catch (error) {
+      docErrors.push({
+        code: 'remap-apply-failed',
+        message: `remapping document time owners for clip "${clipId}" failed: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
+  }
+
+  const totalMovedKeys = base.counts.movedKeys + docMovedKeys
+  return {
+    ...base,
+    ok: docErrors.length === 0,
+    errors: [...base.errors, ...docErrors],
+    warnings: [...base.warnings, ...docWarnings],
+    omittedWarningCount: base.omittedWarningCount + omittedDocWarnings,
+    collisions: [...base.collisions, ...docCollisions],
+    lanes: [...base.lanes, ...docLanePlans],
+    untouchedLaneIds: [...base.untouchedLaneIds, ...docUntouched],
+    counts: {
+      ...base.counts,
+      totalLanes: base.counts.totalLanes + docLanePlans.length,
+      inScopeLanes:
+        base.counts.inScopeLanes + docLanePlans.filter((lane) => lane.inScope).length,
+      untouchedLanes: base.counts.untouchedLanes + docUntouched.length,
+      keysInScope: base.counts.keysInScope + docKeysInScope,
+      movedKeys: totalMovedKeys,
+      unchangedKeys:
+        base.counts.unchangedKeys +
+        docLanePlans.reduce((sum, lane) => sum + lane.unchangedCount, 0),
+      collisions: base.counts.collisions + docCollisions.length,
+      errors: base.counts.errors + docErrors.length,
+      warnings: base.counts.warnings + docWarnings.length + omittedDocWarnings,
+    },
+    nextClip: docErrors.length === 0 ? base.nextClip : null,
+    nextDocument,
+    documentOwnerDigest: ownerDigest,
+  }
 }
 
 function requireOkPlan(plan: TimeRemapPlan): AnimationClip {
@@ -2312,6 +3157,15 @@ export function applyTimeRemapPlan(
       )
     }
   }
+  if (plan.documentOwnerDigest !== '') {
+    const currentOwnerDigest = documentOwnerDigest(document, plan.clipId)
+    if (currentOwnerDigest !== plan.documentOwnerDigest) {
+      throw new Error(
+        `stale-plan: Stale time remap plan for clip "${plan.clipId}": v45 collection records changed since dry run (digest ${plan.documentOwnerDigest} -> ${currentOwnerDigest}); re-plan against the current document instead of overwriting intervening edits`,
+      )
+    }
+  }
+  if (plan.nextDocument !== null) return plan.nextDocument
   return {
     ...document,
     clips: document.clips.map((candidate) =>

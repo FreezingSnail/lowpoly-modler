@@ -10,10 +10,10 @@
  * batches, then apply the A4 `retime-sequence` recipe (`sequence-director`)
  * to insert +4 s at 10 s (scan) at both 24 and 60 timebases.
  *
- * The M11 F1 gap (v45 collection records are not M04 time owners) requires an
- * explicit compensating `modify-camera-rig` batch after every retime/rate
- * conversion; this suite measures and publishes those exact commands rather
- * than hiding them. A6 `analyzeShotRange` is consumed both as a library and
+ * With 1.20 (M11 F1), v45 collection records are registered document-level
+ * M04 time owners, so `remap-clip-time` alone retimes M10 rigs (and M08/M09
+ * route/constraint timing) in the same single undo step — no `modify-*`
+ * compensation batch is used. A6 `analyzeShotRange` is consumed both as a library and
  * through the registered `shot-analysis` wire query (4.6.1), with live-API
  * parity asserted below. No live scene, render, snapshot, export or GPU presentation is
  * used; headless CPU measurements and UNAVAILABLE desktop/GPU evidence are
@@ -378,23 +378,16 @@ function buildDirectorCut24(): DirectorBuild {
   return { session, api, batchSizes, rigDiffs, seed }
 }
 
-/** Convert the 24 fps director cut to 60 fps and compensate v45 rigs (M11 F1). */
+/** Convert the 24 fps director cut to 60 fps with v45 rigs remapped by M04 alone. */
 function convertDirectorCutTo60(doc24: ProjectDocument): { session: EditorSession; api: LiveEditorApi } {
   const session = new EditorSession(structuredClone(doc24))
   const api = createLiveEditorApi({ session })
   executeBatch(session, api, 'I2 convert 24->60 timebase', [
     { type: 'remap-clip-time', clipId: CLIP_ID, operation: { kind: 'convert-fps', targetFps: 60 } },
   ])
-  // M11 F1: M04 does not remap v45 cameraRigs; scale their active ranges explicitly.
-  executeBatch(session, api, 'I2 F1 rig range compensation for 60 fps', RIG_RANGES_24.map((r) => ({
-    type: 'modify-camera-rig' as const,
-    rigId: r.id,
-    rig: {
-      ...session.document.cameraRigs!.find((candidate) => candidate.id === r.id)!,
-      startFrame: f24(TB60, r.startFrame),
-      endFrame: f24(TB60, r.endFrame),
-    },
-  })))
+  expect(session.document.cameraRigs?.map((r) => [r.id, r.startFrame, r.endFrame])).toEqual(
+    RIG_RANGES_24.map((r) => [r.id, f24(TB60, r.startFrame), f24(TB60, r.endFrame)]),
+  )
   return { session, api }
 }
 
@@ -402,14 +395,12 @@ interface RetimeOutcome {
   readonly session: EditorSession
   readonly api: LiveEditorApi
   readonly timeDiff: CinematicPlanTimeDiff
-  readonly compensation: import('../scripting/editDsl').EditCommand[]
   readonly dryRunRevision: number
 }
 
 /**
- * Apply A4 `retime-sequence` (+4 s insert at scan start) as one undo step,
- * then compensate M11 F1 v45 rig ranges as a second, explicitly documented
- * bounded batch.
+ * Apply A4 `retime-sequence` (+4 s insert at scan start) as one undo step:
+ * clip lanes and v45 document time owners move together under one mapping.
  */
 function applyDirectorRetime(session: EditorSession, api: LiveEditorApi, tb: Timebase): RetimeOutcome {
   const params = {
@@ -428,30 +419,21 @@ function applyDirectorRetime(session: EditorSession, api: LiveEditorApi, tb: Tim
     baseRevision: dryRunRevision,
     commands: [{ ...plan.commands[0]!, dryRun: true } as import('../scripting/editDsl').EditCommand],
   })
-  expect(dry.ok && dry.timeRemapDryRuns?.[0]?.before?.endFrame).toBe(tb.endBefore)
-  expect(dry.ok && dry.timeRemapDryRuns?.[0]?.after?.endFrame).toBe(tb.endAfter)
+  const dryRun = dry.ok ? dry.timeRemapDryRuns?.[0] : null
+  expect(dryRun?.before?.endFrame).toBe(tb.endBefore)
+  expect(dryRun?.after?.endFrame).toBe(tb.endAfter)
+  expect(dryRun?.lanes.map((lane) => lane.laneId)).toEqual(
+    expect.arrayContaining(RIG_RANGES_24.map((r) => `camera-rig:${r.id}`)),
+  )
   expect(session.revision).toBe(dryRunRevision)
   expect(plan.status, plan.diff.conflicts.map((c) => c.message).join(' | ')).toBe('ready')
   expect(plan.diff.timeDiff?.durationDeltaFrames).toBe(tb.gap)
   const timeDiff = plan.diff.timeDiff!
   const executed = api.executeCinematicPlan!({ handle: plan.handle, digest: plan.digest })
   expect(executed.ok, executed.message ?? '').toBe(true)
-  expect(session.revision).toBe(dryRunRevision + 1)
+  expect(session.revision).toBe(dryRunRevision + 1) // one undo step across clip + v45 rigs
   expect(reconcileCinematicPlanOutcome(session.committedDocument, plan, session.revision).status).toBe('applied')
-
-  // M11 F1 follow-up: v45 cameraRigs are not M04 time owners.
-  const compensation: import('../scripting/editDsl').EditCommand[] = RIG_RANGES_24.map((r) => {
-    const before = session.document.cameraRigs!.find((candidate) => candidate.id === r.id)!
-    const newStart = f24(tb, r.startFrame) + (f24(tb, r.startFrame) >= tb.insertAt ? tb.gap : 0)
-    const newEnd = f24(tb, r.endFrame) + (f24(tb, r.endFrame) >= tb.insertAt ? tb.gap : 0)
-    return {
-      type: 'modify-camera-rig' as const,
-      rigId: r.id,
-      rig: { ...before, startFrame: newStart, endFrame: newEnd },
-    }
-  })
-  executeBatch(session, api, 'I2 F1 rig range compensation after +4 s insert', compensation)
-  return { session, api, timeDiff, compensation, dryRunRevision }
+  return { session, api, timeDiff, dryRunRevision }
 }
 
 /** Frame signature used for parity checks across rate, retime and archive. */
@@ -572,11 +554,11 @@ describe('I2 before/after event times and linked retime diagnostics', () => {
       expect(propNumber(before, tb.eyeBefore, 'material', EYE_MATERIAL_ID, 'emissiveStrength')).toBe(0)
       expect(propNumber(before, tb.eyeBefore + f24(tb, 72), 'material', EYE_MATERIAL_ID, 'emissiveStrength')).toBeCloseTo(0.9, 8)
 
-      // A4 retime-sequence: dry run pin + one undo step + explicit F1 compensation.
+      // A4 retime-sequence: dry run pin + one undo step including v45 rigs.
       const outcome = applyDirectorRetime(setup.session, setup.api, tb)
       const after = outcome.session.document
       const td = outcome.timeDiff
-      expect(outcome.dryRunRevision).toBe(outcome.session.revision - 2) // retime + F1 compensation
+      expect(outcome.dryRunRevision).toBe(outcome.session.revision - 1)
       expect(td.durationDeltaSeconds).toBe(4)
       expect(td.durationDeltaFrames).toBe(tb.gap)
       expect(td.before!.endFrame).toBe(tb.endBefore)
@@ -601,7 +583,7 @@ describe('I2 before/after event times and linked retime diagnostics', () => {
       expect(td.warnings).toEqual([])
       expect(validateProjectDocument(after)).toEqual([])
 
-      // Framing of the compensated M11 F1 rig ranges.
+      // Framing of the M04-remapped M10 rig ranges (no modify-* compensation).
       expect(after.cameraRigs?.map((r) => [r.id, r.startFrame, r.endFrame])).toEqual([
         [RIG_CHASE, f24(tb, 144), f24(tb, 240)],
         [RIG_SCAN, f24(tb, 240), f24(tb, 456) + tb.gap],
@@ -974,18 +956,15 @@ describe('I2 reversibility, archive reload and unchanged unrelated state', () =>
     const base = buildDirectorCut24()
     const preRetime = structuredClone(base.session.document)
     const outcome = applyDirectorRetime(base.session, base.api, TB24)
-    // Rewind the F1 compensation, then verify the A4 retime itself is one step.
+    // One undo/redo restores clip lanes and v45 rig ranges together.
     expect(base.session.undo()).toBe(true)
-    const postRetime = structuredClone(base.session.document)
-    expect(clipOf(postRetime).endFrame).toBe(TB24.endAfter)
-    expect(base.session.undo()).toBe(true) // one undo of the A4 retime
     expect(base.session.document).toEqual(preRetime)
-    expect(base.session.redo()).toBe(true) // one redo of the A4 retime
-    expect(base.session.document).toEqual(postRetime)
     expect(base.session.redo()).toBe(true)
     expect(base.session.document).toEqual(outcome.session.document)
+    const postRetime = structuredClone(base.session.document)
+    expect(clipOf(postRetime).endFrame).toBe(TB24.endAfter)
 
-    // Archive save/reload of the fully retimed + compensated director cut.
+    // Archive save/reload of the retimed director cut.
     const archive = encodeProjectArchive(base.session.document)
     const reopened = decodeProjectArchive(archive)
     expect(validateProjectDocument(reopened)).toEqual([])
@@ -1017,8 +996,14 @@ describe('I2 reversibility, archive reload and unchanged unrelated state', () =>
     expect(after.lights).toEqual(before.lights)
     expect(after.presentation).toEqual(before.presentation)
     expect(after.textures).toEqual(before.textures)
-    // M11 F1 is explicit: v45 collections are absent from M04's time-owner registry.
-    expect(outcome.compensation).toHaveLength(RIG_RANGES_24.length)
+    // 1.20: v45 rigs moved by the single retime, not by follow-up commands.
+    expect(after.cameraRigs?.map((r) => [r.id, r.startFrame, r.endFrame])).toEqual(
+      RIG_RANGES_24.map((r) => {
+        const start = f24(TB24, r.startFrame)
+        const end = f24(TB24, r.endFrame)
+        return [r.id, start + (start >= TB24.insertAt ? TB24.gap : 0), end + (end >= TB24.insertAt ? TB24.gap : 0)]
+      }),
+    )
   })
 
   it('rejects locked/protected lane conflicts atomically', () => {
@@ -1039,7 +1024,7 @@ describe('I2 reversibility, archive reload and unchanged unrelated state', () =>
 })
 
 describe('I2 diagnostics: framing/rig comparison, registration pins and headless CPU timing', () => {
-  it('publishes sampled framing/rig values and documents the F1 gap + A6 registration', () => {
+  it('publishes sampled framing/rig values and documents the v45 owner + A6 registration', () => {
     const t0 = performance.now()
     const base = buildDirectorCut24()
     const tAuthor = performance.now() - t0
@@ -1049,16 +1034,15 @@ describe('I2 diagnostics: framing/rig comparison, registration pins and headless
     const tRetime = performance.now() - t1
     const after = outcome.session.document
 
-    // M11 F1 pin: v45 document collections are not M04 time owners.
+    // 1.20 registration pin: v45 document collections are M04 time owners.
     const ownerKinds = BUILT_IN_TIME_OWNERS.map((o) => o.kind)
-    expect(ownerKinds).not.toContain('camera-rig')
-    expect(ownerKinds).not.toContain('path-constraint')
-    expect(ownerKinds).not.toContain('bezier-route')
+    expect(ownerKinds).toContain('camera-rig')
+    expect(ownerKinds).toContain('path-constraint')
+    expect(ownerKinds).toContain('bezier-route')
     const lanesBefore = enumerateTimeLanes(clipOf(before))
     expect(lanesBefore.lanes.some((l) => l.ownerKind.includes('rig'))).toBe(false)
-    expect(outcome.compensation.map((c) => (c as { rigId?: string }).rigId)).toEqual([
-      RIG_CHASE, RIG_SCAN, RIG_PULLBACK,
-    ])
+    expect(outcome.dryRunRevision).toBe(outcome.session.revision - 1)
+    expect(after.cameraRigs?.map((r) => r.id)).toEqual([RIG_CHASE, RIG_SCAN, RIG_PULLBACK])
     // A6 registration 4.6.1: advertised wire query with live-API parity.
     expect(INSPECTION_QUERY_ALLOWED_FIELDS['shot-analysis']).toBeDefined()
     expect(INSPECTION_QUERY_ALLOWED_FIELDS['shot-plan']).toBeDefined()
@@ -1083,7 +1067,7 @@ describe('I2 diagnostics: framing/rig comparison, registration pins and headless
     console.info(
       `[I2 retime-diag] movedLanes=${outcome.timeDiff.movedLanes.length} ` +
       `untouched=${outcome.timeDiff.untouchedLaneIds.length} linkedCues=${outcome.timeDiff.linkedCues.length} ` +
-      `cuts=${outcome.timeDiff.cuts.length} F1-compensation=${outcome.compensation.length}`,
+      `cuts=${outcome.timeDiff.cuts.length} F1-compensation=0`,
     )
 
     // Full-budget shot analysis (all 817 / 913 outputs inspected) for framing rows.
