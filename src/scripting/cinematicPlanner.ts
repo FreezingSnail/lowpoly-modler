@@ -46,12 +46,15 @@
  * mutates it. The store is in-memory and short-lived.
  */
 
+import * as THREE from 'three'
 import {
   documentMaterials,
   type NamedCameraRecord,
   type ProjectDocument,
+  type Quaternion,
   type Vec3,
 } from '../editor/document'
+import { clipPoseOverrides } from '../editor/animationPose'
 import type { AnimationClip } from '../editor/animationTypes'
 import {
   BEZIER_DEGENERATE_LENGTH_METERS,
@@ -94,6 +97,7 @@ import { mapNestedInstanceFrame } from '../editor/nestedClips'
 import {
   attachLamp,
   createLamp,
+  localPoseFromWorld,
   patchLamp,
   setLightPropertyKey,
 } from '../editor/lampAuthoring'
@@ -272,6 +276,65 @@ function parseOptionalVec3(params: Record<string, unknown>, field: string): Vec3
   if (value === undefined || value === null) return null
   if (!isFiniteVec3(value)) fail('invalid-arguments', `${field} must be a finite {x,y,z} vector or null`)
   return { x: value.x, y: value.y, z: value.z }
+}
+
+function isFiniteQuaternion(value: unknown): value is Quaternion {
+  return (
+    isRecord(value) &&
+    typeof value.x === 'number' && Number.isFinite(value.x) &&
+    typeof value.y === 'number' && Number.isFinite(value.y) &&
+    typeof value.z === 'number' && Number.isFinite(value.z) &&
+    typeof value.w === 'number' && Number.isFinite(value.w) &&
+    Math.hypot(value.x, value.y, value.z, value.w) > 1e-9
+  )
+}
+
+function parseOptionalQuaternion(params: Record<string, unknown>, field: string): Quaternion | null {
+  const value = params[field]
+  if (value === undefined || value === null) return null
+  if (!isFiniteQuaternion(value)) {
+    fail('invalid-arguments', `${field} must be a finite nonzero {x,y,z,w} quaternion or null`)
+  }
+  const quat = new THREE.Quaternion(value.x, value.y, value.z, value.w)
+  // Canonical params are re-parsed on execute; skip re-normalization when
+  // already unit within 1e-9 so the plan digest stays idempotent.
+  if (Math.abs(quat.length() - 1) <= 1e-9) {
+    return { x: value.x, y: value.y, z: value.z, w: value.w }
+  }
+  quat.normalize()
+  return { x: quat.x, y: quat.y, z: quat.z, w: quat.w }
+}
+
+/** World quaternion whose local -Z forward points along `forward` (+Y up basis). */
+function worldQuaternionFromForward(forward: Vec3): Quaternion | null {
+  const f = new THREE.Vector3(forward.x, forward.y, forward.z)
+  if (!(f.length() > 1e-9)) return null
+  f.normalize()
+  const zAxis = f.clone().negate()
+  const xAxis = new THREE.Vector3(0, 1, 0).cross(zAxis)
+  if (!(xAxis.length() > 1e-6)) return null
+  xAxis.normalize()
+  const yAxis = zAxis.clone().cross(xAxis).normalize()
+  const quat = new THREE.Quaternion().setFromRotationMatrix(
+    new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis),
+  ).normalize()
+  return { x: quat.x, y: quat.y, z: quat.z, w: quat.w }
+}
+
+/** World -Z forward direction of a normalized world quaternion. */
+function forwardFromWorldQuaternion(quat: Quaternion): Vec3 {
+  const v = new THREE.Vector3(0, 0, -1).applyQuaternion(
+    new THREE.Quaternion(quat.x, quat.y, quat.z, quat.w).normalize(),
+  )
+  return { x: v.x, y: v.y, z: v.z }
+}
+
+function angleDegreesBetween(a: Vec3, b: Vec3): number {
+  const na = Math.hypot(a.x, a.y, a.z)
+  const nb = Math.hypot(b.x, b.y, b.z)
+  if (!(na > 1e-9) || !(nb > 1e-9)) return Number.NaN
+  const dot = (a.x * b.x + a.y * b.y + a.z * b.z) / (na * nb)
+  return (Math.acos(Math.min(1, Math.max(-1, dot))) * 180) / Math.PI
 }
 
 function parseOptionalNumber(
@@ -820,6 +883,9 @@ function parseWakeParams(params: Record<string, unknown>): WakeExpansionInput {
 // A5: attach-spotlight
 // ---------------------------------------------------------------------------
 
+/** Authoritative aim semantics for `attach-spotlight`. */
+export type AttachSpotlightAimMode = 'dynamic' | 'fixed-world'
+
 /** Typed parameters of `attach-spotlight` (canonical form). */
 export interface AttachSpotlightParams {
   /** Existing spot lamp id, or the new lamp id when `allowCreate`. */
@@ -827,9 +893,34 @@ export interface AttachSpotlightParams {
   allowCreate: boolean
   /** Explicit socket (parent) node id, inside the A1 target set. */
   socketNodeId: string
-  /** Explicit aim target node id, inside the A1 target set. */
-  aimTargetNodeId: string
+  /**
+   * `dynamic` tracks `aimTargetNodeId` on every frame (explicit opt-in;
+   * also the legacy implicit default when `aimTargetNodeId` is supplied).
+   * `fixed-world` authors a fixed world aim direction while the socket
+   * travels, reproducing R12's walking hotspot and rib termination.
+   */
+  aimMode: AttachSpotlightAimMode
+  /** Dynamic mode: explicit aim target node id, inside the A1 target set. */
+  aimTargetNodeId: string | null
   aimOffset: Vec3 | null
+  /** Fixed-world mode: authored world-space unit aim direction (-Z forward). */
+  fixedAimDirection: Vec3 | null
+  /** Fixed-world mode: authored world-space orientation quaternion. */
+  fixedAimRotation: Quaternion | null
+  /** Fixed-world mode: derive world aim from socket -> anchor at `fixedAimFrame`. */
+  fixedAimAnchorNodeId: string | null
+  /** Anchor offset in the anchor's parent space (same semantics as `aimOffset`). */
+  fixedAimOffset: Vec3 | null
+  /** Reference frame where the fixed world aim is authored (default: last sample). */
+  fixedAimFrame: number | null
+  /** Minimum transverse socket sweep (m) across samples for a walking hotspot. */
+  minSocketTravelMeters: number
+  /** Require R12-style fixed-world walking hotspot; dynamic aim blocks with a divergence conflict. */
+  expectWalkingHotspot: boolean
+  /** Optional R08 shadow atlas flag on the authored lamp. */
+  shadowEnabled: boolean | null
+  /** Optional R08 shadow strength on the authored lamp. */
+  shadowWeight: number | null
   /** Socket-local lamp position; null keeps an existing lamp's pose. */
   localPosition: Vec3 | null
   name: string | null
@@ -848,7 +939,10 @@ export interface AttachSpotlightParams {
 }
 
 const SPOTLIGHT_FIELDS = new Set([
-  'lampId', 'allowCreate', 'socketNodeId', 'aimTargetNodeId', 'aimOffset',
+  'lampId', 'allowCreate', 'socketNodeId', 'aimMode', 'aimTargetNodeId', 'aimOffset',
+  'fixedAimDirection', 'fixedAimRotation', 'fixedAimAnchorNodeId', 'fixedAimOffset',
+  'fixedAimFrame', 'minSocketTravelMeters', 'expectWalkingHotspot',
+  'shadowEnabled', 'shadowWeight',
   'localPosition', 'position', 'name', 'color',
   'innerAngleDegrees', 'outerAngleDegrees', 'rangeMeters', 'range',
   'peakIntensity', 'intensity', 'cueFrame', 'rampFrames', 'onConflict',
@@ -862,7 +956,6 @@ function parseAttachSpotlightParams(
   rejectUnknownParams(params, SPOTLIGHT_FIELDS, 'attach-spotlight')
   if (!isStableId(params.lampId)) fail('invalid-arguments', 'lampId must be a stable id')
   if (!isStableId(params.socketNodeId)) fail('invalid-arguments', 'socketNodeId must be a stable id')
-  if (!isStableId(params.aimTargetNodeId)) fail('invalid-arguments', 'aimTargetNodeId must be a stable id')
   if (params.position !== undefined && params.localPosition !== undefined) {
     fail('invalid-arguments', 'position and localPosition are aliases; supply only one')
   }
@@ -876,6 +969,43 @@ function parseAttachSpotlightParams(
   if (merged.localPosition === undefined && merged.position !== undefined) merged.localPosition = merged.position
   if (merged.rangeMeters === undefined && merged.range !== undefined) merged.rangeMeters = merged.range
   if (merged.peakIntensity === undefined && merged.intensity !== undefined) merged.peakIntensity = merged.intensity
+  const fixedDirectionInput = parseOptionalVec3(merged, 'fixedAimDirection')
+  const fixedRotationInput = parseOptionalQuaternion(merged, 'fixedAimRotation')
+  const fixedAnchor = merged.fixedAimAnchorNodeId === undefined || merged.fixedAimAnchorNodeId === null
+    ? null
+    : (isStableId(merged.fixedAimAnchorNodeId)
+      ? merged.fixedAimAnchorNodeId as string
+      : fail('invalid-arguments', 'fixedAimAnchorNodeId must be a stable id'))
+  const fixedFields = [fixedDirectionInput !== null, fixedRotationInput !== null, fixedAnchor !== null]
+  if (fixedFields.filter(Boolean).length > 1) {
+    fail('invalid-arguments', 'fixedAimDirection, fixedAimRotation and fixedAimAnchorNodeId are mutually exclusive')
+  }
+  const hasFixedParams = fixedFields.some(Boolean) ||
+    (merged.fixedAimFrame !== undefined && merged.fixedAimFrame !== null) ||
+    (merged.fixedAimOffset !== undefined && merged.fixedAimOffset !== null)
+  let aimMode: AttachSpotlightAimMode
+  if (merged.aimMode !== undefined) {
+    if (merged.aimMode !== 'dynamic' && merged.aimMode !== 'fixed-world') {
+      fail('invalid-arguments', 'aimMode must be "dynamic" or "fixed-world"')
+    }
+    aimMode = merged.aimMode
+  } else {
+    aimMode = hasFixedParams ? 'fixed-world' : 'dynamic'
+  }
+  if (aimMode === 'fixed-world') {
+    if (merged.aimTargetNodeId !== undefined && merged.aimTargetNodeId !== null) {
+      fail('invalid-arguments', 'fixed-world aim must not set aimTargetNodeId; use fixedAimDirection, fixedAimRotation or fixedAimAnchorNodeId')
+    }
+    if (fixedDirectionInput === null && fixedRotationInput === null && fixedAnchor === null) {
+      fail('invalid-arguments', 'fixed-world aim requires fixedAimDirection, fixedAimRotation or fixedAimAnchorNodeId')
+    }
+    if (fixedAnchor === null && (
+      (merged.fixedAimFrame !== undefined && merged.fixedAimFrame !== null) ||
+      (merged.fixedAimOffset !== undefined && merged.fixedAimOffset !== null)
+    )) {
+      fail('invalid-arguments', 'fixedAimFrame and fixedAimOffset require fixedAimAnchorNodeId')
+    }
+  }
   let color: readonly [number, number, number] | null = null
   if (merged.color !== undefined && merged.color !== null) {
     const c = merged.color
@@ -905,13 +1035,58 @@ function parseAttachSpotlightParams(
     const mid = Math.round((range.startFrame + range.endFrame) / 2)
     sampleFrames = [...new Set([range.startFrame, mid, range.endFrame])].sort((a, b) => a - b)
   }
+  let fixedAimDirection: Vec3 | null = fixedDirectionInput
+  if (fixedAimDirection !== null) {
+    const length = Math.hypot(fixedAimDirection.x, fixedAimDirection.y, fixedAimDirection.z)
+    if (!(length > 1e-9) || worldQuaternionFromForward(fixedAimDirection) === null) {
+      fail('invalid-arguments', 'fixedAimDirection must be finite, nonzero and not parallel to world up')
+    }
+    fixedAimDirection = Math.abs(length - 1) <= 1e-9
+      ? fixedAimDirection
+      : {
+          x: fixedAimDirection.x / length,
+          y: fixedAimDirection.y / length,
+          z: fixedAimDirection.z / length,
+        }
+  }
+  const fixedAimFrame = merged.fixedAimFrame === undefined || merged.fixedAimFrame === null
+    ? null
+    : (Number.isSafeInteger(merged.fixedAimFrame) && (merged.fixedAimFrame as number) >= 0
+      ? merged.fixedAimFrame as number
+      : fail('invalid-arguments', 'fixedAimFrame must be a nonnegative safe integer'))
+  if (fixedAimFrame !== null && aimMode !== 'fixed-world') {
+    fail('invalid-arguments', 'fixedAimFrame requires fixed-world aim')
+  }
   const cueFrame = parseOptionalNonnegativeInt(merged, 'cueFrame', range.startFrame)
+  const aimTargetNodeId = aimMode === 'dynamic'
+    ? (isStableId(merged.aimTargetNodeId)
+      ? merged.aimTargetNodeId as string
+      : fail('invalid-arguments', 'dynamic aim requires aimTargetNodeId to be a stable id'))
+    : null
   return {
     lampId: params.lampId as string,
     allowCreate: merged.allowCreate === true,
     socketNodeId: params.socketNodeId as string,
-    aimTargetNodeId: params.aimTargetNodeId as string,
-    aimOffset: parseOptionalVec3(merged, 'aimOffset'),
+    aimMode,
+    aimTargetNodeId,
+    aimOffset: aimMode === 'dynamic' ? parseOptionalVec3(merged, 'aimOffset') : null,
+    fixedAimDirection,
+    fixedAimRotation: fixedRotationInput,
+    fixedAimAnchorNodeId: aimMode === 'fixed-world' ? fixedAnchor : null,
+    fixedAimOffset: aimMode === 'fixed-world' && fixedAnchor !== null
+      ? parseOptionalVec3(merged, 'fixedAimOffset')
+      : null,
+    fixedAimFrame,
+    minSocketTravelMeters: parseOptionalNumber(merged, 'minSocketTravelMeters', 1),
+    expectWalkingHotspot: merged.expectWalkingHotspot === true,
+    shadowEnabled: merged.shadowEnabled === undefined || merged.shadowEnabled === null
+      ? null
+      : (typeof merged.shadowEnabled === 'boolean'
+        ? merged.shadowEnabled
+        : fail('invalid-arguments', 'shadowEnabled must be a boolean or null')),
+    shadowWeight: merged.shadowWeight === undefined || merged.shadowWeight === null
+      ? null
+      : parseOptionalNumber(merged, 'shadowWeight', 1),
     localPosition: parseOptionalVec3(merged, 'localPosition'),
     name: (() => {
       if (merged.name === undefined || merged.name === null) return null
@@ -963,6 +1138,16 @@ function planAttachSpotlight(ctx: CinematicOperationPlanContext): CinematicOpera
   if (!(input.beamToleranceDegrees > 0 && input.beamToleranceDegrees <= 15)) {
     push('invalid-value', `beamToleranceDegrees ${input.beamToleranceDegrees} is outside (0, 15]`)
   }
+  if (!(Number.isFinite(input.minSocketTravelMeters) && input.minSocketTravelMeters > 0)) {
+    push('invalid-value', `minSocketTravelMeters must be finite and > 0, received ${input.minSocketTravelMeters}`)
+  }
+  if (input.shadowWeight !== null && !(input.shadowWeight >= 0)) {
+    push('invalid-value', `shadowWeight must be >= 0, received ${input.shadowWeight}`)
+  }
+  const referenceFrame = input.fixedAimFrame ?? input.sampleFrames[input.sampleFrames.length - 1]
+  if (input.aimMode === 'fixed-world' && (referenceFrame > clip.endFrame || referenceFrame < 0)) {
+    push('range-outside', `fixed aim reference frame ${referenceFrame} is outside clip "${clip.id}" 0..${clip.endFrame}`, { frame: referenceFrame })
+  }
   if (input.cueFrame < ctx.range.startFrame || input.cueFrame > ctx.range.endFrame) {
     push('range-outside', `cueFrame ${input.cueFrame} is outside the affected range ${ctx.range.startFrame}..${ctx.range.endFrame}`, { frame: input.cueFrame })
   }
@@ -991,16 +1176,33 @@ function planAttachSpotlight(ctx: CinematicOperationPlanContext): CinematicOpera
   if (!allowedNodes.has(input.socketNodeId)) {
     push('denied-target', `socketNodeId "${input.socketNodeId}" is outside the resolved binding target set; select the socket explicitly (nodeIds/semanticId) before attaching`, { targetIds: [input.socketNodeId] })
   }
-  if (!allowedNodes.has(input.aimTargetNodeId)) {
-    push('denied-target', `aimTargetNodeId "${input.aimTargetNodeId}" is outside the resolved binding target set; select the aim target explicitly (nodeIds/semanticId) before attaching`, { targetIds: [input.aimTargetNodeId] })
+  if (input.aimTargetNodeId !== null) {
+    if (!allowedNodes.has(input.aimTargetNodeId)) {
+      push('denied-target', `aimTargetNodeId "${input.aimTargetNodeId}" is outside the resolved binding target set; select the aim target explicitly (nodeIds/semanticId) before attaching`, { targetIds: [input.aimTargetNodeId] })
+    }
+    if (input.socketNodeId === input.aimTargetNodeId) {
+      push('cyclic-aim', `aimTargetNodeId "${input.aimTargetNodeId}" is the socket itself; aiming a lamp at its own parent is cyclic`)
+    }
   }
-  if (input.socketNodeId === input.aimTargetNodeId) {
-    push('cyclic-aim', `aimTargetNodeId "${input.aimTargetNodeId}" is the socket itself; aiming a lamp at its own parent is cyclic`)
+  if (input.fixedAimAnchorNodeId !== null) {
+    if (!allowedNodes.has(input.fixedAimAnchorNodeId)) {
+      push('denied-target', `fixedAimAnchorNodeId "${input.fixedAimAnchorNodeId}" is outside the resolved binding target set; select the anchor explicitly (nodeIds/semanticId) before attaching`, { targetIds: [input.fixedAimAnchorNodeId] })
+    }
+    if (input.socketNodeId === input.fixedAimAnchorNodeId) {
+      push('cyclic-aim', `fixedAimAnchorNodeId "${input.fixedAimAnchorNodeId}" is the socket itself; a fixed world aim cannot be derived from the socket`)
+    }
   }
-  for (const nodeId of [input.socketNodeId, input.aimTargetNodeId]) {
-    if (ctx.lockedPartIds.has(nodeId)) {
+  for (const nodeId of [input.socketNodeId, input.aimTargetNodeId, input.fixedAimAnchorNodeId]) {
+    if (nodeId !== null && ctx.lockedPartIds.has(nodeId)) {
       push('locked-target', `node "${nodeId}" is locked`, { targetIds: [nodeId] })
     }
+  }
+  if (input.aimMode === 'dynamic' && input.expectWalkingHotspot) {
+    push(
+      'aim-divergence',
+      `dynamic aimTargetNodeId "${String(input.aimTargetNodeId)}" pins the hotspot to that node on every frame and cannot reproduce R12's fixed-aim walking hotspot (argmax (18,19)@240 -> (15,16.5)@300, rib termination @360); author aimMode "fixed-world" with fixedAimDirection, fixedAimRotation or fixedAimAnchorNodeId + fixedAimFrame, sampleFrames [240,300,360] and expectWalkingHotspot:true instead`,
+      { targetIds: input.aimTargetNodeId !== null ? [input.aimTargetNodeId] : [] },
+    )
   }
 
   // Lamp resolution: existing spot, or explicit creation.
@@ -1080,9 +1282,137 @@ function planAttachSpotlight(ctx: CinematicOperationPlanContext): CinematicOpera
     }
   }
 
+  // Probe transform resolution: derive the authored fixed world aim and
+  // its socket-local quaternion from the same evaluated rig used to
+  // validate the beam. No proxy parts or parallel scene state.
+  const buildCandidate = (
+    aimTargetNodeId: string | null,
+    aimOffset: Vec3 | null,
+    rotation: Quaternion | null,
+  ): ProjectDocument => {
+    let working = ctx.document
+    if (existing === undefined) {
+      working = createLamp(working, {
+        lampId: input.lampId,
+        kind: 'spot',
+        ...(input.name !== null ? { name: input.name } : {}),
+        ...(input.color !== null ? { color: [...input.color] } : {}),
+        enabled: true,
+        intensity: input.peakIntensity,
+        range: input.rangeMeters,
+        innerAngleDegrees: input.innerAngleDegrees,
+        outerAngleDegrees: input.outerAngleDegrees,
+        parentNodeId: input.socketNodeId,
+        position: input.localPosition ? { ...input.localPosition } : { x: 0, y: 0, z: 0 },
+        ...(rotation !== null ? { rotation: { ...rotation } } : {}),
+        ...(input.shadowEnabled !== null ? { shadowEnabled: input.shadowEnabled } : {}),
+        ...(input.shadowWeight !== null ? { shadowWeight: input.shadowWeight } : {}),
+        ...(aimTargetNodeId !== null ? { aimTargetNodeId } : {}),
+        ...(aimOffset !== null ? { aimOffset: { ...aimOffset } } : {}),
+      })
+    } else if (existing.kind === 'spot') {
+      if ((existing.parentNodeId ?? null) !== input.socketNodeId) {
+        working = attachLamp(working, input.lampId, input.socketNodeId, { preserveWorld: false })
+      }
+      working = patchLamp(working, input.lampId, {
+        enabled: true,
+        intensity: input.peakIntensity,
+        range: input.rangeMeters,
+        innerAngleDegrees: input.innerAngleDegrees,
+        outerAngleDegrees: input.outerAngleDegrees,
+        ...(input.color !== null ? { color: [...input.color] as [number, number, number] } : {}),
+        ...(input.localPosition !== null ? { position: { ...input.localPosition } } : {}),
+        ...(rotation !== null ? { rotation: { ...rotation } } : {}),
+        ...(input.shadowEnabled !== null ? { shadowEnabled: input.shadowEnabled } : {}),
+        ...(input.shadowWeight !== null ? { shadowWeight: input.shadowWeight } : {}),
+        aimTargetNodeId,
+        ...(aimOffset !== null ? { aimOffset: { ...aimOffset } } : {}),
+      })
+    }
+    for (const key of gateKeys) {
+      working = setLightPropertyKey(working, ctx.sequenceId, input.lampId, 'intensity', key.frame, key.value as never, 'linear')
+    }
+    return working
+  }
+
+  const sampleRigEntry = (document: ProjectDocument, frame: number) => {
+    const candidateClip = document.clips.find((entry) => entry.id === ctx.sequenceId)
+    if (candidateClip === undefined) return null
+    const rig = evaluateClipLightRig(document, candidateClip, frame, { registry: SPOTLIGHT_EVALUATION_REGISTRY })
+    return rig.lights.find((lamp) => lamp.id === input.lampId) ?? null
+  }
+
+  let fixedLocalRotation: Quaternion | null = null
+  let fixedWorldDirection: Vec3 | null = null
+  let anchorWorldPoint: Vec3 | null = null
+  if (input.aimMode === 'fixed-world') {
+    try {
+      const probeAimTarget = input.fixedAimAnchorNodeId
+      const probe = buildCandidate(
+        probeAimTarget,
+        probeAimTarget !== null ? input.fixedAimOffset : null,
+        { x: 0, y: 0, z: 0, w: 1 },
+      )
+      const entry = sampleRigEntry(probe, referenceFrame)
+      if (entry === null || !entry.worldPoseResolved || entry.worldPosition === null || entry.direction === null) {
+        push('beam-unresolved', `frame ${referenceFrame}: fixed aim could not sample the evaluated rig at the socket`, { frame: referenceFrame, targetIds: [input.lampId] })
+      } else {
+        let worldQuat: Quaternion | null = null
+        if (probeAimTarget !== null) {
+          if (!entry.aiming || entry.aimPoint === null) {
+            push('beam-unresolved', `frame ${referenceFrame}: fixedAimAnchorNodeId "${probeAimTarget}" did not resolve an aim point; a fixed world aim cannot be authored`, { frame: referenceFrame, targetIds: [input.lampId] })
+          } else {
+            const toAnchor = {
+              x: entry.aimPoint.x - entry.worldPosition.x,
+              y: entry.aimPoint.y - entry.worldPosition.y,
+              z: entry.aimPoint.z - entry.worldPosition.z,
+            }
+            if (!(Math.hypot(toAnchor.x, toAnchor.y, toAnchor.z) > 1e-6)) {
+              push('degenerate-aim', `frame ${referenceFrame}: socket coincides with fixedAimAnchorNodeId "${probeAimTarget}"; fixed world aim is undefined`, { frame: referenceFrame, targetIds: [input.lampId] })
+            } else {
+              anchorWorldPoint = { ...entry.aimPoint }
+              worldQuat = worldQuaternionFromForward(toAnchor)
+              if (worldQuat === null) {
+                push('invalid-value', `frame ${referenceFrame}: socket-to-anchor direction for "${probeAimTarget}" is parallel to world up`, { frame: referenceFrame, targetIds: [input.lampId] })
+              }
+            }
+          }
+        } else if (input.fixedAimRotation !== null) {
+          worldQuat = input.fixedAimRotation
+        } else if (input.fixedAimDirection !== null) {
+          worldQuat = worldQuaternionFromForward(input.fixedAimDirection)
+        }
+        if (worldQuat !== null) {
+          fixedWorldDirection = forwardFromWorldQuaternion(worldQuat)
+          const local = localPoseFromWorld(
+            ctx.document,
+            input.socketNodeId,
+            entry.worldPosition,
+            worldQuat,
+            { poseOverrides: clipPoseOverrides(ctx.document, clip, referenceFrame) },
+          )
+          // Match createLamp/patchLamp's normalization so reconciliation
+          // sees the exact committed quaternion (no 1-ULP drift).
+          const normalized = new THREE.Quaternion(
+            local.rotation.x, local.rotation.y, local.rotation.z, local.rotation.w,
+          ).normalize()
+          fixedLocalRotation = {
+            x: normalized.x, y: normalized.y, z: normalized.z, w: normalized.w,
+          }
+        }
+      }
+    } catch (error) {
+      push('invalid-lamp', `fixed world aim could not be authored against the current rig: ${error instanceof Error ? error.message : String(error)}`, { targetIds: [input.lampId] })
+    }
+  }
+
   // Lamp commands (existing: reparent without world preservation so the
   // socket-local pose is authoritative, then patch; create: one record).
+  // Fixed-world aim authors a free local rotation and clears aimTargetNodeId;
+  // dynamic aim authors aimTargetNodeId with the default socket-local rotation.
   const lampCommands: EditCommand[] = []
+  const commandAimTarget = input.aimMode === 'dynamic' ? input.aimTargetNodeId : null
+  const commandAimOffset = input.aimMode === 'dynamic' ? input.aimOffset : null
   if (existing === undefined && input.allowCreate) {
     lampCommands.push({
       type: 'create-lamp',
@@ -1097,8 +1427,11 @@ function planAttachSpotlight(ctx: CinematicOperationPlanContext): CinematicOpera
       outerAngleDegrees: input.outerAngleDegrees,
       parentNodeId: input.socketNodeId,
       position: input.localPosition ?? { x: 0, y: 0, z: 0 },
-      aimTargetNodeId: input.aimTargetNodeId,
-      ...(input.aimOffset !== null ? { aimOffset: { ...input.aimOffset } } : {}),
+      ...(fixedLocalRotation !== null ? { rotation: { ...fixedLocalRotation } } : {}),
+      ...(input.shadowEnabled !== null ? { shadowEnabled: input.shadowEnabled } : {}),
+      ...(input.shadowWeight !== null ? { shadowWeight: input.shadowWeight } : {}),
+      ...(commandAimTarget !== null ? { aimTargetNodeId: commandAimTarget } : {}),
+      ...(commandAimOffset !== null ? { aimOffset: { ...commandAimOffset } } : {}),
     } as EditCommand)
   } else if (existing !== undefined && existing.kind === 'spot') {
     if ((existing.parentNodeId ?? null) !== input.socketNodeId) {
@@ -1119,88 +1452,55 @@ function planAttachSpotlight(ctx: CinematicOperationPlanContext): CinematicOpera
       outerAngleDegrees: input.outerAngleDegrees,
       ...(input.color !== null ? { color: [...input.color] } : {}),
       ...(input.localPosition !== null ? { position: { ...input.localPosition } } : {}),
-      aimTargetNodeId: input.aimTargetNodeId,
-      ...(input.aimOffset !== null ? { aimOffset: { ...input.aimOffset } } : {}),
+      ...(fixedLocalRotation !== null ? { rotation: { ...fixedLocalRotation } } : {}),
+      ...(input.shadowEnabled !== null ? { shadowEnabled: input.shadowEnabled } : {}),
+      ...(input.shadowWeight !== null ? { shadowWeight: input.shadowWeight } : {}),
+      aimTargetNodeId: commandAimTarget,
+      ...(commandAimOffset !== null ? { aimOffset: { ...commandAimOffset } } : {}),
     } as EditCommand)
   }
   const commands = [...lampCommands, ...lanePlan.commands]
 
   // Evaluated-rig beam validation on a simulated candidate document
   // (pure lampAuthoring transforms; the planned document is untouched).
-  if (existing !== undefined || input.allowCreate) {
+  if ((existing !== undefined || input.allowCreate) && (input.aimMode === 'dynamic' || fixedLocalRotation !== null)) {
     let candidate: ProjectDocument | null = null
     let simulationError: string | null = null
     try {
-      let working = ctx.document
-      if (existing === undefined) {
-        working = createLamp(working, {
-          lampId: input.lampId,
-          kind: 'spot',
-          ...(input.name !== null ? { name: input.name } : {}),
-          ...(input.color !== null ? { color: [...input.color] } : {}),
-          enabled: true,
-          intensity: input.peakIntensity,
-          range: input.rangeMeters,
-          innerAngleDegrees: input.innerAngleDegrees,
-          outerAngleDegrees: input.outerAngleDegrees,
-          parentNodeId: input.socketNodeId,
-          position: input.localPosition ? { ...input.localPosition } : { x: 0, y: 0, z: 0 },
-          aimTargetNodeId: input.aimTargetNodeId,
-          ...(input.aimOffset !== null ? { aimOffset: { ...input.aimOffset } } : {}),
-        })
-      } else if (existing.kind === 'spot') {
-        if ((existing.parentNodeId ?? null) !== input.socketNodeId) {
-          working = attachLamp(working, input.lampId, input.socketNodeId, { preserveWorld: false })
-        }
-        working = patchLamp(working, input.lampId, {
-          enabled: true,
-          intensity: input.peakIntensity,
-          range: input.rangeMeters,
-          innerAngleDegrees: input.innerAngleDegrees,
-          outerAngleDegrees: input.outerAngleDegrees,
-          ...(input.color !== null ? { color: [...input.color] as [number, number, number] } : {}),
-          ...(input.localPosition !== null ? { position: { ...input.localPosition } } : {}),
-          aimTargetNodeId: input.aimTargetNodeId,
-          ...(input.aimOffset !== null ? { aimOffset: { ...input.aimOffset } } : {}),
-        })
-      }
-      if (existing === undefined || existing.kind === 'spot') {
-        for (const key of gateKeys) {
-          working = setLightPropertyKey(working, ctx.sequenceId, input.lampId, 'intensity', key.frame, key.value as never, 'linear')
-        }
-        candidate = working
-      }
+      candidate = buildCandidate(commandAimTarget, commandAimOffset, fixedLocalRotation)
     } catch (error) {
       simulationError = error instanceof Error ? error.message : String(error)
     }
     if (simulationError !== null) {
       push('invalid-lamp', `spotlight expansion does not simulate against the current document: ${simulationError}`, { targetIds: [input.lampId] })
     } else if (candidate !== null) {
-      const candidateClip = candidate.clips.find((entry) => entry.id === ctx.sequenceId)
-      if (candidateClip !== undefined) {
-        const checkSample = (frame: number, gate: 'beam' | 'dark' | 'peak'): void => {
-          let rig: ReturnType<typeof evaluateClipLightRig>
-          try {
-            rig = evaluateClipLightRig(candidate!, candidateClip, frame, { registry: SPOTLIGHT_EVALUATION_REGISTRY })
-          } catch (error) {
-            push('beam-unresolved', `frame ${frame}: evaluated rig could not be sampled (${error instanceof Error ? error.message : String(error)})`, { frame, targetIds: [input.lampId] })
-            return
-          }
-          const entry = rig.lights.find((lamp) => lamp.id === input.lampId)
-          if (entry === undefined || !entry.worldPoseResolved || entry.worldPosition === null || entry.direction === null || entry.aimPoint === null) {
-            push('beam-unresolved', `frame ${frame}: lamp "${input.lampId}" has no resolved world pose/aim at this sample`, { frame, targetIds: [input.lampId] })
-            return
-          }
+      const socketPositions = new Map<number, Vec3>()
+      const checkSample = (frame: number, gate: 'beam' | 'dark' | 'peak'): void => {
+        let entry: ReturnType<typeof sampleRigEntry>
+        try {
+          entry = sampleRigEntry(candidate!, frame)
+        } catch (error) {
+          push('beam-unresolved', `frame ${frame}: evaluated rig could not be sampled (${error instanceof Error ? error.message : String(error)})`, { frame, targetIds: [input.lampId] })
+          return
+        }
+        if (entry === undefined || entry === null || !entry.worldPoseResolved || entry.worldPosition === null || entry.direction === null) {
+          push('beam-unresolved', `frame ${frame}: lamp "${input.lampId}" has no resolved world pose/aim at this sample`, { frame, targetIds: [input.lampId] })
+          return
+        }
+        if (gate !== 'beam') {
           if (gate === 'dark') {
             if (entry.effectiveIntensity !== 0) {
               push('gate-failed', `frame ${frame}: intensity ${entry.effectiveIntensity} is not gated to zero before cue frame ${input.cueFrame}`, { frame, targetIds: [input.lampId] })
             }
-            return
+          } else if (Math.abs(entry.effectiveIntensity - input.peakIntensity) > 1e-9) {
+            push('gate-failed', `frame ${frame}: intensity ${entry.effectiveIntensity} has not reached peak ${input.peakIntensity} after cue+ramp`, { frame, targetIds: [input.lampId] })
           }
-          if (gate === 'peak') {
-            if (Math.abs(entry.effectiveIntensity - input.peakIntensity) > 1e-9) {
-              push('gate-failed', `frame ${frame}: intensity ${entry.effectiveIntensity} has not reached peak ${input.peakIntensity} after cue+ramp`, { frame, targetIds: [input.lampId] })
-            }
+          return
+        }
+        socketPositions.set(frame, { ...entry.worldPosition })
+        if (input.aimMode === 'dynamic') {
+          if (entry.aimPoint === null) {
+            push('beam-unresolved', `frame ${frame}: lamp "${input.lampId}" has no resolved aim point at this sample`, { frame, targetIds: [input.lampId] })
             return
           }
           const toAim = {
@@ -1220,15 +1520,63 @@ function planAttachSpotlight(ctx: CinematicOperationPlanContext): CinematicOpera
           if (distance > input.rangeMeters + 1e-6) {
             push('beam-out-of-range', `frame ${frame}: aim target is ${distance.toFixed(3)} m from the socket, beyond rangeMeters ${input.rangeMeters}`, { frame, targetIds: [input.lampId] })
           }
-          const dot = (entry.direction.x * toAim.x + entry.direction.y * toAim.y + entry.direction.z * toAim.z) / distance
-          const angleDegrees = (Math.acos(Math.min(1, Math.max(-1, dot))) * 180) / Math.PI
+          const angleDegrees = angleDegreesBetween(entry.direction, toAim)
           if (angleDegrees > input.beamToleranceDegrees) {
             push('beam-misaligned', `frame ${frame}: beam axis is ${angleDegrees.toFixed(3)} degrees off the socket-to-target axis (tolerance ${input.beamToleranceDegrees})`, { frame, targetIds: [input.lampId] })
           }
+          return
         }
-        for (const frame of input.sampleFrames) checkSample(frame, 'beam')
-        if (input.cueFrame > ctx.range.startFrame) checkSample(input.cueFrame - 1, 'dark')
-        checkSample(Math.min(ctx.range.endFrame, input.cueFrame + input.rampFrames), 'peak')
+        // Fixed-world aim: authored direction must hold across the scan
+        // span; socket travel sweeps the hotspot; the anchor terminates
+        // the beam at the authored reference frame (rib termination).
+        if (entry.aiming || entry.aimPoint !== null) {
+          push('aim-mode-conflict', `frame ${frame}: fixed-world aim requires free rotation (aimTargetNodeId null); lamp resolved dynamic aiming`, { frame, targetIds: [input.lampId] })
+        }
+        if (fixedWorldDirection !== null) {
+          const drift = angleDegreesBetween(entry.direction, fixedWorldDirection)
+          if (!(drift <= input.beamToleranceDegrees)) {
+            push('beam-misaligned', `frame ${frame}: fixed world aim drifted ${Number.isFinite(drift) ? drift.toFixed(3) : 'NaN'} degrees from the authored direction (tolerance ${input.beamToleranceDegrees}); socket parent rotation cannot hold a free local quaternion fixed in world space`, { frame, targetIds: [input.lampId] })
+          }
+        }
+        if (anchorWorldPoint !== null) {
+          const toAnchor = {
+            x: anchorWorldPoint.x - entry.worldPosition.x,
+            y: anchorWorldPoint.y - entry.worldPosition.y,
+            z: anchorWorldPoint.z - entry.worldPosition.z,
+          }
+          const distance = Math.hypot(toAnchor.x, toAnchor.y, toAnchor.z)
+          if (distance > input.rangeMeters + 1e-6) {
+            push('beam-out-of-range', `frame ${frame}: fixed-aim anchor is ${distance.toFixed(3)} m from the socket, beyond rangeMeters ${input.rangeMeters}`, { frame, targetIds: [input.lampId] })
+          }
+          if (frame === referenceFrame) {
+            const hitAngle = angleDegreesBetween(entry.direction, toAnchor)
+            if (!(hitAngle <= Math.min(input.outerAngleDegrees, input.beamToleranceDegrees))) {
+              push('beam-misaligned', `frame ${frame}: fixed world aim misses fixedAimAnchorNodeId "${String(input.fixedAimAnchorNodeId)}" by ${Number.isFinite(hitAngle) ? hitAngle.toFixed(3) : 'NaN'} degrees (tolerance ${input.beamToleranceDegrees}); rib termination is not authored`, { frame, targetIds: [input.lampId] })
+            }
+          }
+        }
+      }
+      const beamFrames = input.aimMode === 'fixed-world' && input.fixedAimAnchorNodeId !== null
+        ? distinctInOrder([...input.sampleFrames, referenceFrame]).sort((a, b) => a - b)
+        : input.sampleFrames
+      for (const frame of beamFrames) checkSample(frame, 'beam')
+      if (input.cueFrame > ctx.range.startFrame) checkSample(input.cueFrame - 1, 'dark')
+      checkSample(Math.min(ctx.range.endFrame, input.cueFrame + input.rampFrames), 'peak')
+      if (input.aimMode === 'fixed-world' && fixedWorldDirection !== null && socketPositions.size > 1) {
+        const positions = [...socketPositions.entries()].sort((a, b) => a[0] - b[0])
+        const dir = fixedWorldDirection
+        const transverse = (p: Vec3, q: Vec3): number => {
+          const d = { x: q.x - p.x, y: q.y - p.y, z: q.z - p.z }
+          const along = d.x * dir.x + d.y * dir.y + d.z * dir.z
+          return Math.hypot(d.x - along * dir.x, d.y - along * dir.y, d.z - along * dir.z)
+        }
+        let sweep = 0
+        for (let i = 1; i < positions.length; i += 1) {
+          sweep = Math.max(sweep, transverse(positions[0]![1], positions[i]![1]))
+        }
+        if (!(sweep >= input.minSocketTravelMeters)) {
+          push('beam-static', `fixed world aim transverse socket sweep is ${sweep.toFixed(3)} m across frames ${positions.map((p) => p[0]).join(',')}, below minSocketTravelMeters ${input.minSocketTravelMeters}; the hotspot would not walk across the scan span`, { targetIds: [input.lampId] })
+        }
       }
     }
   }
@@ -1238,7 +1586,12 @@ function planAttachSpotlight(ctx: CinematicOperationPlanContext): CinematicOpera
     tracks: [lanePlan.track],
     sharedConsumers: [],
     conflicts,
-    dependencies: [input.lampId, input.socketNodeId, input.aimTargetNodeId],
+    dependencies: distinctInOrder([
+      input.lampId,
+      input.socketNodeId,
+      input.aimTargetNodeId,
+      input.fixedAimAnchorNodeId,
+    ].filter((id): id is string => id !== null)),
   }
 }
 
@@ -3104,7 +3457,7 @@ export const CINEMATIC_OPERATIONS: readonly CinematicOperationDefinition[] = [
     commandTypes: ['create-lamp', 'patch-lamp', 'attach-lamp', 'aim-lamp', 'set-property-key'],
     available: true,
     unavailableReason: null,
-    summary: 'Parent a real spotlight (existing or explicitly created) to a socket with aim/cone/range, beam validated at entry/mid/departure samples and intensity gated to zero before the cue.',
+    summary: 'Parent a real spotlight (existing or explicitly created) to a socket with authored fixed-world aim (R12 walking hotspot) or explicit dynamic aimTargetNodeId, cone/range, beam validated at entry/mid/departure samples and intensity gated to zero before the cue.',
     plan: planAttachSpotlight,
   },
   {
@@ -3869,6 +4222,7 @@ export function validateCinematicCommandExpansion(
   const pinnedLampId = typeof plan.request.params.lampId === 'string' ? plan.request.params.lampId : null
   const pinnedSocket = typeof plan.request.params.socketNodeId === 'string' ? plan.request.params.socketNodeId : null
   const pinnedAim = typeof plan.request.params.aimTargetNodeId === 'string' ? plan.request.params.aimTargetNodeId : null
+  const pinnedFixedAim = definition.name === 'attach-spotlight' && plan.request.params.aimMode === 'fixed-world'
   const walk = (value: unknown, path: string): void => {
     if (Array.isArray(value)) {
       value.forEach((entry, index) => walk(entry, `${path}[${index}]`))
@@ -4017,6 +4371,11 @@ export function validateCinematicCommandExpansion(
       }
       if ('aimTargetNodeId' in command && command.aimTargetNodeId !== null && command.aimTargetNodeId !== pinnedAim) {
         issues.push({ code: 'denied-target', message: `${path} aimTargetNodeId "${String(command.aimTargetNodeId)}" is not the plan-pinned aim target "${String(pinnedAim)}"`, path })
+      }
+      if (pinnedFixedAim && (type === 'create-lamp' || type === 'patch-lamp')) {
+        if (!isFiniteQuaternion(command.rotation)) {
+          issues.push({ code: 'denied-command', message: `${path} fixed-world aim requires an authored free rotation quaternion`, path })
+        }
       }
       return
     }
@@ -4199,13 +4558,23 @@ export function reconcileCinematicPlanOutcome(
       if (command.type === 'aim-lamp') {
         ok = matches(candidate.aimTargetNodeId ?? null, record.aimTargetNodeId ?? null)
       }
-      for (const field of ['intensity', 'range', 'innerAngleDegrees', 'outerAngleDegrees', 'enabled'] as const) {
+      for (const field of ['intensity', 'range', 'innerAngleDegrees', 'outerAngleDegrees', 'enabled', 'shadowEnabled', 'shadowWeight'] as const) {
         if (candidate[field] !== undefined && !matches(candidate[field], record[field])) ok = false
       }
       if (candidate.aimTargetNodeId !== undefined && command.type === 'patch-lamp' && !matches(candidate.aimTargetNodeId, record.aimTargetNodeId ?? null)) {
         ok = false
       }
       if (candidate.position !== undefined && !matches(candidate.position, record.position)) ok = false
+      if (candidate.rotation !== undefined) {
+        // Repeated quaternion normalization (authoring + lampAuthoring)
+        // can move a component by 1 ULP; compare within a tight epsilon.
+        const expected = candidate.rotation
+        const actual = record.rotation
+        if (!isFiniteQuaternion(expected) || !isFiniteQuaternion(actual) ||
+          !(['x', 'y', 'z', 'w'] as const).every((axis) => Math.abs(expected[axis] - actual[axis]) <= 1e-9)) {
+          ok = false
+        }
+      }
       if (candidate.color !== undefined && !matches(candidate.color, record.color)) ok = false
       if (ok) present += 1
       continue

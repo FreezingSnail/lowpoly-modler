@@ -8,6 +8,7 @@
  * mutation, one-undo restore, and reconcile-before-retry for uncertain
  * acknowledgements.
  */
+import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import {
   createGroup,
@@ -32,6 +33,17 @@ import {
   sampleClipProperties,
 } from '../editor/propertyLanes'
 import { documentTypedLights } from '../editor/typedLights'
+import { createNodeWorldMatrix } from '../scene/sceneMath'
+import {
+  boxSpotShadowTriangles,
+  createSpotShadowAtlas,
+  renderSpotShadowDepth,
+  resolveSpotShadowPlan,
+  shadowFlagsFromEvaluatedRig,
+  spotShadowVisibilityForPlan,
+  type SpotShadowCaster,
+} from '../viewport/spotShadow'
+import { evaluateTypedLocalLight, resolveTypedLights } from '../viewport/typedLightShading'
 import {
   MERGED_FOG_CINEMATIC_PROPERTY_REGISTRY,
   createOrderedFogPropertyRegistry,
@@ -1087,6 +1099,353 @@ describe('A5 attach-spotlight', () => {
     expect(reconcileCinematicPlanOutcome(session.document, plan, session.revision).status).toBe('applied')
   })
 })
+
+// ---------------------------------------------------------------------------
+// F-I3-5 (lowpoly-modler-5pss.4.13): authoritative aim semantics for A5.
+// R12's moving hotspot uses an authored fixed world aim on the travelling
+// pod socket; dynamic aimTargetNodeId is explicit opt-in and is flagged
+// when an R12-style walking hotspot is required.
+// ---------------------------------------------------------------------------
+
+describe('A5 fixed-world aim reproduces the R12 walking hotspot (F-I3-5)', () => {
+  const SPOT = 'lamp-survey-spot-r12'
+  const STEP4 = 'cin-stepped-bow-step-04'
+  const POD = 'grp-craft-pod'
+  const PANEL_GRID: Array<[number, number, number]> = (() => {
+    const points: Array<[number, number, number]> = []
+    for (let x = 15; x <= 33; x += 3) {
+      for (let y = 9; y <= 19; y += 2.5) points.push([x, y, 60])
+    }
+    return points
+  })()
+
+  const fixedAimParams = {
+    lampId: SPOT,
+    allowCreate: true,
+    socketNodeId: POD,
+    aimMode: 'fixed-world',
+    fixedAimAnchorNodeId: STEP4,
+    fixedAimFrame: 360,
+    localPosition: { x: 0, y: 0, z: 1.3 },
+    innerAngleDegrees: 12,
+    outerAngleDegrees: 35,
+    rangeMeters: 80,
+    peakIntensity: 3,
+    cueFrame: 240,
+    rampFrames: 0,
+    sampleFrames: [240, 300, 360],
+    minSocketTravelMeters: 5,
+    expectWalkingHotspot: true,
+    shadowEnabled: true,
+    shadowWeight: 1,
+  }
+
+  const fixedAimRequest = (params: Record<string, unknown> = fixedAimParams): CinematicPlanRequestInput => ({
+    generation: 'gen-1',
+    revision: 0,
+    sequenceId: CINEMATIC_FIXTURE_CLIP_ID,
+    operation: 'attach-spotlight',
+    nodeIds: [POD, STEP4, 'cin-panel-flat'],
+    range: { startFrame: 0, endFrame: 816 },
+    params: { ...params },
+  })
+
+  const apiRequest = (params?: Record<string, unknown>): Record<string, unknown> => {
+    const request: Record<string, unknown> = { ...fixedAimRequest(params) }
+    delete request.generation
+    delete request.revision
+    return request
+  }
+
+  const nodeOf = (document: ProjectDocument, nodeId: string) => {
+    const node = document.groups.find((entry) => entry.id === nodeId) ??
+      document.parts.find((entry) => entry.id === nodeId)
+    if (node === undefined) throw new Error(`missing node "${nodeId}"`)
+    return node
+  }
+
+  const worldBox = (document: ProjectDocument, partId: string) => {
+    const pos = new THREE.Vector3()
+    const quat = new THREE.Quaternion()
+    const scale = new THREE.Vector3()
+    createNodeWorldMatrix(nodeOf(document, partId), document).decompose(pos, quat, scale)
+    return {
+      centre: { x: pos.x, y: pos.y, z: pos.z },
+      half: { x: Math.abs(scale.x) / 2, y: Math.abs(scale.y) / 2, z: Math.abs(scale.z) / 2 },
+      quat: { x: quat.x, y: quat.y, z: quat.z, w: quat.w },
+    }
+  }
+
+  const castersFor = (document: ProjectDocument, partIds: readonly string[]): SpotShadowCaster[] =>
+    partIds.map((partId) => {
+      const box = worldBox(document, partId)
+      return {
+        id: partId,
+        triangles: boxSpotShadowTriangles(
+          [box.centre.x, box.centre.y, box.centre.z],
+          [box.half.x, box.half.y, box.half.z],
+          box.quat,
+        ),
+      }
+    })
+
+  const rgbSum = (diffuse: readonly number[]): number =>
+    diffuse[0]! + diffuse[1]! + diffuse[2]!
+
+  const rigAt = (document: ProjectDocument, frame: number) => {
+    const clip = document.clips.find((c) => c.id === CINEMATIC_FIXTURE_CLIP_ID)!
+    return evaluateClipLightRig(document, clip, frame, {
+      registry: createOrderedFogPropertyRegistry(LIGHT_PROPERTY_REGISTRY),
+    })
+  }
+
+  const panelArgmax = (document: ProjectDocument, frame: number): [number, number, number] => {
+    const slot = resolveTypedLights(rigAt(document, frame).worldRecords).locals.find((lamp) => lamp.id === SPOT)!
+    let best = PANEL_GRID[0]!
+    let bestEnergy = -1
+    for (const point of PANEL_GRID) {
+      const energy = rgbSum(evaluateTypedLocalLight(slot, { position: point, normal: [0, 0, 1] }).diffuse)
+      if (energy > bestEnergy) {
+        bestEnergy = energy
+        best = point
+      }
+    }
+    expect(bestEnergy).toBeGreaterThan(0)
+    return best
+  }
+
+  it('authors one self-contained recipe reproducing R12 argmax (18,19)@240 -> (15,16.5)@300 and rib termination @360', () => {
+    const document = createCinematicFixtureDocument('dressed')
+    const before = JSON.stringify(document)
+    const { session, api } = setup(document)
+    const stamp = api.getInspectionStamp!()
+    const request = fixedAimRequest()
+    const plan = planCinematicOperation(document, 0, stamp.generation, {
+      ...request,
+      generation: stamp.generation,
+    })
+    expect(JSON.stringify(document)).toBe(before)
+    expect(plan.status, JSON.stringify(plan.diff.conflicts)).toBe('ready')
+    expect(plan.diff.conflicts).toEqual([])
+    expect(plan.commands.map((command) => command.type)).toEqual([
+      'create-lamp', 'set-property-key', 'set-property-key', 'set-property-key',
+    ])
+    const create = plan.commands[0] as unknown as Record<string, unknown>
+    expect(create.aimTargetNodeId).toBeUndefined()
+    expect(isFiniteQuaternionShape(create.rotation)).toBe(true)
+    expect(create.shadowEnabled).toBe(true)
+    expect(create.shadowWeight).toBe(1)
+    expect(validateCinematicCommandExpansion(plan.commands, getCinematicOperation('attach-spotlight'), plan)).toEqual([])
+
+    const planned = api.planCinematic!(apiRequest())
+    expect(planned.plan?.digest, JSON.stringify(planned)).toBe(plan.digest)
+    const executed = api.executeCinematicPlan!({ handle: planned.plan!.handle })
+    expect(executed.ok, JSON.stringify(executed)).toBe(true)
+    expect(session.revision).toBe(1)
+    expect(reconcileCinematicPlanOutcome(session.document, planned.plan!, session.revision).status).toBe('applied')
+    expect(session.document.parts.length).toBe(document.parts.length)
+    expect(session.document.groups.length).toBe(document.groups.length)
+    const lamp = documentTypedLights(session.document)[0]
+    expect(lamp?.kind).toBe('spot')
+    expect(lamp?.parentNodeId).toBe(POD)
+    expect(lamp?.aimTargetNodeId).toBeUndefined()
+    expect(lamp?.shadowEnabled).toBe(true)
+
+    // Fixed world aim across the scan span, with the socket travelling.
+    const entryAt = (frame: number) => rigAt(session.document, frame).lights.find((lamp) => lamp.id === SPOT)!
+    const d240 = entryAt(240).direction!
+    const d300 = entryAt(300).direction!
+    const d360 = entryAt(360).direction!
+    expect(d240).toEqual(d300)
+    expect(d300).toEqual(d360)
+    expect(entryAt(240).aiming).toBe(false)
+    expect(entryAt(239).effectiveIntensity).toBe(0)
+    expect(entryAt(240).effectiveIntensity).toBe(3)
+    const s240 = entryAt(240).worldPosition!
+    const s360 = entryAt(360).worldPosition!
+    expect(Math.hypot(s360.x - s240.x, s360.y - s240.y, s360.z - s240.z)).toBeGreaterThan(5)
+
+    // R12 panel-grid energy argmax pin and beam walking off the panel by 360.
+    expect(panelArgmax(session.document, 240)).toEqual([18, 19, 60])
+    expect(panelArgmax(session.document, 300)).toEqual([15, 16.5, 60])
+    const rig360 = rigAt(session.document, 360)
+    const slot360 = resolveTypedLights(rig360.worldRecords).locals.find((lamp) => lamp.id === SPOT)!
+    const step4 = worldBox(session.document, STEP4)
+    const stepFace: [number, number, number] = [step4.centre.x, step4.centre.y, step4.centre.z + step4.half.z]
+    expect(rgbSum(evaluateTypedLocalLight(slot360, { position: stepFace, normal: [0, 0, 1] }).diffuse)).toBeGreaterThan(0)
+    for (const point of PANEL_GRID) {
+      expect(rgbSum(evaluateTypedLocalLight(slot360, { position: point, normal: [0, 0, 1] }).diffuse)).toBe(0)
+    }
+
+    // R08 rib termination on the same single recipe (no patch-lamp clone).
+    const { plan: shadowPlan } = resolveSpotShadowPlan(
+      resolveTypedLights(rig360.worldRecords).locals,
+      shadowFlagsFromEvaluatedRig(rig360),
+      { atlasSize: 128 },
+    )
+    expect(shadowPlan).not.toBeNull()
+    const atlas = createSpotShadowAtlas(128)
+    renderSpotShadowDepth(atlas, shadowPlan!.lamp, castersFor(session.document, [
+      'cin-stepped-bow-step-01', 'cin-stepped-bow-step-02',
+      'cin-stepped-bow-step-03', 'cin-stepped-bow-step-04',
+    ]))
+    const socket = entryAt(360).worldPosition!
+    const dir = entryAt(360).direction!
+    const tOcc = (58 - socket.z) / dir.z
+    const occluded: [number, number, number] = [socket.x + dir.x * tOcc, socket.y + dir.y * tOcc, 58]
+    expect(spotShadowVisibilityForPlan(atlas, shadowPlan!, { position: occluded, normal: [0, 0, 1] }).visibility).toBeLessThan(0.35)
+    expect(spotShadowVisibilityForPlan(atlas, shadowPlan!, { position: stepFace, normal: [0, 0, 1] }).visibility).toBeGreaterThan(0.8)
+
+    expect(session.undo()).toBe(true)
+    expect(JSON.stringify(session.document)).toBe(before)
+  })
+
+  it('supports explicit fixedAimDirection and fixedAimRotation free-aim spellings', () => {
+    const direction = { x: 0, y: -0.5435826886811514, z: -0.8393556222282486 }
+    const zAxis = new THREE.Vector3(-direction.x, -direction.y, -direction.z)
+    const xAxis = new THREE.Vector3(0, 1, 0).cross(zAxis).normalize()
+    const yAxis = zAxis.clone().cross(xAxis).normalize()
+    const q = new THREE.Quaternion().setFromRotationMatrix(
+      new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis),
+    )
+    const worldRotation = { x: q.x, y: q.y, z: q.z, w: q.w }
+    const document = createCinematicFixtureDocument('dressed')
+    for (const fixed of [
+      { fixedAimDirection: direction },
+      { fixedAimRotation: worldRotation },
+    ]) {
+      const plan = planCinematicOperation(document, 0, 'gen-1', fixedAimRequest({
+        ...fixedAimParams,
+        fixedAimAnchorNodeId: null,
+        fixedAimFrame: null,
+        ...fixed,
+      }))
+      expect(plan.status, JSON.stringify(plan.diff.conflicts)).toBe('ready')
+      const { session, api } = setup(document)
+      const directionPlan = api.planCinematic!(apiRequest({
+        ...fixedAimParams,
+        fixedAimAnchorNodeId: null,
+        fixedAimFrame: null,
+        ...fixed,
+      }))
+      expect(directionPlan.plan?.status, JSON.stringify(directionPlan)).toBe('ready')
+      const executed = api.executeCinematicPlan!({ handle: directionPlan.plan!.handle })
+      expect(executed.ok, JSON.stringify(executed)).toBe(true)
+      expect(session.document.groups.find((g) => g.id === POD)).toBeDefined()
+      const entry = rigAt(session.document, 300).lights.find((lamp) => lamp.id === SPOT)!
+      expect(entry.direction!.y).toBeCloseTo(direction.y, 6)
+      expect(entry.direction!.z).toBeCloseTo(direction.z, 6)
+      expect(entry.aiming).toBe(false)
+      expect(session.undo()).toBe(true)
+      expect(JSON.stringify(session.document)).toBe(JSON.stringify(document))
+    }
+  })
+
+  it('negative control: blocks dynamic aim with an actionable R12 divergence conflict', () => {
+    const document = createCinematicFixtureDocument('dressed')
+    const dynamicPlan = planCinematicOperation(document, 0, 'gen-1', fixedAimRequest({
+      ...fixedAimParams,
+      aimMode: 'dynamic',
+      aimTargetNodeId: 'cin-panel-flat',
+      fixedAimAnchorNodeId: null,
+      fixedAimFrame: null,
+      fixedAimDirection: null,
+      fixedAimRotation: null,
+    }))
+    expect(dynamicPlan.status).toBe('blocked')
+    expect(dynamicPlan.commands).toEqual([])
+    const divergence = dynamicPlan.diff.conflicts.find((conflict) => conflict.code === 'aim-divergence')
+    expect(divergence).toBeDefined()
+    expect(divergence?.message).toContain('(18,19)@240 -> (15,16.5)@300')
+    expect(divergence?.message).toContain('aimMode "fixed-world"')
+
+    // Existing implicit dynamic aim without expectWalkingHotspot stays ready.
+    const legacyDynamic = planCinematicOperation(document, 0, 'gen-1', fixedAimRequest({
+      ...fixedAimParams,
+      aimMode: undefined,
+      aimTargetNodeId: 'cin-panel-flat',
+      fixedAimAnchorNodeId: null,
+      fixedAimFrame: null,
+      fixedAimDirection: null,
+      fixedAimRotation: null,
+      expectWalkingHotspot: false,
+      sampleFrames: [240, 300, 360],
+    }))
+    expect(legacyDynamic.status, JSON.stringify(legacyDynamic.diff.conflicts)).toBe('ready')
+    expect(legacyDynamic.diff.conflicts).toEqual([])
+    // Its hotspot stays pinned on the panel instead of walking as in R12.
+    const { session, api } = setup(document)
+    expect(api.executeCinematicPlan!({
+      handle: api.planCinematic!(apiRequest({
+        ...fixedAimParams,
+        aimMode: undefined,
+        aimTargetNodeId: 'cin-panel-flat',
+        fixedAimAnchorNodeId: null,
+        fixedAimFrame: null,
+        fixedAimDirection: null,
+        fixedAimRotation: null,
+        expectWalkingHotspot: false,
+      })).plan!.handle,
+    }).ok).toBe(true)
+    const d240 = rigAt(session.document, 240).lights.find((lamp) => lamp.id === SPOT)!.direction!
+    const d300 = rigAt(session.document, 300).lights.find((lamp) => lamp.id === SPOT)!.direction!
+    expect(d240).not.toEqual(d300)
+    expect(session.undo()).toBe(true)
+  })
+
+  it('flags a static socket or rotating parent instead of silently diverging from R12', () => {
+    const document = createCinematicFixtureDocument('dressed')
+    const staticSocket = planCinematicOperation(document, 0, 'gen-1', fixedAimRequest({
+      ...fixedAimParams,
+      minSocketTravelMeters: 1000,
+    }))
+    expect(staticSocket.status).toBe('blocked')
+    expect(staticSocket.diff.conflicts.map((conflict) => conflict.code)).toContain('beam-static')
+    expect(staticSocket.diff.conflicts.find((conflict) => conflict.code === 'beam-static')?.message)
+      .toContain('hotspot would not walk')
+
+    // A rotating socket parent cannot hold a free local quaternion fixed
+    // in world space; the plan must refuse rather than drift silently.
+    const rotating = structuredClone(document)
+    const craftTrack = rotating.clips.find((c) => c.id === CINEMATIC_FIXTURE_CLIP_ID)!.tracks[0]!
+    craftTrack.keys = craftTrack.keys.map((key) => ({
+      ...key,
+      rotation: key.frame <= 240
+        ? key.rotation
+        : { x: 0, y: Math.sin((-Math.PI + (key.frame - 240) * 0.001) / 2), z: 0, w: Math.cos((-Math.PI + (key.frame - 240) * 0.001) / 2) },
+    }))
+    const drifting = planCinematicOperation(rotating, 0, 'gen-1', fixedAimRequest())
+    expect(drifting.status).toBe('blocked')
+    expect(drifting.diff.conflicts.map((conflict) => conflict.code)).toContain('beam-misaligned')
+    expect(drifting.diff.conflicts.find((conflict) => conflict.code === 'beam-misaligned')?.message)
+      .toContain('fixed world aim drifted')
+  })
+
+  it('pins fixed-world expansion against forged dynamic aim and missing authored rotation', () => {
+    const document = createCinematicFixtureDocument('dressed')
+    const plan = planCinematicOperation(document, 0, 'gen-1', fixedAimRequest())
+    expect(plan.status).toBe('ready')
+    const definition = getCinematicOperation('attach-spotlight')
+    expect(validateCinematicCommandExpansion(plan.commands, definition, plan)).toEqual([])
+    const forged: unknown[] = [
+      { type: 'create-lamp', lampId: SPOT, kind: 'spot', parentNodeId: POD, aimTargetNodeId: 'cin-panel-flat' },
+      { type: 'patch-lamp', lampId: SPOT, aimTargetNodeId: STEP4 },
+    ]
+    const issues = validateCinematicCommandExpansion(forged, definition, plan)
+    expect(issues.map((issue) => issue.code)).toEqual([
+      'denied-target', 'denied-command', 'denied-target', 'denied-command',
+    ])
+  })
+})
+
+function isFiniteQuaternionShape(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return ['x', 'y', 'z', 'w'].every((key) => typeof record[key] === 'number' && Number.isFinite(record[key])) &&
+    Math.hypot(
+      record.x as number, record.y as number, record.z as number, record.w as number,
+    ) > 1e-9
+}
 
 describe('A5 create-light-flicker', () => {
   const relayNodeIds = Array.from({ length: 9 }, (_, i) => cinematicRelayGroupId(i + 1))
