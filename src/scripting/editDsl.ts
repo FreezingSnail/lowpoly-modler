@@ -227,6 +227,11 @@ import { validatePathConstraintRecord } from '../editor/pathConstraints'
 import type { PathConstraintRecord } from '../editor/pathConstraints'
 import { validateCameraRigRecord } from '../editor/cameraRigs'
 import type { CameraRigRecord } from '../editor/cameraRigs'
+import {
+  CURVED_ARMOR_BINDING_VERSION,
+  validateCurvedArmorBinding,
+} from '../editor/procedural/curvedArmorBinding'
+import type { CurvedArmorBinding } from '../editor/procedural/curvedArmorBinding'
 
 export type { ViewportStatsInspectionResult } from '../viewport/viewportFrameReceipt'
 
@@ -486,6 +491,19 @@ import {
   MODIFY_CAMERA_RIG_DECLARATION,
   DELETE_CAMERA_RIG_DECLARATION,
   BAKE_CAMERA_RIG_DECLARATION,
+  BAKE_PATH_CONSTRAINTS_DECLARATION,
+  APPLY_ART_PROFILE_DECLARATION,
+  ART_PROFILE_ID_VALUES,
+  ART_QUALITY_TIER_VALUES,
+  ART_PROFILE_OUTPUT_VALUES,
+  CREATE_SUPPORTED_APERTURE_DECLARATION,
+  SUPPORTED_APERTURE_MODE_VALUES,
+  SUPPORTED_APERTURE_BEVEL_SEGMENTS_VALUES,
+  CURVED_ARMOR_POLICY_VALUES,
+  BIND_CURVED_ARMOR_DECLARATION,
+  REFLOW_CURVED_ARMOR_DECLARATION,
+  DETACH_CURVED_ARMOR_DECLARATION,
+  PIN_CURVED_ARMOR_DECLARATION,
   TYPED_LAMP_KIND_VALUES,
   TYPED_LAMP_PRESET_VALUES,
   PROPERTY_LANE_TARGET_KINDS,
@@ -2272,6 +2290,100 @@ export interface BakeCameraRigCommand {
   /** Defaults to the rig clipId scope; required for unscoped rigs. */
   clipId?: string
   confirmReplace?: boolean
+}
+
+/** Bounded receipt of an art-profile plan or applied transition (R11). */
+export interface ArtProfilePlanReceipt {
+  profileId: string | null
+  profileVersion: number | null
+  requestedTier: (typeof ART_QUALITY_TIER_VALUES)[number]
+  effectiveTier: (typeof ART_QUALITY_TIER_VALUES)[number]
+  output: (typeof ART_PROFILE_OUTPUT_VALUES)[number]
+  diffFields: readonly string[]
+  downgrades: readonly string[]
+  diagnostics: readonly string[]
+  applied: boolean
+  dryRun: boolean
+}
+
+/** Apply one versioned presentation art profile (R11, 3.28). */
+export interface ApplyArtProfileCommand {
+  type: 'apply-art-profile'
+  profileId?: (typeof ART_PROFILE_ID_VALUES)[number]
+  tier?: (typeof ART_QUALITY_TIER_VALUES)[number]
+  output?: (typeof ART_PROFILE_OUTPUT_VALUES)[number]
+  capabilities?: Record<string, unknown>
+  dryRun?: boolean
+}
+
+/** Bake one persisted path constraint to ordinary pose keys (1.19). */
+export interface BakePathConstraintsCommand {
+  type: 'bake-path-constraints'
+  clipId: string
+  constraintId: string
+  startFrame?: number
+  endFrame?: number
+  confirmReplace?: boolean
+  toleranceMeters?: number
+  maxFrameStep?: number
+  maxRotationStepDegrees?: number
+  maxKeys?: number
+}
+
+/** Bounded receipt of an applied path-constraint bake (residuals/budget). */
+export interface PathConstraintBakeReceipt {
+  clipId: string
+  constraintId: string
+  subjectId: string
+  startFrame: number
+  endFrame: number
+  keyCount: number
+  keyFrames: readonly number[]
+  maxDeviationMeters: number
+  maxRotationStepDegrees: number
+  evaluatedFrames: number
+  replacedFrames: readonly number[]
+}
+
+/** Cut a bounded inset/recess/passage aperture on one planar face (G5). */
+export interface CreateSupportedApertureCommand {
+  type: 'create-supported-aperture'
+  partId: string
+  faceId: string
+  mode: (typeof SUPPORTED_APERTURE_MODE_VALUES)[number]
+  margin?: number
+  depth?: number
+  oppositeFaceId?: string
+  thickness?: number
+  bevelWidth?: number
+  bevelSegments?: (typeof SUPPORTED_APERTURE_BEVEL_SEGMENTS_VALUES)[number]
+}
+
+/** Persist one saved face/cylinder curved-armor binding (G4 follow-up). */
+export interface BindCurvedArmorCommand {
+  type: 'bind-curved-armor'
+  binding: CurvedArmorBinding
+  manualEditPolicy?: (typeof CURVED_ARMOR_POLICY_VALUES)[number]
+}
+
+/** Reflow all persisted curved-armor bindings in one undo step (G4). */
+export interface ReflowCurvedArmorCommand {
+  type: 'reflow-curved-armor'
+  manualEditPolicy?: (typeof CURVED_ARMOR_POLICY_VALUES)[number]
+}
+
+/** Remove one binding, keeping its child transform verbatim (G4). */
+export interface DetachCurvedArmorCommand {
+  type: 'detach-curved-armor'
+  bindingId: string
+}
+
+/** Pin a basis-relative manual offset/twist on one binding (G4). */
+export interface PinCurvedArmorCommand {
+  type: 'pin-curved-armor'
+  bindingId: string
+  offset: Vec3
+  twistDegrees?: number
 }
 
 /** Patch one typed lamp by stable id (R04); preset merges under fields. */
@@ -5515,6 +5627,13 @@ export type EditCommand =
   | ModifyCameraRigCommand
   | DeleteCameraRigCommand
   | BakeCameraRigCommand
+  | BakePathConstraintsCommand
+  | ApplyArtProfileCommand
+  | CreateSupportedApertureCommand
+  | BindCurvedArmorCommand
+  | ReflowCurvedArmorCommand
+  | DetachCurvedArmorCommand
+  | PinCurvedArmorCommand
   | MakeFacePaintableCommand
   | DrawFaceShapeCommand
   | DrawFaceShapesCommand
@@ -5810,6 +5929,10 @@ export interface EditBatchSuccess {
   animationLayerDryRuns?: AnimationLayerDryRunSummary[]
   /** Bounded M06 bake receipts, one per applied `bake-animation-layers` command. */
   animationLayerBakes?: AnimationLayerBakeReceipt[]
+  /** Bounded M09 bake receipts, one per applied `bake-path-constraints` command. */
+  pathConstraintBakes?: PathConstraintBakeReceipt[]
+  /** Bounded R11 profile receipts, one per `apply-art-profile` command. */
+  artProfilePlans?: ArtProfilePlanReceipt[]
 }
 
 /** Why a batch was not applied. */
@@ -10735,15 +10858,22 @@ export type EditDslIssueCode =
   | 'invalid-lamp'
   | 'invalid-bezier-route'
   | 'invalid-path-constraint'
+  | 'path-constraint-bake-conflict'
+  | 'path-constraint-bake-budget'
   | 'invalid-camera-rig'
   | 'unknown-route'
   | 'unknown-constraint'
   | 'unknown-rig'
+  | 'invalid-supported-aperture'
+  | 'invalid-curved-armor'
+  | 'unknown-curved-armor-binding'
+  | 'duplicate-curved-armor-binding'
   | 'route-in-use'
   | 'material-in-use'
   | 'invalid-material-update'
   | 'invalid-material-appearance'
   | 'invalid-presentation'
+  | 'invalid-art-profile'
   | 'invalid-point-lights'
   | 'unknown-node'
   | 'frame-out-of-range'
@@ -11109,6 +11239,8 @@ export const EDIT_COMMAND_ALIASES: Readonly<Record<string, string>> =
     'new camera rig': 'create-camera-rig',
     'camera rig': 'create-camera-rig',
     'bake rig': 'bake-camera-rig',
+    'reflow armor': 'reflow-curved-armor',
+    'detach armor': 'detach-curved-armor',
     'set keyframe': 'set-key',
     'orbit part': 'animate-orbit',
     'make row': 'linear-array',
@@ -11160,6 +11292,12 @@ const COMMAND_REPAIR_EXAMPLES: Readonly<Record<string, string>> =
       '{"type":"create-camera-rig","rig":{"version":1,"id":"rig-1","cameraId":"cam-1","profile":"look-at","startFrame":0,"endFrame":48,"position":{"kind":"saved"},"aim":{"kind":"world","point":{"x":0,"y":0,"z":0}},"lens":{"kind":"saved"},"shift":{"kind":"saved"}}}',
     'bake-camera-rig':
       '{"type":"bake-camera-rig","rigId":"rig-1","clipId":"clip-1"}',
+    'bake-path-constraints':
+      '{"type":"bake-path-constraints","clipId":"clip-1","constraintId":"constraint-1","startFrame":0,"endFrame":48}',
+    'apply-art-profile': '{"type":"apply-art-profile","profileId":"retro-industrial","tier":"reduced"}',
+    'create-supported-aperture': '{"type":"create-supported-aperture","partId":"part-1","faceId":"part-1-face-front","mode":"recess","margin":0.2,"depth":0.3,"bevelWidth":0.05,"bevelSegments":2}',
+    'reflow-curved-armor': '{"type":"reflow-curved-armor","manualEditPolicy":"preserve"}',
+    'detach-curved-armor': '{"type":"detach-curved-armor","bindingId":"armor-1"}',
     'assign-material':
       '{"type":"assign-material","selector":{"partId":"part-1"},"materialId":"mat-1"}',
     'set-key':
@@ -11522,6 +11660,27 @@ const DELETE_CAMERA_RIG_FIELDS = DELETE_CAMERA_RIG_DECLARATION.fields.map(
   (field) => field.name,
 )
 const BAKE_CAMERA_RIG_FIELDS = BAKE_CAMERA_RIG_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const APPLY_ART_PROFILE_FIELDS = APPLY_ART_PROFILE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const BAKE_PATH_CONSTRAINTS_FIELDS = BAKE_PATH_CONSTRAINTS_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const CREATE_SUPPORTED_APERTURE_FIELDS = CREATE_SUPPORTED_APERTURE_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const BIND_CURVED_ARMOR_FIELDS = BIND_CURVED_ARMOR_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const REFLOW_CURVED_ARMOR_FIELDS = REFLOW_CURVED_ARMOR_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const DETACH_CURVED_ARMOR_FIELDS = DETACH_CURVED_ARMOR_DECLARATION.fields.map(
+  (field) => field.name,
+)
+const PIN_CURVED_ARMOR_FIELDS = PIN_CURVED_ARMOR_DECLARATION.fields.map(
   (field) => field.name,
 )
 const ANIMATE_ROTATION_FIELDS = ANIMATE_ROTATION_DECLARATION.fields.map(
@@ -15767,7 +15926,7 @@ function validateSetPresentation(
         ]
         for (const key of Object.keys(record)) {
           if (!knownContactAOFields.includes(key)) {
-            failContactAO('', `unknown field "${key}" on contact AO`)
+            failContactAO(`.${key}`, `unknown field "${key}" on contact AO`)
           }
         }
         for (const field of ['enabled', 'screenEnabled', 'contactEnabled', 'bakeEnabled']) {
@@ -18277,6 +18436,253 @@ function validateBakeCameraRig(
   if ('confirmReplace' in command && typeof command.confirmReplace !== 'boolean') {
     issues.push(
       issue('invalid-camera-rig', `${path}.confirmReplace`, commandIndex, 'confirmReplace', 'confirmReplace must be a boolean'),
+    )
+  }
+}
+
+function validateApplyArtProfile(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, APPLY_ART_PROFILE_FIELDS, path, commandIndex, issues)
+  const checkEnum = (
+    field: string,
+    values: readonly (string | number)[],
+  ): void => {
+    if (!(field in command)) return
+    const value = command[field]
+    if (typeof value !== typeof values[0] || !values.includes(value as string & number)) {
+      issues.push(
+        issue('invalid-art-profile', `${path}.${field}`, commandIndex, field, `${field} must be one of ${values.join(', ')}`),
+      )
+    }
+  }
+  checkEnum('profileId', ART_PROFILE_ID_VALUES)
+  checkEnum('tier', ART_QUALITY_TIER_VALUES)
+  checkEnum('output', ART_PROFILE_OUTPUT_VALUES)
+  if ('capabilities' in command) {
+    if (!isRecord(command.capabilities)) {
+      issues.push(
+        issue('invalid-art-profile', `${path}.capabilities`, commandIndex, 'capabilities', 'capabilities must be a JSON object'),
+      )
+    } else {
+      for (const key of Object.keys(command.capabilities)) {
+        const value = command.capabilities[key]
+        if (typeof value !== 'boolean') {
+          issues.push(
+            issue('invalid-art-profile', `${path}.capabilities.${key}`, commandIndex, 'capabilities', `capabilities.${key} must be a boolean`),
+          )
+        }
+      }
+    }
+  }
+  if ('dryRun' in command && typeof command.dryRun !== 'boolean') {
+    issues.push(
+      issue('invalid-art-profile', `${path}.dryRun`, commandIndex, 'dryRun', 'dryRun must be a boolean'),
+    )
+  }
+}
+
+function validateBakePathConstraints(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BAKE_PATH_CONSTRAINTS_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'constraintId', issues)
+  const checkNumber = (field: string, predicate: (value: number) => boolean): void => {
+    if (!(field in command)) return
+    const value = command[field]
+    if (typeof value !== 'number' || !Number.isFinite(value) || !predicate(value)) {
+      issues.push(
+        issue('invalid-path-constraint', `${path}.${field}`, commandIndex, field, `invalid ${field}`),
+      )
+    }
+  }
+  checkNumber('startFrame', (value) => Number.isSafeInteger(value) && value >= 0)
+  checkNumber('endFrame', (value) => Number.isSafeInteger(value) && value >= 0)
+  checkNumber('maxFrameStep', (value) => Number.isSafeInteger(value) && value >= 1)
+  checkNumber('maxKeys', (value) => Number.isSafeInteger(value) && value >= 2 && value <= 4096)
+  checkNumber('toleranceMeters', (value) => value > 0)
+  checkNumber('maxRotationStepDegrees', (value) => value > 0 && value <= 180)
+  if ('confirmReplace' in command && typeof command.confirmReplace !== 'boolean') {
+    issues.push(
+      issue('invalid-path-constraint', `${path}.confirmReplace`, commandIndex, 'confirmReplace', 'confirmReplace must be a boolean'),
+    )
+  }
+}
+
+function validateCreateSupportedAperture(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, CREATE_SUPPORTED_APERTURE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'partId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'faceId', issues)
+  if (!('mode' in command)) {
+    issues.push(issue('missing-field', `${path}.mode`, commandIndex, 'mode', 'missing mode'))
+  } else if (
+    typeof command.mode !== 'string' ||
+    !(SUPPORTED_APERTURE_MODE_VALUES as readonly string[]).includes(command.mode)
+  ) {
+    issues.push(
+      issue(
+        'invalid-supported-aperture',
+        `${path}.mode`,
+        commandIndex,
+        'mode',
+        `mode must be one of ${SUPPORTED_APERTURE_MODE_VALUES.join(', ')}`,
+      ),
+    )
+  }
+  for (const field of ['margin', 'depth', 'thickness', 'bevelWidth'] as const) {
+    if (!(field in command)) continue
+    const value = command[field]
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      issues.push(
+        issue('invalid-supported-aperture', `${path}.${field}`, commandIndex, field, `${field} must be a finite number`),
+      )
+    }
+  }
+  if ('oppositeFaceId' in command) {
+    validateReferenceId(command.oppositeFaceId, `${path}.oppositeFaceId`, commandIndex, 'oppositeFaceId', issues)
+  }
+  if ('bevelSegments' in command) {
+    if (
+      typeof command.bevelSegments !== 'number' ||
+      !(SUPPORTED_APERTURE_BEVEL_SEGMENTS_VALUES as readonly number[]).includes(command.bevelSegments)
+    ) {
+      issues.push(
+        issue(
+          'invalid-supported-aperture',
+          `${path}.bevelSegments`,
+          commandIndex,
+          'bevelSegments',
+          `bevelSegments must be one of ${SUPPORTED_APERTURE_BEVEL_SEGMENTS_VALUES.join(', ')}`,
+        ),
+      )
+    }
+  }
+}
+
+function validateCurvedArmorPolicy(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  if (!('manualEditPolicy' in command)) return
+  if (
+    typeof command.manualEditPolicy !== 'string' ||
+    !(CURVED_ARMOR_POLICY_VALUES as readonly string[]).includes(command.manualEditPolicy)
+  ) {
+    issues.push(
+      issue(
+        'invalid-curved-armor',
+        `${path}.manualEditPolicy`,
+        commandIndex,
+        'manualEditPolicy',
+        `manualEditPolicy must be one of ${CURVED_ARMOR_POLICY_VALUES.join(', ')}`,
+      ),
+    )
+  }
+}
+
+function validateBindCurvedArmor(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BIND_CURVED_ARMOR_FIELDS, path, commandIndex, issues)
+  validateCurvedArmorPolicy(command, path, commandIndex, issues)
+  if (!('binding' in command)) {
+    issues.push(issue('missing-field', `${path}.binding`, commandIndex, 'binding', 'missing binding'))
+    return
+  }
+  const binding = command.binding
+  if (!isRecord(binding)) {
+    issues.push(
+      issue('invalid-curved-armor', `${path}.binding`, commandIndex, 'binding', 'binding must be a JSON object record'),
+    )
+    return
+  }
+  if (binding.version !== CURVED_ARMOR_BINDING_VERSION) {
+    issues.push(
+      issue(
+        'invalid-curved-armor',
+        `${path}.binding.version`,
+        commandIndex,
+        'binding',
+        `expected curved-armor binding version ${CURVED_ARMOR_BINDING_VERSION}`,
+      ),
+    )
+  }
+  const invalid = validateCurvedArmorBinding(binding as unknown as CurvedArmorBinding)
+  if (invalid !== null) {
+    issues.push(
+      issue(
+        'invalid-curved-armor',
+        `${path}.binding.${invalid.path}`,
+        commandIndex,
+        'binding',
+        `[${invalid.code}] ${invalid.message}`,
+      ),
+    )
+  }
+}
+
+function validateReflowCurvedArmor(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, REFLOW_CURVED_ARMOR_FIELDS, path, commandIndex, issues)
+  validateCurvedArmorPolicy(command, path, commandIndex, issues)
+}
+
+function validateDetachCurvedArmor(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, DETACH_CURVED_ARMOR_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'bindingId', issues)
+}
+
+function validatePinCurvedArmor(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, PIN_CURVED_ARMOR_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'bindingId', issues)
+  const offset = command.offset
+  if (!isRecord(offset) || Object.keys(offset).some((key) => !['x', 'y', 'z'].includes(key))) {
+    issues.push(
+      issue('invalid-curved-armor', `${path}.offset`, commandIndex, 'offset', 'offset must be a finite { x, y, z } object'),
+    )
+  } else {
+    for (const axis of ['x', 'y', 'z'] as const) {
+      if (typeof offset[axis] !== 'number' || !Number.isFinite(offset[axis])) {
+        issues.push(
+          issue('invalid-curved-armor', `${path}.offset.${axis}`, commandIndex, 'offset', `offset.${axis} must be a finite number`),
+        )
+      }
+    }
+  }
+  if ('twistDegrees' in command && (typeof command.twistDegrees !== 'number' || !Number.isFinite(command.twistDegrees))) {
+    issues.push(
+      issue('invalid-curved-armor', `${path}.twistDegrees`, commandIndex, 'twistDegrees', 'twistDegrees must be a finite number'),
     )
   }
 }
@@ -28997,6 +29403,27 @@ function validateCommand(
       return
     case 'bake-camera-rig':
       validateBakeCameraRig(value, path, index, issues)
+      return
+    case 'bake-path-constraints':
+      validateBakePathConstraints(value, path, index, issues)
+      return
+    case 'apply-art-profile':
+      validateApplyArtProfile(value, path, index, issues)
+      return
+    case 'create-supported-aperture':
+      validateCreateSupportedAperture(value, path, index, issues)
+      return
+    case 'bind-curved-armor':
+      validateBindCurvedArmor(value, path, index, issues)
+      return
+    case 'reflow-curved-armor':
+      validateReflowCurvedArmor(value, path, index, issues)
+      return
+    case 'detach-curved-armor':
+      validateDetachCurvedArmor(value, path, index, issues)
+      return
+    case 'pin-curved-armor':
+      validatePinCurvedArmor(value, path, index, issues)
       return
     case 'animate-rotation':
       validateAnimateRotation(value, path, index, issues)

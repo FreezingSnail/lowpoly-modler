@@ -335,6 +335,13 @@
                     "modify-camera-rig",
                     "delete-camera-rig",
                     "bake-camera-rig",
+                    "bake-path-constraints",
+                    "apply-art-profile",
+                    "create-supported-aperture",
+                    "bind-curved-armor",
+                    "reflow-curved-armor",
+                    "detach-curved-armor",
+                    "pin-curved-armor",
                     "set-animation-layer-muted",
                     "bake-animation-layers",
                     "set-scalar-curve-handle"

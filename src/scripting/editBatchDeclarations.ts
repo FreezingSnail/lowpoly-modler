@@ -747,6 +747,7 @@ export type EditFieldSchemaKind =
   | 'nullableLocalFogVolumes'
   | 'nullableCinematicTone'
   | 'nullableSeededParticles'
+  | 'nullableContactAO'
   | 'assetOrigin'
   | 'skinRowList'
   | 'jsonRecord'
@@ -6617,7 +6618,7 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
       required: false,
       kind: 'nullableLocalFogVolumes',
       description:
-        'Complete local-fog config (R07 wiring, formatVersion 40): {enabled?, volumes 1-4 required records with unique non-empty ids (box requires center+halfExtents, sphere center+radius, standalone cone apex-or-center+direction+range; a cone bound via lightId may omit apex/direction/range), maxSamplesPerRay integer [0,8], tier marched|analytic, levels integer [2,32], orderedStrength [0,1]}; per volume density [0,4], softness [0,1], scattering [0,4], noiseScale (0,100], noiseAmount [0,1], drift [-100,100], tint bytes, radius/range (0,1000000], outerAngleDegrees [0,90). The supplied config replaces the whole set, null clears to no local fog.',
+        'Complete local-fog config (R07, format 40): {enabled?, volumes 1-4 with unique ids, maxSamplesPerRay integer [0,8], tier marched|analytic, levels integer [2,32], orderedStrength [0,1]}; box/sphere/cone volumes with bounded density, softness, scattering, noise, drift, tint and extent fields enforced at runtime. Replaces the whole set; null clears local fog.',
     },
     {
       name: 'cinematicTone',
@@ -6627,16 +6628,23 @@ export const SET_PRESENTATION_DECLARATION: EditCommandDeclaration = {
         'Complete cinematic tone record (R05 wiring, formatVersion 37): every field optional (enabled boolean, blackPoint [0,0.999], shadowFloor [0,1], exposure [0,32], shoulder [0,1], bands integer [2,32], strength [0,1], cellPx [1,16], restCellSize (0,10], anchor rest|screen, localCoupling independent|legacy); the supplied record replaces the whole profile, null clears to the legacy shading path.',
     },
     {
+      name: 'contactAO',
+      required: false,
+      kind: 'nullableContactAO',
+      description:
+        'Complete contact-AO record (R09, format 42): all fields optional; replaces the profile, null clears. Bakes are derived, not persisted.',
+    },
+    {
       name: 'seededParticles',
       required: false,
       kind: 'nullableSeededParticles',
       description:
-        'Complete seeded-particles config (R10 wiring, formatVersion 41): {enabled?, emitters 1-32 required records with unique non-empty ids, maxLiveParticles integer [0,1024], levels integer [2,32], orderedStrength [0,1]}; per emitter preset dust|exhaust|haze, shape point|sphere|box, parentId non-empty string or null, spawnRate [0,256], lifetimeSeconds [0,30], lifetimeJitter [0,0.9], velocityJitter [0,100], drag [0,20], wobbleAmplitude [0,10], wobbleFrequency [0,20], sizeJitter [0,1], peakAlpha [0,1], alphaFadeIn/alphaFadeOut [0,0.9], emissiveIntensity [0,8], softDistance [0,10], nearFadeDistance [0,100], startTimeSeconds [-1000000,1000000], startSize/endSize (0,100], radius (0,1000000], seed integer [0,4294967295], tint [r,g,b] integer bytes 0-255, finite position/velocity/acceleration vec3 (velocity/acceleration components [-1000,1000]), positive halfExtents vec3, nonzero finite rotation quaternion; the supplied config replaces the whole emitter set, null clears to no seeded particles.',
+        'Complete seeded-particles config (R10, format 41): {enabled?, emitters 1-32 with unique ids, maxLiveParticles integer [0,1024], levels integer [2,32], orderedStrength [0,1]}; emitter presets dust|exhaust|haze, shapes point|sphere|box with bounded numeric/byte/vec3/quaternion fields enforced at runtime. Replaces the whole emitter set; null clears to no seeded particles.',
     },
   ],
-  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['glow'], ['ambient'], ['directional'], ['grain'], ['directionSpace'], ['pointLights'], ['defaultCameraId'], ['outputCameraId'], ['orderedFog'], ['localFogVolumes'], ['cinematicTone'], ['seededParticles']],
+  atLeastOneOf: [['background'], ['ditheredLighting'], ['antialias'], ['outlines'], ['glow'], ['ambient'], ['directional'], ['grain'], ['directionSpace'], ['pointLights'], ['defaultCameraId'], ['outputCameraId'], ['orderedFog'], ['localFogVolumes'], ['cinematicTone'], ['seededParticles'], ['contactAO']],
   description:
-    'Patches project presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, camera-relative directionSpace, point lights, defaultCameraId startup camera, outputCameraId explicit output camera, ordered fog, local fog volumes, cinematic tone, seeded particles) in one undoable step: omitted fields preserve, explicit null clears that field to its legacy default, and clearing every field removes the presentation record. Grain, orderedFog and cinematicTone replace the whole record, pointLights replaces the whole array, and localFogVolumes and seededParticles replace the whole config. Explicit per-render options still win over saved values; malformed values reject invalid-presentation naming the field.',
+    'Patches presentation defaults (background, ditheredLighting, antialias, outlines, glow, ambient/directional lighting, grain, directionSpace, point lights, cameras, fog, tone, particles, contact AO) in one undo step: omitted preserves, null clears, clearing all removes presentation. Record fields replace wholesale. Explicit render options win; malformed values reject invalid-presentation.',
 }
 
 /**
@@ -7035,6 +7043,283 @@ export const DELETE_CAMERA_RIG_DECLARATION: EditCommandDeclaration = {
     'Removes one persisted rig record. Unknown rig ids reject unknown-rig.',
 }
 
+/** Manual-edit policies shared by curved-armor bind/reflow (G4 follow-up). */
+export const CURVED_ARMOR_POLICY_VALUES = ['preserve', 'reject', 'overwrite'] as const
+
+/** `bind-curved-armor`: persist one saved face/cylinder armor binding (G4). */
+export const BIND_CURVED_ARMOR_DECLARATION: EditCommandDeclaration = {
+  type: 'bind-curved-armor',
+  schemaName: 'bindCurvedArmor',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bind-curved-armor' },
+    {
+      name: 'binding',
+      required: true,
+      kind: 'jsonRecord',
+      description:
+        'Full CurvedArmorBinding (version 1): id, childId, supportId, kind (face|cylinder), saved anchor, clearance, offset, twistDegrees, childScale, initialTangent, optional cylinder/dependsOnBindingIds/order/strictAnchorPositions and optional explicit lastGeneratedPlacement baseline. Baseline adoption is explicit (supply lastGeneratedPlacement or manualEditPolicy "overwrite"); by default bind never moves the child and adopts no baseline.',
+    },
+    {
+      name: 'manualEditPolicy',
+      required: false,
+      kind: 'enum',
+      values: CURVED_ARMOR_POLICY_VALUES,
+      description:
+        'Default "preserve" records the binding without moving the child. "overwrite" explicitly generates and adopts the initial child placement via one reflow in the same undo step; "reject" refuses to bind when the child has an unverified placement.',
+    },
+  ],
+  description:
+    'Persists one curved-armor binding in a `curved-armor` procedural recipe with ownership and signature, in one undo step. Locked children reject part-locked; duplicate binding or child ids and over-cap counts reject atomically.',
+}
+
+/** `reflow-curved-armor`: reflow all persisted bindings, one undo (G4). */
+export const REFLOW_CURVED_ARMOR_DECLARATION: EditCommandDeclaration = {
+  type: 'reflow-curved-armor',
+  schemaName: 'reflowCurvedArmor',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'reflow-curved-armor' },
+    {
+      name: 'manualEditPolicy',
+      required: false,
+      kind: 'enum',
+      values: CURVED_ARMOR_POLICY_VALUES,
+      description:
+        'Default "preserve" keeps drifted or unverified manual placements verbatim without adopting a generated baseline; "reject" refuses on drift; "overwrite" explicitly regenerates over drift.',
+    },
+  ],
+  description:
+    'Reflows every persisted curved-armor binding against current support geometry through the shared pure planner, publishing all child transforms and recipe baselines as one undo step. Locked children reject part-locked; anchor/hit/cycle/cap failures reject atomically.',
+}
+
+/** `detach-curved-armor`: drop one binding, keeping child transform (G4). */
+export const DETACH_CURVED_ARMOR_DECLARATION: EditCommandDeclaration = {
+  type: 'detach-curved-armor',
+  schemaName: 'detachCurvedArmor',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'detach-curved-armor' },
+    {
+      name: 'bindingId',
+      required: true,
+      kind: 'referenceId',
+      description: 'Exact stored binding id to remove.',
+    },
+  ],
+  description:
+    'Detaches one curved-armor binding, keeping the child transform verbatim, and prunes its recipe when no bindings remain, in one undo step. Unknown binding ids reject unknown-curved-armor-binding; locked children reject part-locked.',
+}
+
+/** `pin-curved-armor`: pin a basis-relative manual offset (G4). */
+export const PIN_CURVED_ARMOR_DECLARATION: EditCommandDeclaration = {
+  type: 'pin-curved-armor',
+  schemaName: 'pinCurvedArmor',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'pin-curved-armor' },
+    { name: 'bindingId', required: true, kind: 'referenceId' },
+    {
+      name: 'offset',
+      required: true,
+      kind: 'vec3',
+      description: 'Signed support-basis offset in meters; y is the along-normal component.',
+    },
+    {
+      name: 'twistDegrees',
+      required: false,
+      kind: 'number',
+      description: 'Optional twist around the transported normal; defaults to the binding twist.',
+    },
+  ],
+  description:
+    'Pins a manual offset/twist on one binding through withCurvedArmorManualOffset, resetting its drift baseline so the next reflow transports the pinned edit, in one undo step.',
+}
+
+/** Supported-aperture modes (G5). */
+export const SUPPORTED_APERTURE_MODE_VALUES = ['inset', 'recess', 'passage'] as const
+/** Supported bevel profile segment counts (G5). */
+export const SUPPORTED_APERTURE_BEVEL_SEGMENTS_VALUES = [1, 2, 3] as const
+
+/** `create-supported-aperture`: cut a bounded aperture in one undo (G5). */
+export const CREATE_SUPPORTED_APERTURE_DECLARATION: EditCommandDeclaration = {
+  type: 'create-supported-aperture',
+  schemaName: 'createSupportedAperture',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'create-supported-aperture' },
+    { name: 'partId', required: true, kind: 'referenceId' },
+    { name: 'faceId', required: true, kind: 'referenceId' },
+    { name: 'mode', required: true, kind: 'enum', values: SUPPORTED_APERTURE_MODE_VALUES },
+    {
+      name: 'margin',
+      required: false,
+      kind: 'number',
+      description:
+        'Positive perpendicular inset from the patch boundary to the aperture lip ring (recess/passage only; defaults to a quarter of the patch inradius).',
+    },
+    {
+      name: 'depth',
+      required: false,
+      kind: 'number',
+      description: 'Positive recess depth along the inward normal (recess mode only).',
+    },
+    {
+      name: 'oppositeFaceId',
+      required: false,
+      kind: 'referenceId',
+      description: 'Explicit parallel opposite face for a closed-mesh passage (mutually exclusive with thickness).',
+    },
+    {
+      name: 'thickness',
+      required: false,
+      kind: 'number',
+      description: 'Positive synthesized rear-loop thickness for a panel passage (mutually exclusive with oppositeFaceId).',
+    },
+    {
+      name: 'bevelWidth',
+      required: false,
+      kind: 'number',
+      minimum: 0,
+      description: 'In-plane and along-normal beveled-lip width (0 = sharp lip).',
+    },
+    {
+      name: 'bevelSegments',
+      required: false,
+      kind: 'enum',
+      values: SUPPORTED_APERTURE_BEVEL_SEGMENTS_VALUES,
+      description: 'Lip profile segments (1-3), used when bevelWidth > 0.',
+    },
+  ],
+  description:
+    'Cuts a single strictly convex planar face with a paint-preserving inset, a capped beveled recess, or a matched-loop passage (no hidden cap) through the G5 pure planner. Validates manifold/winding/clearance/sightlines and locked/hidden/skinned state before publication; one undo step.',
+}
+
+/** R11 art-profile library ids, tiers and output kinds (3.28). */
+export const ART_PROFILE_ID_VALUES = [
+  'deep-space',
+  'low-light-survival',
+  'retro-industrial',
+  'high-contrast-pixel',
+  'cinematic-low-poly',
+] as const
+export const ART_QUALITY_TIER_VALUES = ['full', 'reduced', 'minimal'] as const
+export const ART_PROFILE_OUTPUT_VALUES = ['interactive', 'final', 'offline'] as const
+
+/** `apply-art-profile`: apply one versioned presentation profile (R11). */
+export const APPLY_ART_PROFILE_DECLARATION: EditCommandDeclaration = {
+  type: 'apply-art-profile',
+  schemaName: 'applyArtProfile',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'apply-art-profile' },
+    {
+      name: 'profileId',
+      required: false,
+      kind: 'enum',
+      values: ART_PROFILE_ID_VALUES,
+      description:
+        'Shipped profile id; omitted performs the explicit legacy bypass (byte-identical document).',
+    },
+    {
+      name: 'tier',
+      required: false,
+      kind: 'enum',
+      values: ART_QUALITY_TIER_VALUES,
+      description: 'Requested quality tier (default full).',
+    },
+    {
+      name: 'output',
+      required: false,
+      kind: 'enum',
+      values: ART_PROFILE_OUTPUT_VALUES,
+      description:
+        'Output kind (default interactive). final/offline refuse any tier downgrade instead of silently substituting.',
+    },
+    {
+      name: 'capabilities',
+      required: false,
+      kind: 'jsonRecord',
+      description:
+        'Optional host capability overrides (marchedLocalFog, localFogShafts, particleSoftDepth, contactAOScreen, glow).',
+    },
+    {
+      name: 'dryRun',
+      required: false,
+      kind: 'boolean',
+      description:
+        'True plans only, returning the bounded diff/diagnostics receipt on artProfilePlans without mutating or creating an undo entry.',
+    },
+  ],
+  description:
+    'Applies one versioned art profile as a single presentation patch through the pure R11 planner, with inspectable diff, inverse patch and quality-tier downgrade diagnostics. final/offline output refuses any downgrade (art-profile-final-tier-unsupported); legacy bypass returns the input document unchanged. One undo step.',
+}
+
+/** `bake-path-constraints`: bake one persisted path constraint to pose keys (1.19). */
+export const BAKE_PATH_CONSTRAINTS_DECLARATION: EditCommandDeclaration = {
+  type: 'bake-path-constraints',
+  schemaName: 'bakePathConstraints',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bake-path-constraints' },
+    {
+      name: 'clipId',
+      required: true,
+      kind: 'referenceId',
+      description: 'Clip to bake into; unknown clips reject unknown-clip.',
+    },
+    {
+      name: 'constraintId',
+      required: true,
+      kind: 'referenceId',
+      description: 'Exact stored PathConstraintRecord id to bake; unknown constraints reject unknown-constraint.',
+    },
+    {
+      name: 'startFrame',
+      required: false,
+      kind: 'integer',
+      minimum: 0,
+      description: 'Inclusive bake start frame; defaults to the constraint pathStartFrame or 0.',
+    },
+    {
+      name: 'endFrame',
+      required: false,
+      kind: 'integer',
+      minimum: 0,
+      description: 'Inclusive bake end frame; defaults to the clip endFrame.',
+    },
+    {
+      name: 'confirmReplace',
+      required: false,
+      kind: 'boolean',
+      description:
+        'Confirm replacing existing pose keys inside the bake range on the constrained subject track (the refusal names their frames). Keys outside the range are always preserved.',
+    },
+    {
+      name: 'toleranceMeters',
+      required: false,
+      kind: 'number',
+      description: 'Positive adaptive positional deviation tolerance in meters (default 0.01).',
+    },
+    {
+      name: 'maxFrameStep',
+      required: false,
+      kind: 'integer',
+      minimum: 1,
+      description: 'Max frame gap between baked keys (default 24).',
+    },
+    {
+      name: 'maxRotationStepDegrees',
+      required: false,
+      kind: 'number',
+      description: 'Max adjacent key rotation in degrees (default 45, <= 180).',
+    },
+    {
+      name: 'maxKeys',
+      required: false,
+      kind: 'integer',
+      minimum: 2,
+      maximum: 4096,
+      description: 'Per-subject baked key budget (default 512, cap 4096); exceeding it refuses the whole bake.',
+    },
+  ],
+  description:
+    'Bakes one persisted path constraint over an inclusive frame range into ordinary editable pose keys through the shared path-constraint evaluator and one-undo applier. Existing in-range keys require confirmReplace:true; out-of-range keys are preserved. Baked residuals (maxDeviationMeters, maxRotationStepDegrees, evaluatedFrames, keyFrames) ride pathConstraintBakes. The constraint and route records are retained unchanged.',
+}
+
 /** `bake-camera-rig`: bake one rig to ordinary camera keys, one undo (R1). */
 export const BAKE_CAMERA_RIG_DECLARATION: EditCommandDeclaration = {
   type: 'bake-camera-rig',
@@ -7345,6 +7630,13 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   MODIFY_CAMERA_RIG_DECLARATION,
   DELETE_CAMERA_RIG_DECLARATION,
   BAKE_CAMERA_RIG_DECLARATION,
+  BAKE_PATH_CONSTRAINTS_DECLARATION,
+  APPLY_ART_PROFILE_DECLARATION,
+  CREATE_SUPPORTED_APERTURE_DECLARATION,
+  BIND_CURVED_ARMOR_DECLARATION,
+  REFLOW_CURVED_ARMOR_DECLARATION,
+  DETACH_CURVED_ARMOR_DECLARATION,
+  PIN_CURVED_ARMOR_DECLARATION,
   SET_ANIMATION_LAYER_MUTED_DECLARATION,
   BAKE_ANIMATION_LAYERS_DECLARATION,
   SET_SCALAR_CURVE_HANDLE_DECLARATION,
@@ -8015,6 +8307,34 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'bake-camera-rig',
     rule: 'rigId must name a persisted rig (unknown-rig); clipId defaults to the rig clipId scope and unknown clips reject unknown-clip (an unscoped rig without clipId rejects unknown-clip). The bake plans through the shared rig planner against the working document (routes/constraints from the document collections): locked cameras and over-budget bakes reject invalid-camera-rig with the planner code in the message; existing keys inside the range require confirmReplace:true. The rig record is retained; baked keys are ordinary editable camera keys. One undo step.',
+  },
+  {
+    command: 'apply-art-profile',
+    rule: 'profileId (omitted = legacy bypass), tier (full|reduced|minimal), output (interactive|final|offline), optional capabilities JSON object and dryRun boolean are checked at shape validation (invalid-art-profile). On apply, planArtProfile validates the profile version/diff and resolves quality-tier downgrades; final/offline output refuses any downgrade with art-profile-final-tier-unsupported rather than silently substituting. Interactive downgrades report named diagnostics and apply the adapted patch as one undo step; dryRun:true returns a bounded receipt on artProfilePlans without mutating or adding a history entry.',
+  },
+  {
+    command: 'bake-path-constraints',
+    rule: 'clipId and constraintId are exact stored ids (unknown-clip / unknown-constraint). Inclusive startFrame/endFrame default to the constraint pathStartFrame (or 0) and clip endFrame; endFrame must exceed startFrame (invalid-frame). confirmReplace is required when the constrained subject track has keys inside the range (path-constraint-bake-conflict naming their frames); keys outside the range are always preserved by the merge policy. toleranceMeters > 0, maxFrameStep >= 1, 0 < maxRotationStepDegrees <= 180 and 2 <= maxKeys <= 4096 bound the adaptive bake; exceeding the key budget rejects path-constraint-bake-budget with the planner code preserved in the message. Residuals and key counts ride pathConstraintBakes; one undo step, constraint/route sources retained.',
+  },
+  {
+    command: 'create-supported-aperture',
+    rule: 'partId, faceId and mode (inset|recess|passage) are required; optional positive margin/depth/thickness, non-negative bevelWidth, bevelSegments 1-3, and oppositeFaceId for closed passages (invalid-supported-aperture at shape validation). On apply, the G5 pure planner preflights locked/hidden/skinned parts and source/opposite paint locks (mapped to part-locked / unsupported-patch / invalid-supported-aperture), seam crossing, unsafe bevel widths, clearance, sightlines and candidate manifold/winding; all 30 SupportedApertureError codes map to stable DSL codes with the planner code preserved in the message. The cut is ordinary editable mesh (no procedural recipe); inset mode delegates to insetFaceWithPaint with allocations: [] and does not run recess/passage classifyComponent. One undo step.',
+  },
+  {
+    command: 'bind-curved-armor',
+    rule: 'binding is a full CurvedArmorBinding JSON object (version 1, invalid-curved-armor at shape validation); manualEditPolicy is preserve (default), reject or overwrite. On apply, support/child existence (unknown-node), locked child (part-locked), duplicate binding/child ids (duplicate-curved-armor-binding) and the 256-binding cap (invalid-curved-armor) are preflighted before publication. Baseline adoption is explicit through binding.lastGeneratedPlacement or manualEditPolicy "overwrite"; default bind never moves the child or fabricates a baseline. The binding is persisted in a curved-armor procedural recipe with ownership and 16-hex signature; one undo step.',
+  },
+  {
+    command: 'reflow-curved-armor',
+    rule: 'manualEditPolicy is preserve (default), reject or overwrite (invalid-curved-armor at shape validation). Plans every persisted curved-armor binding through the shared pure planner against working support geometry and child placements; locked children reject part-locked, and planner rejections (anchor-changed, missing-hit, back-facing-hit, manual-edit-conflict, binding-cycle, unsafe-painted-topology, output-cap-exceeded, singular/mirrored/shear transforms) reject invalid-curved-armor with the planner code in the message. Publishes child transforms and updated recipe baselines/signatures as one undo step.',
+  },
+  {
+    command: 'detach-curved-armor',
+    rule: 'bindingId must name an existing persisted curved-armor binding (unknown-curved-armor-binding); locked children reject part-locked. Detaches via the pure detach helper (keeping the child transform verbatim), removes the binding and prunes its recipe when empty, one undo step.',
+  },
+  {
+    command: 'pin-curved-armor',
+    rule: 'bindingId must name an existing persisted curved-armor binding (unknown-curved-armor-binding); offset is a finite vec3, optional twistDegrees a finite number (invalid-curved-armor at shape validation), and locked children reject part-locked. Applies withCurvedArmorManualOffset, resetting the drift baseline and marking manualPinAwaitingReflow, one undo step.',
   },
   {
     command: 'remap-clip-time',
@@ -9100,6 +9420,33 @@ function seededParticlesSchema(): Record<string, unknown> {
   }
 }
 
+/** Complete contact-AO record schema (R09, formatVersion 42). */
+function contactAOSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      enabled: { type: 'boolean' },
+      screenEnabled: { type: 'boolean' },
+      contactEnabled: { type: 'boolean' },
+      bakeEnabled: { type: 'boolean' },
+      radiusMeters: { type: 'number', exclusiveMinimum: 0, maximum: 5 },
+      contactRadiusMeters: { type: 'number', exclusiveMinimum: 0, maximum: 2 },
+      aoStrength: { type: 'number', minimum: 0, maximum: 1 },
+      ambientStrength: { type: 'number', minimum: 0, maximum: 1 },
+      creviceStrength: { type: 'number', minimum: 0, maximum: 1 },
+      contactStrength: { type: 'number', minimum: 0, maximum: 1 },
+      horizonBias: { type: 'number', minimum: 0, maximum: 0.9 },
+      contactSoftness: { type: 'number', exclusiveMinimum: 0, maximum: 1 },
+      edgeToleranceMeters: { type: 'number', minimum: 0, maximum: 2 },
+      edgeSlopeAllowance: { type: 'number', minimum: 0, maximum: 20 },
+      directionCount: { type: 'integer', minimum: 4, maximum: 16 },
+      stepsPerDirection: { type: 'integer', minimum: 1, maximum: 8 },
+      resolutionScale: { type: 'number', minimum: 0.1, maximum: 1 },
+    },
+  }
+}
+
 /** Bounded distinct lane-id list schema used by `remap-clip-time` fields. */
 function timeRemapLaneIdListSchema(): Record<string, unknown> {
   return {
@@ -9428,6 +9775,9 @@ function fieldSchema(field: EditFieldDeclaration): Record<string, unknown> {
         break
       case 'nullableSeededParticles':
         schema = { oneOf: [seededParticlesSchema(), { type: 'null' }] }
+        break
+      case 'nullableContactAO':
+        schema = { oneOf: [contactAOSchema(), { type: 'null' }] }
         break
       case 'nullableBackground':
         schema = {

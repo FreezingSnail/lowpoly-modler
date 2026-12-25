@@ -56,6 +56,8 @@ import type {
   EditCommand,
   EditDslIssue,
   EditDslIssueCode,
+  PathConstraintBakeReceipt,
+  ArtProfilePlanReceipt,
   RecolorFacesCommand,
   FacePaintInspectionResult,
   SheetLayoutInspectionResult,
@@ -457,6 +459,7 @@ import {
   type PairedControlSurfacesRecipeParamsNormalized,
 } from '../editor/procedural/pairedControlSurfaceRecipe'
 import {
+  CURVED_ARMOR_RECIPE_VERSION,
   PAIRED_CONTROL_SURFACES_RECIPE_VERSION,
   type CurvedArmorRecipeRecord,
   type PairedControlSurfaceSide,
@@ -552,10 +555,16 @@ import {
   type ConformTriangle,
 } from '../editor/procedural/conformPart'
 import {
+  CURVED_ARMOR_BINDING_VERSION,
+  MAX_CURVED_ARMOR_BINDINGS_PER_REFLOW,
   CurvedArmorError,
+  detachCurvedArmorBinding,
   planCurvedArmorReflow,
   preflightCurvedArmorReflow,
+  validateCurvedArmorBinding,
+  withCurvedArmorManualOffset,
   type ArmorAffine,
+  type ArmorVec3,
   type ArmorChildPlacement,
   type ArmorSupportSnapshot,
   type CurvedArmorBinding,
@@ -564,6 +573,18 @@ import {
   type CurvedArmorReflowInput,
   type CurvedArmorReflowPlan,
 } from '../editor/procedural/curvedArmorBinding'
+import { fnv1a64Hex } from '../editor/procedural/annularRecipe'
+import {
+  SupportedApertureError,
+  applySupportedAperture,
+  type SupportedApertureSpec,
+} from '../editor/procedural/supportedApertures'
+import {
+  planArtProfile,
+  type ArtProfileHostCapabilities,
+  type ArtProfileOutputKind,
+  type ArtQualityTier,
+} from '../viewport/artProfiles'
 import {
   BridgeLoopsError,
   countBridgeLoops,
@@ -793,6 +814,7 @@ import {
   normalizeQuaternion as normalizePoseQuaternion,
   resolveCameraTracks,
   resolveClipTracks,
+  sampleClipPose,
   sampleSavedCamera,
 } from '../editor/animationPose'
 import {
@@ -807,6 +829,8 @@ import {
 import { normalizeBezierPathRecord } from '../editor/bezierRoutes'
 import {
   PathConstraintError,
+  applyBakedPathConstraintKeys,
+  bakePathConstraintsToPoseKeys,
   normalizePathConstraintRecord,
   preflightPathConstraints,
   type PathConstraintRecord,
@@ -1829,6 +1853,10 @@ interface PlannedBatch {
   animationLayerDryRuns: AnimationLayerDryRunSummary[]
   /** Bounded M06 applied-bake receipts, in command order. */
   animationLayerBakes: AnimationLayerBakeReceipt[]
+  /** Bounded M09 path-constraint bake receipts, in command order. */
+  pathConstraintBakes: PathConstraintBakeReceipt[]
+  /** Bounded R11 art-profile plan receipts, in command order. */
+  artProfilePlans: ArtProfilePlanReceipt[]
 }
 
 /** Insertion-ordered ID sets accumulated while planning one batch. */
@@ -1851,6 +1879,10 @@ interface MutableAffected {
   animationLayerDryRuns: AnimationLayerDryRunSummary[]
   /** Bounded bake receipts recorded by applied `bake-animation-layers`. */
   animationLayerBakes: AnimationLayerBakeReceipt[]
+  /** Bounded M09 bake receipts recorded by applied `bake-path-constraints`. */
+  pathConstraintBakes: PathConstraintBakeReceipt[]
+  /** Bounded R11 art-profile receipts recorded by `apply-art-profile`. */
+  artProfilePlans: ArtProfilePlanReceipt[]
   vertexIds: Set<string>
   sharedRigChanged: boolean
   paletteSkips?: { mapped: number; materialBound: number; alpha: number; missingSource: number }
@@ -1921,6 +1953,13 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'modify-camera-rig',
   'delete-camera-rig',
   'bake-camera-rig',
+  'bake-path-constraints',
+  'apply-art-profile',
+  'create-supported-aperture',
+  'bind-curved-armor',
+  'reflow-curved-armor',
+  'detach-curved-armor',
+  'pin-curved-armor',
   'make-face-paintable',
   'draw-face-shape',
   'draw-height-shape',
@@ -24684,6 +24723,328 @@ function applyBakeCameraRig(
   }
 }
 
+function curvedArmorFail(
+  error: CurvedArmorError,
+  commandPath: string,
+  index: number,
+  field: string,
+): never {
+  const code: EditDslIssueCode =
+    error.code === 'missing-support' || error.code === 'missing-child'
+      ? 'unknown-node'
+      : error.code === 'duplicate-binding'
+        ? 'duplicate-curved-armor-binding'
+        : error.code === 'unknown-binding'
+          ? 'unknown-curved-armor-binding'
+          : error.code === 'locked-part'
+            ? 'part-locked'
+            : 'invalid-curved-armor'
+  fail(issue(code, `${commandPath}.${field}`, index, field, `[${error.code}] ${error.message}`))
+}
+
+function applyApplyArtProfile(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'apply-art-profile' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const plan = planArtProfile(
+    working,
+    command.profileId ?? null,
+    {
+      ...(command.tier === undefined ? {} : { tier: command.tier as ArtQualityTier }),
+      ...(command.output === undefined ? {} : { output: command.output as ArtProfileOutputKind }),
+      ...(command.capabilities === undefined
+        ? {}
+        : { capabilities: command.capabilities as ArtProfileHostCapabilities }),
+    },
+  )
+  if (!plan.ok) {
+    fail(
+      issue(
+        'invalid-art-profile',
+        `${commandPath}.profileId`,
+        index,
+        'profileId',
+        plan.refusals.join('; '),
+      ),
+    )
+  }
+  const applied = command.dryRun !== true
+  const next = applied ? (plan.nextDocument ?? working) : working
+  if (affected.artProfilePlans.length < 64) {
+    affected.artProfilePlans.push({
+      profileId: plan.profileId,
+      profileVersion: plan.profileVersion,
+      requestedTier: plan.requestedTier,
+      effectiveTier: plan.effectiveTier,
+      output: plan.output,
+      diffFields: plan.diff.map((entry) => entry.field),
+      downgrades: plan.downgrades.map((entry) => `${entry.diagnostic} (${entry.source}): ${entry.detail}`),
+      diagnostics: [...plan.diagnostics],
+      applied,
+      dryRun: command.dryRun === true,
+    })
+  }
+  return next
+}
+
+function applyBakePathConstraints(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bake-path-constraints' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const clip = working.clips.find((entry) => entry.id === command.clipId)
+  if (clip === undefined) {
+    fail(issue('unknown-clip', `${commandPath}.clipId`, index, 'clipId', `unknown clip "${command.clipId}"`))
+  }
+  const constraint = (working.pathConstraints ?? []).find((entry) => entry.id === command.constraintId)
+  if (constraint === undefined) {
+    fail(issue('unknown-constraint', `${commandPath}.constraintId`, index, 'constraintId', `unknown path constraint "${command.constraintId}"`))
+  }
+  const startFrame = command.startFrame ?? constraint.pathStartFrame ?? 0
+  const endFrame = command.endFrame ?? clip!.endFrame
+  if (
+    !Number.isSafeInteger(startFrame) || startFrame < 0 ||
+    !Number.isSafeInteger(endFrame) || endFrame <= startFrame ||
+    endFrame > clip!.endFrame
+  ) {
+    fail(
+      issue('invalid-frame', `${commandPath}.endFrame`, index, 'endFrame', `bake range ${startFrame}-${endFrame} must be non-negative integer frames inside clip "${clip!.id}" ending at ${clip!.endFrame}`),
+    )
+  }
+  if (constraint.clipId !== undefined && constraint.clipId !== clip!.id) {
+    fail(
+      issue('invalid-path-constraint', `${commandPath}.constraintId`, index, 'constraintId', `constraint "${constraint.id}" is scoped to clip "${constraint.clipId}"`),
+    )
+  }
+  const subjectId = constraint.subjectId
+  const originalTrack = clip!.tracks.find((track) => track.nodeId === subjectId)
+  const inRange = (originalTrack?.keys ?? []).filter((key) => key.frame >= startFrame && key.frame <= endFrame)
+  if (inRange.length > 0 && command.confirmReplace !== true) {
+    const frames = inRange.slice(0, 64).map((key) => key.frame).join(', ')
+    fail(
+      issue(
+        'path-constraint-bake-conflict',
+        `${commandPath}.confirmReplace`,
+        index,
+        'confirmReplace',
+        `baking constraint "${constraint.id}" would replace ${inRange.length} existing key(s) at frame(s) ${frames} on "${subjectId}" in range ${startFrame}-${endFrame}; confirmReplace:true is required (keys outside the range are preserved)`,
+      ),
+    )
+  }
+  try {
+    preflightPathConstraints([constraint], working, working.bezierRoutes ?? [])
+    const baked = bakePathConstraintsToPoseKeys({
+      document: working,
+      constraints: [constraint],
+      routes: working.bezierRoutes ?? [],
+      sampleBasePoses: (frame) => sampleClipPose(resolveClipTracks(working, clip!), frame),
+      startFrame,
+      endFrame,
+      timingEndFrame: clip!.endFrame,
+      ...(clip!.fps === undefined ? {} : { fps: clip!.fps }),
+      ...(clip!.cameraCuts === undefined ? {} : { cutFrames: clip!.cameraCuts.map((cut) => cut.frame) }),
+      ...(command.toleranceMeters === undefined ? {} : { toleranceMeters: command.toleranceMeters }),
+      ...(command.maxFrameStep === undefined ? {} : { maxFrameStep: command.maxFrameStep }),
+      ...(command.maxRotationStepDegrees === undefined ? {} : { maxRotationStepDegrees: command.maxRotationStepDegrees }),
+      ...(command.maxKeys === undefined ? {} : { maxKeys: command.maxKeys }),
+    })
+    // applyBakedPathConstraintKeys replaces each subject track wholesale.
+    // Merge back keys outside the bake range so only confirmed in-range
+    // keys are ever overwritten (no silent clobber).
+    let next = applyBakedPathConstraintKeys(working, clip!.id, baked)
+    if (originalTrack !== undefined && originalTrack.keys.some((key) => key.frame < startFrame || key.frame > endFrame)) {
+      const surviving = originalTrack.keys.filter((key) => key.frame < startFrame || key.frame > endFrame)
+      next = {
+        ...next,
+        clips: next.clips.map((candidate) =>
+          candidate.id !== clip!.id
+            ? candidate
+            : {
+                ...candidate,
+                tracks: candidate.tracks.map((track) =>
+                  track.nodeId !== subjectId
+                    ? track
+                    : {
+                        nodeId: subjectId,
+                        keys: [...track.keys, ...surviving].sort((a, b) => a.frame - b.frame),
+                      },
+                ),
+              },
+        ),
+      }
+    }
+    recordAffected(affected, 'constraint', constraint.id)
+    recordAffected(affected, 'clip', clip!.id)
+    recordAffected(affected, 'part', subjectId)
+    if (affected.pathConstraintBakes.length < 64) {
+      const receipt: PathConstraintBakeReceipt = {
+        clipId: clip!.id,
+        constraintId: constraint.id,
+        subjectId,
+        startFrame,
+        endFrame,
+        keyCount: baked.keyFrames.length,
+        keyFrames: [...baked.keyFrames],
+        maxDeviationMeters: baked.maxDeviationMeters,
+        maxRotationStepDegrees: baked.maxRotationStepDegrees,
+        evaluatedFrames: baked.evaluatedFrames,
+        replacedFrames: inRange.slice(0, 64).map((key) => key.frame),
+      }
+      affected.pathConstraintBakes.push(receipt)
+    }
+    return next
+  } catch (error) {
+    if (error instanceof PathConstraintError) {
+      const code: EditDslIssueCode =
+        error.code === 'BAKE_BUDGET_EXCEEDED'
+          ? 'path-constraint-bake-budget'
+          : error.code === 'INVALID_FRAME'
+            ? 'invalid-frame'
+            : 'invalid-path-constraint'
+      fail(issue(code, `${commandPath}.constraintId`, index, 'constraintId', `[${error.code}] ${error.message}`))
+    }
+    throw error
+  }
+}
+
+function applyCreateSupportedAperture(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'create-supported-aperture' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const spec: SupportedApertureSpec = {
+    partId: command.partId,
+    faceId: command.faceId,
+    mode: command.mode,
+    ...(command.margin === undefined ? {} : { margin: command.margin }),
+    ...(command.depth === undefined ? {} : { depth: command.depth }),
+    ...(command.oppositeFaceId === undefined ? {} : { oppositeFaceId: command.oppositeFaceId }),
+    ...(command.thickness === undefined ? {} : { thickness: command.thickness }),
+    ...(command.bevelWidth === undefined ? {} : { bevelWidth: command.bevelWidth }),
+    ...(command.bevelSegments === undefined ? {} : { bevelSegments: command.bevelSegments }),
+  }
+  try {
+    const result = applySupportedAperture(working, spec, { viewState })
+    recordAffected(affected, 'part', command.partId)
+    for (const faceId of result.transaction.affectedFaceIds) {
+      recordAffected(affected, 'face', faceId)
+    }
+    return result.document
+  } catch (error) {
+    if (error instanceof SupportedApertureError) {
+      const code: EditDslIssueCode =
+        error.code === 'unknown-part' || error.code === 'unknown-face'
+          ? 'unknown-node'
+          : error.code === 'locked-part'
+            ? 'part-locked'
+            : 'invalid-supported-aperture'
+      fail(issue(code, `${commandPath}.${error.path}`, index, error.path, `[${error.code}] ${error.message}`))
+    }
+    throw error
+  }
+}
+
+function applyBindCurvedArmor(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bind-curved-armor' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  try {
+    const next = bindCurvedArmorBindingForDocument(working, command.binding, {
+      ...(command.manualEditPolicy === undefined ? {} : { manualEditPolicy: command.manualEditPolicy }),
+      viewState,
+    })
+    recordAffected(affected, 'part', command.binding.supportId)
+    recordAffected(affected, 'part', command.binding.childId)
+    return next
+  } catch (error) {
+    if (error instanceof CurvedArmorError) curvedArmorFail(error, commandPath, index, 'binding')
+    throw error
+  }
+}
+
+function applyReflowCurvedArmor(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'reflow-curved-armor' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  try {
+    const { plan, document } = planCurvedArmorReflowForDocument(working, {
+      ...(command.manualEditPolicy === undefined ? {} : { manualEditPolicy: command.manualEditPolicy }),
+      viewState,
+    })
+    for (const childId of plan.transaction.affectedChildIds) {
+      recordAffected(affected, 'part', childId)
+    }
+    return document
+  } catch (error) {
+    if (error instanceof CurvedArmorError) curvedArmorFail(error, commandPath, index, 'manualEditPolicy')
+    throw error
+  }
+}
+
+function applyDetachCurvedArmor(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'detach-curved-armor' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  try {
+    const next = detachCurvedArmorBindingForDocument(working, command.bindingId, { viewState })
+    const childId = curvedArmorBindingsFromDocument(working).find(
+      (binding) => binding.id === command.bindingId,
+    )?.childId
+    if (childId !== undefined) recordAffected(affected, 'part', childId)
+    return next
+  } catch (error) {
+    if (error instanceof CurvedArmorError) curvedArmorFail(error, commandPath, index, 'bindingId')
+    throw error
+  }
+}
+
+function applyPinCurvedArmor(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'pin-curved-armor' }>,
+  index: number,
+  viewState: PartViewState,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  try {
+    const next = pinCurvedArmorManualOffsetForDocument(
+      working,
+      command.bindingId,
+      command.offset,
+      command.twistDegrees,
+      { viewState },
+    )
+    const childId = curvedArmorBindingsFromDocument(working).find(
+      (binding) => binding.id === command.bindingId,
+    )?.childId
+    if (childId !== undefined) recordAffected(affected, 'part', childId)
+    return next
+  } catch (error) {
+    if (error instanceof CurvedArmorError) curvedArmorFail(error, commandPath, index, 'bindingId')
+    throw error
+  }
+}
+
 /** Bounded sampled readback of typed lamps (R04 `lamps` query). */
 function inspectLamps(
   document: ProjectDocument,
@@ -28637,6 +28998,8 @@ function applyConformPart(
 /** Options shared by the document-level curved-armor helpers. */
 export interface CurvedArmorDocumentReflowOptions {
   manualEditPolicy?: CurvedArmorManualEditPolicy
+  /** When supplied, locked children reject before any transform publishes. */
+  viewState?: PartViewState
 }
 
 function armorAffineFromMatrix4(matrix: THREE.Matrix4): ArmorAffine {
@@ -28649,6 +29012,75 @@ function armorAffineFromMatrix4(matrix: THREE.Matrix4): ArmorAffine {
 
 function armorMissing(code: string, path: string, message: string, bindingId?: string): never {
   throw new CurvedArmorError({ code, path, message }, bindingId)
+}
+
+/**
+ * Reject any locked bound child before a curved-armor document helper
+ * publishes child transforms or recipe baselines. The pure planner has no
+ * view state; the document/session apply path owns lock enforcement.
+ */
+function requireCurvedArmorChildrenUnlocked(
+  document: ProjectDocument,
+  childIds: readonly string[],
+  viewState: PartViewState | undefined,
+  bindingId?: string,
+): void {
+  if (viewState === undefined) return
+  for (const childId of childIds) {
+    const block = partLockedBlock(document, childId, viewState)
+    if (block !== null) {
+      armorMissing(
+        'locked-part',
+        'childId',
+        `[${block.kind}] ${block.message}`,
+        bindingId,
+      )
+    }
+  }
+}
+
+/** Deterministic 16-hex recipe signature for a saved binding set. */
+function curvedArmorRecipeSignature(bindings: readonly CurvedArmorBinding[]): string {
+  return fnv1a64Hex(
+    JSON.stringify({
+      version: CURVED_ARMOR_BINDING_VERSION,
+      bindings: bindings.map((binding) => ({
+        id: binding.id,
+        childId: binding.childId,
+        supportId: binding.supportId,
+        kind: binding.kind,
+        clearance: binding.clearance,
+        offset: binding.offset,
+        twistDegrees: binding.twistDegrees,
+        hasBaseline: binding.lastGeneratedPlacement !== undefined,
+      })),
+    }),
+  )
+}
+
+function withCurvedArmorRecipeBindings(
+  document: ProjectDocument,
+  recipeIndex: number,
+  bindings: CurvedArmorBinding[],
+): ProjectDocument {
+  const recipes = [...(document.recipes ?? [])]
+  if (bindings.length === 0) {
+    if (recipeIndex >= 0) recipes.splice(recipeIndex, 1)
+  } else {
+    const nextRecipe: CurvedArmorRecipeRecord = {
+      kind: 'curved-armor',
+      version: CURVED_ARMOR_RECIPE_VERSION,
+      params: { bindings },
+      ownership: {
+        supportIds: [...new Set(bindings.map((binding) => binding.supportId))].sort(),
+        childIds: bindings.map((binding) => binding.childId),
+      },
+      signature: curvedArmorRecipeSignature(bindings),
+    }
+    if (recipeIndex === -1) recipes.push(nextRecipe)
+    else recipes[recipeIndex] = nextRecipe
+  }
+  return { ...document, ...(recipes.length === 0 ? { recipes: [] } : { recipes }) }
 }
 
 /**
@@ -28827,6 +29259,11 @@ export function planCurvedArmorReflowForDocument(
   options: CurvedArmorDocumentReflowOptions = {},
 ): { plan: CurvedArmorReflowPlan; document: ProjectDocument } {
   const input = buildCurvedArmorReflowInput(document, options)
+  requireCurvedArmorChildrenUnlocked(
+    document,
+    input.bindings.map((binding) => binding.childId),
+    options.viewState,
+  )
   const plan = planCurvedArmorReflow(input)
   return { plan, document: curvedArmorDocumentAfterPlan(document, plan) }
 }
@@ -28842,6 +29279,11 @@ export function preflightCurvedArmorReflowForDocument(
 ): CurvedArmorPreflightResult {
   try {
     const input = buildCurvedArmorReflowInput(document, options)
+    requireCurvedArmorChildrenUnlocked(
+      document,
+      input.bindings.map((binding) => binding.childId),
+      options.viewState,
+    )
     return preflightCurvedArmorReflow(input)
   } catch (error) {
     if (error instanceof CurvedArmorError) {
@@ -28873,6 +29315,169 @@ export function applyCurvedArmorReflow(
   const { plan, document: next } = planCurvedArmorReflowForDocument(session.document, options)
   session.apply(() => next, plan.transaction.undoLabel)
   return plan
+}
+
+/** Build one bound child's current placement for detach identity checks. */
+function curvedArmorCurrentChildPlacement(
+  document: ProjectDocument,
+  binding: CurvedArmorBinding,
+): ArmorChildPlacement {
+  const child = document.parts.find((candidate) => candidate.id === binding.childId)
+  if (child === undefined) {
+    armorMissing(
+      'missing-child',
+      'childId',
+      `bound child part "${binding.childId}" is missing from the document`,
+      binding.id,
+    )
+  }
+  const baseline = binding.lastGeneratedPlacement
+  return {
+    childId: binding.childId,
+    bindingId: binding.id,
+    position: { ...child!.position },
+    rotation: { ...child!.rotation },
+    scale: { ...child!.scale },
+    supportPoint: baseline ? { ...baseline.supportPoint } : { ...child!.position },
+    worldPoint: baseline ? { ...baseline.worldPoint } : { ...child!.position },
+    tangent: baseline ? { ...baseline.tangent } : { x: 1, y: 0, z: 0 },
+    normal: baseline ? { ...baseline.normal } : { x: 0, y: 1, z: 0 },
+    bitangent: baseline ? { ...baseline.bitangent } : { x: 0, y: 0, z: 1 },
+    facetId: baseline?.facetId ?? '',
+    clearance: baseline?.clearance ?? binding.clearance + binding.offset.y,
+    ...(baseline?.thetaUnwrapped === undefined ? {} : { thetaUnwrapped: baseline.thetaUnwrapped }),
+  }
+}
+
+/**
+ * Persist one saved curved-armor binding in a `curved-armor` recipe with
+ * ownership and signature. Baseline adoption is explicit: the caller either
+ * supplies `binding.lastGeneratedPlacement` or requests
+ * `manualEditPolicy: 'overwrite'` to generate and adopt the initial child
+ * placement through one reflow; the default never moves the child.
+ */
+export function bindCurvedArmorBindingForDocument(
+  document: ProjectDocument,
+  binding: CurvedArmorBinding,
+  options: CurvedArmorDocumentReflowOptions = {},
+): ProjectDocument {
+  const invalid = validateCurvedArmorBinding(binding)
+  if (invalid !== null) {
+    armorMissing(
+      'invalid-binding',
+      `binding.${invalid.path}`,
+      `[${invalid.code}] ${invalid.message}`,
+      binding.id,
+    )
+  }
+  if (!document.parts.some((part) => part.id === binding.supportId)) {
+    armorMissing('missing-support', 'binding.supportId', `no support part "${binding.supportId}"`, binding.id)
+  }
+  if (!document.parts.some((part) => part.id === binding.childId)) {
+    armorMissing('missing-child', 'binding.childId', `no child part "${binding.childId}"`, binding.id)
+  }
+  const existing = curvedArmorBindingsFromDocument(document)
+  if (
+    existing.some((entry) => entry.id === binding.id) ||
+    existing.some((entry) => entry.childId === binding.childId)
+  ) {
+    armorMissing(
+      'duplicate-binding',
+      'binding.id',
+      `curved-armor binding "${binding.id}" or child "${binding.childId}" is already bound`,
+      binding.id,
+    )
+  }
+  if (existing.length + 1 > MAX_CURVED_ARMOR_BINDINGS_PER_REFLOW) {
+    armorMissing(
+      'output-cap-exceeded',
+      'binding',
+      `binding ${existing.length + 1} exceeds the cap of ${MAX_CURVED_ARMOR_BINDINGS_PER_REFLOW}`,
+      binding.id,
+    )
+  }
+  requireCurvedArmorChildrenUnlocked(document, [binding.childId], options.viewState, binding.id)
+  const recipes = [...(document.recipes ?? [])]
+  const recipeIndex = recipes.findIndex((recipe) => recipe.kind === 'curved-armor')
+  const nextBindings = [
+    ...(recipeIndex === -1 ? [] : (recipes[recipeIndex] as CurvedArmorRecipeRecord).params.bindings),
+    binding,
+  ]
+  let next = withCurvedArmorRecipeBindings(document, recipeIndex, nextBindings)
+  if (options.manualEditPolicy === 'overwrite') {
+    next = planCurvedArmorReflowForDocument(next, { ...options, manualEditPolicy: 'overwrite' }).document
+  }
+  return next
+}
+
+/**
+ * Detach one binding while keeping the child transform verbatim. Uses the
+ * pure detach helper to verify identity and clone the evaluated placement,
+ * removes the binding from its recipe and prunes the recipe when empty.
+ */
+export function detachCurvedArmorBindingForDocument(
+  document: ProjectDocument,
+  bindingId: string,
+  options: { viewState?: PartViewState } = {},
+): ProjectDocument {
+  const recipes = [...(document.recipes ?? [])]
+  const recipeIndex = recipes.findIndex((recipe) =>
+    recipe.kind === 'curved-armor' &&
+    recipe.params.bindings.some((entry) => entry.id === bindingId),
+  )
+  if (recipeIndex === -1) {
+    armorMissing('unknown-binding', 'bindingId', `no curved-armor binding "${bindingId}"`, bindingId)
+  }
+  const bindings = (recipes[recipeIndex] as CurvedArmorRecipeRecord).params.bindings
+  const binding = bindings.find((entry) => entry.id === bindingId)!
+  requireCurvedArmorChildrenUnlocked(document, [binding.childId], options.viewState, binding.id)
+  const placement = detachCurvedArmorBinding(binding, curvedArmorCurrentChildPlacement(document, binding))
+  const parts = document.parts.map((part) =>
+    part.id === placement.childId
+      ? {
+          ...part,
+          position: { ...placement.placement.position },
+          rotation: { ...placement.placement.rotation },
+          scale: { ...placement.placement.scale },
+        }
+      : part,
+  )
+  return withCurvedArmorRecipeBindings(
+    { ...document, parts },
+    recipeIndex,
+    bindings.filter((entry) => entry.id !== bindingId),
+  )
+}
+
+/** Pin a basis-relative manual edit on one existing binding (one undo). */
+export function pinCurvedArmorManualOffsetForDocument(
+  document: ProjectDocument,
+  bindingId: string,
+  offset: ArmorVec3,
+  twistDegrees?: number,
+  options: { viewState?: PartViewState } = {},
+): ProjectDocument {
+  const recipes = [...(document.recipes ?? [])]
+  const recipeIndex = recipes.findIndex((recipe) =>
+    recipe.kind === 'curved-armor' &&
+    recipe.params.bindings.some((entry) => entry.id === bindingId),
+  )
+  if (recipeIndex === -1) {
+    armorMissing('unknown-binding', 'bindingId', `no curved-armor binding "${bindingId}"`, bindingId)
+  }
+  const bindings = (recipes[recipeIndex] as CurvedArmorRecipeRecord).params.bindings
+  const target = bindings.find((entry) => entry.id === bindingId)!
+  requireCurvedArmorChildrenUnlocked(document, [target.childId], options.viewState, bindingId)
+  const pinned = withCurvedArmorManualOffset(
+    target,
+    offset,
+    twistDegrees === undefined ? target.twistDegrees : twistDegrees,
+  )
+  return withCurvedArmorRecipeBindings(
+    document,
+    recipeIndex,
+    bindings.map((entry) => (entry.id === bindingId ? pinned : entry)),
+  )
 }
 
 /**
@@ -34018,6 +34623,20 @@ function applyPlannedCommand(
       return applyDeleteCameraRig(working, command, index, affected)
     case 'bake-camera-rig':
       return applyBakeCameraRig(working, command, index, affected)
+    case 'bake-path-constraints':
+      return applyBakePathConstraints(working, command, index, affected)
+    case 'apply-art-profile':
+      return applyApplyArtProfile(working, command, index, affected)
+    case 'create-supported-aperture':
+      return applyCreateSupportedAperture(working, command, index, viewState, affected)
+    case 'bind-curved-armor':
+      return applyBindCurvedArmor(working, command, index, viewState, affected)
+    case 'reflow-curved-armor':
+      return applyReflowCurvedArmor(working, command, index, viewState, affected)
+    case 'detach-curved-armor':
+      return applyDetachCurvedArmor(working, command, index, viewState, affected)
+    case 'pin-curved-armor':
+      return applyPinCurvedArmor(working, command, index, viewState, affected)
     case 'patch-lamp':
       return applyPatchLamp(working, command, index, affected)
     case 'attach-lamp':
@@ -34418,6 +35037,8 @@ function newMutableAffected(): MutableAffected {
     timeRemapDryRuns: [],
     animationLayerDryRuns: [],
     animationLayerBakes: [],
+    pathConstraintBakes: [],
+    artProfilePlans: [],
     vertexIds: new Set<string>(),
     sharedRigChanged: false,
     expansion: { generatedParts: 0, generatedFaces: 0, generatedVertices: 0 },
@@ -34485,6 +35106,8 @@ function finishPlannedBatch(
     timeRemapDryRuns: [...affected.timeRemapDryRuns],
     animationLayerDryRuns: [...affected.animationLayerDryRuns],
     animationLayerBakes: [...affected.animationLayerBakes],
+    pathConstraintBakes: [...affected.pathConstraintBakes],
+    artProfilePlans: [...affected.artProfilePlans],
   }
 }
 
@@ -35155,6 +35778,13 @@ const PREVIEW_COMMAND_TYPES: ReadonlySet<string> = new Set([
   'modify-camera-rig',
   'delete-camera-rig',
   'bake-camera-rig',
+  'bake-path-constraints',
+  'apply-art-profile',
+  'create-supported-aperture',
+  'bind-curved-armor',
+  'reflow-curved-armor',
+  'detach-curved-armor',
+  'pin-curved-armor',
   'animate-rotation',
   'animate-orbit',
   'animate-oscillate',
@@ -36452,6 +37082,12 @@ export function createLiveEditorApi(
         : {}),
       ...(planned.animationLayerBakes.length > 0
         ? { animationLayerBakes: planned.animationLayerBakes }
+        : {}),
+      ...(planned.pathConstraintBakes.length > 0
+        ? { pathConstraintBakes: planned.pathConstraintBakes }
+        : {}),
+      ...(planned.artProfilePlans.length > 0
+        ? { artProfilePlans: planned.artProfilePlans }
         : {}),
     }
     if (transaction.includeCompactResult === true && success.ok) {
@@ -39788,6 +40424,12 @@ export function createLiveEditorApi(
         ...(planned.animationLayerBakes.length > 0
           ? { animationLayerBakes: planned.animationLayerBakes }
           : {}),
+        ...(planned.pathConstraintBakes.length > 0
+          ? { pathConstraintBakes: planned.pathConstraintBakes }
+          : {}),
+        ...(planned.artProfilePlans.length > 0
+          ? { artProfilePlans: planned.artProfilePlans }
+          : {}),
       }
       if (batch.includeCompactResult === true && success.ok) {
         success.compact = compactEditResult(
@@ -40129,6 +40771,12 @@ export function createLiveEditorApi(
           : {}),
         ...(planned.animationLayerBakes.length > 0
           ? { animationLayerBakes: planned.animationLayerBakes }
+          : {}),
+        ...(planned.pathConstraintBakes.length > 0
+          ? { pathConstraintBakes: planned.pathConstraintBakes }
+          : {}),
+        ...(planned.artProfilePlans.length > 0
+          ? { artProfilePlans: planned.artProfilePlans }
           : {}),
       }
       if (batch.includeCompactResult === true && success.ok) {

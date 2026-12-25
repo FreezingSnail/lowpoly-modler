@@ -2002,6 +2002,13 @@ describe('MCP scene tool schema', () => {
       'modifyCameraRig',
       'deleteCameraRig',
       'bakeCameraRig',
+      'bakePathConstraints',
+      'applyArtProfile',
+      'createSupportedAperture',
+      'bindCurvedArmor',
+      'reflowCurvedArmor',
+      'detachCurvedArmor',
+      'pinCurvedArmor',
       'setAnimationLayerMuted',
       'bakeAnimationLayers',
       'setScalarCurveHandle',
@@ -2043,6 +2050,7 @@ describe('MCP scene tool schema', () => {
       'orderedFog',
       'localFogVolumes',
       'cinematicTone',
+      'contactAO',
       'seededParticles',
     ])
     const saveCameraProps = object(object(definitions.saveCamera).properties)

@@ -630,7 +630,7 @@ describe('generated MCP apply_edits schema', () => {
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
     const commands = apply.inputSchema.properties as Record<string, any>
-    expect(commands.commands.items.properties.type.enum).toHaveLength(161)
+    expect(commands.commands.items.properties.type.enum).toHaveLength(168)
     expect(commands.commands.items.properties.type.enum).toContain(
       'create-shape',
     )
@@ -654,7 +654,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 173 defs', () => {    const schema = generatedSchema()
+  it('is the full published apply schema, envelope and all 180 defs', () => {    const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
     // The published catalog's apply_edits.inputSchema is exactly the
@@ -677,7 +677,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 161 command defs, in declaration order after the shared set.
+    // 12 shared defs + 168 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -855,6 +855,13 @@ describe('generated MCP apply_edits schema', () => {
       'modify-camera-rig',
       'delete-camera-rig',
       'bake-camera-rig',
+      'bake-path-constraints',
+      'apply-art-profile',
+      'create-supported-aperture',
+      'bind-curved-armor',
+      'reflow-curved-armor',
+      'detach-curved-armor',
+      'pin-curved-armor',
       'set-animation-layer-muted',
       'bake-animation-layers',
       'set-scalar-curve-handle',
@@ -2634,6 +2641,46 @@ describe('generated MCP apply_edits schema', () => {
         },
         { type: 'delete-camera-rig', rigId: 'rig-demo' },
         { type: 'bake-camera-rig', rigId: 'rig-demo', clipId: 'clip-idle' },
+        { type: 'bake-path-constraints', clipId: 'clip-idle', constraintId: 'constraint-demo', startFrame: 0, endFrame: 24, confirmReplace: true },
+        { type: 'apply-art-profile', profileId: 'retro-industrial', tier: 'reduced', dryRun: true },
+        {
+          type: 'create-supported-aperture',
+          partId: 'part-demo',
+          faceId: 'face-demo',
+          mode: 'recess',
+          margin: 0.1,
+          depth: 0.2,
+          bevelWidth: 0.02,
+          bevelSegments: 2,
+        },
+        {
+          type: 'bind-curved-armor',
+          binding: {
+            version: 1,
+            id: 'armor-bind-demo',
+            childId: 'part-demo',
+            supportId: 'part-support',
+            kind: 'face',
+            clearance: 0.1,
+            offset: { x: 0, y: 0, z: 0 },
+            twistDegrees: 0,
+            childScale: { x: 1, y: 1, z: 1 },
+            initialTangent: { x: 1, y: 0, z: 0 },
+            order: 0,
+            anchor: {
+              supportId: 'part-support',
+              faceId: 'face-demo',
+              vertexIds: ['v1', 'v2', 'v3'],
+              triangleIndex: 0,
+              barycentric: [1, 0, 0],
+              initialNormal: { x: 0, y: 1, z: 0 },
+              topologyDigest: '0000000000000000',
+            },
+          },
+        },
+        { type: 'reflow-curved-armor', manualEditPolicy: 'preserve' },
+        { type: 'detach-curved-armor', bindingId: 'armor-bind-demo' },
+        { type: 'pin-curved-armor', bindingId: 'armor-bind-demo', offset: { x: 0, y: 0.1, z: 0 } },
         {
           type: 'set-animation-layer-muted',
           clipId: 'clip-idle',
@@ -2673,7 +2720,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 161
+    // The generated catalog describes the same batch: the demo covers all 168
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))
