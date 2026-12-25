@@ -29,9 +29,9 @@
       "failuresByErrorCode": {},
       "requestBytes": 1883,
       "responseBytes": 24383,
-      "firstRenderMs": 10.837,
-      "deliveryMs": 45.572,
-      "durationMs": 56.41
+      "firstRenderMs": 12.495,
+      "deliveryMs": 65.379,
+      "durationMs": 72.527
     }
   },
   "baselineComparison": {
@@ -69,31 +69,31 @@
       "id": "front",
       "present": true,
       "evidence": "B02 physical viewA (yaw 0) camera image",
-      "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+      "sha256": "49d72b763402eb8a4fa1a62330015a90556e001370efcfb631815997b38a7433"
     },
     {
       "id": "three-quarter",
       "present": true,
       "evidence": "B02 physical viewB (yaw 45) camera image",
-      "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+      "sha256": "49d72b763402eb8a4fa1a62330015a90556e001370efcfb631815997b38a7433"
     },
     {
       "id": "end",
       "present": true,
       "evidence": "physical yaw -90 render (committed 'right' preset orbit)",
-      "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+      "sha256": "49d72b763402eb8a4fa1a62330015a90556e001370efcfb631815997b38a7433"
     },
     {
       "id": "isolated-craft",
       "present": true,
       "evidence": "3 V05-isolated physical render(s); first: example-tip",
-      "sha256": "ef08dbd1e865df34c177950f04c047c8ad5b84676035702b37003dda873f1555"
+      "sha256": "5391aaf03244d04c1787169c2bd6fd4361b73728f84f595b290ee1d5f10a1b63"
     },
     {
       "id": "registered-quarter-cycle",
       "present": true,
       "evidence": "V04 frame-compare cells under one camera incl. quarter-cycle frame 12 of 48",
-      "sha256": "9e71112ad12011d2d1f302ed70325ded32f7a82fe1ed1d8d1bcdbb8da8c33257"
+      "sha256": "7757470f8c37eb47db2a65641490079133404f0e4793a829ca947ab8c374d37a"
     }
   ],
   "nativeReload": {

@@ -8,28 +8,28 @@
         "width": 128,
         "height": 128,
         "byteLength": 567,
-        "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+        "sha256": "49d72b763402eb8a4fa1a62330015a90556e001370efcfb631815997b38a7433"
       },
       {
         "label": "viewB",
         "width": 128,
         "height": 128,
         "byteLength": 567,
-        "sha256": "f028e9d836061366f8d104f6b452b413c07211efbf27646ba4705a1c50c7a184"
+        "sha256": "49d72b763402eb8a4fa1a62330015a90556e001370efcfb631815997b38a7433"
       },
       {
         "label": "contact-sheet",
         "width": 128,
         "height": 128,
         "byteLength": 621,
-        "sha256": "bfd5a88c2ccc16fce164ff10c1d88eceb714646fcd9994d49ff30647b280c7ba"
+        "sha256": "588128f1832c9938402fe1492362ed8d3ada7752232c2b340faa04cb37042f73"
       },
       {
         "label": "frame-compare",
         "width": 128,
         "height": 128,
         "byteLength": 591,
-        "sha256": "9e71112ad12011d2d1f302ed70325ded32f7a82fe1ed1d8d1bcdbb8da8c33257"
+        "sha256": "7757470f8c37eb47db2a65641490079133404f0e4793a829ca947ab8c374d37a"
       }
     ],
     "silhouettes": {
