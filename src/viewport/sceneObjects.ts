@@ -52,6 +52,7 @@ import type { CinematicMaterialOverride } from './cinematicTone'
 import {
   CONTACT_AO_CONTACT_READBACK_UNAVAILABLE,
   CONTACT_AO_EMPTY_DEPTH,
+  CONTACT_AO_MATERIAL_LANE_PROPERTIES,
   CONTACT_AO_PROJECT_LANE_PROPERTIES,
   MERGED_CONTACT_AO_PROPERTY_REGISTRY,
   computeContactAOField,
@@ -4216,12 +4217,60 @@ function overlayHasContactAOLanes(
   return (
     overlay?.values.some(
       (entry) =>
-        entry.targetKind === 'project' &&
-        (CONTACT_AO_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
-          entry.property,
-        ),
+        (entry.targetKind === 'project' &&
+          (CONTACT_AO_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
+            entry.property,
+          )) ||
+        (entry.targetKind === 'material' &&
+          (CONTACT_AO_MATERIAL_LANE_PROPERTIES as readonly string[]).includes(
+            entry.property,
+          )),
     ) ?? false
   )
+}
+
+/**
+ * R09 material-lane overrides and stable per-material signatures sampled
+ * from one overlay. Shared by `sync` and `applyPose` so a pose-only frame
+ * reaches the exact same material-rebuild decision as a structural sync.
+ */
+function contactAOOverrideInputsFromOverlay(overlay: SampledPropertyOverlay): {
+  readonly overrides: Record<string, ContactAOMaterialOverride>
+  readonly signatures: ReadonlyMap<string, string>
+} {
+  const overrides = contactAOMaterialOverridesFromOverlay(overlay)
+  const signatures = new Map<string, string>()
+  for (const [materialId, override] of Object.entries(overrides)) {
+    signatures.set(
+      materialId,
+      `${override.enabled === undefined ? '-' : override.enabled ? 1 : 0}:${override.ambientWeight ?? '-'}:${override.contactWeight ?? '-'}:${override.bakeWeight ?? '-'}`,
+    )
+  }
+  return { overrides, signatures }
+}
+
+/**
+ * Per-part contact-AO override signature over the material ids its faces
+ * consume, or undefined when the part has no material ids. Absent lanes
+ * resolve to `-`, so an unchanged/no-overlay frame keeps the key built at
+ * the last sync and rebuilds nothing.
+ */
+function partContactAOOverrideKey(
+  part: Pick<PartRecord, 'mesh'>,
+  signatures: ReadonlyMap<string, string>,
+): string | undefined {
+  const partMaterialIds = new Set<string>()
+  for (const face of part.mesh.faces) {
+    if (face.materialId !== undefined && face.materialId !== null) {
+      partMaterialIds.add(face.materialId)
+    }
+  }
+  return partMaterialIds.size === 0
+    ? undefined
+    : [...partMaterialIds]
+        .sort()
+        .map((id) => `${id}=${signatures.get(id) ?? '-'}`)
+        .join('|')
 }
 
 /**
@@ -5587,10 +5636,14 @@ export class DocumentScene {
     const clipHasContactAOLanes =
       sample?.clip?.propertyTracks?.some(
         (lane) =>
-          lane.targetKind === 'project' &&
-          (CONTACT_AO_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
-            lane.property,
-          ),
+          (lane.targetKind === 'project' &&
+            (CONTACT_AO_PROJECT_LANE_PROPERTIES as readonly string[]).includes(
+              lane.property,
+            )) ||
+          (lane.targetKind === 'material' &&
+            (CONTACT_AO_MATERIAL_LANE_PROPERTIES as readonly string[]).includes(
+              lane.property,
+            )),
       ) ?? false
     const hasContactAOOverlayLanes = overlayHasContactAOLanes(
       sample?.propertyOverlay,
@@ -5617,6 +5670,10 @@ export class DocumentScene {
         clipHasAnimationLayers)
     if (!hasTypedLights && !hasSample) {
       this.lastEvaluatedLightRig = null
+      // No sampled lanes this frame (e.g. a rest applyPose after an
+      // overlay frame): clear the stale overlay so material overrides
+      // return to their authored defaults.
+      this.lastSampledOverlay = undefined
       return null
     }
     let evaluated: EvaluatedLightRig
@@ -7214,16 +7271,9 @@ export class DocumentScene {
     // from the same overlay as project lanes feed the per-material shader
     // uniforms (defaults 1/1/1 when absent), so animated captures honor
     // authoring without mutating the committed material records.
-    const contactAOOverrides = contactAOMaterialOverridesFromOverlay(
+    const contactAOInputs = contactAOOverrideInputsFromOverlay(
       this.lastSampledOverlay ?? { frame: lightSample?.frame ?? 0, values: [] },
     )
-    const contactAOOverrideSignatures = new Map<string, string>()
-    for (const [materialId, override] of Object.entries(contactAOOverrides)) {
-      contactAOOverrideSignatures.set(
-        materialId,
-        `${override.enabled === undefined ? '-' : override.enabled ? 1 : 0}:${override.ambientWeight ?? '-'}:${override.contactWeight ?? '-'}:${override.bakeWeight ?? '-'}`,
-      )
-    }
     const nextPartIds = new Set<string>()
     // Parts whose world box must be recomputed after this sync (F09):
     // rebuilt geometry or a changed world matrix. Removals below delete
@@ -7262,19 +7312,10 @@ export class DocumentScene {
       outlineElements?.set(part.id, worldMatrix.elements)
       const existing = this.parts.get(part.id)
 
-      const partMaterialIds = new Set<string>()
-      for (const face of part.mesh.faces) {
-        if (face.materialId !== undefined && face.materialId !== null) {
-          partMaterialIds.add(face.materialId)
-        }
-      }
-      const partContactAOKey =
-        partMaterialIds.size === 0
-          ? undefined
-          : [...partMaterialIds]
-              .sort()
-              .map((id) => `${id}=${contactAOOverrideSignatures.get(id) ?? '-'}`)
-              .join('|')
+      const partContactAOKey = partContactAOOverrideKey(
+        part,
+        contactAOInputs.signatures,
+      )
       if (
         existing !== undefined &&
         existing.renderKey === partRenderKey(part, document.materials) &&
@@ -7308,7 +7349,7 @@ export class DocumentScene {
         normalFor,
         lighting: this.lighting,
         vertexSnap: this.vertexSnap,
-        contactAOOverrides,
+        contactAOOverrides: contactAOInputs.overrides,
         ...(partContactAOKey === undefined
           ? {}
           : { contactAOOverrideKey: partContactAOKey }),
@@ -7503,7 +7544,10 @@ export class DocumentScene {
   /**
    * Refresh only the world matrices of existing part objects from sampled pose
    * overrides. Geometry, materials and textures keep their identity, so a
-   * scrub or playback frame never rebuilds the model.
+   * scrub or playback frame never rebuilds the model — except for parts
+   * whose sampled `contactAOMaterial*` override signature changed (R09/3.32),
+   * where only those parts' materials are rebuilt from the current overlay
+   * without a full structural sync.
    *
    * Unchanged bookkeeping is skipped per part (F09): a part whose record
    * and ancestor chain match the last composed inputs keeps its stored
@@ -7540,16 +7584,71 @@ export class DocumentScene {
       this.pushLightingRig(rig)
     }
     let changed = false
+    let raycastRootsChanged = false
     const groupsById = buildGroupLookup(document)
     const parentCache = createParentWorldMatrixCache(groupsById, poseOverrides)
     const boundsChangedPartIds = new Set<string>()
     const outlineElements = this.outlinesEnabled
       ? new Map<string, readonly number[]>()
       : undefined
+    // R09 material-lane feeding (3.32): `resolveSceneLightingRig` just
+    // refreshed `lastSampledOverlay`, so this pose-only frame computes the
+    // same per-material overrides + signatures as a structural `sync` and
+    // rebuilds only the PartObjects whose consumed override key changed.
+    // Legacy/no-overlay documents produce identical keys and rebuild nothing.
+    const contactAOInputs = contactAOOverrideInputsFromOverlay(
+      this.lastSampledOverlay ?? { frame: lightSample?.frame ?? 0, values: [] },
+    )
+    const textureFor = (textureId: string): THREE.Texture | null =>
+      this.previewOverrides.get(textureId) ?? this.textures.get(textureId)
+    const normalFor = (textureId: string): TextureNormalBinding | null =>
+      this.textures.getNormal(textureId)
+    let contactAORebuilt = false
 
     for (const part of document.parts) {
       const partObject = this.parts.get(part.id)
       if (partObject === undefined) {
+        continue
+      }
+
+      const partContactAOKey = partContactAOOverrideKey(
+        part,
+        contactAOInputs.signatures,
+      )
+      if (partObject.contactAOOverrideKey !== partContactAOKey) {
+        // Animated contactAOMaterial* lanes changed the sampled override
+        // signature: rebuild just this part's materials (keeping its
+        // committed rest matrix, D02) so the dithered-lighting shader
+        // uniforms follow live playback / per-frame capture.
+        const worldMatrix = createPartWorldMatrixCached(
+          part,
+          document,
+          poseOverrides,
+          groupsById,
+          parentCache,
+        )
+        outlineElements?.set(part.id, worldMatrix.elements)
+        const next = createPartObject(part, {
+          document,
+          worldMatrix,
+          restMatrix: partObject.restMatrix,
+          textureFor,
+          normalFor,
+          lighting: this.lighting,
+          vertexSnap: this.vertexSnap,
+          contactAOOverrides: contactAOInputs.overrides,
+          ...(partContactAOKey === undefined
+            ? {}
+            : { contactAOOverrideKey: partContactAOKey }),
+        })
+        partObject.object.removeFromParent()
+        partObject.dispose()
+        this.parts.set(part.id, next)
+        this.root.add(next.object)
+        boundsChangedPartIds.add(part.id)
+        changed = true
+        raycastRootsChanged = true
+        contactAORebuilt = true
         continue
       }
 
@@ -7575,6 +7674,13 @@ export class DocumentScene {
         changed = true
         boundsChangedPartIds.add(part.id)
       }
+    }
+
+    // Rebind instance batches only when an override rebuild replaced a
+    // PartObject; unchanged frames skip this entirely.
+    if (contactAORebuilt && this.reconcileInstances()) {
+      changed = true
+      raycastRootsChanged = true
     }
 
     // S4: replay the evaluated skin surface for this sample (cached).
@@ -7611,7 +7717,7 @@ export class DocumentScene {
     }
     this.refreshInstanceBounds()
     this.refreshPartBoundsCache(boundsChangedPartIds)
-    this.refreshRaycastBounds(false, boundsChangedPartIds)
+    this.refreshRaycastBounds(raycastRootsChanged, boundsChangedPartIds)
     // R10 wiring: refresh the seeded-particle pool for this frame
     // (committed config merged with clip/overlay lanes; pose-at-birth
     // sampling inside). Clears any preview override.

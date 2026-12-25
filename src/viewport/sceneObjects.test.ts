@@ -7075,3 +7075,163 @@ describe('contact AO half-res GPU depth/normal target (3.26)', () => {
     expect(scene.contactAODepthNormalTarget()).toBeNull()
   })
 })
+
+describe('contact AO material lanes on per-frame applyPose (3.32)', () => {
+  function materialBoundPart(id: string, materialId: string): PartRecord {
+    const part = boxPart(id)
+    return {
+      ...part,
+      mesh: {
+        ...part.mesh,
+        faces: part.mesh.faces.map((face) => ({ ...face, materialId })),
+      },
+    }
+  }
+  const steel: MaterialRecord = {
+    id: 'steel',
+    name: 'Steel',
+    color: [200, 200, 200, 255],
+  }
+  const copper: MaterialRecord = {
+    id: 'copper',
+    name: 'Copper',
+    color: [210, 120, 60, 255],
+  }
+  const ambientWeight = (
+    scene: DocumentScene,
+    partId: string,
+  ): number | undefined => {
+    const material = scene.getPartObject(partId)?.materials[0] as
+      | THREE.ShaderMaterial
+      | undefined
+    return material?.uniforms?.uContactAOMaterialAmbientWeight?.value as
+      | number
+      | undefined
+  }
+  const materialOf = (
+    scene: DocumentScene,
+    partId: string,
+  ): THREE.Material | undefined => scene.getPartObject(partId)?.materials[0]
+
+  it('sampled animated contactAOMaterialAmbientWeight changes the shader uniform across applyPose frames', () => {
+    const scene = new DocumentScene()
+    try {
+      const clip = {
+        id: 'clip-ao-material',
+        name: 'AO material',
+        endFrame: 24,
+        loop: false,
+        fps: 24,
+        tracks: [],
+        propertyTracks: [
+          {
+            id: 'lane-ambient',
+            targetKind: 'material',
+            targetId: 'steel',
+            property: 'contactAOMaterialAmbientWeight',
+            keys: [
+              { frame: 0, value: 0.2 },
+              { frame: 24, value: 0.9 },
+            ],
+          },
+        ],
+      } as unknown as AnimationClip
+      const document = createProject({
+        parts: [
+          materialBoundPart('part-steel', 'steel'),
+          materialBoundPart('part-copper', 'copper'),
+        ],
+        materials: [steel, copper],
+        clips: [clip],
+        presentation: {
+          contactAO: { radiusMeters: 0.25, contactRadiusMeters: 0.25 },
+        },
+      })
+      const builtBefore = renderBatchingStats.partsBuilt
+      scene.sync(document)
+      expect(ambientWeight(scene, 'part-steel')).toBe(1)
+      expect(ambientWeight(scene, 'part-copper')).toBe(1)
+      const steelMaterialRest = materialOf(scene, 'part-steel')
+      const copperMaterialRest = materialOf(scene, 'part-copper')
+      expect(renderBatchingStats.partsBuilt - builtBefore).toBe(2)
+
+      scene.applyPose(document, undefined, { clip, frame: 0 })
+      expect(ambientWeight(scene, 'part-steel')).toBeCloseTo(0.2, 12)
+      const steelMaterial0 = materialOf(scene, 'part-steel')
+      expect(steelMaterial0).not.toBe(steelMaterialRest)
+      // Pose-only rebuild: only the part consuming the overridden material
+      // is rebuilt, not the whole scene.
+      expect(renderBatchingStats.partsBuilt - builtBefore).toBe(3)
+      expect(materialOf(scene, 'part-copper')).toBe(copperMaterialRest)
+      expect(ambientWeight(scene, 'part-copper')).toBe(1)
+
+      scene.applyPose(document, undefined, { clip, frame: 24 })
+      expect(ambientWeight(scene, 'part-steel')).toBeCloseTo(0.9, 12)
+      const steelMaterial24 = materialOf(scene, 'part-steel')
+      expect(steelMaterial24).not.toBe(steelMaterial0)
+      expect(renderBatchingStats.partsBuilt - builtBefore).toBe(4)
+      expect(materialOf(scene, 'part-copper')).toBe(copperMaterialRest)
+
+      // Repeating the same sampled frame performs zero material rebuilds.
+      scene.applyPose(document, undefined, { clip, frame: 24 })
+      expect(materialOf(scene, 'part-steel')).toBe(steelMaterial24)
+      expect(renderBatchingStats.partsBuilt - builtBefore).toBe(4)
+
+      // A rest applyPose clears the stale overlay back to shader defaults.
+      scene.applyPose(document)
+      expect(ambientWeight(scene, 'part-steel')).toBe(1)
+      expect(materialOf(scene, 'part-copper')).toBe(copperMaterialRest)
+      // Committed material records are never mutated.
+      expect(document.materials?.[0]).toEqual(steel)
+    } finally {
+      scene.dispose()
+    }
+  })
+
+  it('keeps material uniforms and part identities untouched when sampled lanes have no material override', () => {
+    const scene = new DocumentScene()
+    try {
+      const clip = {
+        id: 'clip-ao-project',
+        name: 'AO project',
+        endFrame: 24,
+        loop: false,
+        fps: 24,
+        tracks: [],
+        propertyTracks: [
+          {
+            id: 'lane-radius',
+            targetKind: 'project',
+            targetId: 'project',
+            property: 'contactAORadiusMeters',
+            keys: [
+              { frame: 0, value: 0.25 },
+              { frame: 24, value: 0.9 },
+            ],
+          },
+        ],
+      } as unknown as AnimationClip
+      const document = createProject({
+        parts: [materialBoundPart('part-steel', 'steel')],
+        materials: [steel],
+        clips: [clip],
+        presentation: {
+          contactAO: { radiusMeters: 0.25, contactRadiusMeters: 0.25 },
+        },
+      })
+      scene.sync(document)
+      const materialRest = materialOf(scene, 'part-steel')
+      const built = renderBatchingStats.partsBuilt
+      scene.applyPose(document, undefined, { clip, frame: 0 })
+      expect(ambientWeight(scene, 'part-steel')).toBe(1)
+      expect(materialOf(scene, 'part-steel')).toBe(materialRest)
+      scene.applyPose(document, undefined, { clip, frame: 24 })
+      expect(ambientWeight(scene, 'part-steel')).toBe(1)
+      expect(materialOf(scene, 'part-steel')).toBe(materialRest)
+      expect(renderBatchingStats.partsBuilt).toBe(built)
+      expect(scene.contactAOConfig()?.radiusMeters).toBeCloseTo(0.9, 12)
+    } finally {
+      scene.dispose()
+    }
+  })
+})
