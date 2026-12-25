@@ -11488,15 +11488,12 @@ const SNAP_SOCKETS_FIELDS = SNAP_SOCKETS_DECLARATION.fields.map(
 const SAVE_CAMERA_FIELDS = SAVE_CAMERA_DECLARATION.fields.map(
   (field) => field.name,
 )
-// R09 wiring (3.25): `contactAO` is accepted by the validator below
-// (nested exact-path domains) and forwarded wholesale by
-// `liveEditorApi`; its declaration/JSON-schema registration is the
-// deferred follow-up recorded in evidence 3.25, so the field is
-// appended here rather than derived from the declaration.
-const SET_PRESENTATION_FIELDS = [
-  ...SET_PRESENTATION_DECLARATION.fields.map((field) => field.name),
-  'contactAO',
-]
+// 3.27: `contactAO` is declared in `SET_PRESENTATION_DECLARATION`
+// alongside the other presentation fields; all allowed fields derive
+// directly from the declaration.
+const SET_PRESENTATION_FIELDS = SET_PRESENTATION_DECLARATION.fields.map(
+  (field) => field.name,
+)
 const SET_CAMERA_KEY_FIELDS = SET_CAMERA_KEY_DECLARATION.fields.map(
   (field) => field.name,
 )
