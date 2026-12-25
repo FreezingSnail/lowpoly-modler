@@ -8,8 +8,8 @@
       "revision": 1,
       "requestBytes": 593,
       "responseBytes": 161,
-      "elapsedMs": 3.777,
-      "offsetMs": 0.065,
+      "elapsedMs": 3.684,
+      "offsetMs": 0.061,
       "errorCode": null
     },
     {
@@ -19,8 +19,8 @@
       "revision": 2,
       "requestBytes": 441,
       "responseBytes": 147,
-      "elapsedMs": 23.819,
-      "offsetMs": 3.86,
+      "elapsedMs": 2.439,
+      "offsetMs": 3.764,
       "errorCode": null
     },
     {
@@ -30,8 +30,8 @@
       "revision": 3,
       "requestBytes": 173,
       "responseBytes": 92,
-      "elapsedMs": 10.693,
-      "offsetMs": 27.692,
+      "elapsedMs": 1.337,
+      "offsetMs": 6.208,
       "errorCode": null
     },
     {
@@ -41,8 +41,8 @@
       "revision": 3,
       "requestBytes": 89,
       "responseBytes": 677,
-      "elapsedMs": 2.879,
-      "offsetMs": 38.418,
+      "elapsedMs": 2.799,
+      "offsetMs": 7.565,
       "errorCode": null
     },
     {
@@ -52,8 +52,8 @@
       "revision": 3,
       "requestBytes": 90,
       "responseBytes": 828,
-      "elapsedMs": 0.172,
-      "offsetMs": 41.301,
+      "elapsedMs": 0.163,
+      "offsetMs": 10.369,
       "errorCode": null
     },
     {
@@ -63,8 +63,8 @@
       "revision": 3,
       "requestBytes": 88,
       "responseBytes": 1084,
-      "elapsedMs": 0.204,
-      "offsetMs": 41.477,
+      "elapsedMs": 0.195,
+      "offsetMs": 10.535,
       "errorCode": null
     },
     {
@@ -74,8 +74,8 @@
       "revision": 3,
       "requestBytes": 89,
       "responseBytes": 1085,
-      "elapsedMs": 0.14,
-      "offsetMs": 41.683,
+      "elapsedMs": 0.126,
+      "offsetMs": 10.732,
       "errorCode": null
     },
     {
@@ -85,8 +85,8 @@
       "revision": 3,
       "requestBytes": 83,
       "responseBytes": 235,
-      "elapsedMs": 0.125,
-      "offsetMs": 41.829,
+      "elapsedMs": 0.122,
+      "offsetMs": 10.864,
       "errorCode": null
     },
     {
@@ -96,8 +96,8 @@
       "revision": 3,
       "requestBytes": 100,
       "responseBytes": 1905,
-      "elapsedMs": 60.32,
-      "offsetMs": 41.972,
+      "elapsedMs": 29.104,
+      "offsetMs": 11.003,
       "errorCode": null
     },
     {
@@ -107,8 +107,8 @@
       "revision": 3,
       "requestBytes": 101,
       "responseBytes": 2044,
-      "elapsedMs": 10.457,
-      "offsetMs": 102.298,
+      "elapsedMs": 9.516,
+      "offsetMs": 40.113,
       "errorCode": null
     },
     {
@@ -118,8 +118,8 @@
       "revision": 3,
       "requestBytes": 18,
       "responseBytes": 13127,
-      "elapsedMs": 14.767,
-      "offsetMs": 112.791,
+      "elapsedMs": 8.775,
+      "offsetMs": 49.67,
       "errorCode": null
     },
     {
@@ -129,8 +129,8 @@
       "revision": 3,
       "requestBytes": 18,
       "responseBytes": 2983,
-      "elapsedMs": 18.186,
-      "offsetMs": 127.563,
+      "elapsedMs": 17.776,
+      "offsetMs": 58.45,
       "errorCode": null
     }
   ],
@@ -153,9 +153,9 @@
     "failuresByErrorCode": {},
     "requestBytes": 1883,
     "responseBytes": 24368,
-    "firstRenderMs": 41.972,
-    "deliveryMs": 112.791,
-    "durationMs": 127.563
+    "firstRenderMs": 11.003,
+    "deliveryMs": 49.67,
+    "durationMs": 58.45
   },
   "historical": {
     "parts": 435,

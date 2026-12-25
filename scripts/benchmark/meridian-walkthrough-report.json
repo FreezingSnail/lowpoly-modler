@@ -29,9 +29,9 @@
       "failuresByErrorCode": {},
       "requestBytes": 1883,
       "responseBytes": 24383,
-      "firstRenderMs": 12.38,
-      "deliveryMs": 48.04,
-      "durationMs": 63.085
+      "firstRenderMs": 10.837,
+      "deliveryMs": 45.572,
+      "durationMs": 56.41
     }
   },
   "baselineComparison": {
