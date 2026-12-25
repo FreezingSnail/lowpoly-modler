@@ -12,8 +12,11 @@ import {
   type Vec3,
 } from '../editor/document'
 import { createBoxMesh } from '../editor/primitives'
-import type { FragileSurfaceCameraInput } from './fragileSurfaceDiagnostics'
-import { createPosedSurfaceEvidenceCache } from './posedSurfaceEvidence'
+import {
+  measureFragileSurfaceDiagnostics,
+  type FragileSurfaceCameraInput,
+} from './fragileSurfaceDiagnostics'
+import { clearPosedSurfaceEvidenceCache, createPosedSurfaceEvidenceCache } from './posedSurfaceEvidence'
 import { EditorSession } from '../editor/session'
 import { createPartViewState } from '../editor/editability'
 import {
@@ -609,6 +612,60 @@ describe('cache invalidation (revision + camera)', () => {
     expect(runDiagnosticsExposure(document, request, { cache }).cacheHit).toBe(true)
     cache.clear()
     expect(runDiagnosticsExposure(document, request, { cache }).cacheHit).toBe(false)
+  })
+
+  it('guards default and G3-disabled caches against a repaired clone sharing id/revision (F-I3-4)', () => {
+    clearPosedSurfaceEvidenceCache()
+    const suspect = movingPanelDocument(0.04)
+    const repaired = movingPanelDocument(0.4)
+    expect(repaired.id).toBe(suspect.id)
+    const request: DiagnosticsExposureRequest = {
+      revision: REV, clipId: 'dolly', frames: [0, 10], width: 512, height: 512,
+      cameras: [poseCam(5, 'front')],
+    }
+    const suspectRun = runDiagnosticsExposure(suspect, request)
+    expect(suspectRun.cacheHit).toBe(false)
+    expect(findDiagnosticEvent(suspectRun.events, {
+      class: 'subpixel-thin-strip', partIds: ['panel-strip'],
+    })).not.toBeNull()
+    // Default shared G1/G3 caches: same id/revision, changed geometry -> miss.
+    const repairedRun = runDiagnosticsExposure(repaired, request)
+    expect(repairedRun.cacheHit).toBe(false)
+    expect(repairedRun.cacheKey).not.toBe(suspectRun.cacheKey)
+    expect(findDiagnosticEvent(repairedRun.events, {
+      class: 'subpixel-thin-strip', partIds: ['panel-strip'],
+    })).toBeNull()
+    expect(findDiagnosticEvent(repairedRun.events, {
+      class: 'penetration', partIds: ['panel-strip'],
+    })).toBeNull()
+
+    // Same trap when caller only disables the G3 cache ({cache:null}).
+    const posedCache = createPosedSurfaceEvidenceCache()
+    const g3Cache = createDiagnosticsExposureCache()
+    const s2 = runDiagnosticsExposure(suspect, request, { cache: g3Cache, posedCache })
+    const r2 = runDiagnosticsExposure(repaired, request, { cache: null, posedCache })
+    expect(s2.cacheHit).toBe(false)
+    expect(r2.cacheHit).toBe(false)
+    expect(findDiagnosticEvent(r2.events, {
+      class: 'subpixel-thin-strip', partIds: ['panel-strip'],
+    })).toBeNull()
+    expect(posedCache.stats.snapshotMisses).toBeGreaterThan(0)
+
+    // Fragile measurements sharing the same posed cache must reflect the
+    // repaired intrinsic short dimension, never the suspect's stale value.
+    const fragileReq = {
+      revision: REV, clipId: 'dolly', frames: [0], width: 512, height: 512,
+      cameras: [poseCam(5, 'front')], partIds: ['panel-strip'],
+    }
+    measureFragileSurfaceDiagnostics(suspect, fragileReq, { cache: posedCache })
+    const fragileAfter = measureFragileSurfaceDiagnostics(repaired, fragileReq, { cache: posedCache })
+    const shortM = fragileAfter.faceMeasurements
+      .filter((row) => row.partId === 'panel-strip' && row.status === 'measured')
+      .map((row) => row.intrinsicShortM)
+      .filter((value): value is number => value !== null)
+    expect(shortM.length).toBeGreaterThan(0)
+    expect(Math.max(...shortM)).toBeCloseTo(0.4, 6)
+    clearPosedSurfaceEvidenceCache()
   })
 })
 

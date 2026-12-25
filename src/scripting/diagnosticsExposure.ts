@@ -35,14 +35,17 @@
  *   part deleted). An active annotation only marks matching rows
  *   `intentional` (severity/defect evidence is preserved); expiry is
  *   reported, never silent. Expired annotations are not applied.
- * - **Revision + camera pinned cache.** `runDiagnosticsExposure` caches
- *   pre-annotation base events under a key containing revision, document
- *   id, samples, output size, scope, thresholds/tolerances, budgets and a
- *   fingerprint of the camera inputs. A revision bump or any camera
- *   change (position, shot id, matrices) is therefore a different key —
- *   invalidation is by construction, and entries also carry their
- *   revision/cameraKey for an explicit currency check. Annotations are
- *   applied after the cache lookup (they never change measurements).
+ * - **Revision + camera + geometry pinned cache.** `runDiagnosticsExposure`
+ *   caches pre-annotation base events under a key containing revision,
+ *   document id, a posed-geometry content digest, samples, output size, scope,
+ *   thresholds/tolerances, budgets and a fingerprint of the camera inputs.
+ *   A revision bump, any camera change (position, shot id, matrices) or a
+ *   geometry change (e.g. a repaired clone reusing the suspect id/revision)
+ *   is therefore a different key — invalidation is by construction, and
+ *   entries also carry their revision/cameraKey for an explicit currency
+ *   check. The shared G1 posed cache is guarded by the same digest.
+ *   Annotations are applied after the cache lookup (they never change
+ *   measurements).
  * - **Cancel + budget.** The run checks the caller's abort signal /
  *   `isCurrent` / expected revision before the first kernel, between the
  *   fragile and posed stages, and between posed frames, and passes them
@@ -74,6 +77,7 @@ import {
 import {
   PosedSurfaceEvidenceError,
   measurePosedSurfaceEvidence,
+  posedGeometryDigest,
   type PosedSurfaceEvidence,
   type PosedSurfaceEvidenceCache,
   type PosedSurfaceEvidenceRequest,
@@ -1067,9 +1071,11 @@ export interface DiagnosticsExposureOptions {
 export function buildDiagnosticsCacheKey(
   documentId: string,
   request: DiagnosticsExposureRequest,
+  geometryDigest?: string,
 ): string {
   const keyMaterial = {
     documentId,
+    ...(geometryDigest !== undefined ? { geometryDigest } : {}),
     revision: request.revision,
     clipId: request.clipId ?? null,
     frames: request.frames !== undefined ? [...request.frames] : request.frame ?? null,
@@ -1165,7 +1171,7 @@ export function runDiagnosticsExposure(
   }
 
   const cameraKey = diagnosticsCameraKey(cameras)
-  const cacheKey = buildDiagnosticsCacheKey(document.id, request)
+  const cacheKey = buildDiagnosticsCacheKey(document.id, request, posedGeometryDigest(document))
   const cache = options.cache === undefined ? null : options.cache
   const annotations = request.annotations ?? []
 

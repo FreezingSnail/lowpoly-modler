@@ -961,3 +961,117 @@ describe('repair: stale-plan content digest (F2)', () => {
     expect(clipContentDigest({ ...clip, name: 'Other' })).not.toBe(clipContentDigest(clip))
   })
 })
+
+describe('narrow-ramp fractional displacement disclosure (1.22 / F3)', () => {
+  const relayClip = (): AnimationClip => ({
+    id: 'clip-relay',
+    name: 'Relay',
+    endFrame: 192,
+    loop: false,
+    tracks: [{ nodeId: 'part-door', keys: [0, 192].map(poseKey) }],
+    propertyTracks: [
+      {
+        targetKind: 'material',
+        targetId: 'mat-relay-01',
+        property: 'emissiveStrength',
+        keys: [
+          { frame: 0, value: 0 },
+          { frame: 95, value: 0 },
+          { frame: 96, value: 1 },
+          { frame: 101, value: 0 },
+          { frame: 102, value: 1 },
+          { frame: 192, value: 1 },
+        ],
+      },
+    ],
+  })
+
+  it('discloses the exact rational 1/2 bound on 1-frame ramps under a 3/2 stretch', () => {
+    const clip = relayClip()
+    const before = JSON.stringify(clip)
+    const plan = planTimeRemap(clip, {
+      kind: 'stretch-interval',
+      startFrame: 0,
+      endFrameExclusive: 192,
+      durationFrames: 288,
+    })
+    expect(JSON.stringify(clip)).toBe(before)
+    expect(plan.ok).toBe(true)
+    expect(plan.counts).toMatchObject({ narrowRampsInScope: 2, narrowRampsDisplaced: 2 })
+    expect(plan.maxNarrowRampDisplacement).toEqual({ numerator: 1, denominator: 2 })
+    expect(plan.omittedNarrowRampCount).toBe(0)
+    expect(plan.narrowRampDisplacements).toContainEqual({
+      laneId: 'property:material:mat-relay-01:emissiveStrength',
+      ownerKind: 'property-track',
+      sourceFrame: 95,
+      targetFrame: 143,
+      nextTargetFrame: 144,
+      exactTargetFrames: { numerator: 285, denominator: 2 },
+      exactNextTargetFrames: { numerator: 144, denominator: 1 },
+      roundedSpanFrames: 1,
+      maxFractionalDisplacement: { numerator: 1, denominator: 2 },
+    })
+    const warning = plan.warnings.find(
+      (w) => w.code === 'narrow-ramp-displacement' && w.sourceFrame === 95,
+    )
+    expect(warning).toMatchObject({
+      code: 'narrow-ramp-displacement',
+      laneId: 'property:material:mat-relay-01:emissiveStrength',
+      targetFrame: 143,
+      exactTargetFrames: { numerator: 285, denominator: 2 },
+      exactNextTargetFrames: { numerator: 144, denominator: 1 },
+      roundedSpanFrames: 1,
+      maxFractionalDisplacement: { numerator: 1, denominator: 2 },
+    })
+    expect(warning?.message).toContain('1/2')
+    // The observed fractional displacement at 95.5 -> 143.25 (0.25 of the
+    // ramp delta) is bounded by the disclosed exact 1/2.
+    expect(Math.abs((143.25 - 143) / 1 - 0.5)).toBeLessThanOrEqual(
+      plan.maxNarrowRampDisplacement.numerator / plan.maxNarrowRampDisplacement.denominator,
+    )
+    const lane = plan.lanes.find((l) => l.ownerKind === 'property-track')!
+    expect(lane.maxNarrowRampFractionalDisplacement).toEqual({ numerator: 1, denominator: 2 })
+  })
+
+  it('reports zero displacement when an integer stretch maps 1-frame ramps exactly', () => {
+    const plan = planTimeRemap(relayClip(), {
+      kind: 'stretch-interval',
+      startFrame: 0,
+      endFrameExclusive: 192,
+      durationFrames: 384,
+    })
+    expect(plan.ok).toBe(true)
+    expect(plan.counts.narrowRampsInScope).toBe(2)
+    expect(plan.counts.narrowRampsDisplaced).toBe(0)
+    expect(plan.maxNarrowRampDisplacement).toEqual({ numerator: 0, denominator: 1 })
+    expect(plan.narrowRampDisplacements).toEqual([])
+    expect(plan.warnings.some((w) => w.code === 'narrow-ramp-displacement')).toBe(false)
+  })
+
+  it('keeps narrow-ramp rows and warnings bounded while counting every displaced ramp', () => {
+    const frames = Array.from({ length: 601 }, (_, index) => index)
+    const clip: AnimationClip = {
+      id: 'clip-many-ramps',
+      name: 'Many ramps',
+      endFrame: 600,
+      loop: false,
+      tracks: [{ nodeId: 'part-door', keys: frames.map(poseKey) }],
+    }
+    const plan = planTimeRemap(clip, {
+      kind: 'stretch-interval',
+      startFrame: 0,
+      endFrameExclusive: 600,
+      durationFrames: 900,
+    })
+    expect(plan.ok).toBe(true)
+    expect(plan.counts.narrowRampsInScope).toBe(600)
+    expect(plan.counts.narrowRampsDisplaced).toBeGreaterThan(256)
+    expect(plan.narrowRampDisplacements.length).toBeLessThanOrEqual(256)
+    expect(plan.omittedNarrowRampCount).toBe(
+      plan.counts.narrowRampsDisplaced - plan.narrowRampDisplacements.length,
+    )
+    expect(plan.warnings.length).toBeLessThanOrEqual(256)
+    expect(plan.counts.warnings).toBeGreaterThan(plan.warnings.length)
+    expect(plan.maxNarrowRampDisplacement).toEqual({ numerator: 1, denominator: 2 })
+  })
+})

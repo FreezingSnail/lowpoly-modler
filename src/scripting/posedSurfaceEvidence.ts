@@ -49,10 +49,14 @@
  * evaluate through the skin palette at its rest joints, which is their rest
  * world geometry by construction of the bind.
  *
- * Cache contract: the caller pins `revision`; the cache trusts it. Mutating
- * a document in place without bumping the revision serves the cached
- * snapshot/result for that revision — bump the revision (or use a fresh
- * cache) after edits, exactly as inspection cursors assume.
+ * Cache contract: the caller pins `revision`; the cache trusts it, but keys
+ * also carry a geometry digest (rest vertex positions, face topology, node
+ * transforms/parenting, clips, skins and shared rig) so distinct documents
+ * reusing the same project id/revision — e.g. a suspect original and a
+ * repaired clone — can never share a posed snapshot or result. Mutating a
+ * document in place without bumping the revision does change the digest, so
+ * content changes still invalidate; bump the revision as well for cursor and
+ * inspection freshness, exactly as inspection cursors assume.
  */
 import * as THREE from 'three'
 
@@ -932,6 +936,72 @@ export interface PosedFrameSnapshotOptions {
   cache?: PosedSurfaceEvidenceCache | null
 }
 
+/** Stable 64-bit FNV-1a-variant hex over canonical text (not a security token). */
+function digestText(text: string): string {
+  let a = 0x811c9dc5
+  let b = 0x01000193
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    a = Math.imul(a ^ code, 0x01000193)
+    b = Math.imul(b ^ (code + (i & 0xff)), 0x85ebca6b)
+  }
+  return `${(a >>> 0).toString(16).padStart(8, '0')}${(b >>> 0).toString(16).padStart(8, '0')}`
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  const record = value as Record<string, unknown>
+  return `{${Object.keys(record).sort()
+    .filter((key) => record[key] !== undefined)
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+    .join(',')}}`
+}
+
+/**
+ * Content digest of everything that determines posed geometry: rest vertex
+ * positions, face topology, node transforms/parenting, clips, skins and shared
+ * rigs. Cosmetic fields (names, colours, paint, lights, cameras) are excluded
+ * so repainting does not invalidate a snapshot.
+ *
+ * Part of the G1 snapshot/result cache keys so a repaired clone sharing a
+ * suspect document's id and revision cannot receive a stale posed snapshot.
+ */
+export function posedGeometryDigest(document: ProjectDocument): string {
+  const byId = <T extends { id: string }>(rows: readonly T[]): T[] =>
+    [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return `pg-${digestText(stableStringify({
+    parts: byId(document.parts).map((part) => ({
+      id: part.id,
+      parentGroupId: part.parentGroupId,
+      position: part.position,
+      rotation: part.rotation,
+      scale: part.scale,
+      pivot: part.pivot,
+      vertices: part.mesh.vertices.map((vertex) => [
+        vertex.id, vertex.position.x, vertex.position.y, vertex.position.z,
+      ]),
+      faces: part.mesh.faces.map((face) => [face.id, face.vertexIds]),
+    })),
+    groups: byId(document.groups).map((group) => ({
+      id: group.id,
+      parentGroupId: group.parentGroupId,
+      position: group.position,
+      rotation: group.rotation,
+      scale: group.scale,
+      pivot: group.pivot,
+    })),
+    clips: document.clips,
+    skins: document.skins ?? [],
+    sharedRig: document.sharedRig ?? null,
+    // 1.17 composed pose sampling also reads persisted v45 routes and
+    // constraints; include them so a same-id/revision constraint-only
+    // repair cannot reuse a suspect posed snapshot.
+    pathConstraints: byId(document.pathConstraints ?? []),
+    bezierRoutes: byId(document.bezierRoutes ?? []),
+  }))}`
+}
+
 function snapshotKey(
   document: ProjectDocument,
   sample: PosedSurfaceSample,
@@ -940,6 +1010,7 @@ function snapshotKey(
 ): string {
   return [
     document.id,
+    posedGeometryDigest(document),
     String(sample.revision),
     sample.clipId ?? 'rest',
     frameKey(sample.frame),
@@ -1719,6 +1790,7 @@ function resultCacheKey(
     ids === undefined ? ['<all>'] : [...new Set(ids)].sort()
   return JSON.stringify({
     doc: document.id,
+    geometry: posedGeometryDigest(document),
     revision: normalized.revision,
     clipId: normalized.clipId,
     frame: normalized.frame === null ? null : Number(frameKey(normalized.frame)),

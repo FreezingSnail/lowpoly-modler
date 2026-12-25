@@ -35,6 +35,7 @@ import { EditorSession } from './session'
 import { createLiveEditorApi, type LiveEditorApi } from '../scripting/liveEditorApi'
 import { MAX_BATCH_COMMANDS, type EditBatchResult } from '../scripting/editDsl'
 import { packAutomaticMotionReviewDocument, reviewMotion } from './automaticMotionReview'
+import { createSurfaceGeometryNode, createSurfaceLocalTriangleCache } from './surfaceDistance'
 import { decodeProjectArchive, encodeProjectArchive } from '../storage/projectArchive'
 import { parseProjectManifest, serializeProjectManifest } from '../storage/projectManifest'
 import { validateProjectDocument, type ProjectDocument } from './document'
@@ -62,6 +63,7 @@ import {
   M11_CUTS,
   M11_END_FRAME,
   M11_EYE_MATERIAL_ID,
+  M11_EYE_PART_ID,
   M11_FPS,
   M11_LIGHT_ID,
   M11_MARKERS,
@@ -130,6 +132,27 @@ function assertNear(actual: number, expected: number, tol = EPS, label = 'value'
 
 function vecDist(a: THREE.Vector3 | { x: number; y: number; z: number }, b: THREE.Vector3 | { x: number; y: number; z: number }) {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+/** Independent composed minimum ground Y driven by clipPoseOverrides. */
+function composedMinimumGroundY(doc: ProjectDocument, partIds: readonly string[], frames: readonly number[]): number {
+  const clip = clipOf(doc)
+  const groups = new Map(doc.groups.map((group) => [group.id, group]))
+  const cache = createSurfaceLocalTriangleCache()
+  const parts = partIds.map((id) => doc.parts.find((part) => part.id === id)!).filter(Boolean)
+  let minY = Infinity
+  for (const frame of frames) {
+    const overrides = clipPoseOverrides(doc, clip, frame)
+    for (const part of parts) {
+      const node = createSurfaceGeometryNode(
+        part.mesh,
+        createNodeWorldMatrix(part, doc, overrides, groups),
+        cache,
+      )
+      minY = Math.min(minY, node.bounds.min.y)
+    }
+  }
+  return minY
 }
 
 /** Canonical pose + cue signature sampled on any consumer path. */
@@ -452,11 +475,12 @@ describe('M11 deterministic discovery sequence', () => {
     }
     try {
       globalThis.Worker = adapter as unknown as typeof Worker
+      const craftParts = ['craft-m11-hull', M11_EYE_PART_ID]
       const query = {
         kind: 'motion-analysis',
         clipId: M11_CLIP_ID,
         frameRange: { start: 0, end: 48, step: 3 },
-        targetIds: [m11RelayPartId(1), m11RelayPartId(2), M11_PLATE_ID],
+        targetIds: [...craftParts, m11RelayPartId(1), m11RelayPartId(2), M11_PLATE_ID],
         autoPairs: true,
       }
       const result = await api.inspectDetailsAsync!(query, { signal: AbortSignal.timeout(20000) }) as import('../scripting/editDsl').MotionAnalysisInspectionResult
@@ -466,21 +490,73 @@ describe('M11 deterministic discovery sequence', () => {
       expect(adapter.constructions).toBe(1)
       expect(api.motionReviewStats?.().freshLeases).toBe(1)
 
-      const motion = result
-      expect(motion.automatic?.partial).toBe(false)
+      // F2: worker/main auto-pairs on clip-m11-discovery frames 0..48 step 3
+      // must equal composed clipPoseOverrides (v45 constraints + nested + layers),
+      // not self-consistency on uncomposed base poses.
+      const sampleFrames = Array.from({ length: 17 }, (_, i) => i * 3)
       const spec = {
         clipId: M11_CLIP_ID,
         partIds: query.targetIds,
         ...query.frameRange,
         maxPairs: 64,
       }
-      const reference = reviewMotion(packAutomaticMotionReviewDocument(doc, spec), spec)
+      const packed = packAutomaticMotionReviewDocument(doc, spec)
+      const reference = reviewMotion(packed, spec, undefined, {
+        pathConstraints: doc.pathConstraints,
+        routes: doc.bezierRoutes,
+      })
+      const uncomposed = reviewMotion(packed, spec, undefined, {
+        pathConstraints: [],
+        disableNestedClips: true,
+        disableAnimationLayers: true,
+      })
+      const motion = result
+      expect(motion.automatic?.partial).toBe(false)
       const { pairs, ...automaticRest } = motion.automatic!
       const { pairs: refPairs, ...refRest } = reference
       expect(automaticRest).toEqual(refRest)
       expect(pairs.map(({ preview, sheet, ...p }) => p)).toEqual(
         refPairs.map(({ preview, sheet, ...p }) => p),
       )
+      // The M09 route genuinely displaces the constrained craft over 0..48,
+      // so the composed and uncomposed base poses are not interchangeable.
+      let maxConstraintDisplacement = 0
+      for (const frame of sampleFrames) {
+        const composedPose = clipPoseOverrides(doc, clip, frame).get(M11_CRAFT_ID)!
+        const basePose = sampleClipPose(resolveClipTracks(doc, clip), frame).get(M11_CRAFT_ID)!
+        maxConstraintDisplacement = Math.max(maxConstraintDisplacement, vecDist(composedPose.position, basePose.position))
+      }
+      expect(maxConstraintDisplacement).toBeGreaterThan(0.1)
+
+      // Craft-only auto-pairs expose the composed ground-Y difference (0.7034
+      // vs 0.8 uncomposed); the idle pooled worker is reused (1 construction).
+      const craftQuery = { ...query, targetIds: craftParts }
+      const craftResult = await api.inspectDetailsAsync!(craftQuery, { signal: AbortSignal.timeout(20000) }) as import('../scripting/editDsl').MotionAnalysisInspectionResult
+      expect(adapter.constructions).toBe(1)
+      expect(api.motionReviewStats?.().freshLeases).toBe(1)
+      expect(craftResult.automatic?.partial).toBe(false)
+      const craftSpec = { ...spec, partIds: craftParts }
+      const craftPacked = packAutomaticMotionReviewDocument(doc, craftSpec)
+      const craftReference = reviewMotion(craftPacked, craftSpec, undefined, {
+        pathConstraints: doc.pathConstraints,
+        routes: doc.bezierRoutes,
+      })
+      const craftUncomposed = reviewMotion(craftPacked, craftSpec, undefined, {
+        pathConstraints: [],
+        disableNestedClips: true,
+        disableAnimationLayers: true,
+      })
+      const craftGroundY = composedMinimumGroundY(doc, craftParts, sampleFrames)
+      assertNear(craftResult.automatic!.minimumGroundY!, craftGroundY, 1e-9, 'composed craft ground Y')
+      expect(craftResult.automatic!.minimumGroundY).not.toBe(craftUncomposed.minimumGroundY)
+      expect(craftReference.minimumGroundY).not.toBe(uncomposed.minimumGroundY)
+      const { pairs: craftPairs, ...craftRest } = craftResult.automatic!
+      const { pairs: craftRefPairs, ...craftRefRest } = craftReference
+      expect(craftRest).toEqual(craftRefRest)
+      expect(craftPairs.map(({ preview, sheet, ...p }) => p)).toEqual(
+        craftRefPairs.map(({ preview, sheet, ...p }) => p),
+      )
+
       // Composed pose sampler equals the constrained evaluator on craft.
       const composed = clipPoseOverrides(doc, clip, 48).get(M11_CRAFT_ID)!
       const constrained = sampleClipPoseWithConstraints(doc, clip, 48).poses.get(M11_CRAFT_ID)!
@@ -757,22 +833,82 @@ describe('M11 deterministic discovery sequence', () => {
       ...baselineClip.markers?.filter((m) => m.frame <= upToFrame).map((m) => `${m.id}@${cueRemap(m.frame)}`) ?? [],
       ...baselineClip.cameraCuts?.filter((c) => c.frame <= upToFrame).map((c) => `${c.cameraId}@${cueRemap(c.frame)}`) ?? [],
     ].sort()
+    // 1.22 / F3: the dry run discloses an exact rational bound on fractional
+    // interpolation displacement of adjacent 1-frame keys (relay ignition
+    // ramps) instead of hiding it behind a 0.5 test tolerance.
+    type DisclosedRampRow = {
+      readonly laneId: string
+      readonly sourceFrame: number
+      readonly targetFrame: number
+      readonly nextTargetFrame: number
+      readonly exactTargetFrames: { readonly numerator: number; readonly denominator: number }
+      readonly exactNextTargetFrames: { readonly numerator: number; readonly denominator: number }
+      readonly roundedSpanFrames: number
+      readonly maxFractionalDisplacement: { readonly numerator: number; readonly denominator: number }
+    }
+    const disclosure = dryRun as (typeof dryRun & {
+      readonly maxNarrowRampDisplacement: { readonly numerator: number; readonly denominator: number }
+      readonly narrowRampDisplacements: readonly DisclosedRampRow[]
+      readonly counts: { readonly narrowRampsInScope: number; readonly narrowRampsDisplaced: number }
+    }) | null
+    expect(disclosure?.maxNarrowRampDisplacement).toEqual({ numerator: 1, denominator: 2 })
+    expect(disclosure?.counts.narrowRampsDisplaced).toBeGreaterThanOrEqual(M11_RELAY_COUNT)
+    expect(dryRun?.warnings.some((w) => w.plannerCode === 'narrow-ramp-displacement')).toBe(true)
+    for (let n = 0; n < M11_RELAY_COUNT; n++) {
+      const laneId = `property:material:${m11RelayMaterialId(n + 1)}:emissiveStrength`
+      expect(disclosure?.narrowRampDisplacements).toContainEqual(
+        expect.objectContaining({ laneId, maxFractionalDisplacement: { numerator: 1, denominator: 2 } }),
+      )
+    }
+
     for (let i = 0; i < sampleFrames.length; i++) {
       const frame = sampleFrames[i]
       const mapped = remapAt(frame)
-      // Nearest-integer rounding of 1-frame relay ignition ramps can
-      // displace their fractional intermediate value by up to 0.5; all
-      // other lanes (poses, eye, lamp, camera, cues) remain exact.
+      const actualSignature = m11Signature(retimed, M11_CLIP_ID, mapped)
       const narrowRamps = Number.isInteger(frame) ? [] : Array.from(
         { length: M11_RELAY_COUNT }, (_, n) => `material:${m11RelayMaterialId(n + 1)}:emissiveStrength`,
       )
+      // Predict each quantized ramp value from the dry run's exact rational
+      // endpoints, then assert the whole signature at 1e-8 (no loose 0.5).
+      const expectedProps = new Map(before[i].props)
+      const bounds: Array<{ key: string; bound: number; sourceValue: number }> = []
+      for (const key of narrowRamps) {
+        const sourceValue = expectedProps.get(key) as number
+        const row = disclosure!.narrowRampDisplacements.find(
+          (candidate) =>
+            `property:${key}` === candidate.laneId &&
+            frame >= candidate.sourceFrame &&
+            frame <= candidate.sourceFrame + 1,
+        )
+        if (row === undefined) {
+          bounds.push({ key, bound: 0, sourceValue })
+          continue
+        }
+        const exact0 = row.exactTargetFrames.numerator / row.exactTargetFrames.denominator
+        const exact1 = row.exactNextTargetFrames.numerator / row.exactNextTargetFrames.denominator
+        const exactRate = exact1 - exact0
+        const u = Math.min(1, Math.max(0, (exact0 + (frame - row.sourceFrame) * exactRate - row.targetFrame) / row.roundedSpanFrames))
+        const v0 = m11Signature(baseline, M11_CLIP_ID, row.sourceFrame).props.get(key) as number
+        const v1 = m11Signature(baseline, M11_CLIP_ID, row.sourceFrame + 1).props.get(key) as number
+        expectedProps.set(key, v0 + u * (v1 - v0))
+        bounds.push({
+          key,
+          bound: row.maxFractionalDisplacement.numerator / row.maxFractionalDisplacement.denominator,
+          sourceValue,
+        })
+      }
       expectSignatureEqual(
-        m11Signature(retimed, M11_CLIP_ID, mapped),
-        before[i],
+        actualSignature,
+        { ...before[i], props: expectedProps },
         `4 s retime @${frame} -> ${mapped}`,
         expectedCues(frame),
-        narrowRamps,
+        [],
       )
+      for (const { key, bound, sourceValue } of bounds) {
+        const actual = actualSignature.props.get(key) as number
+        expect(Math.abs(actual - sourceValue), `4 s retime disclosed bound @${frame} ${key}`)
+          .toBeLessThanOrEqual(bound + 1e-8)
+      }
     }
     const cueFrames = (c: typeof baselineClip) => (c.markers ?? []).map((m) => m.frame).sort((a, b) => a - b)
     expect(cueFrames(retimedClip)).toEqual(cueFrames(baselineClip).map(cueRemap))

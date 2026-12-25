@@ -23174,16 +23174,51 @@ function timeRemapSummaryIssue(issueValue: TimeRemapIssue): TimeRemapSummaryIssu
 }
 
 /**
+ * F3 narrow-ramp fractional displacement disclosure carried on a dry-run
+ * summary. `maxNarrowRampDisplacement` is the exact reduced rational upper
+ * bound on interpolation displacement (as a fraction of the ramp value delta)
+ * for adjacent 1-frame authored keys in scope; displaced rows are capped at
+ * {@link MAX_TIME_REMAP_SUMMARY_ISSUES} with the rest counted. Keep bounded
+ * and pure: derived only from the already-computed planner pass.
+ */
+export interface TimeRemapDryRunDisclosure {
+  maxNarrowRampDisplacement: TimeRemapPlan['maxNarrowRampDisplacement']
+  narrowRampDisplacements: TimeRemapPlan['narrowRampDisplacements']
+  omittedNarrowRampCount: number
+}
+
+/** Add exact narrow-ramp rational fields to a bounded summary warning row. */
+function timeRemapDisclosureIssue(
+  issue: TimeRemapIssue,
+): TimeRemapSummaryIssue & {
+  exactNextTargetFrames?: TimeRemapIssue['exactNextTargetFrames']
+  roundedSpanFrames?: number
+  maxFractionalDisplacement?: TimeRemapIssue['maxFractionalDisplacement']
+} {
+  return {
+    ...timeRemapSummaryIssue(issue),
+    ...(issue.exactNextTargetFrames === undefined
+      ? {}
+      : { exactNextTargetFrames: { ...issue.exactNextTargetFrames } }),
+    ...(issue.roundedSpanFrames === undefined ? {} : { roundedSpanFrames: issue.roundedSpanFrames }),
+    ...(issue.maxFractionalDisplacement === undefined
+      ? {}
+      : { maxFractionalDisplacement: { ...issue.maxFractionalDisplacement } }),
+  }
+}
+
+/**
  * Bounded dry-run summary of one planner pass: errors, collisions and
  * warnings capped at {@link MAX_TIME_REMAP_SUMMARY_ISSUES} rows each (the
- * rest counted, never dropped), planner counts, before/after endpoints,
- * untouched lanes and a capped lane list for scope discovery. Per-key
- * entries and `nextClip` never ride the summary.
+ * rest counted, never dropped), exact narrow-ramp fractional displacement
+ * disclosure, planner counts, before/after endpoints, untouched lanes and a
+ * capped lane list for scope discovery. Per-key entries and `nextClip`
+ * never ride the summary.
  */
 function buildTimeRemapDryRunSummary(
   plan: TimeRemapPlan,
   command: Extract<EditCommand, { type: 'remap-clip-time' }>,
-): TimeRemapDryRunSummary {
+): TimeRemapDryRunSummary & TimeRemapDryRunDisclosure {
   const endpoint = (
     value: TimeRemapPlan['before'],
   ): TimeRemapDryRunSummary['before'] =>
@@ -23214,10 +23249,22 @@ function buildTimeRemapDryRunSummary(
         sourceFrames: [...collision.sourceFrames],
       })),
     omittedCollisionCount: Math.max(0, plan.collisions.length - MAX_TIME_REMAP_SUMMARY_ISSUES),
-    warnings: plan.warnings.slice(0, MAX_TIME_REMAP_SUMMARY_ISSUES).map(timeRemapSummaryIssue),
+    warnings: plan.warnings.slice(0, MAX_TIME_REMAP_SUMMARY_ISSUES).map(timeRemapDisclosureIssue),
     omittedWarningCount:
       plan.omittedWarningCount +
       Math.max(0, plan.warnings.length - MAX_TIME_REMAP_SUMMARY_ISSUES),
+    maxNarrowRampDisplacement: { ...plan.maxNarrowRampDisplacement },
+    narrowRampDisplacements: plan.narrowRampDisplacements
+      .slice(0, MAX_TIME_REMAP_SUMMARY_ISSUES)
+      .map((row) => ({
+        ...row,
+        exactTargetFrames: { ...row.exactTargetFrames },
+        exactNextTargetFrames: { ...row.exactNextTargetFrames },
+        maxFractionalDisplacement: { ...row.maxFractionalDisplacement },
+      })),
+    omittedNarrowRampCount:
+      plan.omittedNarrowRampCount +
+      Math.max(0, plan.narrowRampDisplacements.length - MAX_TIME_REMAP_SUMMARY_ISSUES),
     counts: { ...plan.counts },
     before: endpoint(plan.before),
     after: endpoint(plan.after),

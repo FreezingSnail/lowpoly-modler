@@ -16,6 +16,10 @@
  * rate, ties upward, from its absolute rational value (see `clipClock`'s
  * `roundRatioHalfUp`). Rounding displacement is reported per entry, never
  * hidden: an odd 24 fps frame lands exactly halfway between 60 fps samples.
+ * Adjacent 1-frame authored keys ("narrow ramps") additionally disclose an
+ * exact-rational upper bound on their fractional interpolation displacement
+ * under non-integer stretching, so a 3/2 retime of a 1-frame ignition ramp
+ * states its 1/2 curve-error bound before any key is changed.
  *
  * Every clip time owner is enumerated through a remapper registry — pose
  * tracks, camera tracks (including both ends of every `hold`), camera cuts,
@@ -68,6 +72,9 @@ export const MAX_TIME_REMAP_MOVED_KEYS_PER_LANE = 2048
 /** Dry-run warnings are listed up to this bound; the rest are counted. */
 export const MAX_TIME_REMAP_WARNINGS = 256
 
+/** Displaced narrow-ramp rows listed in a plan; the rest are counted. */
+export const MAX_TIME_REMAP_NARROW_RAMP_ROWS = 256
+
 // ---------------------------------------------------------------------------
 // Exact rational arithmetic in source-frame units (BigInt, always reduced).
 // Rounding uses clipClock's absolute half-up rule, so repeated application
@@ -115,6 +122,15 @@ function subRational(left: BigRational, right: BigRational): BigRational {
 
 function mulRational(left: BigRational, right: BigRational): BigRational {
   return bigRational(left.n * right.n, left.d * right.d)
+}
+
+function divRational(left: BigRational, right: BigRational): BigRational {
+  if (right.n === 0n) throw new Error('rational divisor must not be zero')
+  return mulRational(left, { n: right.d, d: right.n })
+}
+
+function absRational(value: BigRational): BigRational {
+  return value.n < 0n ? { n: -value.n, d: value.d } : value
 }
 
 function compareRational(left: BigRational, right: BigRational): number {
@@ -1030,6 +1046,7 @@ export type TimeRemapIssueCode =
   | 'remap-apply-failed'
   | 'rounding-displacement'
   | 'hold-rounding-displacement'
+  | 'narrow-ramp-displacement'
   | 'duration-quantization'
   | 'crossing-eased-segment'
   | 'identity-conversion'
@@ -1044,6 +1061,12 @@ export interface TimeRemapIssue {
   readonly targetFrame?: number
   /** Exact mapped frame at the output rate before rounding. */
   readonly exactTargetFrames?: Rational
+  /** Exact mapped frame of the second key of a displaced adjacent 1-frame ramp. */
+  readonly exactNextTargetFrames?: Rational
+  /** Rounded integer span of a displaced adjacent 1-frame ramp. */
+  readonly roundedSpanFrames?: number
+  /** Exact-rational upper bound on a narrow ramp's fractional curve displacement. */
+  readonly maxFractionalDisplacement?: Rational
   /** `targetFrame - exactTargetFrames` (signed, exact-derived). */
   readonly displacementFrames?: number
 }
@@ -1077,6 +1100,28 @@ export interface TimeRemapLanePlan {
   readonly movedCount: number
   readonly unchangedCount: number
   readonly maxAbsDisplacementFrames: number
+  /** Exact worst fractional displacement bound over this lane's 1-frame ramps. */
+  readonly maxNarrowRampFractionalDisplacement: Rational
+}
+
+/**
+ * Exact-rational fractional interpolation displacement for one adjacent
+ * 1-frame key pair (`sourceFrame`, `sourceFrame + 1`) on a distinct-frames
+ * lane. Under linear interpolation, the source curve is displaced by at most
+ * `maxFractionalDisplacement` of the ramp's value delta at any fractional
+ * source time inside the pair (endpoint rounding errors `d0`, `d1` divided
+ * by the rounded output span `nextTargetFrame - targetFrame`).
+ */
+export interface TimeRemapNarrowRampDisplacement {
+  readonly laneId: string
+  readonly ownerKind: string
+  readonly sourceFrame: number
+  readonly targetFrame: number
+  readonly nextTargetFrame: number
+  readonly exactTargetFrames: Rational
+  readonly exactNextTargetFrames: Rational
+  readonly roundedSpanFrames: number
+  readonly maxFractionalDisplacement: Rational
 }
 
 /** Two or more distinct source frames collapsing onto one lane frame. */
@@ -1104,6 +1149,8 @@ export interface TimeRemapCounts {
   readonly unchangedKeys: number
   readonly holdsInScope: number
   readonly holdsChanged: number
+  readonly narrowRampsInScope: number
+  readonly narrowRampsDisplaced: number
   readonly collisions: number
   readonly errors: number
   readonly warnings: number
@@ -1127,6 +1174,11 @@ export interface TimeRemapPlan {
   readonly warnings: readonly TimeRemapIssue[]
   /** Warnings beyond {@link MAX_TIME_REMAP_WARNINGS} that were counted, not listed. */
   readonly omittedWarningCount: number
+  /** Displaced adjacent 1-frame ramps (≤ {@link MAX_TIME_REMAP_NARROW_RAMP_ROWS}). */
+  readonly narrowRampDisplacements: readonly TimeRemapNarrowRampDisplacement[]
+  readonly omittedNarrowRampCount: number
+  /** Worst exact-rational fractional displacement bound in scope (0/1 when none). */
+  readonly maxNarrowRampDisplacement: Rational
   readonly collisions: readonly TimeRemapCollision[]
   readonly lanes: readonly TimeRemapLanePlan[]
   readonly untouchedLaneIds: readonly string[]
@@ -1168,6 +1220,8 @@ function emptyCounts(): TimeRemapCounts {
     unchangedKeys: 0,
     holdsInScope: 0,
     holdsChanged: 0,
+    narrowRampsInScope: 0,
+    narrowRampsDisplaced: 0,
     collisions: 0,
     errors: 0,
     warnings: 0,
@@ -1188,6 +1242,9 @@ function failurePlan(
     errors,
     warnings: [],
     omittedWarningCount: 0,
+    narrowRampDisplacements: [],
+    omittedNarrowRampCount: 0,
+    maxNarrowRampDisplacement: { numerator: 0, denominator: 1 },
     collisions: [],
     lanes: [],
     untouchedLaneIds: [],
@@ -1536,6 +1593,9 @@ export function planTimeRemap(
   }
   const collisions: TimeRemapCollision[] = []
   const lanePlans: TimeRemapLanePlan[] = []
+  const narrowRampDisplacements: TimeRemapNarrowRampDisplacement[] = []
+  let omittedNarrowRamps = 0
+  let globalMaxNarrowRampBound: BigRational = { n: 0n, d: 1n }
   const laneFrameMaps = new Map<string, ReadonlyMap<number, number>>()
   const untouchedLaneIds: string[] = []
   let keysInScope = 0
@@ -1543,6 +1603,8 @@ export function planTimeRemap(
   let unchangedKeys = 0
   let holdsInScope = 0
   let holdsChanged = 0
+  let narrowRampsInScope = 0
+  let narrowRampsDisplaced = 0
   const boundaries =
     mapping !== null && operation !== null && typeof operation === 'object'
       ? frameBoundaries(operation)
@@ -1643,6 +1705,7 @@ export function planTimeRemap(
     const frameMap = new Map<number, number>()
     let laneMoved = 0
     let laneMaxAbsDisplacement: BigRational = { n: 0n, d: 1n }
+    let laneMaxNarrowRampBound: BigRational = { n: 0n, d: 1n }
     const targetsByFrame = new Map<number, number[]>()
     for (const frame of spec.frames) {
       if (!inScope || mapping === null || !Number.isSafeInteger(frame) || frame < 0) {
@@ -1715,6 +1778,75 @@ export function planTimeRemap(
       }
     }
     laneFrameMaps.set(spec.laneId, frameMap)
+
+    // Adjacent 1-frame keys ("narrow ramps"): under a non-integer stretch
+    // their rounded endpoints displace fractional interpolation values even
+    // when each key's rounding warning is already listed. Disclose an exact
+    // rational upper bound on that displacement as a fraction of the ramp's
+    // value delta: max(|d0|, |d1|) / (rounded target span), where
+    // d = rounded - exact at each endpoint. Pure read of `entries`; no writes.
+    if (inScope && mapping !== null && spec.distinctFrames) {
+      for (let index = 0; index + 1 < entries.length; index += 1) {
+        const first = entries[index]
+        const second = entries[index + 1]
+        if (second.sourceFrame - first.sourceFrame !== 1) continue
+        if (first.exactTargetFrames === null || second.exactTargetFrames === null) continue
+        const roundedSpan = second.targetFrame - first.targetFrame
+        if (roundedSpan <= 0) continue
+        narrowRampsInScope += 1
+        const exact0 = bigRational(
+          BigInt(first.exactTargetFrames.numerator),
+          BigInt(first.exactTargetFrames.denominator),
+        )
+        const exact1 = bigRational(
+          BigInt(second.exactTargetFrames.numerator),
+          BigInt(second.exactTargetFrames.denominator),
+        )
+        const d0 = absRational(subRational(bigInt(first.targetFrame), exact0))
+        const d1 = absRational(subRational(bigInt(second.targetFrame), exact1))
+        const bound = divRational(
+          compareRational(d0, d1) >= 0 ? d0 : d1,
+          bigInt(roundedSpan),
+        )
+        if (compareRational(bound, laneMaxNarrowRampBound) > 0) laneMaxNarrowRampBound = bound
+        if (compareRational(bound, globalMaxNarrowRampBound) > 0) {
+          globalMaxNarrowRampBound = bound
+        }
+        if (bound.n === 0n) continue
+        narrowRampsDisplaced += 1
+        const exact0Public = toPublicRational(exact0)
+        const exact1Public = toPublicRational(exact1)
+        const boundPublic = toPublicRational(bound)
+        if (exact0Public === null || exact1Public === null || boundPublic === null) continue
+        if (narrowRampDisplacements.length < MAX_TIME_REMAP_NARROW_RAMP_ROWS) {
+          narrowRampDisplacements.push({
+            laneId: spec.laneId,
+            ownerKind: spec.ownerKind,
+            sourceFrame: first.sourceFrame,
+            targetFrame: first.targetFrame,
+            nextTargetFrame: second.targetFrame,
+            exactTargetFrames: exact0Public,
+            exactNextTargetFrames: exact1Public,
+            roundedSpanFrames: roundedSpan,
+            maxFractionalDisplacement: boundPublic,
+          })
+        } else {
+          omittedNarrowRamps += 1
+        }
+        pushWarning({
+          code: 'narrow-ramp-displacement',
+          laneId: spec.laneId,
+          ownerKind: spec.ownerKind,
+          sourceFrame: first.sourceFrame,
+          targetFrame: first.targetFrame,
+          exactTargetFrames: exact0Public,
+          exactNextTargetFrames: exact1Public,
+          roundedSpanFrames: roundedSpan,
+          maxFractionalDisplacement: boundPublic,
+          message: `narrow 1-frame ramp ${first.sourceFrame}->${first.sourceFrame + 1} on lane "${spec.laneId}" of clip "${clipId}" maps exactly to ${exact0Public.numerator}/${exact0Public.denominator}->${exact1Public.numerator}/${exact1Public.denominator} and rounds to ${first.targetFrame}->${second.targetFrame}; fractional curve displacement bound ${boundPublic.numerator}/${boundPublic.denominator} of the ramp value delta`,
+        })
+      }
+    }
 
     for (const [targetFrame, sourceFrames] of targetsByFrame) {
       if (sourceFrames.length < 2) continue
@@ -1953,6 +2085,10 @@ export function planTimeRemap(
       movedCount: laneMoved,
       unchangedCount: entries.length - laneMoved,
       maxAbsDisplacementFrames: rationalToNumber(laneMaxAbsDisplacement),
+      maxNarrowRampFractionalDisplacement: toPublicRational(laneMaxNarrowRampBound) ?? {
+        numerator: 0,
+        denominator: 1,
+      },
     })
   }
 
@@ -2031,6 +2167,8 @@ export function planTimeRemap(
     unchangedKeys,
     holdsInScope,
     holdsChanged,
+    narrowRampsInScope,
+    narrowRampsDisplaced,
     collisions: collisions.length,
     errors: errors.length,
     warnings: warnings.length + omittedWarnings,
@@ -2044,6 +2182,12 @@ export function planTimeRemap(
     errors,
     warnings,
     omittedWarningCount: omittedWarnings,
+    narrowRampDisplacements,
+    omittedNarrowRampCount: omittedNarrowRamps,
+    maxNarrowRampDisplacement: toPublicRational(globalMaxNarrowRampBound) ?? {
+      numerator: 0,
+      denominator: 1,
+    },
     collisions,
     lanes: lanePlans,
     untouchedLaneIds,

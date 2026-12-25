@@ -223,8 +223,8 @@ const HOST_QUALITY_MATRIX = [
   {
     capability: '3.30 (task note 4.30) deriveSceneClipRange near/far for subject-relative rigs',
     status: 'UNAVAILABLE',
-    reason: 'Bead lowpoly-modler-5pss.3.30 OPEN; full-scene bounds near plane clips subject-relative rig cameras, producing depth-unavailable findings.',
-    requiredProbe: 'Subject-relevant near/far derivation + re-run analyzeShotRange @24/60',
+    reason: 'Bead lowpoly-modler-5pss.3.30 headless near/far fixed (aim-distance cap when bounds straddle the eye); named-host GPU/native capture parity remains UNAVAILABLE.',
+    requiredProbe: 'Named-host GPU/native capture parity for rig-near-plane framing',
   },
   {
     capability: '4.6.1 shot-analysis wire registration',
@@ -1649,9 +1649,9 @@ describe('I3 fully dressed dithered sequence (clean I0 clone + R11 + G8)', () =>
       toleranceM: 0.001,
       clearanceM: 0.001,
     }
-    // cache/posedCache: null — suspect and repaired clones share project
-    // id/revision, so content-blind G1/G3 caches must never serve across variants.
-    const before = runDiagnosticsExposure(suspect.document, diagnosticInput, { cache: null, posedCache: null })
+    // Default shared G1/G3 caches — suspect and repaired clones share project
+    // id/revision, so the geometry-digest cache key must never serve across variants.
+    const before = runDiagnosticsExposure(suspect.document, diagnosticInput)
     const thinRows = before.events.filter((row) =>
       (row.class === 'subpixel-thickness' || row.class === 'subpixel-light')
       && row.partIds.includes(ids.lampStrip))
@@ -1750,7 +1750,7 @@ describe('I3 fully dressed dithered sequence (clean I0 clone + R11 + G8)', () =>
         partIds: [ids.lampStrip, ids.lampCasing] as [string, string],
         reason: 'post-repair amber strip seated flush on the lamp casing front face',
       }],
-    }, { cache: null, posedCache: null })
+    })
     expect(afterDiagnostics.events.some((row) =>
       row.class === 'penetration' && row.partIds.includes(ids.lampStrip) && row.partIds.includes(ids.lampCasing)))
       .toBe(false)
@@ -1768,7 +1768,7 @@ describe('I3 fully dressed dithered sequence (clean I0 clone + R11 + G8)', () =>
         partIds: [ids.lampStrip, ids.lampCasing] as [string, string],
         reason: 'post-repair amber strip seated flush on the lamp casing front face',
       }],
-    }, { cache: null, posedCache: null })
+    })
     expect(after1280.events.filter((row) =>
       (row.class === 'subpixel-thickness' || row.class === 'subpixel-light' || row.class === 'penetration')
       && row.partIds.includes(ids.lampStrip))).toEqual([])
@@ -1891,9 +1891,12 @@ describe('I3 fully dressed dithered sequence (clean I0 clone + R11 + G8)', () =>
     const rigSample = rigPose.samples.find((s) => s.sourceFrame >= rig.startFrame && s.sourceFrame <= rig.endFrame)
     expect(rigSample).toBeDefined()
     const clipRange = deriveSceneClipRange(rigSample!.camera.eye, rigSample!.camera.target, sceneBounds)
+    // 3.30 (F-I3-2): near is capped to the subject-relative aim distance when
+    // coarse scene bounds straddle the rig eye; far still spans the scene.
     expect(clipRange.near).toBeGreaterThan(0)
-    expect(clipRange.distance).toBeGreaterThan(0)
-    expect(run.coverage.a6Findings).toContain('depth-unavailable')
+    expect(clipRange.near).toBeLessThan(clipRange.distance)
+    expect(clipRange.far).toBeGreaterThan(clipRange.distance)
+    expect(run.coverage.a6Findings).not.toContain('depth-unavailable')
     expect(run.coverage.a6Verdict).not.toBe('pass')
 
     // 4.6.1: library-only consumption; no advertised inspection wire kind.

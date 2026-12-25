@@ -21,6 +21,7 @@ import {
   clearPosedSurfaceEvidenceCache,
   createPosedSurfaceEvidenceCache,
   measurePosedSurfaceEvidence,
+  posedGeometryDigest,
   resolvePosedFrameSnapshot,
   type PosedPairRow,
   type PosedSurfaceEvidence,
@@ -1079,7 +1080,7 @@ describe('cache by revision/clip/frame/scope', () => {
     expect(run(1).cacheHit).toBe(false)
   })
 
-  it('trusts the caller revision pin: same revision serves cache, bumped revision recomputes', () => {
+  it('pins caller revision and geometry: unchanged state hits; geometry or revision change recomputes', () => {
     const document = project(
       [box('wall', tr(0, 0, 0)), box('mover', tr(0, 0, 0))],
       { id: 'p-cache-pin' },
@@ -1093,6 +1094,16 @@ describe('cache by revision/clip/frame/scope', () => {
     )
     expect(pairRow(first, 'mover', 'wall').classification).toBe('penetration')
 
+    const repeat = measurePosedSurfaceEvidence(
+      document,
+      { revision: REV, detailPairs, clearanceM: 0.05 },
+      { cache },
+    )
+    expect(repeat.cacheHit).toBe(true)
+    expect(pairRow(repeat, 'mover', 'wall').classification).toBe('penetration')
+
+    // In-place geometry edit at the same revision changes the geometry digest:
+    // a repaired clone sharing id/revision can never receive the old result.
     const mover = document.parts.find((part) => part.id === 'mover')!
     mover.position = { x: 10, y: 0, z: 0 }
 
@@ -1101,8 +1112,8 @@ describe('cache by revision/clip/frame/scope', () => {
       { revision: REV, detailPairs, clearanceM: 0.05 },
       { cache },
     )
-    expect(sameRevision.cacheHit).toBe(true)
-    expect(pairRow(sameRevision, 'mover', 'wall').classification).toBe('penetration')
+    expect(sameRevision.cacheHit).toBe(false)
+    expect(pairRow(sameRevision, 'mover', 'wall').classification).toBe('clear')
 
     const bumped = measurePosedSurfaceEvidence(
       document,
@@ -1145,6 +1156,61 @@ describe('cache by revision/clip/frame/scope', () => {
       partIds: ['wall', 'mover'],
       detailPairs: [{ detailId: 'mover', supportId: 'wall' }],
     })).toEqual(a)
+  })
+})
+
+describe('geometry-digest cache guard (F-I3-4)', () => {
+  it('digest tracks vertex positions, face topology, transforms and clips; ignores cosmetic rename', () => {
+    const suspect = project([box('strip', tr(0, 0, 0, { x: 1, y: 0.02, z: 1 }))], { id: 'shared-id' })
+    const base = posedGeometryDigest(suspect)
+    expect(base).toBe(posedGeometryDigest(structuredClone(suspect)))
+    expect(base).toBe(posedGeometryDigest({
+      ...suspect,
+      parts: suspect.parts.map((part) => ({ ...part, name: 'renamed' })),
+    }))
+    const movedVertex = structuredClone(suspect)
+    movedVertex.parts[0].mesh.vertices[0].position.x += 0.01
+    expect(posedGeometryDigest(movedVertex)).not.toBe(base)
+    const movedPart = structuredClone(suspect)
+    movedPart.parts[0].position.x += 0.01
+    expect(posedGeometryDigest(movedPart)).not.toBe(base)
+    const rewired = structuredClone(suspect)
+    rewired.parts[0].mesh.faces[0].vertexIds.reverse()
+    expect(posedGeometryDigest(rewired)).not.toBe(base)
+    const withClip: ProjectDocument = {
+      ...structuredClone(suspect),
+      clips: [{
+        id: 'slide', name: 'Slide', endFrame: 10, loop: false,
+        tracks: [{ nodeId: 'strip', keys: [
+          { frame: 0, position: { x: 0, y: 0, z: 0 }, rotation: identity },
+          { frame: 10, position: { x: 1, y: 0, z: 0 }, rotation: identity },
+        ] }],
+      }],
+    }
+    expect(posedGeometryDigest(withClip)).not.toBe(base)
+  })
+
+  it('a repaired clone sharing id/revision gets a fresh snapshot, not the suspect geometry', () => {
+    const cache = createPosedSurfaceEvidenceCache()
+    const suspect = project([box('strip', tr(0, 0, 0, { x: 1, y: 0.02, z: 1 }))], { id: 'shared-id' })
+    const repaired = project([box('strip', tr(0, 0, 0, { x: 1, y: 0.08, z: 1 }))], { id: 'shared-id' })
+    expect(repaired.id).toBe(suspect.id)
+    const request: PosedSurfaceEvidenceRequest = { revision: REV }
+    const before = measurePosedSurfaceEvidence(suspect, request, { cache })
+    const after = measurePosedSurfaceEvidence(repaired, request, { cache })
+    expect(before.cacheHit).toBe(false)
+    expect(after.cacheHit).toBe(false)
+    const yExtent = (result: PosedSurfaceEvidence): number => {
+      const bounds = result.parts.find((entry) => entry.partId === 'strip')!.bounds!
+      return bounds.max.y - bounds.min.y
+    }
+    expect(yExtent(after)).toBeCloseTo(4 * yExtent(before), 6)
+
+    // Same guard on the shared default cache (options.cache omitted).
+    clearPosedSurfaceEvidenceCache()
+    expect(measurePosedSurfaceEvidence(suspect, request).cacheHit).toBe(false)
+    expect(measurePosedSurfaceEvidence(repaired, request).cacheHit).toBe(false)
+    clearPosedSurfaceEvidenceCache()
   })
 })
 

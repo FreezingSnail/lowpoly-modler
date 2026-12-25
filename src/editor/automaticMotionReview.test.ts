@@ -1,11 +1,15 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { clipPoseOverrides } from './animationPose'
+import type { AnimationClip, AnimationLayer, PoseKey } from './animationTypes'
+import { createBezierPathRecord } from './bezierRoutes'
+import { PATH_CONSTRAINT_VERSION, type PathConstraintRecord } from './pathConstraints'
 import { packAutomaticMotionReviewDocument, reviewMotion } from './automaticMotionReview'
 import { createAgentStressFixture } from './agentStressFixture'
 import { createLiveEditorApi } from '../scripting/liveEditorApi'
 import { EditorSession } from './session'
 import { parseSceneRenderRequest } from '../scripting/sceneRender'
 import { runMotionReview, disposeSharedMotionReviewPool } from '../scripting/runMotionReview'
-import { createGroup, createIdentityTransform, createPart, createProject } from './document'
+import { createGroup, createIdentityTransform, createPart, createProject, type ProjectDocument } from './document'
 import { createBoxMesh } from './primitives'
 
 class MockWorker {
@@ -114,4 +118,125 @@ it('rejects a late worker completion after the editor revision changes', async (
   session.apply((current) => ({ ...current, name: 'Replacement revision' }))
   worker.reply({ requestId, result: reviewMotion(document, { clipId: 'clip-0', partIds: ['fold-0', 'marker'], start: 0, end: 24, step: 1, maxPairs: 64 }) })
   await expect(pending).rejects.toMatchObject({ code: 'stale-revision' })
+})
+
+/** Composed M09 + M07 + M06 fixture where each stage changes the auto-pairs. */
+function composedReviewFixture(): { document: ProjectDocument; clip: AnimationClip } {
+  const identity = createIdentityTransform()
+  const key = (frame: number, x: number, y = 0): PoseKey => ({
+    frame,
+    position: { x, y, z: 0 },
+    rotation: identity.rotation,
+  })
+  const box = (id: string, x = 0) => createPart({
+    id,
+    name: id,
+    mesh: createBoxMesh({ idPrefix: id }),
+    transform: { ...identity, position: { x, y: 0, z: 0 } },
+  })
+  const target = box('target')
+  const probe = box('probe', -6)
+  const nested = box('nested', -6)
+  // Base probe crosses target at mid-clip; the v45 route lifts it to y=5.
+  const route = createBezierPathRecord({
+    id: 'route-lift',
+    name: 'Lifted probe route',
+    points: [{ x: -6, y: 5, z: 0 }, { x: 6, y: 5, z: 0 }],
+    space: 'world',
+  })
+  const constraint: PathConstraintRecord = {
+    version: PATH_CONSTRAINT_VERSION,
+    id: 'probe-lift',
+    subjectId: 'probe',
+    pathRouteId: route.id,
+    pathEndFrame: 24,
+  }
+  // Nested source drives `nested` into target; an additive layer nudges y.
+  const source: AnimationClip = {
+    id: 'clip-source',
+    name: 'Source',
+    endFrame: 24,
+    loop: false,
+    tracks: [{ nodeId: 'nested', keys: [key(0, -6), key(24, 0)] }],
+  }
+  const layer: AnimationLayer = {
+    id: 'layer-nudge',
+    name: 'Nudge',
+    mode: 'additive',
+    weight: 1,
+    tracks: [{ nodeId: 'nested', keys: [key(0, -6, 0.25), key(24, -6, 0.25)] }],
+  }
+  const clip: AnimationClip = {
+    id: 'clip-main',
+    name: 'Main',
+    endFrame: 24,
+    loop: false,
+    tracks: [{ nodeId: 'probe', keys: [key(0, -6), key(24, 6)] }],
+    layers: [layer],
+    instances: [{ id: 'inst-source', sourceClipId: source.id, startFrame: 0 }],
+  }
+  const document = createProject({
+    parts: [target, probe, nested],
+    clips: [source, clip],
+    bezierRoutes: [route],
+    pathConstraints: [constraint],
+  })
+  return { document, clip }
+}
+
+it('composes v45 constraints, nested instances and layers in worker/main auto-pairs, leaving legacy control unchanged', async () => {
+  vi.stubGlobal('Worker', MockWorker)
+  const { document, clip } = composedReviewFixture()
+  const spec = { clipId: clip.id, partIds: ['target', 'probe', 'nested'], start: 0, end: 24, step: 3, maxPairs: 64 }
+  const packed = packAutomaticMotionReviewDocument(document, spec)
+  expect(packed.pathConstraints).toEqual(document.pathConstraints)
+  expect(packed.bezierRoutes).toEqual(document.bezierRoutes)
+  expect(packed.clips).toEqual(document.clips)
+
+  const composed = reviewMotion(packed, spec)
+  const explicitComposed = reviewMotion(packed, spec, undefined, {
+    pathConstraints: document.pathConstraints,
+    routes: document.bezierRoutes,
+  })
+  expect(composed).toEqual(explicitComposed)
+  expect(composed).toEqual(reviewMotion(document, spec))
+  expect(composed.pairs.map((pair) => [...pair.partIds])).toEqual([['nested', 'target']])
+  expect(composed.pairs[0].confirmedFrames.length).toBeGreaterThan(0)
+
+  // Composed poses are the ones clipPoseOverrides reports: lifted probe, nudge layer.
+  const atMid = clipPoseOverrides(document, clip, 12)
+  expect(atMid.get('probe')!.position.y).toBeCloseTo(5, 8)
+  const atEnd = clipPoseOverrides(document, clip, 24)
+  expect(atEnd.get('nested')!.position.x).toBeCloseTo(0, 8)
+  expect(atEnd.get('nested')!.position.y).toBeCloseTo(0.25, 8)
+
+  // Legacy/uncomposed control is unchanged: base probe crosses target,
+  // nested + layer stages are absent.
+  const legacy = reviewMotion(packed, spec, undefined, {
+    pathConstraints: [],
+    disableNestedClips: true,
+    disableAnimationLayers: true,
+  })
+  const legacyKeys = legacy.pairs.map((pair) => pair.partIds.join('+'))
+  expect(legacyKeys).toContain('probe+target')
+  expect(legacyKeys).not.toContain('nested+target')
+  expect(legacy.pairs.find((pair) => pair.partIds.join('+') === 'probe+target')!.confirmedFrames).toContain(12)
+
+  // Main motion-analysis auto-pairs use the same composed reviewMotion.
+  const session = new EditorSession(document)
+  const api = createLiveEditorApi({ session })
+  const main = api.inspectDetails({ kind: 'motion-analysis', clipId: clip.id, autoPairs: true,
+    targetIds: spec.partIds, frameRange: { start: spec.start, end: spec.end, step: spec.step } })
+  if (main.kind !== 'motion-analysis') throw Error()
+  expect(main.automatic!.partial).toBe(false)
+  const stripPresentation = ({ preview, sheet, ...p }: (typeof composed.pairs)[number]) => p
+  expect(main.automatic!.pairs.map(stripPresentation)).toEqual(composed.pairs.map(stripPresentation))
+
+  // Worker auto-pairs compose on the packed document too.
+  const workerPending = runMotionReview(document, spec)
+  const worker = MockWorker.latest!
+  const posted = worker.postMessage.mock.calls[0][0]
+  expect(posted.document.pathConstraints).toEqual(document.pathConstraints)
+  worker.reply({ requestId: posted.requestId, result: reviewMotion(posted.document, posted.spec) })
+  await expect(workerPending).resolves.toEqual(composed)
 })

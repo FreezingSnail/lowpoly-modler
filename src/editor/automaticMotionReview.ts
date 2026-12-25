@@ -1,5 +1,10 @@
 import type { ProjectDocument, PartRecord } from './document'
-import { evaluateLoopClosure, resolveClipTracks, sampleClipPose } from './animationPose'
+import {
+  clipPoseOverrides,
+  evaluateLoopClosure,
+  resolveClipTracks,
+  type ClipPathConstraintOptions,
+} from './animationPose'
 import { createNodeWorldMatrix } from '../scene/sceneMath'
 import { collectGroupPartIds } from './groupNodes'
 import {
@@ -107,11 +112,18 @@ function pairKey(a: string, b: string): [string, string] {
   return a < b ? [a, b] : [b, a]
 }
 
-/** Sample a clip and report exact surface intersections among broadphase pairs. */
+/** Sample a clip and report exact surface intersections among broadphase pairs.
+ * Poses come from `clipPoseOverrides`, i.e. the same composed evaluation
+ * (nested → base → layers → M09 constraints) as liveEditorApi's motion
+ * analysis, workspace and delivery paths. Document-persisted v45 routes and
+ * constraints apply by default; an optional trailing options bag allows
+ * callers to override/fence composed sampling without changing existing calls.
+ */
 export function reviewMotion(
   document: ProjectDocument,
   spec: AutomaticMotionReviewSpec,
   diagnostics?: AutomaticMotionReviewDiagnostics,
+  options?: ClipPathConstraintOptions,
 ): AutomaticMotionReview {
   if (diagnostics !== undefined) {
     diagnostics.exactPairMs = 0
@@ -167,7 +179,7 @@ export function reviewMotion(
 
   sampling: for (const frame of frames) {
     sampledFrameCount++
-    const overrides = sampleClipPose(resolvedTracks, frame)
+    const overrides = clipPoseOverrides(document, clip, frame, options)
     const geometry = new Map(parts.map((part) => [part.id, createSurfaceGeometryNode(
       part.mesh,
       createNodeWorldMatrix(part, document, overrides, groups),
