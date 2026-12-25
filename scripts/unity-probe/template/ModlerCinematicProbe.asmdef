@@ -1,0 +1,25 @@
+{
+  "name": "ModlerProbe",
+  "rootNamespace": "ModlerCinematicProbe",
+  "references": [],
+  "includePlatforms": ["Editor"],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [
+    {
+      "name": "com.unity.cloud.gltfast",
+      "expression": "6.0.0",
+      "define": "MODLER_HAS_GLTFAST"
+    },
+    {
+      "name": "com.unity.timeline",
+      "expression": "1.0.0",
+      "define": "MODLER_HAS_TIMELINE"
+    }
+  ],
+  "noEngineReferences": false
+}
