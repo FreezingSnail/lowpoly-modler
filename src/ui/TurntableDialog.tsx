@@ -2,9 +2,10 @@
  * Keyboard-accessible sprite-sheet export dialog.
  *
  * A snapshot is frozen when the toolbar opens this dialog: document, sampled
- * pose, hidden parts, editor heading/tilt and shading. Settings changes then
- * recapture from that same snapshot through the export-only renderer. Only the
- * newest capture may publish frames, so rapid edits can never export a stale
+ * pose, sampled light clip/frame, hidden parts, editor heading/tilt and shading.
+ * Settings changes then recapture from that same snapshot through the
+ * export-only renderer. Only the newest capture may publish frames, so rapid
+ * edits can never export a stale
  * sheet. Saving encodes the exact frames currently shown in the preview and
  * never touches editor history.
  */
@@ -18,6 +19,8 @@ import {
 } from 'react'
 import type { ProjectDocument } from '../editor/document'
 import type { PoseOverrideMap } from '../viewport/meshGeometry'
+import type { DocumentSceneLightSample } from '../viewport/sceneObjects'
+import type { AnimationWorkspaceSnapshot } from './animationWorkspace'
 import {
   DEFAULT_TURNTABLE_SETTINGS,
   TURNTABLE_LIMITS,
@@ -60,6 +63,12 @@ export interface TurntableDialogSnapshot {
   /** Unique operation id; a reopened dialog gets a new id so old callbacks cannot act on it. */
   readonly openId: number
   readonly poseOverrides?: PoseOverrideMap
+  /**
+   * R04: frozen clip + frame light sample from the active animation workspace,
+   * mirroring the live viewport and GIF sample seams. Omitted keeps the legacy
+   * posed/authored light evaluation.
+   */
+  readonly lightSample?: DocumentSceneLightSample
   readonly hiddenPartIds: ReadonlySet<string>
   readonly headingDegrees: number
   readonly tiltDegrees: number
@@ -97,6 +106,29 @@ function roundAngle(value: number): number {
     return 0
   }
   return Math.round(value * 10) / 10
+}
+
+/**
+ * Freeze the active clip + whole frame light sample at dialog invocation using
+ * the same workspace sample seam as the live viewport and keyed light lanes.
+ * Returns undefined outside an active clip so legacy/no-clip captures keep
+ * posed/authored evaluation unchanged.
+ */
+export function turntableLightSample(
+  document: Pick<ProjectDocument, 'clips'>,
+  sample: Pick<AnimationWorkspaceSnapshot, 'active' | 'activeClipId' | 'frame'>,
+): DocumentSceneLightSample | undefined {
+  if (!sample.active || sample.activeClipId === null) {
+    return undefined
+  }
+  const clip = document.clips.find(
+    (candidate) => candidate.id === sample.activeClipId,
+  )
+  if (clip === undefined) {
+    return undefined
+  }
+  const frame = Number.isFinite(sample.frame) ? Math.round(sample.frame) : 0
+  return { clip, frame }
 }
 
 function initialForm(snapshot: TurntableDialogSnapshot): TurntableFormState {
@@ -237,6 +269,7 @@ export default function TurntableDialog({
     const captureSnapshot: TurntableCaptureSnapshot = {
       document: snapshot.document,
       poseOverrides: snapshot.poseOverrides,
+      lightSample: snapshot.lightSample,
       hiddenPartIds: snapshot.hiddenPartIds,
       headingDegrees: snapshot.headingDegrees,
       tiltDegrees: form.tiltDegrees,

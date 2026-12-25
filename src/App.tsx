@@ -509,6 +509,7 @@ import AgentAccessPanel from './ui/AgentAccessPanel'
 import AgentSessionPanel from './ui/AgentSessionPanel'
 import CheckpointPanel from './ui/CheckpointPanel'
 import TurntableDialog, {
+  turntableLightSample,
   type TurntableDialogSnapshot,
 } from './ui/TurntableDialog'
 import GlbExportDialog, {
@@ -9883,6 +9884,10 @@ export default function App() {
       generation: projectLifecycle.generation,
       openId: turntableOpenIdRef.current,
       poseOverrides: new Map(animationWorkspace.getSnapshot().poseOverrides),
+      lightSample: turntableLightSample(
+        session.document,
+        animationWorkspace.getSnapshot(),
+      ),
       hiddenPartIds: new Set(hiddenPartIds),
       headingDegrees: camera.headingDegrees,
       tiltDegrees: camera.tiltDegrees,
