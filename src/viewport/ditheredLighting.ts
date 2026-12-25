@@ -3674,3 +3674,249 @@ export function applyGlowPass(
   }
   return { requested: true, applied: true }
 }
+
+// ---------------------------------------------------------------------------
+// Sky background pass (3.29, C3 from 3.17): orderedFogBackground consumer
+// ---------------------------------------------------------------------------
+
+/**
+ * Marker kept in the background fragment source so headless checks can
+ * identify the program (separate from the surface marker).
+ */
+export const ORDERED_FOG_BACKGROUND_SHADER_MARKER =
+  'LOWPOLY_ORDERED_FOG_BACKGROUND_ACTIVE'
+
+/**
+ * Clip-space vertex shader for the background pass. `PlaneGeometry(2, 2)`
+ * positions are already in NDC; the mesh matrix is ignored, so no camera
+ * transform, scene pivot or document hierarchy can move the fullscreen quad.
+ */
+export const ORDERED_FOG_BACKGROUND_VERTEX_SHADER = /* glsl */ `
+varying vec2 vOrderedFogBackgroundNdc;
+void main() {
+  vOrderedFogBackgroundNdc = position.xy;
+  gl_Position = vec4(position.xy, 0.999999, 1.0);
+}
+`
+
+/**
+ * Per-empty-pixel background pass shader: reconstructs the frustum ray
+ * (perspective or orthographic) from the real camera's inverse projection
+ * and world matrix, derives the ordered-fog cell (screen anchor: logical
+ * pixel grid with the same DPR/top-left flip as the surface shader; world
+ * anchor: sky-distance world point projected on the camera-facing plane
+ * with derivative footprint fade), evaluates the analytic sky ray at
+ * `skyDistance` (`depthMeters = -1`), and composites over the host's clear
+ * colour with `orderedFogBackground` (over semantics, alpha = coverage on
+ * a transparent clear). Runs with `depthTest: false`, `depthWrite: false`
+ * and `NoBlending` before the opaque pass, so it only paints empty-depth
+ * pixels and never changes document geometry, depth or opaque shading.
+ *
+ * Under `backgroundPolicy: 'clear'` (default) the host keeps this mesh
+ * invisible: the flat clear path is byte-identical to before. No frame
+ * counter, wall clock or randomness exists here — drift is explicit
+ * `uOrderedFogTime` only, so repeat seeks are bit-identical.
+ */
+export const ORDERED_FOG_BACKGROUND_FRAGMENT_SHADER = /* glsl */ `
+// ${ORDERED_FOG_BACKGROUND_SHADER_MARKER} (3.29)
+${ORDERED_FOG_GLSL}
+
+uniform vec4 uOrderedFogBackgroundClear;
+uniform mat4 uOrderedFogBackgroundInvProjection;
+uniform mat4 uOrderedFogBackgroundCameraWorld;
+uniform vec3 uOrderedFogBackgroundCameraPosition;
+varying vec2 vOrderedFogBackgroundNdc;
+
+void main() {
+  vec4 background = uOrderedFogBackgroundClear;
+  if (uOrderedFogActive > 0.5 && uOrderedFogBackground > 0.5) {
+    vec4 nearView = uOrderedFogBackgroundInvProjection
+      * vec4(vOrderedFogBackgroundNdc, -1.0, 1.0);
+    vec4 farView = uOrderedFogBackgroundInvProjection
+      * vec4(vOrderedFogBackgroundNdc, 1.0, 1.0);
+    vec3 viewDir = farView.xyz / farView.w - nearView.xyz / nearView.w;
+    vec3 worldDir = normalize(mat3(uOrderedFogBackgroundCameraWorld) * viewDir);
+    float fogStrength = clamp(uOrderedFogParamsB.y, 0.0, 1.0);
+    vec2 fogCell;
+    if (uOrderedFogAnchor > 0.5) {
+      float skyDistance = max(uOrderedFogParamsC.w, 0.0);
+      vec3 skyWorld = uOrderedFogBackgroundCameraPosition + worldDir * skyDistance;
+      vec3 nAbs = abs(normalize(worldDir));
+      vec2 projected;
+      vec2 derivX;
+      vec2 derivY;
+      if (nAbs.x >= nAbs.y && nAbs.x >= nAbs.z) {
+        projected = skyWorld.zy;
+        derivX = dFdx(projected);
+        derivY = dFdy(projected);
+      } else if (nAbs.y >= nAbs.z) {
+        projected = skyWorld.xz;
+        derivX = dFdx(projected);
+        derivY = dFdy(projected);
+      } else {
+        projected = skyWorld.xy;
+        derivX = dFdx(projected);
+        derivY = dFdy(projected);
+      }
+      float worldCell = clamp(uOrderedFogParamsB.w, 1e-6, 10.0);
+      vec2 fogPlane = projected - uOrderedFogDrift * uOrderedFogTime;
+      fogCell = floor(fogPlane / worldCell) + vec2(1.0, 2.0);
+      float footprint = sqrt(abs(derivX.x * derivY.y - derivX.y * derivY.x));
+      float pixelsPerCell = footprint > 1e-12 ? worldCell / footprint : 1e9;
+      fogStrength *= smoothstep(1.0, 2.0, pixelsPerCell);
+    } else {
+      float fogPixelRatio = clamp(uOrderedFogPixelRatio, 0.05, 16.0);
+      vec2 fogLogical = gl_FragCoord.xy / fogPixelRatio;
+      float fogLogicalY = uOrderedFogScreenHeight > 0.5
+        ? (uOrderedFogScreenHeight - fogLogical.y)
+        : fogLogical.y;
+      vec2 fogPlane = vec2(fogLogical.x, fogLogicalY)
+        - uOrderedFogDrift * uOrderedFogTime;
+      fogCell = floor(fogPlane / clamp(uOrderedFogParamsB.z, 1.0, 16.0))
+        + vec2(1.0, 2.0);
+    }
+    // Zero-length sky interval (skyDistance <= clearDistance) leaves the
+    // clear colour/alpha untouched, matching applyOrderedFogToBackground's
+    // short-circuit (including the straight-RGB definition at alpha 0).
+    float skyLength = max(uOrderedFogParamsC.w - max(uOrderedFogParamsA.z, 0.0), 0.0);
+    if (skyLength > 0.0) {
+      float fogThreshold = orderedFogBayer4(fogCell);
+      vec4 fogEval = orderedFogEvaluate(
+        -1.0,
+        uOrderedFogBackgroundCameraPosition.y,
+        worldDir.y,
+        uOrderedFogParamsA.x, uOrderedFogParamsA.y,
+        uOrderedFogParamsA.z, uOrderedFogParamsA.w,
+        uOrderedFogParamsC.x, uOrderedFogParamsC.y,
+        uOrderedFogParamsC.w, 1.0
+      );
+      float fogCoverage = orderedFogMixedCoverage(
+        fogEval.y, uOrderedFogParamsB.x, fogThreshold, fogStrength
+      );
+      background = orderedFogBackground(
+        uOrderedFogBackgroundClear, uOrderedFogTint, fogCoverage, 1.0
+      );
+    }
+  }
+  gl_FragColor = background;
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`
+
+/** True only when an active ordered-fog record opts into `'sky'`. */
+export function orderedFogBackgroundPassActive(
+  state: DitheredLightingState,
+): boolean {
+  return (
+    state.uOrderedFogActive.value > 0.5 &&
+    state.uOrderedFogBackground.value > 0.5
+  )
+}
+
+export interface OrderedFogBackgroundPass {
+  /** Fullscreen clear-plane mesh; attach to the host scene as a sibling of document roots. */
+  readonly mesh: THREE.Mesh
+  readonly material: THREE.ShaderMaterial
+  /** Sync pass-local uniforms and mesh visibility from the live camera and clear colour. */
+  sync(
+    camera: THREE.Camera,
+    clearRgb: THREE.Color,
+    clearAlpha: number,
+  ): boolean
+  dispose(): void
+}
+
+/**
+ * Build one shared-uniform background pass for a lighting state. The material
+ * references the very same uniform objects as every surface material, so
+ * `setRig`/`setOrderedFogTime`/`setOrderedFogScreenHeight`/pixel-ratio pushes
+ * are consumed with no extra per-frame uniform copy. Only the four pass-local
+ * uniforms (clear RGBA, inverse projection, camera world matrix, camera
+ * position) are written by {@link OrderedFogBackgroundPass.sync}.
+ */
+export function createOrderedFogBackgroundPass(
+  state: DitheredLightingState,
+): OrderedFogBackgroundPass {
+  const geometry = new THREE.PlaneGeometry(2, 2)
+  const clear = new THREE.Vector4(0, 0, 0, 0)
+  const invProjection = new THREE.Matrix4()
+  const cameraWorld = new THREE.Matrix4()
+  const cameraPosition = new THREE.Vector3()
+  const material = new THREE.ShaderMaterial({
+    name: 'OrderedFogBackgroundPass',
+    vertexShader: ORDERED_FOG_BACKGROUND_VERTEX_SHADER,
+    fragmentShader: ORDERED_FOG_BACKGROUND_FRAGMENT_SHADER,
+    uniforms: {
+      // Shared R06 uniforms (same objects, never copied).
+      uOrderedFogActive: state.uOrderedFogActive,
+      uOrderedFogTint: state.uOrderedFogTint,
+      uOrderedFogParamsA: state.uOrderedFogParamsA,
+      uOrderedFogParamsB: state.uOrderedFogParamsB,
+      uOrderedFogParamsC: state.uOrderedFogParamsC,
+      uOrderedFogDrift: state.uOrderedFogDrift,
+      uOrderedFogAnchor: state.uOrderedFogAnchor,
+      uOrderedFogBackground: state.uOrderedFogBackground,
+      uOrderedFogScreenHeight: state.uOrderedFogScreenHeight,
+      uOrderedFogPixelRatio: state.uOrderedFogPixelRatio,
+      uOrderedFogTime: state.uOrderedFogTime,
+      // Pass-local frame inputs.
+      uOrderedFogBackgroundClear: { value: clear },
+      uOrderedFogBackgroundInvProjection: { value: invProjection },
+      uOrderedFogBackgroundCameraWorld: { value: cameraWorld },
+      uOrderedFogBackgroundCameraPosition: { value: cameraPosition },
+    },
+    depthTest: false,
+    depthWrite: false,
+    transparent: false,
+    blending: THREE.NoBlending,
+    side: THREE.DoubleSide,
+  })
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.name = 'OrderedFogBackgroundPass'
+  mesh.frustumCulled = false
+  mesh.matrixAutoUpdate = false
+  mesh.renderOrder = -1e6
+  mesh.visible = false
+  let disposed = false
+  return {
+    mesh,
+    material,
+    sync(camera, clearRgb, clearAlpha): boolean {
+      if (disposed) return false
+      const active = orderedFogBackgroundPassActive(state)
+      if (!active) {
+        mesh.visible = false
+        return false
+      }
+      camera.updateMatrixWorld()
+      const inverse = camera.projectionMatrixInverse
+      if (!inverse.elements.every(Number.isFinite)) {
+        mesh.visible = false
+        return false
+      }
+      const a = Number.isFinite(clearAlpha)
+        ? Math.min(1, Math.max(0, clearAlpha))
+        : 0
+      clear.set(
+        Number.isFinite(clearRgb.r) ? clearRgb.r : 0,
+        Number.isFinite(clearRgb.g) ? clearRgb.g : 0,
+        Number.isFinite(clearRgb.b) ? clearRgb.b : 0,
+        a,
+      )
+      invProjection.copy(inverse)
+      cameraWorld.copy(camera.matrixWorld)
+      cameraPosition.setFromMatrixPosition(camera.matrixWorld)
+      mesh.visible = true
+      return true
+    },
+    dispose(): void {
+      if (disposed) return
+      disposed = true
+      mesh.visible = false
+      mesh.parent?.remove(mesh)
+      geometry.dispose()
+      material.dispose()
+    },
+  }
+}

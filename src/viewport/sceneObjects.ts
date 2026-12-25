@@ -36,6 +36,7 @@ import {
 import {
   createDitheredLightingMaterial,
   createDitheredLightingState,
+  createOrderedFogBackgroundPass,
   createRestTransformUniforms,
   resolveGrainFrame,
   resolveLightingRig,
@@ -43,6 +44,7 @@ import {
   setRestTransformUniforms,
   type DitheredLightingState,
   type GrainFrame,
+  type OrderedFogBackgroundPass,
   type ResolvedLightingRig,
   type RestTransformUniforms,
 } from './ditheredLighting'
@@ -3234,6 +3236,12 @@ export class DocumentScene {
   private readonly detachedRoot = new THREE.Group()
   private readonly textures = new TextureCache()
   private readonly lighting: DitheredLightingState
+  /**
+   * 3.29 sky background pass (sibling of `root` in the host scene, never
+   * document geometry). Created lazily by `setOrderedFogBackgroundScene`
+   * and hidden unless the live ordered-fog record opts into `'sky'`.
+   */
+  private orderedFogBackgroundPass: OrderedFogBackgroundPass | null = null
   private readonly vertexSnap: VertexSnapState
   /**
    * Last frame pushed by `setLightingFrame` (D03), compared numerically so
@@ -4803,6 +4811,40 @@ export class DocumentScene {
   }
 
   /**
+   * 3.29 sky background-policy consumer: attach (or detach with `null`) the
+   * shared-uniform fullscreen background pass to a host scene. The mesh is a
+   * sibling of `root`, so document geometry, bounds, picking, depth prepass
+   * and exports never see it; its visibility is false until a `'sky'` frame
+   * is synced, leaving the default `'clear'` path byte-identical.
+   */
+  setOrderedFogBackgroundScene(scene: THREE.Scene | null): void {
+    if (scene === null) {
+      this.orderedFogBackgroundPass?.dispose()
+      this.orderedFogBackgroundPass = null
+      return
+    }
+    if (this.orderedFogBackgroundPass === null) {
+      this.orderedFogBackgroundPass = createOrderedFogBackgroundPass(this.lighting)
+    }
+    if (this.orderedFogBackgroundPass.mesh.parent !== scene) {
+      scene.add(this.orderedFogBackgroundPass.mesh)
+    }
+  }
+
+  /**
+   * Sync the background pass for one frame from the actual render camera and
+   * the host's clear colour (linear working space). Returns true when the
+   * sky pass is active; false leaves the flat clear path untouched.
+   */
+  syncOrderedFogBackground(
+    camera: THREE.Camera,
+    clearRgb: THREE.Color,
+    clearAlpha: number,
+  ): boolean {
+    return this.orderedFogBackgroundPass?.sync(camera, clearRgb, clearAlpha) === true
+  }
+
+  /**
    * Push the logical screen height for the R07 screen anchor without
    * touching the grain frame (mirror of {@link setOrderedFogScreenHeight}).
    * Callers pass CSS/output-cell height, never device pixels;
@@ -6289,6 +6331,7 @@ export class DocumentScene {
   }
 
   dispose(): void {
+    this.setOrderedFogBackgroundScene(null)
     for (const batch of this.batches.values()) {
       batch.dispose()
     }

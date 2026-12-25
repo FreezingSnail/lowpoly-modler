@@ -757,21 +757,30 @@ interface ViewportRuntime {
   getSelectionBounds: () => SnapBounds | null
 }
 
+/** Resolve a presentation background into linear working RGB + clear alpha. */
+function resolveClearColor(
+  background: readonly [number, number, number] | 'transparent' | undefined,
+): { readonly color: THREE.Color; readonly alpha: number } {
+  if (background === undefined || background === 'transparent') {
+    return { color: new THREE.Color(0, 0, 0), alpha: 0 }
+  }
+  return {
+    color: new THREE.Color().setRGB(
+      background[0] / 255,
+      background[1] / 255,
+      background[2] / 255,
+      THREE.SRGBColorSpace,
+    ),
+    alpha: 1,
+  }
+}
+
 function applyClearColor(
   renderer: THREE.WebGLRenderer,
   background: readonly [number, number, number] | 'transparent' | undefined,
 ): void {
-  if (background === undefined || background === 'transparent') {
-    renderer.setClearColor(0x000000, 0)
-    return
-  }
-  const color = new THREE.Color().setRGB(
-    background[0] / 255,
-    background[1] / 255,
-    background[2] / 255,
-    THREE.SRGBColorSpace,
-  )
-  renderer.setClearColor(color, 1)
+  const clear = resolveClearColor(background)
+  renderer.setClearColor(clear.color, clear.alpha)
 }
 
 /**
@@ -1723,6 +1732,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     renderer.info.autoReset = false
     renderer.outputColorSpace = THREE.SRGBColorSpace
     let currentBackground = props.background
+    let currentClear = resolveClearColor(currentBackground)
     applyClearColor(renderer, currentBackground)
     renderer.domElement.setAttribute('aria-label', '3D viewport')
     renderer.domElement.style.touchAction = 'none'
@@ -1767,6 +1777,9 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     // R10 wiring: seeded-particle pass root (sibling of root; never
     // bounds/picking/export). Transparent, renders after opaque.
     scene.add(documentScene.particleRoot)
+    // 3.29: ordered-fog sky background pass (sibling of document roots).
+    // Invisible unless the committed/preview fog opts into 'sky'.
+    documentScene.setOrderedFogBackgroundScene(scene)
 
     // vxdf.2 editor-only wireframe overlay + depth occluder. Sibling of the
     // DocumentScene roots: never part of document bounds, picking or export.
@@ -6400,6 +6413,14 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           if (!webglContextLost) scheduleRecovery()
         } else {
           renderer.info.reset()
+          // 3.29: sync the sky background pass with this frame's actual
+          // camera and clear colour. Inactive under the default 'clear'
+          // policy (no GL calls, no mesh visibility change).
+          documentScene.syncOrderedFogBackground(
+            cameraRig.camera,
+            currentClear.color,
+            currentClear.alpha,
+          )
           playbackDiagnosticsRef.current?.mark('drawStart', diagSeq())
           const displayFrame = renderViewportDisplayFrame({
             renderer,
@@ -6546,6 +6567,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       },
       setBackground(background): void {
         currentBackground = background
+        currentClear = resolveClearColor(background)
         applyClearColor(renderer, background)
         requestRender()
       },

@@ -784,6 +784,8 @@ export async function openGifCaptureSession(
       vertexSnap: false,
       instanceBatching: false,
     })
+    // 3.29: ordered-fog sky background pass (sibling of document geometry).
+    documentScene.setOrderedFogBackgroundScene(scene)
     documentScene.setHiddenPartIds(hiddenPartIds)
     let activeRenderDocument = evaluateTextureKeys(
       snapshot.document,
@@ -845,6 +847,9 @@ export async function openGifCaptureSession(
     const activeScene = scene
     const activeCamera = camera
     const activePivotGroup = pivotGroup
+    // 3.29: GIF captures use a transparent black clear; the sky pass
+    // consumes those exact linear RGB + alpha values.
+    const backgroundClearColor = new THREE.Color(0, 0, 0)
 
     const resolveFrameCamera = (frame: number) => {
       if (!perFrameCamera) {
@@ -906,6 +911,12 @@ export async function openGifCaptureSession(
       // noise advances with the clip instead of freezing at t=0. Never
       // wall-clock: repeated seeks to the same frame stay bit-identical.
       activeDocumentScene.setOrderedFogTime(frameToSeconds(frame, authoredFps))
+      // 3.29: sync the sky background pass for this frame's actual camera.
+      activeDocumentScene.syncOrderedFogBackground(
+        frameCamera,
+        backgroundClearColor,
+        0,
+      )
 
       renderer.setRenderTarget(activeRenderTarget)
       renderer.clear(true, true, true)

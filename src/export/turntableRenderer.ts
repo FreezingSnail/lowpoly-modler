@@ -446,6 +446,18 @@ export async function renderTurntableFrames(
         : (clearColor.r << 16) | (clearColor.g << 8) | clearColor.b,
       clearColor === null ? 0 : 1,
     )
+    // 3.29: linear working-space clear colour for the sky background pass,
+    // matching the sRGB bytes passed to setClearColor above.
+    const backgroundClearColor =
+      clearColor === null
+        ? new THREE.Color(0, 0, 0)
+        : new THREE.Color().setRGB(
+            clearColor.r / 255,
+            clearColor.g / 255,
+            clearColor.b / 255,
+            THREE.SRGBColorSpace,
+          )
+    const backgroundClearAlpha = clearColor === null ? 0 : 1
 
     renderTarget = new THREE.WebGLRenderTarget(
       settings.cellWidth,
@@ -469,6 +481,8 @@ export async function renderTurntableFrames(
       vertexSnap: false,
       instanceBatching: false,
     })
+    // 3.29: ordered-fog sky background pass (sibling of document geometry).
+    documentScene.setOrderedFogBackgroundScene(scene)
     documentScene.setHiddenPartIds(hiddenPartIds)
     documentScene.sync(snapshot.document, poseOverrides, snapshot.lightSample)
 
@@ -550,6 +564,13 @@ export async function renderTurntableFrames(
       pivotGroup.rotation.y = THREE.MathUtils.degToRad(angleDegrees)
       pivotGroup.updateMatrixWorld(true)
 
+      // 3.29: sync the ordered-fog sky background pass (invisible under
+      // the default 'clear' policy).
+      documentScene.syncOrderedFogBackground(
+        camera,
+        backgroundClearColor,
+        backgroundClearAlpha,
+      )
       renderer.setRenderTarget(renderTarget)
       renderer.clear(true, true, true)
       renderer.render(scene, camera)
