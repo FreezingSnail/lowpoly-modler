@@ -35,14 +35,38 @@ import {
   type ClipFps,
   type ClipTimingMetadata,
 } from '../editor/clipClock'
-import type { AnimationClip } from '../editor/animationTypes'
+import type {
+  AnimationClip,
+  PropertyLaneValue,
+  PropertyTargetKind,
+} from '../editor/animationTypes'
 import {
   clipPoseOverrides,
+  clipPropertyOverlay,
   localPosesEqual,
   restPoseForNode,
   type LocalPose,
 } from '../editor/animationPose'
-import type { ProjectDocument } from '../editor/document'
+import { applyPropertyOverlay } from '../editor/animationEdits'
+import type { PropertyOverlayApplication } from '../editor/animationEdits'
+import { collectGroupPartIds } from '../editor/groupNodes'
+import { LIGHT_EVALUATION_PROPERTY_DESCRIPTORS } from '../editor/lightEvaluation'
+import { documentTypedLights } from '../editor/typedLights'
+import {
+  createPropertyRegistry,
+  overlayPropertyValue,
+  propertyDescriptorFor,
+  PROJECT_PROPERTY_TARGET_ID,
+  type PropertyRegistry,
+  type SampledPropertyOverlay,
+} from '../editor/propertyLanes'
+import type { OrderedFogRecord, ProjectDocument } from '../editor/document'
+import { MERGED_CONTACT_AO_PROPERTY_REGISTRY } from '../viewport/contactAO'
+import {
+  mergeOrderedFogOverlay,
+  ORDERED_FOG_PROJECT_LANE_PROPERTIES,
+  type OrderedFogRecord as ViewportOrderedFogRecord,
+} from '../viewport/orderedFog'
 import type { NodeLocalTransform } from '../viewport/partTransform'
 
 export interface AnimationWorkspaceSnapshot {
@@ -61,6 +85,22 @@ export interface AnimationWorkspaceSnapshot {
   readonly stagedNodeIds: readonly string[]
   /** Sampled clip poses merged with staging, keyed by node id. */
   readonly poseOverrides: ReadonlyMap<string, LocalPose>
+  /**
+   * Sampled typed property lanes at `frame` (1.3.1): the exact overlay the
+   * viewport/live consumers apply via {@link effectiveDocumentForAnimationSample}
+   * and the `animationSample.propertyOverlay` seam. Empty for inactive or
+   * legacy clips, so their viewport path stays byte-identical. Optional so
+   * fallback snapshot constructions outside this module stay valid; the
+   * controller always populates it on publish (full-snapshot only, like the
+   * cadence fields, keeping F2 structural identity across advances).
+   */
+  readonly propertyOverlay?: SampledPropertyOverlay
+  /** Effective sampled lane values keyed by {@link propertyOverlayLaneKey}. */
+  readonly sampledOverlayValues?: ReadonlyMap<string, PropertyLaneValue>
+  /** Node ids hidden by sampled `visible=false` lanes (groups not expanded). */
+  readonly hiddenNodeIds?: readonly string[]
+  /** Effective committed document with property lanes applied (base untouched); null before a document is synced. */
+  readonly propertyApplication?: PropertyOverlayApplication | null
   /** Monotonic publish sequence, independent of clip frame (F1). */
   readonly publishSequence: number
   /** Advances published so far; superseded advances are shown as coalesced by F1. */
@@ -158,6 +198,150 @@ export type AutoKeyGestureEnd =
 
 const EMPTY_POSES: ReadonlyMap<string, LocalPose> = new Map()
 
+/**
+ * Live-editor property lane registry (1.3.1): the same composed registry as
+ * `DocumentScene` — built-ins + cinematic/ordered fog + local fog + seeded
+ * particles + contact AO + R02 light/project descriptors — so playback and
+ * inspector sampling see every lane the render/export paths resolve.
+ */
+export const WORKSPACE_PROPERTY_REGISTRY: PropertyRegistry = createPropertyRegistry(
+  LIGHT_EVALUATION_PROPERTY_DESCRIPTORS,
+  MERGED_CONTACT_AO_PROPERTY_REGISTRY,
+)
+
+/** JSON-safe empty overlay for inactive/legacy playback. */
+export const EMPTY_PROPERTY_OVERLAY: SampledPropertyOverlay = Object.freeze({
+  frame: 0,
+  values: Object.freeze([]),
+})
+
+const EMPTY_OVERLAY_VALUES: ReadonlyMap<string, PropertyLaneValue> = new Map()
+const EMPTY_HIDDEN_NODE_IDS: readonly string[] = Object.freeze([])
+const EMPTY_HIDDEN_PART_IDS: ReadonlySet<string> = new Set()
+
+/** Stable identity key for one sampled lane in {@link sampledOverlayValues}. */
+export function propertyOverlayLaneKey(
+  targetKind: PropertyTargetKind,
+  targetId: string,
+  property: string,
+): string {
+  return `${targetKind}\0${targetId}\0${property}`
+}
+
+/** Effective sampled values keyed by {@link propertyOverlayLaneKey}. */
+export function sampledOverlayValuesFor(
+  overlay: SampledPropertyOverlay,
+): ReadonlyMap<string, PropertyLaneValue> {
+  if (overlay.values.length === 0) return EMPTY_OVERLAY_VALUES
+  const values = new Map<string, PropertyLaneValue>()
+  for (const entry of overlay.values) {
+    const value = overlayPropertyValue(
+      overlay,
+      entry.targetKind,
+      entry.targetId,
+      entry.property,
+    )
+    if (value !== undefined) {
+      values.set(
+        propertyOverlayLaneKey(entry.targetKind, entry.targetId, entry.property),
+        value,
+      )
+    }
+  }
+  return values
+}
+
+/**
+ * Resolve one sampled overlay into a live viewport document + hidden part
+ * ids without mutating the base document. Material destinations become fresh
+ * material records (so `DocumentScene.sync` sees ordinary record edits),
+ * ordered-fog project lanes merge onto presentation, and `visible=false`
+ * node lanes expand groups to their descendant parts. Extension lanes owned
+ * by `DocumentScene`'s light/vfx consumers stay in the overlay for the
+ * `animationSample` seam rather than being rewritten as proxy geometry.
+ */
+export function effectiveDocumentForAnimationSample(
+  document: ProjectDocument,
+  overlay: SampledPropertyOverlay,
+  baseHiddenPartIds?: ReadonlySet<string>,
+): {
+  readonly document: ProjectDocument
+  readonly hiddenPartIds: ReadonlySet<string>
+  readonly hiddenNodeIds: readonly string[]
+  readonly unsupported: PropertyOverlayApplication['unsupported']
+} {
+  if (overlay.values.length === 0) {
+    // Preserve structural-sync dependency identity (F1/F2): legacy clips
+    // must not re-trigger DocumentScene.sync on every playback publish.
+    return {
+      document,
+      hiddenPartIds: baseHiddenPartIds ?? EMPTY_HIDDEN_PART_IDS,
+      hiddenNodeIds: EMPTY_HIDDEN_NODE_IDS,
+      unsupported: [],
+    }
+  }
+  const hiddenPartIds = new Set<string>(baseHiddenPartIds ?? [])
+  const applied = applyPropertyOverlay(document, overlay)
+  let effective = applied.document
+  for (const nodeId of applied.hiddenNodeIds) {
+    if (document.groups.some((group) => group.id === nodeId)) {
+      for (const partId of collectGroupPartIds(document, nodeId)) {
+        hiddenPartIds.add(partId)
+      }
+    } else {
+      hiddenPartIds.add(nodeId)
+    }
+  }
+  const hasOrderedFogLanes = ORDERED_FOG_PROJECT_LANE_PROPERTIES.some(
+    (property) =>
+      overlayPropertyValue(
+        overlay,
+        'project',
+        PROJECT_PROPERTY_TARGET_ID,
+        property,
+      ) !== undefined,
+  )
+  if (hasOrderedFogLanes) {
+    const mergedFog = mergeOrderedFogOverlay(
+      effective.presentation?.orderedFog as ViewportOrderedFogRecord | undefined,
+      overlay,
+    )
+    if (mergedFog !== null) {
+      effective = {
+        ...effective,
+        presentation: {
+          ...effective.presentation,
+          orderedFog: mergedFog as unknown as OrderedFogRecord,
+        },
+      }
+    }
+  }
+  return {
+    document: effective,
+    hiddenPartIds,
+    hiddenNodeIds: applied.hiddenNodeIds,
+    unsupported: applied.unsupported,
+  }
+}
+
+/**
+ * Filter a clip's base property lanes to descriptors this workspace samples.
+ * Unregistered extension lanes are omitted from sampling (counted as
+ * unconsumed by renderers) rather than throwing during playback.
+ */
+function clipForWorkspacePropertySampling(clip: AnimationClip): AnimationClip {
+  const tracks = clip.propertyTracks ?? []
+  const known = tracks.filter(
+    (lane) =>
+      propertyDescriptorFor(
+        lane.targetKind,
+        lane.property,
+        WORKSPACE_PROPERTY_REGISTRY,
+      ) !== undefined,
+  )
+  return known.length === tracks.length ? clip : { ...clip, propertyTracks: known }
+}
+
 function clonePose(pose: LocalPose): LocalPose {
   return {
     position: { ...pose.position },
@@ -204,6 +388,10 @@ export class AnimationWorkspaceController {
     autoKey: false,
     stagedNodeIds: [],
     poseOverrides: EMPTY_POSES,
+    propertyOverlay: EMPTY_PROPERTY_OVERLAY,
+    sampledOverlayValues: EMPTY_OVERLAY_VALUES,
+    hiddenNodeIds: EMPTY_HIDDEN_NODE_IDS,
+    propertyApplication: null,
     publishSequence: 0,
     advanceCount: 0,
     publishKind: 'change',
@@ -741,6 +929,35 @@ export class AnimationWorkspaceController {
     })
   }
 
+  /**
+   * Composed property lane sample at `frame` using the same merged registry
+   * and target-existence rules as the live `DocumentScene` light/VFX branch
+   * and the shot renderer. Pure; the committed document is never mutated.
+   */
+  private sampledPropertyOverlay(): SampledPropertyOverlay {
+    if (!this.active || this.document === null) {
+      return EMPTY_PROPERTY_OVERLAY
+    }
+    const clip = this.activeClip()
+    if (clip === null) {
+      return EMPTY_PROPERTY_OVERLAY
+    }
+    const document = this.document
+    const lightIds = new Set(documentTypedLights(document).map((light) => light.id))
+    try {
+      return clipPropertyOverlay(document, clipForWorkspacePropertySampling(clip), this.frame, {
+        registry: WORKSPACE_PROPERTY_REGISTRY,
+        targetExists: (targetKind, targetId) =>
+          targetKind === 'vfx' ||
+          (targetKind === 'light' && lightIds.has(targetId)),
+      })
+    } catch {
+      // A stale lane must never break a playback publish; the committed
+      // document's own validation rejects malformed lanes before this point.
+      return EMPTY_PROPERTY_OVERLAY
+    }
+  }
+
   private poseOverrides(): ReadonlyMap<string, LocalPose> {
     if (!this.active) {
       return EMPTY_POSES
@@ -771,6 +988,19 @@ export class AnimationWorkspaceController {
         : stagedNow
     const activeClip = this.activeClip()
     const cadence = this.previewCadence.snapshot()
+    const propertyOverlay = this.sampledPropertyOverlay()
+    const propertyApplication =
+      this.document === null
+        ? null
+        : applyPropertyOverlay(this.document, propertyOverlay)
+    // Keep empty value/hidden collections referentially stable across
+    // advances; legacy clips publish an empty overlay with the live frame
+    // and reuse the committed document by reference.
+    const sampledOverlayValues = sampledOverlayValuesFor(propertyOverlay)
+    const hiddenNodeIds =
+      propertyApplication === null || propertyApplication.hiddenNodeIds.length === 0
+        ? EMPTY_HIDDEN_NODE_IDS
+        : propertyApplication.hiddenNodeIds
     this.snapshot = {
       active: this.active,
       activeClipId: this.activeClipId,
@@ -779,6 +1009,10 @@ export class AnimationWorkspaceController {
       autoKey: this.autoKey,
       stagedNodeIds,
       poseOverrides: this.poseOverrides(),
+      propertyOverlay,
+      sampledOverlayValues,
+      hiddenNodeIds,
+      propertyApplication,
       publishSequence: this.publishSequence,
       advanceCount: this.advanceCount,
       publishKind: kind,

@@ -106,6 +106,7 @@ import {
 } from './partTransform'
 import type { NodeLocalTransform } from '../scene/sceneMath'
 import type { MotionReviewSample } from '../editor/animationMotionReview'
+import type { SampledPropertyOverlay } from '../editor/propertyLanes'
 import { DocumentScene, type DocumentSceneLightSample } from './sceneObjects'
 import type { PlacementHit } from './propPlacement'
 import {
@@ -595,7 +596,13 @@ export interface ViewportProps {
   /** Host project lifecycle generation recorded into receipts. */
   projectGeneration?: number
   /** Active animation clip sample shown by the viewport, or null. */
-  animationSample?: { clipId: string; frame: number; publishSequence?: number } | null
+  animationSample?: {
+    clipId: string
+    frame: number
+    publishSequence?: number
+    /** Sampled typed property lanes (1.3.1) for light/project/fog/VFX consumers. */
+    propertyOverlay?: SampledPropertyOverlay
+  } | null
   /** F1 opt-in per-viewport diagnostic recorder; omitted/disabled = no-op. */
   playbackDiagnostics?: PlaybackFrameRecorder | null
   /** True only while the host animation transport is actively advancing. */
@@ -1169,6 +1176,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     clipId: string
     frame: number
     publishSequence?: number
+    propertyOverlay?: SampledPropertyOverlay
   } | null>(
     props.animationSample === null || props.animationSample === undefined
       ? null
@@ -1176,6 +1184,7 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
           clipId: props.animationSample.clipId,
           frame: props.animationSample.frame,
           publishSequence: props.animationSample.publishSequence,
+          propertyOverlay: props.animationSample.propertyOverlay,
         },
   )
   const playbackDiagnosticsRef = useRef<PlaybackFrameRecorder | null>(
@@ -1335,19 +1344,34 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
 
   // R04: typed-lamp sampling follows the SAME animation sample seam as
   // pose playback (clip + frame from the host workspace) — light lanes
-  // (R02 registry) evaluate through DocumentScene's clip branch, while
-  // node/material overlays keep their existing consumers untouched.
+  // (R02 registry) evaluate through DocumentScene's clip branch. 1.3.1:
+  // forward the sampled overlay so `DocumentScene` can consume light,
+  // project and VFX/fog lanes without proxy geometry; node/material lanes
+  // arrive on the effective document from the host.
   const lightSample: DocumentSceneLightSample | undefined = useMemo(() => {
     const sample = props.animationSample ?? null
     if (sample === null) return undefined
     const clip =
       props.document.clips.find((candidate) => candidate.id === sample.clipId) ??
       null
-    return clip === null ? undefined : { clip, frame: sample.frame }
-  }, [props.animationSample?.clipId, props.animationSample?.frame, props.document])
+    return clip === null
+      ? undefined
+      : {
+          clip,
+          frame: sample.frame,
+          ...(sample.propertyOverlay === undefined
+            ? {}
+            : { propertyOverlay: sample.propertyOverlay }),
+        }
+  }, [
+    props.animationSample?.clipId,
+    props.animationSample?.frame,
+    props.animationSample?.propertyOverlay,
+    props.document,
+  ])
   const lightSampleKey =
     lightSample?.clip !== undefined && lightSample.frame !== undefined
-      ? `${lightSample.clip.id}@${lightSample.frame}`
+      ? `${lightSample.clip.id}@${lightSample.frame}${(lightSample.propertyOverlay?.values.length ?? 0) > 0 ? `@${props.animationSample?.publishSequence ?? ''}` : ''}`
       : 'rest'
 
   useEffect(() => {
@@ -1624,8 +1648,18 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
     animationSampleRef.current =
       sample === null
         ? null
-        : { clipId: sample.clipId, frame: sample.frame, publishSequence: sample.publishSequence }
-  }, [props.animationSample?.clipId, props.animationSample?.frame, props.animationSample?.publishSequence])
+        : {
+            clipId: sample.clipId,
+            frame: sample.frame,
+            publishSequence: sample.publishSequence,
+            propertyOverlay: sample.propertyOverlay,
+          }
+  }, [
+    props.animationSample?.clipId,
+    props.animationSample?.frame,
+    props.animationSample?.publishSequence,
+    props.animationSample?.propertyOverlay,
+  ])
 
   // F1: committed layout effect mark — publish-to-commit latency ends here.
   useLayoutEffect(() => {

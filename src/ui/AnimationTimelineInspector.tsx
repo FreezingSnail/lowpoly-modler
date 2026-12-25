@@ -1,6 +1,10 @@
-import type { ReactElement, ReactNode } from 'react'
+import { useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import TextureKeyLane from './TextureKeyLane'
 import type { CameraKeyEasing } from '../editor/animationTypes'
+import {
+  propertyLaneInspectorOptions,
+  propertyLaneInspectorView,
+} from './animationTimelineRows'
 import {
   CAMERA_MOTION_PRESET_KINDS,
   cameraMotionPresetLabel,
@@ -99,6 +103,24 @@ export default function AnimationTimelineInspector({
     selectedRow !== undefined && controller.isRowLocked(selectedRow)
   const cutError = controller.cutError
   const effectiveCutCameraId = controller.effectiveCutCameraId
+  // 1.3.1: property lane diamond + cubic curve inspector. Lane identity is
+  // local UI selection (the timeline controller owns pose/camera key state);
+  // the default follows the selected node's property lane, or the first lane.
+  const propertyLaneOptions = useMemo(
+    () => propertyLaneInspectorOptions(controller.rows),
+    [controller.rows],
+  )
+  const [selectedPropertyLaneId, setSelectedPropertyLaneId] = useState<string | null>(null)
+  const propertyLaneView = propertyLaneInspectorView(activeClip, controller.rows, {
+    selectedNodeId,
+    selectedLaneIdentity: selectedPropertyLaneId,
+  })
+  const propertyCurvePoints = (propertyLaneView?.curvePoints ?? [])
+    .map(
+      (point) =>
+        `${(point.frame / Math.max(endFrame, 1)) * 100},${100 - point.value01 * 100}`,
+    )
+    .join(' ')
 
   return (
     <>
@@ -485,6 +507,94 @@ export default function AnimationTimelineInspector({
             ? ` · ${selectedRow.frames.length} keys`
             : ''}
         </p>
+      )}
+
+      {propertyLaneView !== null && activeClip !== null && (
+        <section
+          className="timeline-property-inspector"
+          data-animation-property-inspector=""
+          aria-label="Property lane inspector"
+        >
+          <div className="panel-section-heading">
+            <h3>Property Curve</h3>
+            <span
+              className="tool-readout"
+              data-animation-property-inspector-summary=""
+            >
+              {propertyLaneView.name} · {propertyLaneView.keyFrames.length} key
+              {propertyLaneView.keyFrames.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          {propertyLaneOptions.length > 1 && (
+            <label className="timeline-field">
+              <span>Lane</span>
+              <select
+                aria-label="Selected property lane"
+                data-animation-property-inspector-select=""
+                value={propertyLaneView.laneIdentity}
+                onChange={(event) =>
+                  setSelectedPropertyLaneId(event.target.value)
+                }
+              >
+                {propertyLaneOptions.map((option) => (
+                  <option
+                    key={option.laneIdentity}
+                    value={option.laneIdentity}
+                  >
+                    {option.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <div
+            className="timeline-property-inspector-track"
+            data-animation-property-inspector-track=""
+            data-animation-property-lane={propertyLaneView.laneIdentity}
+            data-animation-property-key-frames={propertyLaneView.keyFrames.join(',')}
+          >
+            {propertyCurvePoints.length > 0 && (
+              <svg
+                className="timeline-property-curve"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+                data-animation-property-inspector-curve=""
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                }}
+              >
+                <polyline
+                  points={propertyCurvePoints}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1"
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
+            )}
+            {propertyLaneView.keyFrames.map((keyFrame) => (
+              <button
+                key={keyFrame}
+                type="button"
+                className="timeline-key"
+                style={{
+                  left: `${(keyFrame / Math.max(endFrame, 1)) * 100}%`,
+                  position: 'absolute',
+                }}
+                aria-label={`Property key for ${propertyLaneView.name} at frame ${keyFrame}`}
+                data-animation-inspector-property-key=""
+                data-animation-property-key=""
+                data-animation-property-key-frame={keyFrame}
+                data-animation-key-frame={keyFrame}
+                onClick={() => controller.scrub(keyFrame)}
+              />
+            ))}
+          </div>
+        </section>
       )}
 
       {selectedCameraId !== null && (

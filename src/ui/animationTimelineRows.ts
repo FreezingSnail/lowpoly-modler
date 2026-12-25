@@ -9,7 +9,11 @@
  * without a browser harness.
  */
 
-import type { AnimationClip, PropertyLane } from '../editor/animationTypes'
+import type {
+  AnimationClip,
+  AnimationLayerPropertyTrack,
+  PropertyLane,
+} from '../editor/animationTypes'
 import { resolveClipFps } from '../editor/clipClock'
 import type { ProjectDocument } from '../editor/document'
 import {
@@ -101,6 +105,142 @@ export function propertyCurvePoints(
       value01: Math.min(Math.max((numeric - descriptor.min!) / span, 0), 1),
     }
   })
+}
+
+/**
+ * Cubic/hold-aware normalized display points for one scalar property lane
+ * (1.3.1): reuses `scalarCurveDisplayPoints` so the inspector curve matches
+ * the evaluated key easing instead of straight key-to-key segments. Stepped,
+ * RGB and empty lanes return `[]` (diamonds only).
+ */
+export function propertyLaneCurveDisplayPoints(
+  lane: PropertyLane | AnimationLayerPropertyTrack,
+  endFrame: number,
+): readonly { readonly frame: number; readonly value01: number }[] {
+  const descriptor = propertyDescriptorFor(lane.targetKind, lane.property)
+  if (
+    descriptor === undefined ||
+    descriptor.valueKind !== 'scalar' ||
+    descriptor.min === undefined ||
+    descriptor.max === undefined ||
+    descriptor.max <= descriptor.min ||
+    lane.keys.length === 0
+  ) {
+    return []
+  }
+  const numericKeys: ScalarCurveKeyInput[] = lane.keys.flatMap((key) =>
+    typeof key.value === 'number'
+      ? [
+          {
+            frame: key.frame,
+            value: key.value,
+            ...(key.easing === undefined ? {} : { easing: key.easing }),
+            ...('inHandle' in key && key.inHandle !== undefined
+              ? { inHandle: key.inHandle }
+              : {}),
+            ...('outHandle' in key && key.outHandle !== undefined
+              ? { outHandle: key.outHandle }
+              : {}),
+          },
+        ]
+      : [],
+  )
+  if (numericKeys.length === 0) return []
+  return scalarCurveDisplayPoints(
+    numericKeys,
+    { min: descriptor.min, max: descriptor.max },
+    endFrame,
+  ).map((point) => ({ frame: point.frame, value01: point.value01 }))
+}
+
+/** Stable lane identity for a property timeline row (inspector selection). */
+export function propertyRowIdentity(row: TimelineRow): string {
+  return [
+    row.layerId ?? '',
+    row.propertyTargetKind ?? '',
+    row.nodeId,
+    row.property ?? '',
+  ].join('\0')
+}
+
+/** Property rows in the inspector's lane picker order (timeline row order). */
+export function propertyLaneInspectorOptions(
+  rows: readonly TimelineRow[],
+): readonly { readonly laneIdentity: string; readonly name: string; readonly row: TimelineRow }[] {
+  return rows
+    .filter((row) => row.kind === 'property')
+    .map((row) => ({
+      laneIdentity: propertyRowIdentity(row),
+      name: row.layerId === undefined ? row.name : `${row.layerId} · ${row.name}`,
+      row,
+    }))
+}
+
+/** One property lane's curve and key diamonds for the inspector panel. */
+export interface PropertyLaneInspectorView {
+  readonly row: TimelineRow
+  readonly laneIdentity: string
+  readonly name: string
+  readonly keyFrames: readonly number[]
+  readonly curvePoints: readonly { readonly frame: number; readonly value01: number }[]
+}
+
+/**
+ * Resolve the selected property lane for the inspector: an explicit lane
+ * identity wins, else the lane matching the selected node (node lanes first),
+ * else the first property row. Cubic display points come from the same
+ * `scalarCurveDisplayPoints` helper as layered timeline rows, so the
+ * inspector polyline agrees with the sampled values at integer and
+ * fractional frames. Returns null for clips with no property lanes.
+ */
+export function propertyLaneInspectorView(
+  clip: AnimationClip | null,
+  rows: readonly TimelineRow[],
+  options: {
+    readonly selectedNodeId?: string | null
+    readonly selectedTargetKind?: 'node' | 'material' | null
+    readonly selectedLaneIdentity?: string | null
+  } = {},
+): PropertyLaneInspectorView | null {
+  const optionsList = propertyLaneInspectorOptions(rows)
+  if (optionsList.length === 0 || clip === null) return null
+  const chosen =
+    (options.selectedLaneIdentity === null || options.selectedLaneIdentity === undefined
+      ? undefined
+      : optionsList.find((entry) => entry.laneIdentity === options.selectedLaneIdentity)) ??
+    (options.selectedNodeId === null || options.selectedNodeId === undefined
+      ? undefined
+      : optionsList.find(
+          (entry) =>
+            entry.row.nodeId === options.selectedNodeId &&
+            entry.row.propertyTargetKind === (options.selectedTargetKind ?? 'node'),
+        ) ??
+        optionsList.find((entry) => entry.row.nodeId === options.selectedNodeId)) ??
+    optionsList[0]
+  const row = chosen.row
+  const lane =
+    row.layerId === undefined
+      ? (clip.propertyTracks ?? []).find(
+          (candidate) =>
+            candidate.targetKind === row.propertyTargetKind &&
+            candidate.targetId === row.nodeId &&
+            candidate.property === row.property,
+        )
+      : (clip.layers ?? [])
+          .find((layer) => layer.id === row.layerId)
+          ?.propertyTracks?.find(
+            (candidate) =>
+              candidate.targetKind === row.propertyTargetKind &&
+              candidate.targetId === row.nodeId &&
+              candidate.property === row.property,
+          )
+  return {
+    row,
+    laneIdentity: chosen.laneIdentity,
+    name: chosen.name,
+    keyFrames: row.frames,
+    curvePoints: lane === undefined ? [] : propertyLaneCurveDisplayPoints(lane, clip.endFrame),
+  }
 }
 
 /** Clamp a frame to a whole frame inside `0..endFrame`. */
@@ -887,35 +1027,7 @@ export function buildTimelineRows(
         lane.targetKind === 'material'
           ? (materialNameById.get(lane.targetId) ?? lane.targetId)
           : (nodeNameById.get(lane.targetId) ?? lane.targetId)
-      const descriptor = propertyDescriptorFor(lane.targetKind, lane.property)
-      let curve: readonly { readonly frame: number; readonly value01: number }[] = []
-      if (
-        descriptor?.valueKind === 'scalar' &&
-        descriptor.min !== undefined &&
-        descriptor.max !== undefined &&
-        descriptor.max > descriptor.min
-      ) {
-        const numericKeys: ScalarCurveKeyInput[] = lane.keys.flatMap((key) =>
-          typeof key.value === 'number'
-            ? [
-                {
-                  frame: key.frame,
-                  value: key.value,
-                  ...(key.easing === undefined ? {} : { easing: key.easing }),
-                  ...(key.inHandle === undefined ? {} : { inHandle: key.inHandle }),
-                  ...(key.outHandle === undefined ? {} : { outHandle: key.outHandle }),
-                },
-              ]
-            : [],
-        )
-        if (numericKeys.length > 0) {
-          curve = scalarCurveDisplayPoints(
-            numericKeys,
-            { min: descriptor.min, max: descriptor.max },
-            clip.endFrame,
-          ).map((point) => ({ frame: point.frame, value01: point.value01 }))
-        }
-      }
+      const curve = propertyLaneCurveDisplayPoints(lane, clip.endFrame)
       rows.push({
         nodeId: lane.targetId,
         name: `${targetName} · ${lane.property}`,
