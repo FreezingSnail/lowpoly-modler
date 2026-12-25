@@ -202,7 +202,11 @@ export interface SupportedAperturePlan {
   mode: SupportedApertureMode
   partId: string
   faceId: string
-  /** 'closed' manifold component or single-face 'panel'. */
+  /**
+   * Component classification ('closed' manifold or single-face 'panel').
+   * 'inset' records the paint-preserving inset delegate, which does not
+   * call `classifyComponent` (recess/passage-scoped classification only).
+   */
   componentKind: 'closed' | 'panel' | 'inset'
   margin: number | null
   depth: number | null
@@ -230,7 +234,12 @@ export interface SupportedAperturePlan {
   innerPositions: Vec3[]
   /** All derived face ids in construction order (floor keeps source id). */
   derivedFaceIds: string[]
-  /** Faces receiving fresh paint allocation (bevel/wall/tunnel strips). */
+  /**
+   * Faces receiving fresh paint allocation (bevel/wall/tunnel strips).
+   * Empty for `inset` mode: its paint allocation is owned internally by
+   * `insetFaceWithPaint`, which does not expose `PaintRegionAllocation[]`,
+   * so inset results report `allocations: []` matching this list.
+   */
   allocatedFaceIds: string[]
   /** New vertex ids created by the aperture (rings, rear outer). */
   newVertexIds: string[]
@@ -633,6 +642,10 @@ function componentFaceIds(sourceFaceId: string, adjacency: MeshAdjacency): Set<s
 
 type ComponentKind = 'closed' | 'panel'
 
+/**
+ * Recess/passage-scoped component classification: inset mode delegates to
+ * `insetFaceWithPaint` and never calls this function.
+ */
 function classifyComponent(part: PartRecord, face: Face, adjacency: MeshAdjacency): ComponentKind {
   const component = componentFaceIds(face.id, adjacency)
   const incident = adjacency.edges.filter((edge) => edge.faceIds.some((id) => component.has(id)))
@@ -1824,7 +1837,9 @@ export function planSupportedAperture(
       innerVertexIds: [...inset.centerVertexIds],
       innerPositions: inset.centerVertexIds.map((id) => ({ ...afterPositions.get(id)! })),
       derivedFaceIds: [spec.faceId, ...inset.borderFaceIds],
-      allocatedFaceIds: face.textureId === null ? [spec.faceId, ...inset.borderFaceIds] : [...inset.borderFaceIds],
+      // Inset delegates allocation to insetFaceWithPaint (no PaintRegionAllocation[]
+      // is returned), so report no exposed allocations in either plan or result.
+      allocatedFaceIds: [],
       newVertexIds: [...inset.centerVertexIds],
     }
   }
