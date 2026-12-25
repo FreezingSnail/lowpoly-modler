@@ -8,9 +8,12 @@
  *
  * All work is read-only over the committed document. Unknown or group ids
  * reject with `unknown-part`; search budgets and truncation are explicit.
+ *
+ * Geometry is sourced from the shared posed-frame snapshot at the rest sample
+ * (`resolvePosedFrameSnapshot`). Caller scope order and `unknown-part` rejections
+ * are locked here; the posed evidence API sorts scope ids and reports unknown
+ * ids as unsupported rows instead (documented divergence in evidence 5.9.md).
  */
-import * as THREE from 'three'
-
 import type {
   GeometryCoplanarCandidate,
   GeometryDetailPairMeasurement,
@@ -25,21 +28,17 @@ import {
   MAX_SURFACE_FACES_PER_PART,
   MAX_SURFACE_FACE_PAIR_CHECKS,
 } from './editDsl'
-import type { GroupRecord, PartRecord, ProjectDocument, Vec3 } from '../editor/document'
-import { faceNormal, triangulateFace } from '../editor/faceGeometry'
-import { buildGroupLookup } from '../scene/sceneMath'
-import { createPartWorldMatrix } from '../viewport/meshGeometry'
-
-interface WorldFace {
-  faceId: string
-  points: Vec3[]
-  normal: Vec3
-  triangles: Array<[number, number, number]>
-}
+import type { PartRecord, ProjectDocument, Vec3 } from '../editor/document'
+import {
+  resolvePosedFrameSnapshot,
+  type PosedFace,
+  type PosedFrameSnapshot,
+  type PosedSurfaceEvidenceCache,
+} from './posedSurfaceEvidence'
 
 interface PartFaces {
   part: PartRecord
-  faces: WorldFace[]
+  faces: PosedFace[]
   truncated: boolean
 }
 
@@ -103,47 +102,18 @@ function centroid(points: readonly Vec3[]): Vec3 {
   return scaleVec(total, 1 / points.length)
 }
 
-function worldFaces(
-  part: PartRecord,
-  document: ProjectDocument,
-  groupsById: ReadonlyMap<string, GroupRecord>,
-): PartFaces {
-  const matrix = createPartWorldMatrix(part, document, undefined, groupsById)
-  const positions = new Map(
-    part.mesh.vertices.map((vertex) => [vertex.id, vertex.position] as const),
-  )
-  const faces: WorldFace[] = []
-  const limited = part.mesh.faces.slice(0, MAX_SURFACE_FACES_PER_PART)
-  for (const face of limited) {
-    const points: Vec3[] = []
-    let complete = face.vertexIds.length >= 3
-    for (const vertexId of face.vertexIds) {
-      const position = positions.get(vertexId)
-      if (position === undefined) {
-        complete = false
-        break
-      }
-      const point = new THREE.Vector3(
-        position.x,
-        position.y,
-        position.z,
-      ).applyMatrix4(matrix)
-      points.push({ x: point.x, y: point.y, z: point.z })
-    }
-    if (!complete) continue
-    const normal = faceNormal(points, NORMAL_EPSILON)
-    if (normal === null) continue
-    faces.push({
-      faceId: face.id,
-      points,
-      normal,
-      triangles: triangulateFace(points, normal),
-    })
-  }
+/**
+ * Adapt one supported posed part into the legacy rest `PartFaces` shape.
+ * Unsupported posed samples (singular pose, invalid skin bind, empty or
+ * degenerate geometry) expose no faces; they are never degraded to rest
+ * geometry by this adapter.
+ */
+function posedPartFaces(part: PartRecord, snapshot: PosedFrameSnapshot): PartFaces {
+  const geom = snapshot.parts.get(part.id)
   return {
     part,
-    faces,
-    truncated: part.mesh.faces.length > MAX_SURFACE_FACES_PER_PART,
+    faces: geom?.diagnostic.supported === true ? geom.faces : [],
+    truncated: geom?.diagnostic.facesTruncated ?? false,
   }
 }
 
@@ -212,16 +182,16 @@ function spanJson(span: Span): { u: [number, number]; v: [number, number] } {
 }
 
 function chooseSupportFace(
-  supportFaces: readonly WorldFace[],
+  supportFaces: readonly PosedFace[],
   detailCenter: Vec3,
-): WorldFace | null {
+): PosedFace | null {
   // Prefer a face whose outward half-space contains the detail centroid; the
   // closest such plane is the supporting face. If the detail centroid is
   // inside every support face (symmetric/buried overlap), fall back to the
   // least-negative outward distance.
-  let chosen: WorldFace | null = null
+  let chosen: PosedFace | null = null
   let bestDistance = Number.POSITIVE_INFINITY
-  let fallback: WorldFace | null = null
+  let fallback: PosedFace | null = null
   let fallbackDistance = Number.NEGATIVE_INFINITY
   for (const face of supportFaces) {
     const distance = dotVec(face.normal, subVec(detailCenter, face.points[0]))
@@ -409,8 +379,8 @@ function clipConvex(subject: readonly Point2[], clip: readonly Point2[]): Point2
 }
 
 function projectedOverlapArea(
-  faceA: WorldFace,
-  faceB: WorldFace,
+  faceA: PosedFace,
+  faceB: PosedFace,
   basis: { u: Vec3; v: Vec3 },
 ): number {
   const project = (point: Vec3): Point2 => ({
@@ -566,6 +536,10 @@ export function measureSurfaceEvidence(
     detailPairs?: readonly GeometryDetailPairQuery[]
     surfaceTolerance?: number
     surfaceAngleToleranceDegrees?: number
+    /** Revision pin passed to the shared posed snapshot (default 0; content digest guards cache). */
+    revision?: number
+    /** Optional posed snapshot cache; omitted uses the shared default cache. */
+    cache?: PosedSurfaceEvidenceCache | null
   },
 ): GeometrySurfaceEvidence | undefined {
   const requestedNodes = options.surfaceNodeIds
@@ -580,14 +554,28 @@ export function measureSurfaceEvidence(
   const angleToleranceDegrees =
     options.surfaceAngleToleranceDegrees
     ?? DEFAULT_SURFACE_ANGLE_TOLERANCE_DEGREES
-  const groupsById = buildGroupLookup(document)
+
+  // Legacy semantics: unknown or group ids throw `unknown-part` before any
+  // measurement; the posed evidence module instead reports unsupported rows.
+  const scopeIds = [
+    ...(requestedNodes ?? []),
+    ...(requestedPairs ?? []).flatMap((pair) => [pair.detailId, pair.supportId]),
+  ]
+  for (const id of scopeIds) requirePart(document, id)
+  const sortedIds = [...new Set(scopeIds)].sort()
+  const snapshot = resolvePosedFrameSnapshot(
+    document,
+    { kind: 'rest', revision: options.revision ?? 0, clipId: null, frame: null },
+    sortedIds,
+    { maxFacesPerPart: MAX_SURFACE_FACES_PER_PART, cache: options.cache },
+  )
 
   const faceCache = new Map<string, PartFaces>()
   const facesFor = (id: string): PartFaces => {
     const cached = faceCache.get(id)
     if (cached !== undefined) return cached
     const part = requirePart(document, id)
-    const measured = worldFaces(part, document, groupsById)
+    const measured = posedPartFaces(part, snapshot)
     faceCache.set(id, measured)
     return measured
   }

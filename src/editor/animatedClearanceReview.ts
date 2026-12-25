@@ -13,29 +13,37 @@
  * generation never produce a false all-clear — the result is `incomplete`
  * and names the untested pair-frames. Intentional contacts (declared
  * pairs with a reason) are reported separately from collisions.
+ *
+ * Per-sample geometry is delegated to the shared posed-frame snapshot
+ * (`resolvePosedFrameSnapshot`), and witness scans use its budget-bounded
+ * primitives. Deliberate divergences from the pre-delegation kernel are
+ * documented in `docs/planning/2026-12-24-cinematics/evidence/5.9.md`:
+ * invalid skin bind and missing skin row are unsupported samples (no rigid
+ * or local-as-world fallback), witness scans share the triangle budget,
+ * and the snapshot uses an explicit larger face cap.
  */
-import * as THREE from 'three'
-import type { Mesh, ProjectDocument, Vec3 } from './document'
-import { evaluateLoopClosure, resolveClipTracks, sampleClipPose } from './animationPose'
-import { faceNormal, triangulateFace } from './faceGeometry'
-import { buildGroupLookup, createNodeWorldMatrix } from '../scene/sceneMath'
+import type { ProjectDocument, Vec3 } from './document'
+import { evaluateLoopClosure, resolveClipTracks } from './animationPose'
 import { collectGroupPartIds } from './groupNodes'
 import { persistedSkinBind } from './partSkin'
+import type { SkinBind } from './skinDeformation'
 import {
-  evaluateSkinPaletteOnce,
-  evaluateSkinPointWithMatrices,
-  skinMatricesFromJointWorlds,
-  type SkinBind,
-} from './skinDeformation'
-import {
-  createSurfaceGeometryNode,
-  createSurfaceLocalTriangleCache,
   measureSurfacePair,
   surfaceAabbDistanceSq,
   surfaceTrianglesFor,
   type SurfaceGeometryNode,
+  type SurfaceBounds,
 } from './surfaceDistance'
-import { triangleIntersectionPoint } from '../scripting/sceneIntersections'
+import {
+  PosedSurfaceEvidenceError,
+  findClosestWitnessFaces,
+  findIntersectionWitness,
+  resolvePosedFrameSnapshot,
+  type PosedSurfaceEvidenceCache,
+} from '../scripting/posedSurfaceEvidence'
+
+/** Explicit face cap for animated clearance (historically uncapped). */
+export const MAX_ANIMATED_CLEARANCE_FACES_PER_PART = 1_000_000
 
 export type AnimatedClearanceErrorCode = 'invalid-input' | 'cancelled' | 'stale-generation'
 
@@ -84,6 +92,8 @@ export interface AnimatedClearanceOptions {
   signal?: AbortSignal
   isCurrent?: () => boolean
   expectedGeneration?: number | string
+  /** Optional shared posed snapshot cache; omitted uses the default posed cache. */
+  cache?: PosedSurfaceEvidenceCache | null
 }
 
 export type AnimatedClearancePairStatus =
@@ -163,79 +173,20 @@ export interface AnimatedClearanceReview {
   loopClosed: boolean
 }
 
-/** Face id per triangulated triangle, mirroring buildSurfaceLocalTriangles order. */
-function faceIdsByTriangle(mesh: Mesh, positions: ReadonlyMap<string, Vec3>): string[] {
-  const out: string[] = []
-  for (const face of mesh.faces) {
-    const corners: Vec3[] = []
-    let complete = true
-    for (const id of face.vertexIds) {
-      const p = positions.get(id)
-      if (p === undefined) { complete = false; break }
-      corners.push(p)
-    }
-    if (!complete || corners.length < 3) continue
-    const normal = faceNormal(corners, 1e-12)
-    if (normal === null) continue
-    for (const _idx of triangulateFace(corners, normal)) out.push(face.id)
-  }
-  return out
-}
-
 function pairKeyIds(a: string, b: string): [string, string] { return a < b ? [a, b] : [b, a] }
 
-/** Closest triangle pair (faces for contact/near findings): vertex-to-triangle
- *  both ways + edge-to-edge, AABB-pruned against the running best. Deterministic
- *  (strict < keeps the first pair in triangle order on ties). */
-function closestTriangleFaces(
-  ta: ReturnType<typeof surfaceTrianglesFor>,
-  tb: ReturnType<typeof surfaceTrianglesFor>,
-  fa: readonly string[],
-  fb: readonly string[],
-): string[] {
-  const segSegSq = (p1: THREE.Vector3, q1: THREE.Vector3, p2: THREE.Vector3, q2: THREE.Vector3): number => {
-    const d1 = q1.clone().sub(p1), d2 = q2.clone().sub(p2), r = p1.clone().sub(p2)
-    const a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(r)
-    let s = 0, t = 0
-    if (a <= 1e-12 && e <= 1e-12) { /* points */ }
-    else if (a <= 1e-12) { s = 0; t = THREE.MathUtils.clamp(f / e, 0, 1) }
-    else {
-      const c = d1.dot(r)
-      if (e <= 1e-12) { t = 0; s = THREE.MathUtils.clamp(-c / a, 0, 1) }
-      else {
-        const b = d1.dot(d2), denom = a * e - b * b
-        s = denom > 1e-12 ? THREE.MathUtils.clamp((b * f - c * e) / denom, 0, 1) : 0
-        t = (b * s + f) / e
-        if (t < 0) { t = 0; s = THREE.MathUtils.clamp(-c / a, 0, 1) }
-        else if (t > 1) { t = 1; s = THREE.MathUtils.clamp((b - c) / a, 0, 1) }
-      }
+/** Translate posed snapshot errors into the clearance error vocabulary. */
+function fromPosedError(error: unknown): never {
+  if (error instanceof PosedSurfaceEvidenceError) {
+    if (error.code === 'cancelled') {
+      throw new AnimatedClearanceError('cancelled', 'Animated clearance review cancelled')
     }
-    const c1 = p1.clone().addScaledVector(d1, s), c2 = p2.clone().addScaledVector(d2, t)
-    return c1.distanceToSquared(c2)
-  }
-  let best = Infinity
-  let bestPair: [string, string] | null = null
-  const tmp = new THREE.Vector3()
-  const tri = new THREE.Triangle()
-  for (let i = 0; i < ta.length; i += 1) {
-    const A = ta[i]!
-    for (let j = 0; j < tb.length; j += 1) {
-      const B = tb[j]!
-      // Cheap AABB prune vs running best.
-      const dx = Math.max(0, Math.min(A.a.x, A.b.x, A.c.x) - Math.max(B.a.x, B.b.x, B.c.x), Math.min(B.a.x, B.b.x, B.c.x) - Math.max(A.a.x, A.b.x, A.c.x))
-      const dy = Math.max(0, Math.min(A.a.y, A.b.y, A.c.y) - Math.max(B.a.y, B.b.y, B.c.y), Math.min(B.a.y, B.b.y, B.c.y) - Math.max(A.a.y, A.b.y, A.c.y))
-      const dz = Math.max(0, Math.min(A.a.z, A.b.z, A.c.z) - Math.max(B.a.z, B.b.z, B.c.z), Math.min(B.a.z, B.b.z, B.c.z) - Math.max(A.a.z, A.b.z, A.c.z))
-      if (dx * dx + dy * dy + dz * dz >= best) continue
-      let d = Infinity
-      for (const p of [A.a, A.b, A.c]) { tri.set(B.a, B.b, B.c); tri.closestPointToPoint(p, tmp); d = Math.min(d, tmp.distanceToSquared(p)) }
-      for (const p of [B.a, B.b, B.c]) { tri.set(A.a, A.b, A.c); tri.closestPointToPoint(p, tmp); d = Math.min(d, tmp.distanceToSquared(p)) }
-      const ea: [THREE.Vector3, THREE.Vector3][] = [[A.a, A.b], [A.b, A.c], [A.c, A.a]]
-      const eb: [THREE.Vector3, THREE.Vector3][] = [[B.a, B.b], [B.b, B.c], [B.c, B.a]]
-      for (const [p1, q1] of ea) for (const [p2, q2] of eb) d = Math.min(d, segSegSq(p1, q1, p2, q2))
-      if (d < best) { best = d; bestPair = [fa[i], fb[j]].filter(Boolean) as [string, string] }
+    if (error.code === 'stale-revision') {
+      throw new AnimatedClearanceError('stale-generation', 'Animated clearance review is stale (generation moved on)')
     }
+    throw new AnimatedClearanceError('invalid-input', error.message)
   }
-  return bestPair ?? []
+  throw error
 }
 
 export function reviewAnimatedClearance(
@@ -282,13 +233,22 @@ export function reviewAnimatedClearance(
   const parts = [...ids].map((id) => partById.get(id)!).sort((a, b) => a.id.localeCompare(b.id))
   if (parts.length > 128) fail('invalid-input', 'Narrow the review to 128 parts')
 
-  // Persisted skin binds (invalid binds fall back to rigid + named skip).
+  // Persisted skin binds identify skinned rows; invalid binds remain unsupported
+  // samples in the posed snapshot (no rigid fallback) and are named in `skipped`.
   const binds = new Map<string, SkinBind>()
   for (const part of parts) {
     const result = persistedSkinBind(document, part.id)
     if (result === null) continue
     if (result.ok) binds.set(part.id, result.bind)
     else skipped.push({ partId: part.id, reason: `invalid-skin-bind: ${result.errors[0]?.code ?? 'unknown'}` })
+  }
+  const notedSkips = new Set(skipped.map((s) => `${s.partId ?? ''}:${s.reason}`))
+  const noteSkipped = (partId: string, reason: string): void => {
+    const key = `${partId}:${reason}`
+    if (notedSkips.has(key)) return
+    notedSkips.add(key)
+    skipped.push({ partId, reason })
+    incompleteReasons.push(`skipped ${partId}: ${reason}`)
   }
 
   // Samples: step grid + keys/extremes + markers + seams + range ends, deduped.
@@ -322,47 +282,72 @@ export function reviewAnimatedClearance(
     if (!intentionalMap.has(k)) intentionalMap.set(k, 'intended-pair')
   }
 
-  const groups = buildGroupLookup(document)
-  const localCache = createSurfaceLocalTriangleCache()
   const budget = { remaining: triangleBudgetTotal }
   const loopClosed = evaluateLoopClosure(document, clip, resolvedTracks).closed
 
-  interface FrameGeom { nodes: Map<string, SurfaceGeometryNode>; faceIds: Map<string, string[]>; boundsOk: boolean }
-  // Precompute evaluated geometry+bounds per sample (shared palette per sample).
+  interface FrameGeom {
+    nodes: Map<string, SurfaceGeometryNode>
+    faceIds: Map<string, string[]>
+    bounds: Map<string, SurfaceBounds>
+  }
+  // Per-sample evaluated geometry comes from the shared posed-frame snapshot.
+  // `reviewAnimatedClearance` has no document revision parameter, so the
+  // snapshot revision pin is 0 and the content digest in the snapshot cache
+  // key guards against mutated documents; clip/frame sampling is composed
+  // (nested -> base -> layers -> constraints) as in render/workspace poses.
+  const sortedPartIds = parts.map((p) => p.id).sort()
   const framesGeom: { frame: number; geom: FrameGeom }[] = []
   for (const sample of samples) {
     checkCurrent()
-    const overrides = sampleClipPose(resolvedTracks, sample.frame)
-    let sharedPalette: ReturnType<typeof evaluateSkinPaletteOnce> | null = null
-    let paletteComputed = false
+    let snapshot
+    try {
+      snapshot = resolvePosedFrameSnapshot(
+        document,
+        { kind: 'clip', revision: 0, clipId: clip.id, frame: sample.frame },
+        sortedPartIds,
+        {
+          maxFacesPerPart: MAX_ANIMATED_CLEARANCE_FACES_PER_PART,
+          signal: options.signal,
+          isCurrent: options.isCurrent,
+          cache: options.cache,
+        },
+      )
+    } catch (error) {
+      fromPosedError(error)
+    }
     const nodes = new Map<string, SurfaceGeometryNode>()
     const faceIds = new Map<string, string[]>()
+    const bounds = new Map<string, SurfaceBounds>()
     for (const part of parts) {
-      const bind = binds.get(part.id)
-      if (bind === undefined) {
-        const matrix = createNodeWorldMatrix(part, document, overrides, groups)
-        nodes.set(part.id, createSurfaceGeometryNode(part.mesh, matrix, localCache))
-        const pos = new Map(part.mesh.vertices.map((v) => [v.id, v.position]))
-        faceIds.set(part.id, faceIdsByTriangle(part.mesh, pos))
-      } else {
-        if (!paletteComputed) { sharedPalette = evaluateSkinPaletteOnce(bind, document, overrides); paletteComputed = true }
-        const skinMatrices = sharedPalette!.jointWorlds.length === bind.palette.length
-          ? skinMatricesFromJointWorlds(bind, sharedPalette!.jointWorlds)
-          : evaluateSkinPaletteOnce(bind, document, overrides).skinMatrices
-        const world = new Map<string, Vec3>()
-        for (const v of part.mesh.vertices) {
-          const row = bind.rowsByVertexId.get(v.id)
-          world.set(v.id, row ? evaluateSkinPointWithMatrices(row, v.position, skinMatrices) : v.position)
-        }
-        const deformed: Mesh = {
-          vertices: part.mesh.vertices.map((v) => ({ id: v.id, position: world.get(v.id)! })),
-          faces: part.mesh.faces,
-        }
-        nodes.set(part.id, createSurfaceGeometryNode(deformed, new THREE.Matrix4(), null))
-        faceIds.set(part.id, faceIdsByTriangle(deformed, world))
+      const geom = snapshot!.parts.get(part.id)
+      if (
+        geom === undefined
+        || !geom.diagnostic.supported
+        || geom.node === null
+        || geom.diagnostic.bounds === null
+      ) {
+        // Posed semantics: unsupported samples are excluded with a named
+        // reason, never degraded to rest or rigid geometry.
+        noteSkipped(part.id, geom?.diagnostic.reason ?? 'unsupported-sample')
+        continue
       }
+      if (geom.diagnostic.facesTruncated) {
+        noteSkipped(
+          part.id,
+          `faces-truncated (maxFacesPerPart=${MAX_ANIMATED_CLEARANCE_FACES_PER_PART})`,
+        )
+      }
+      if (geom.diagnostic.skippedFaceCount > 0) {
+        noteSkipped(
+          part.id,
+          `skipped ${geom.diagnostic.skippedFaceCount} posed face(s) (incomplete or degenerate)`,
+        )
+      }
+      nodes.set(part.id, geom.node)
+      faceIds.set(part.id, geom.faceIdsByTriangle)
+      bounds.set(part.id, geom.diagnostic.bounds)
     }
-    framesGeom.push({ frame: sample.frame, geom: { nodes, faceIds, boundsOk: true } })
+    framesGeom.push({ frame: sample.frame, geom: { nodes, faceIds, bounds } })
   }
 
   // Bounds-first candidates, deterministic order (frame asc, pair lexicographic).
@@ -373,10 +358,11 @@ export function reviewAnimatedClearance(
     const { frame, geom } = framesGeom[gi]!
     for (let i = 0; i < parts.length; i += 1) for (let j = i + 1; j < parts.length; j += 1) {
       const a = parts[i]!, b = parts[j]!
-      if (a.mesh.vertices.length === 0 || b.mesh.vertices.length === 0) continue
+      const ba = geom.bounds.get(a.id)
+      const bb = geom.bounds.get(b.id)
+      if (ba === undefined || bb === undefined) continue
       boundsTested += 1
-      const na = geom.nodes.get(a.id)!, nb = geom.nodes.get(b.id)!
-      if (surfaceAabbDistanceSq(na.bounds, nb.bounds) <= nearThreshold * nearThreshold) {
+      if (surfaceAabbDistanceSq(ba, bb) <= nearThreshold * nearThreshold) {
         candidates.push({ frame, pair: pairKeyIds(a.id, b.id), geomIndex: gi })
       }
     }
@@ -410,6 +396,7 @@ export function reviewAnimatedClearance(
   let exactTested = 0
   let pairFramesExhausted = false
   let triangleExhausted = false
+  let witnessExhausted = false
   const findings: AnimatedClearanceFinding[] = []
 
   for (const cand of candidates) {
@@ -424,7 +411,6 @@ export function reviewAnimatedClearance(
     checkCurrent()
     const geom = framesGeom[cand.geomIndex]!.geom
     const na = geom.nodes.get(cand.pair[0])!, nb = geom.nodes.get(cand.pair[1])!
-    const before = budget.remaining
     const m = measureSurfacePair(na, nb, budget, { detectIntersection: true })
     exactTested += 1
     row.exactTestedFrames.push(cand.frame)
@@ -435,22 +421,37 @@ export function reviewAnimatedClearance(
       skipped.push({ pair: cand.pair, reason: 'triangle-budget-exhausted' })
       continue
     }
-    void before
     const gap = m.intersectionPoint ? 0 : Math.sqrt(Math.max(0, m.distanceSq))
     if (row.minGapM === null || gap < row.minGapM) { row.minGapM = gap; row.worstFrame = cand.frame }
     let faces: string[] = []
     let point: Vec3 | null = m.intersectionPoint ? { x: m.intersectionPoint.x, y: m.intersectionPoint.y, z: m.intersectionPoint.z } : (m.point ? { x: m.point.x, y: m.point.y, z: m.point.z } : null)
+    // Witness scans share the same triangle budget as exact tests (posed
+    // surface evidence semantics) instead of unbounded re-scans.
     if (m.intersectionPoint) {
-      const ta = surfaceTrianglesFor(na), tb = surfaceTrianglesFor(nb)
-      const fa = geom.faceIds.get(cand.pair[0])!, fb = geom.faceIds.get(cand.pair[1])!
-      outer: for (let i = 0; i < ta.length; i += 1) for (let j = 0; j < tb.length; j += 1) {
-        if (triangleIntersectionPoint(ta[i]!, tb[j]!) !== null) { faces = [fa[i], fb[j]].filter(Boolean); break outer }
-      }
-    } else if (gap <= nearThreshold) {
-      faces = closestTriangleFaces(
+      const witness = findIntersectionWitness(
         surfaceTrianglesFor(na), surfaceTrianglesFor(nb),
         geom.faceIds.get(cand.pair[0]) ?? [], geom.faceIds.get(cand.pair[1]) ?? [],
+        budget, false,
       )
+      faces = witness.faceIds
+      if (witness.point !== null) point = witness.point
+      if (!witness.complete) {
+        witnessExhausted = true
+        incompleteReasons.push(`witness scan incomplete for pair ${cand.pair.join('::')} (triangle budget exhausted)`)
+        skipped.push({ pair: cand.pair, reason: 'witness-budget-exhausted' })
+      }
+    } else if (gap <= nearThreshold) {
+      const witness = findClosestWitnessFaces(
+        surfaceTrianglesFor(na), surfaceTrianglesFor(nb),
+        geom.faceIds.get(cand.pair[0]) ?? [], geom.faceIds.get(cand.pair[1]) ?? [],
+        budget,
+      )
+      faces = witness.faceIds
+      if (!witness.complete) {
+        witnessExhausted = true
+        incompleteReasons.push(`witness scan incomplete for pair ${cand.pair.join('::')} (triangle budget exhausted)`)
+        skipped.push({ pair: cand.pair, reason: 'witness-budget-exhausted' })
+      }
     }
     if (m.intersectionPoint) {
       row.intersectionFrames.push(cand.frame)
@@ -502,7 +503,7 @@ export function reviewAnimatedClearance(
   }
   const sortedPairs = [...rows.values()].sort((a, b) => a.partIds[0].localeCompare(b.partIds[0]) || a.partIds[1].localeCompare(b.partIds[1]))
   const untestedPairFrames = candidates.reduce((n, c) => n + (rows.get(c.pair.join('\u0000'))?.untestedFrames.includes(c.frame) ? 1 : 0), 0)
-  const incomplete = incompleteReasons.length > 0 || untestedFrames.length > 0 || untestedPairFrames > 0 || skipped.length > 0
+  const incomplete = incompleteReasons.length > 0 || untestedFrames.length > 0 || untestedPairFrames > 0 || skipped.length > 0 || witnessExhausted
 
   checkCurrent()
   return {

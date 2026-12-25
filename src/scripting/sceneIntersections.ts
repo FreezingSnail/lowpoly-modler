@@ -51,6 +51,20 @@ import {
 } from './editDsl'
 import { createPartWorldMatrix } from '../viewport/meshGeometry'
 import { buildGroupLookup } from '../scene/sceneMath'
+import {
+  resolvePosedFrameSnapshot,
+  type PosedFrameSnapshot,
+  type PosedSurfaceEvidenceCache,
+} from './posedSurfaceEvidence'
+import { surfaceTrianglesFor } from '../editor/surfaceDistance'
+
+/**
+ * Explicit face cap for the intersections snapshot adapter. Intersections are
+ * historically uncapped; the shared posed snapshot defaults to the 512-face
+ * surface cap, so this adapter raises the cap far beyond any document size limit
+ * while keeping the value in the snapshot cache key.
+ */
+export const MAX_INTERSECTION_FACES_PER_PART = 1_000_000
 
 /** Absolute narrow-phase tolerance in world units. */
 const TRIANGLE_EPS = 1e-7
@@ -106,11 +120,32 @@ function expandBounds(bounds: Aabb, point: Vec3): void {
   bounds.max.z = Math.max(bounds.max.z, point.z)
 }
 
+/**
+ * Snapshot adapter: supported parts take their exact posed bounds and
+ * world triangles from the shared posed-frame snapshot. Unsupported posed
+ * samples (singular rest pose, empty/degenerate mesh) keep the historical
+ * direct world-matrix path so accepted rest queries stay byte-identical.
+ */
 function worldPart(
   part: PartRecord,
   document: ProjectDocument,
   groupsById: ReadonlyMap<string, GroupRecord>,
+  snapshot: PosedFrameSnapshot,
 ): WorldPart {
+  const geom = snapshot.parts.get(part.id)
+  if (
+    geom?.diagnostic.supported === true
+    && geom.node !== null
+    && geom.diagnostic.bounds !== null
+  ) {
+    return {
+      part,
+      matrix: new THREE.Matrix4(),
+      bounds: geom.diagnostic.bounds,
+      triangles: surfaceTrianglesFor(geom.node),
+      triangleBounds: null,
+    }
+  }
   const matrix = createPartWorldMatrix(part, document, undefined, groupsById)
   const bounds = emptyBounds()
 
@@ -724,6 +759,7 @@ export function inspectIntersections(
   revision: number,
   query: IntersectionsInspectionQuery,
   stats?: IntersectionInspectionStats,
+  options?: { cache?: PosedSurfaceEvidenceCache | null },
 ): IntersectionsInspectionResult {
   requireCursorRevision(query.cursor, revision)
 
@@ -742,8 +778,22 @@ export function inspectIntersections(
   }
 
   const scopeAll = query.nodeIds === undefined
+  // One parent lookup per query (F06), shared with the posed snapshot and
+  // with the legacy fallback path for unsupported posed parts.
   const groupsById = buildGroupLookup(document)
-  const worlds = parts.map((part) => worldPart(part, document, groupsById))
+  const snapshot = resolvePosedFrameSnapshot(
+    document,
+    { kind: 'rest', revision, clipId: null, frame: null },
+    parts.map((part) => part.id).sort(),
+    {
+      maxFacesPerPart: MAX_INTERSECTION_FACES_PER_PART,
+      cache: options?.cache,
+      groupsById,
+    },
+  )
+  const worlds = parts.map((part) =>
+    worldPart(part, document, groupsById, snapshot),
+  )
   const offset = query.cursor?.offset ?? 0
   const sortedSelected = scopeAll
     ? []

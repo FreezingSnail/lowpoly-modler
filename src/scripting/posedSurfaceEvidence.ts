@@ -934,6 +934,8 @@ export interface PosedFrameSnapshotOptions {
   isCurrent?: () => boolean
   expectedRevision?: number
   cache?: PosedSurfaceEvidenceCache | null
+  /** Optional prebuilt group lookup (F06: share one lookup across a query). */
+  groupsById?: ReadonlyMap<string, import('../editor/document').GroupRecord>
 }
 
 /** Stable 64-bit FNV-1a-variant hex over canonical text (not a security token). */
@@ -1078,7 +1080,7 @@ export function resolvePosedFrameSnapshot(
     }
   }
 
-  const groupsById = buildGroupLookup(document)
+  const groupsById = options.groupsById ?? buildGroupLookup(document)
   const partById = new Map(document.parts.map((part) => [part.id, part]))
   // Joint WORLDS are a property of the rig pose, so they are shared per
   // palette signature. Skin matrices are PER BIND: S[j] = J[j] · inverseBind[j]
@@ -1579,7 +1581,7 @@ function measurePosedCoplanar(
 // Witness scans (budgeted; share the exact-test triangle budget)
 // ---------------------------------------------------------------------------
 
-interface IntersectionWitness {
+export interface IntersectionWitness {
   faceIds: string[]
   triangles: [WorldTriangle, WorldTriangle] | null
   /** Point on the witness triangles (consistent with `faceIds`), when found. */
@@ -1609,7 +1611,7 @@ function isCrossingWitness(
  * budget mid-extension falls back to the first witness with
  * `complete:false`.
  */
-function findIntersectionWitness(
+export function findIntersectionWitness(
   trianglesA: readonly WorldTriangle[],
   trianglesB: readonly WorldTriangle[],
   faceIdsA: readonly string[],
@@ -1641,7 +1643,7 @@ function findIntersectionWitness(
 }
 
 /** Closest triangle-pair faces (deterministic first-best), budget-bounded. */
-function findClosestWitnessFaces(
+export function findClosestWitnessFaces(
   trianglesA: readonly WorldTriangle[],
   trianglesB: readonly WorldTriangle[],
   faceIdsA: readonly string[],
