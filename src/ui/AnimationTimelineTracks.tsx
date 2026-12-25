@@ -105,6 +105,177 @@ export default function AnimationTimelineTracks({
           })}
         </div>
       )}
+      {activeClip !== null && controller.routeRows.length > 0 && (
+        <div
+          className="timeline-grid timeline-route-band"
+          role="group"
+          aria-label="Bézier rail paths"
+          data-animation-route-band=""
+          data-animation-route-count={controller.routeRows.length}
+        >
+          {controller.routeRows.map((row) => {
+            const collapsed = controller.isRouteCollapsed(row.routeId)
+            const selected = controller.selectedRouteId === row.routeId
+            const bakeReason = controller.routeBakeReason(row.routeId)
+            const leftPct = (row.startFrame / Math.max(endFrame, 1)) * 100
+            const widthPct =
+              ((row.endFrame - row.startFrame) / Math.max(endFrame, 1)) * 100
+            return (
+              <div
+                key={row.routeId}
+                className="timeline-row timeline-route-row"
+                data-animation-row-kind="route"
+                data-animation-route-id={row.routeId}
+                data-animation-route-selected={selected ? 'true' : 'false'}
+                data-animation-route-collapsed={collapsed ? 'true' : 'false'}
+                data-animation-route-anchor-count={row.summary.anchorCount}
+                data-animation-route-arc-length={row.summary.arcLengthMeters}
+                data-animation-route-tick-spacing={row.spacingMeters}
+                data-animation-route-speed={row.speedLabel}
+                data-animation-route-acceleration={row.accelerationLabel}
+                data-animation-route-start-frame={row.startFrame}
+                data-animation-route-end-frame={row.endFrame}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'var(--timeline-label-width) minmax(0, 1fr)',
+                }}
+              >
+                <div
+                  className="timeline-route-label-cell"
+                  style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}
+                >
+                  <button
+                    type="button"
+                    className="timeline-folder-toggle"
+                    aria-expanded={!collapsed}
+                    aria-label={`${collapsed ? 'Show' : 'Hide'} ${row.name} stations`}
+                    data-animation-route-disclosure=""
+                    data-animation-route-id={row.routeId}
+                    onClick={() => controller.toggleRouteCollapsed(row.routeId)}
+                  >
+                    {collapsed ? '▸' : '▾'}
+                  </button>
+                  <button
+                    type="button"
+                    className="timeline-row-label"
+                    aria-pressed={selected}
+                    aria-label={`Select route ${row.name}`}
+                    data-animation-route-select=""
+                    data-animation-route-id={row.routeId}
+                    onClick={() => controller.selectRoute(row.routeId)}
+                  >
+                    <span>{row.name}</span>
+                    <span className="timeline-route-readback">
+                      {row.summary.arcLengthMeters.toFixed(2)} m · {row.speedLabel} ·{' '}
+                      {row.accelerationLabel}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="timeline-route-bake"
+                    disabled={bakeReason !== null}
+                    title={
+                      bakeReason ??
+                      'Bake this route to camera keys as one undoable edit'
+                    }
+                    aria-label={`Bake route ${row.name} to keys`}
+                    data-animation-route-bake=""
+                    data-animation-route-id={row.routeId}
+                    onClick={() => controller.bakeRouteToKeys(row.routeId)}
+                  >
+                    Bake path
+                  </button>
+                </div>
+                {!collapsed && (
+                  <div
+                    className="timeline-route-span"
+                    data-animation-route-span=""
+                    data-animation-route-id={row.routeId}
+                    data-animation-route-station-count={row.stations.length}
+                    data-animation-route-tick-spacing={row.spacingMeters}
+                    style={{ position: 'relative', height: '18px', minWidth: 0 }}
+                  >
+                    <span
+                      className="timeline-route-bar"
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        top: '50%',
+                        height: '2px',
+                        background: 'currentColor',
+                        opacity: 0.35,
+                        left: `${leftPct}%`,
+                        width: `${widthPct}%`,
+                      }}
+                    />
+                    {row.stations.map((station) => {
+                      const isSelected =
+                        selected &&
+                        controller.selectedRouteStationIndex === station.index
+                      return (
+                        <button
+                          key={station.index}
+                          type="button"
+                          className={
+                            isSelected
+                              ? 'timeline-route-station timeline-route-station--selected'
+                              : 'timeline-route-station'
+                          }
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            transform: 'translateX(-50%)',
+                            left: `${(station.frame / Math.max(endFrame, 1)) * 100}%`,
+                          }}
+                          aria-pressed={isSelected}
+                          aria-label={`Station ${station.index} of ${row.intervals} for ${row.name}: frame ${station.frame}, distance ${station.distanceMeters.toFixed(2)} m, speed ${station.speedMetersPerSecond.toFixed(2)} m/s, acceleration ${station.accelerationMetersPerSecondSquared.toFixed(2)} m/s²`}
+                          data-animation-route-station=""
+                          data-animation-route-id={row.routeId}
+                          data-animation-route-station-index={station.index}
+                          data-animation-route-station-frame={station.frame}
+                          data-animation-route-station-distance={
+                            station.distanceMeters
+                          }
+                          data-animation-route-station-speed={
+                            station.speedMetersPerSecond
+                          }
+                          data-animation-route-station-acceleration={
+                            station.accelerationMetersPerSecondSquared
+                          }
+                          onClick={() =>
+                            controller.selectRouteStation(row.routeId, station.index)
+                          }
+                          onKeyDown={(event) => {
+                            if (
+                              controller.handleRouteStationKeyDown(
+                                row.routeId,
+                                station.index,
+                                event.key,
+                              )
+                            ) {
+                              event.preventDefault()
+                              event.stopPropagation()
+                            }
+                          }}
+                        />
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+          {controller.routeStatus !== null && (
+            <span
+              role="status"
+              aria-live="polite"
+              data-animation-route-status=""
+            >
+              {controller.routeStatus}
+            </span>
+          )}
+        </div>
+      )}
       {activeClip !== null && (
         <div className="timeline-tools" data-animation-timeline-tools="">
           <span role="group" aria-label="Keyboard transport">

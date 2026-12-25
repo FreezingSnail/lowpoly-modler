@@ -55,6 +55,7 @@ import {
   type CameraSplineFlythroughRequest,
 } from '../editor/cameraFlythroughs'
 import {
+  buildTimelineRouteRows,
   buildTimelineRows,
   frameAtPointer,
   keyMoveError,
@@ -64,8 +65,13 @@ import {
   snapFrame,
   snapFrameToMarkers,
   visibleTimelineRows,
+  type TimelineRouteRow,
+  type TimelineRouteStation,
   type TimelineRow,
 } from './animationTimelineRows'
+import { CAMERA_RIG_VERSION, type CameraRigRecord } from '../editor/cameraRigs'
+import { applyCameraBezierFlythroughEdit } from '../editor/cameraFlythroughs'
+import type { EditCommand } from '../scripting/editDsl'
 import {
   submitCameraCutInsert,
   submitCameraCutRemove,
@@ -336,6 +342,29 @@ export type StringDraftField =
   | FollowStringField
   | PathStringField
 
+/** Optional host seam for dispatching 1.17 catalog commands as one undo. */
+export interface RouteCatalogEditHostProps {
+  /**
+   * Dispatch one ordered catalog command batch (`create-camera-rig` +
+   * `bake-camera-rig`) as a single host transaction with one undo step.
+   */
+  onRouteCatalogEdit?: (commands: readonly EditCommand[], label: string) => void
+}
+
+/** Deterministic path-to-keys bake plan over existing 1.17 catalog commands. */
+export interface RouteBakePlan {
+  readonly ok: boolean
+  readonly reason: string | null
+  readonly commands: readonly EditCommand[]
+  readonly label: string
+  readonly row: TimelineRouteRow | undefined
+  readonly cameraId: string | null
+  readonly startFrame: number
+  readonly endFrame: number
+  readonly rigId: string | null
+  readonly usesExistingRig: boolean
+}
+
 export class AnimationTimelineController {
   private props: AnimationTimelineProps
   private listeners = new Set<() => void>()
@@ -343,6 +372,7 @@ export class AnimationTimelineController {
   private lastClipName: string | null
   private lastEndFrame: number
   private rowsCache: { document: ProjectDocument; clip: AnimationClip | null; selectedNodeId: string | null; selectedCameraId: string | null; value: TimelineRow[] } | null = null
+  private routeRowsCache: { document: ProjectDocument; clip: AnimationClip | null; value: TimelineRouteRow[] } | null = null
   private loopClosureCache: { document: ProjectDocument; clip: AnimationClip; value: ReturnType<typeof evaluateLoopClosure> } | null = null
   // X17: memo of the live drafts plan (pure planner result for exact inputs),
   // following the rows/loop-closure cache pattern. Keyed by document+clip
@@ -470,6 +500,13 @@ export class AnimationTimelineController {
   pathTargetZ = ''
   pathConfirmKey: string | null = null
 
+  // M08 session-local rail/path disclosure and deterministic station
+  // selection. Never persisted into the document.
+  collapsedRouteIds: ReadonlySet<string> = new Set()
+  selectedRouteId: string | null = null
+  selectedRouteStationIndex: number | null = null
+  routeStatus: string | null = null
+
   constructor(props: AnimationTimelineProps) {
     this.props = props
     const endFrame = props.activeClip?.endFrame ?? 0
@@ -582,6 +619,21 @@ export class AnimationTimelineController {
     this.lastDocument = next.document
     this.props = next
 
+    // M08: session-local route disclosure/selection is pruned against the
+    // live document; a clip switch clears the clip-specific station only.
+    if (documentChanged || clipChanged) {
+      const routeIds = new Set(
+        (next.document.bezierRoutes ?? []).map((route) => route.id),
+      )
+      this.collapsedRouteIds = new Set(
+        [...this.collapsedRouteIds].filter((id) => routeIds.has(id)),
+      )
+      if (this.selectedRouteId !== null && !routeIds.has(this.selectedRouteId)) {
+        this.selectedRouteId = null
+        this.selectedRouteStationIndex = null
+      }
+    }
+
     // X15/L1: document identity change (project replacement or any commit
     // producing a new snapshot) invalidates the local clipboard/preview.
     if (documentChanged && !clipChanged) {
@@ -618,6 +670,8 @@ export class AnimationTimelineController {
       this.motionPresetStatus = null
       this.rangeLoopStart = String(defaultRangeLoopStart(next.frame, nextEndFrame))
       this.rangeLoopEnd = String(nextEndFrame)
+      this.selectedRouteStationIndex = null
+      this.routeStatus = null
     }
     // X15/M2: scrubbing/playback away from the previewed frame invalidates
     // the staged paste preview (workspace staging is cleared wholesale by
@@ -767,6 +821,257 @@ export class AnimationTimelineController {
 
   get ticks(): readonly number[] {
     return rulerTicks(this.endFrame)
+  }
+
+  // --------------------------------------------------------- M08 rail/path state
+
+  /** Rail/path rows derived from the document's persisted `bezierRoutes`. */
+  get routeRows(): TimelineRouteRow[] {
+    const document = this.props.document
+    const clip = this.props.activeClip
+    const cached = this.routeRowsCache
+    if (cached?.document === document && cached.clip === clip) {
+      return cached.value
+    }
+    const value = buildTimelineRouteRows(document, clip)
+    this.routeRowsCache = { document, clip, value }
+    return value
+  }
+
+  get selectedRouteRow(): TimelineRouteRow | undefined {
+    return this.selectedRouteId === null
+      ? undefined
+      : this.routeRows.find((row) => row.routeId === this.selectedRouteId)
+  }
+
+  get selectedRouteStation(): TimelineRouteStation | undefined {
+    const row = this.selectedRouteRow
+    if (row === undefined || this.selectedRouteStationIndex === null) {
+      return undefined
+    }
+    return row.stations[this.selectedRouteStationIndex]
+  }
+
+  isRouteCollapsed(routeId: string): boolean {
+    return this.collapsedRouteIds.has(routeId)
+  }
+
+  toggleRouteCollapsed(routeId: string): void {
+    const next = new Set(this.collapsedRouteIds)
+    if (next.has(routeId)) {
+      next.delete(routeId)
+    } else {
+      next.add(routeId)
+    }
+    this.collapsedRouteIds = next
+    this.notify()
+  }
+
+  selectRoute(routeId: string | null): void {
+    if (routeId !== null && !this.routeRows.some((row) => row.routeId === routeId)) {
+      return
+    }
+    this.selectedRouteId = routeId
+    this.selectedRouteStationIndex = null
+    this.notify()
+  }
+
+  /** Deterministic jump-to-station: same route + station index → same frame. */
+  selectRouteStation(routeId: string, index: number): TimelineRouteStation | null {
+    const row = this.routeRows.find((candidate) => candidate.routeId === routeId)
+    const station = row?.stations[index]
+    if (row === undefined || station === undefined) {
+      return null
+    }
+    this.selectedRouteId = routeId
+    this.selectedRouteStationIndex = index
+    this.scrub(station.frame)
+    this.notify()
+    return station
+  }
+
+  /** Keyboard-accessible station navigation (arrows, Home/End, Enter/Space). */
+  handleRouteStationKeyDown(routeId: string, index: number, key: string): boolean {
+    const row = this.routeRows.find((candidate) => candidate.routeId === routeId)
+    if (row === undefined || row.stations.length === 0) {
+      return false
+    }
+    const last = row.stations.length - 1
+    let target: number | null = null
+    switch (key) {
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        target = Math.max(0, index - 1)
+        break
+      case 'ArrowRight':
+      case 'ArrowDown':
+        target = Math.min(last, index + 1)
+        break
+      case 'Home':
+        target = 0
+        break
+      case 'End':
+        target = last
+        break
+      case 'Enter':
+      case ' ':
+        target = index
+        break
+      default:
+        return false
+    }
+    return this.selectRouteStation(routeId, target) !== null
+  }
+
+  /** Block reason for the route bake control, or null when it can run. */
+  routeBakeReason(routeId: string): string | null {
+    const plan = this.routeBakePlan(routeId)
+    return plan.ok ? null : plan.reason
+  }
+
+  /**
+   * Build the minimal path-to-keys bake over existing 1.17 catalog commands:
+   * `create-camera-rig` (only when no rail rig owns the route) followed by
+   * `bake-camera-rig`, so both edits commit as one atomic undo step.
+   */
+  routeBakePlan(routeId: string): RouteBakePlan {
+    const empty: RouteBakePlan = {
+      ok: false,
+      reason: null,
+      commands: [],
+      label: 'Bake rail path to keys',
+      row: undefined,
+      cameraId: null,
+      startFrame: 0,
+      endFrame: 0,
+      rigId: null,
+      usesExistingRig: false,
+    }
+    const clip = this.props.activeClip
+    const row = this.routeRows.find((candidate) => candidate.routeId === routeId)
+    if (clip === null || row === undefined) {
+      return { ...empty, reason: 'Select a route and a clip before baking' }
+    }
+    const cameras = this.props.document.cameras ?? []
+    const selectedCamera = this.props.selectedCameraId
+    const cameraId =
+      selectedCamera !== null &&
+      selectedCamera !== undefined &&
+      cameras.some((camera) => camera.id === selectedCamera)
+        ? selectedCamera
+        : (cameras[0]?.id ?? null)
+    if (cameraId === null || cameraId.length === 0) {
+      return { ...empty, row, reason: 'Select a saved camera before baking a route to keys' }
+    }
+    const existing = (this.props.document.cameraRigs ?? []).find(
+      (rig) =>
+        rig.profile === 'rail' &&
+        (rig.clipId === undefined || rig.clipId === clip.id) &&
+        rig.cameraId === cameraId &&
+        rig.position.kind === 'path' &&
+        rig.position.routeId === routeId,
+    )
+    const rigId = existing?.id ?? `rail-${routeId}-${cameraId}`
+    const commands: EditCommand[] = []
+    if (existing === undefined) {
+      const rig: CameraRigRecord = {
+        version: CAMERA_RIG_VERSION,
+        id: rigId,
+        name: `Rail · ${row.name}`,
+        cameraId,
+        clipId: clip.id,
+        profile: 'rail',
+        startFrame: row.startFrame,
+        endFrame: row.endFrame,
+        position: {
+          kind: 'path',
+          routeId,
+          startFrame: row.startFrame,
+          endFrame: row.endFrame,
+        },
+        aim: { kind: 'path-tangent', routeId },
+        lens: { kind: 'saved' },
+        shift: { kind: 'saved' },
+      }
+      commands.push({ type: 'create-camera-rig', rig })
+    }
+    commands.push({
+      type: 'bake-camera-rig',
+      rigId,
+      clipId: clip.id,
+      confirmReplace: true,
+    })
+    return {
+      ok: true,
+      reason: null,
+      commands,
+      label: `Bake rail path ${row.name} to camera keys`,
+      row,
+      cameraId,
+      startFrame: row.startFrame,
+      endFrame: row.endFrame,
+      rigId,
+      usesExistingRig: existing !== undefined,
+    }
+  }
+
+  /**
+   * Trigger one path-to-keys bake. The catalog seam is preferred when the
+   * host wires it; otherwise the existing `applyClipEdit` bridge applies the
+   * one-undo `applyCameraBezierFlythroughEdit` plan for the same route span.
+   */
+  bakeRouteToKeys(routeId: string): boolean {
+    const plan = this.routeBakePlan(routeId)
+    if (!plan.ok || plan.row === undefined || plan.cameraId === null) {
+      this.routeStatus = plan.reason ?? 'Cannot bake this route'
+      this.notify()
+      return false
+    }
+    const host = this.props as AnimationTimelineProps & Partial<RouteCatalogEditHostProps>
+    if (typeof host.onRouteCatalogEdit === 'function') {
+      try {
+        host.onRouteCatalogEdit(plan.commands, plan.label)
+        this.routeStatus = `Baked ${plan.row.name} to camera keys · Cmd/Ctrl+Z to undo`
+        this.notify()
+        return true
+      } catch (error) {
+        this.routeStatus =
+          error instanceof Error ? error.message : 'Could not bake route to keys'
+        this.notify()
+        return false
+      }
+    }
+    if (typeof this.props.applyClipEdit === 'function') {
+      const record = (this.props.document.bezierRoutes ?? []).find(
+        (candidate) => candidate.id === routeId,
+      )
+      if (record === undefined) {
+        this.routeStatus = `Route "${routeId}" is missing from the document`
+        this.notify()
+        return false
+      }
+      try {
+        this.props.applyClipEdit(
+          applyCameraBezierFlythroughEdit(
+            this.props.activeClip!.id,
+            plan.cameraId,
+            { route: record, startFrame: plan.startFrame, endFrame: plan.endFrame },
+            { confirmReplace: true },
+          ),
+        )
+        this.routeStatus = `Baked ${plan.row.name} to camera keys · Cmd/Ctrl+Z to undo`
+        this.notify()
+        return true
+      } catch (error) {
+        this.routeStatus =
+          error instanceof Error ? error.message : 'Could not bake route to keys'
+        this.notify()
+        return false
+      }
+    }
+    this.routeStatus = 'Route bake is unavailable until a host edit seam is wired'
+    this.notify()
+    return false
   }
 
   // ------------------------------------------------- M05 grouped editing state

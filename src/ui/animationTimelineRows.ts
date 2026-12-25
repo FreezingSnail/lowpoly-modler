@@ -10,7 +10,17 @@
  */
 
 import type { AnimationClip, PropertyLane } from '../editor/animationTypes'
+import { resolveClipFps } from '../editor/clipClock'
 import type { ProjectDocument } from '../editor/document'
+import {
+  bezierRouteEqualDistanceTicks,
+  bezierRouteSummary,
+  evaluateBezierDistanceCurve,
+  linearBezierDistanceCurve,
+  sampleBezierRouteMotion,
+  type BezierDistanceKey,
+  type BezierRouteSummary,
+} from '../editor/bezierRoutes'
 import {
   propertyDescriptorFor,
   samplePropertyLaneValue,
@@ -421,6 +431,254 @@ export function rulerTicks(endFrame: number): readonly number[] {
     ticks.push(tick)
   }
   return ticks
+}
+
+// ---------------------------------------------------------------------------
+// M08 rail/path display model (1.14)
+//
+// Route rows are a dedicated projection of the persisted `bezierRoutes` plus
+// clip-scoped referencing constraints/rigs. They never alter key rows or the
+// document: with no routes `buildTimelineRouteRows` returns `[]`, so legacy
+// clips render byte-identically. All station positions, speeds and
+// accelerations come from the `bezierRoutes` evaluator/curve APIs.
+// ---------------------------------------------------------------------------
+
+/** Bounded equal-distance station count per route (13 ticks = 12 intervals). */
+export const ROUTE_STATION_INTERVALS = 12
+
+export interface TimelineRouteStation {
+  readonly index: number
+  /** Arc length along the route in meters (equal spacing: L / intervals). */
+  readonly distanceMeters: number
+  /** Arc-length fraction in 0..1. */
+  readonly fraction: number
+  /** Deterministic clip frame where the traveller reaches `distanceMeters`. */
+  readonly frame: number
+  readonly speedMetersPerSecond: number
+  readonly accelerationMetersPerSecondSquared: number
+  readonly stationary: boolean
+}
+
+export interface TimelineRouteRow {
+  readonly routeId: string
+  readonly name: string
+  readonly summary: BezierRouteSummary
+  readonly startFrame: number
+  readonly endFrame: number
+  readonly intervals: number
+  /** Arc-length meters between adjacent stations (L / intervals). */
+  readonly spacingMeters: number
+  readonly stations: readonly TimelineRouteStation[]
+  /** Bounded speed readback (range when non-constant, else one value). */
+  readonly speedLabel: string
+  /** Peak absolute acceleration readback. */
+  readonly accelerationLabel: string
+  /** Constraint/rig ids binding this route to the active clip. */
+  readonly referenceIds: readonly string[]
+}
+
+function clampToRange(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min
+  return Math.min(Math.max(value, min), max)
+}
+
+function formatRate(value: number, unit: string): string {
+  return `${(Number.isFinite(value) ? value : 0).toFixed(2)} ${unit}`
+}
+
+function formatSpeedRange(speeds: readonly number[]): string {
+  if (speeds.length === 0) return formatRate(0, 'm/s')
+  let min = Infinity
+  let max = -Infinity
+  for (const speed of speeds) {
+    if (speed < min) min = speed
+    if (speed > max) max = speed
+  }
+  return max - min <= 1e-6
+    ? formatRate(max, 'm/s')
+    : `${formatRate(min, 'm/s')}–${formatRate(max, 'm/s')}`
+}
+
+function formatAccelerationPeak(accelerations: readonly number[]): string {
+  let peak = 0
+  for (const acceleration of accelerations) {
+    peak = Math.max(peak, Math.abs(Number.isFinite(acceleration) ? acceleration : 0))
+  }
+  return formatRate(peak, 'm/s²')
+}
+
+/**
+ * Deterministic first-crossing time for each equal-distance station on a
+ * distance curve. The dense bounded scan handles ease-in/out, holds and
+ * reversals without solving cubic easing analytically.
+ */
+function stationTimesForCurve(
+  curve: readonly BezierDistanceKey[],
+  distances: readonly number[],
+): number[] {
+  const first = curve[0]
+  const last = curve[curve.length - 1]
+  const steps = 256
+  const scan: { readonly timeSeconds: number; readonly distanceMeters: number }[] = []
+  for (let index = 0; index <= steps; index += 1) {
+    const timeSeconds =
+      first.timeSeconds + ((last.timeSeconds - first.timeSeconds) * index) / steps
+    scan.push({
+      timeSeconds,
+      distanceMeters: evaluateBezierDistanceCurve(curve, timeSeconds).distanceMeters,
+    })
+  }
+  return distances.map((distance) => {
+    if (distance <= scan[0].distanceMeters + 1e-9) return first.timeSeconds
+    for (let index = 1; index < scan.length; index += 1) {
+      const previous = scan[index - 1]
+      const current = scan[index]
+      if (current.distanceMeters >= distance - 1e-9) {
+        const span = current.distanceMeters - previous.distanceMeters
+        const u = span > 1e-12 ? clampToRange((distance - previous.distanceMeters) / span, 0, 1) : 0
+        return clampToRange(
+          previous.timeSeconds + (current.timeSeconds - previous.timeSeconds) * u,
+          first.timeSeconds,
+          last.timeSeconds,
+        )
+      }
+    }
+    return last.timeSeconds
+  })
+}
+
+function routeFrameSpan(
+  document: ProjectDocument,
+  clip: AnimationClip,
+  routeId: string,
+): { readonly startFrame: number; readonly endFrame: number; readonly referenceIds: readonly string[] } {
+  const endFrame = Math.max(0, Math.round(clip.endFrame))
+  const referenceIds: string[] = []
+  let start = endFrame
+  let end = 0
+  const include = (id: string, clipId: string | undefined, from: number, to: number): void => {
+    if (clipId !== undefined && clipId !== clip.id) return
+    referenceIds.push(id)
+    start = Math.min(start, clampToRange(Math.round(from), 0, endFrame))
+    end = Math.max(end, clampToRange(Math.round(to), 0, endFrame))
+  }
+  for (const constraint of document.pathConstraints ?? []) {
+    if (constraint.pathRouteId !== routeId) continue
+    include(
+      constraint.id,
+      constraint.clipId,
+      constraint.pathStartFrame ?? 0,
+      constraint.pathEndFrame ?? endFrame,
+    )
+  }
+  for (const rig of document.cameraRigs ?? []) {
+    const referencesRoute =
+      (rig.position.kind === 'path' && rig.position.routeId === routeId) ||
+      (rig.aim.kind === 'path-tangent' && rig.aim.routeId === routeId)
+    if (!referencesRoute) continue
+    const driverStart = rig.position.kind === 'path' ? rig.position.startFrame : undefined
+    const driverEnd = rig.position.kind === 'path' ? rig.position.endFrame : undefined
+    include(rig.id, rig.clipId, driverStart ?? rig.startFrame, driverEnd ?? rig.endFrame)
+  }
+  if (referenceIds.length === 0) {
+    return { startFrame: 0, endFrame, referenceIds }
+  }
+  if (start > end) {
+    start = end
+  }
+  return { startFrame: start, endFrame: end, referenceIds }
+}
+
+/**
+ * Bounded rail/path rows for the active clip. Equal-distance stations are
+ * sampled from the route's arc-length evaluator; speed and acceleration
+ * readback uses the route's distance curve (or a linear curve over the
+ * span at the clip's authored rate).
+ */
+export function buildTimelineRouteRows(
+  document: ProjectDocument,
+  clip: AnimationClip | null,
+): TimelineRouteRow[] {
+  const routes = document.bezierRoutes ?? []
+  if (clip === null || routes.length === 0) {
+    return []
+  }
+  const fps = resolveClipFps(clip)
+  const rows: TimelineRouteRow[] = []
+  for (const route of routes) {
+    let summary: BezierRouteSummary
+    let ticks: ReturnType<typeof bezierRouteEqualDistanceTicks>
+    try {
+      summary = bezierRouteSummary(route)
+      ticks = bezierRouteEqualDistanceTicks(route, ROUTE_STATION_INTERVALS)
+    } catch {
+      // Degenerate or malformed route records must never break the timeline.
+      continue
+    }
+    const span = routeFrameSpan(document, clip, route.id)
+    const spanFrames = span.endFrame - span.startFrame
+    const spanSeconds = Math.max(spanFrames / fps, 1 / fps)
+    const curve =
+      route.distanceCurve !== undefined
+        ? route.distanceCurve
+        : linearBezierDistanceCurve(summary.arcLengthMeters, spanSeconds)
+    const firstTime = curve[0].timeSeconds
+    const curveSpanSeconds = Math.max(curve[curve.length - 1].timeSeconds - firstTime, 1e-9)
+    const stationTimes = stationTimesForCurve(
+      curve,
+      ticks.map((tick) => tick.distanceMeters),
+    )
+    let motion: ReturnType<typeof sampleBezierRouteMotion> | null = null
+    try {
+      motion = sampleBezierRouteMotion(route, curve, stationTimes)
+    } catch {
+      // Fall back to the analytic distance-curve readback when the strict
+      // motion sampler refuses a curve/geometry mismatch.
+      motion = null
+    }
+    const stations: TimelineRouteStation[] = ticks.map((tick, index) => {
+      const timeSeconds = stationTimes[index] ?? firstTime
+      const frame = clampToRange(
+        span.startFrame +
+          ((timeSeconds - firstTime) / curveSpanSeconds) * spanFrames,
+        span.startFrame,
+        span.endFrame,
+      )
+      const evaluated = evaluateBezierDistanceCurve(curve, timeSeconds)
+      const sample = motion?.[index]
+      return {
+        index,
+        distanceMeters: tick.distanceMeters,
+        fraction: tick.fraction,
+        frame: Math.round(frame),
+        speedMetersPerSecond:
+          sample?.speedMetersPerSecond ?? evaluated.speedMetersPerSecond,
+        accelerationMetersPerSecondSquared:
+          sample?.accelerationMetersPerSecondSquared ??
+          evaluated.accelerationMetersPerSecondSquared,
+        stationary: sample?.stationary ?? evaluated.stationary,
+      }
+    })
+    // Endpoint samples are clamped keys with zero speed by definition; the
+    // readback summarises interior stations so it describes actual travel.
+    const interior = stations.length > 2 ? stations.slice(1, -1) : stations
+    rows.push({
+      routeId: route.id,
+      name: route.name,
+      summary,
+      startFrame: span.startFrame,
+      endFrame: span.endFrame,
+      intervals: ROUTE_STATION_INTERVALS,
+      spacingMeters: summary.arcLengthMeters / ROUTE_STATION_INTERVALS,
+      stations,
+      speedLabel: formatSpeedRange(interior.map((station) => station.speedMetersPerSecond)),
+      accelerationLabel: formatAccelerationPeak(
+        interior.map((station) => station.accelerationMetersPerSecondSquared),
+      ),
+      referenceIds: span.referenceIds,
+    })
+  }
+  return rows
 }
 
 function ancestorDepth(

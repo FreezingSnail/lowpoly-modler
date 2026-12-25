@@ -12,6 +12,7 @@ import type {
 } from '../editor/cameraFlythroughs'
 import type { PoseClipboardEntry } from '../editor/poseClipboardTrial'
 import type { MotionPresetPlan } from '../editor/motionPresetTrial'
+import type { EditCommand } from '../scripting/editDsl'
 
 export interface AnimationTimelineProps {
   document: ProjectDocument
@@ -133,4 +134,9 @@ export interface AnimationTimelineProps {
   onCameraPathAddPoint?: () => void
   onCameraPathRemovePoint?: (index: number) => void
   onCameraPathReset?: () => void
+  /** Dispatch 1.17 catalog commands (route-to-keys bake) as one host undo step. */
+  onRouteCatalogEdit?: (
+    commands: readonly EditCommand[],
+    label: string,
+  ) => void
 }

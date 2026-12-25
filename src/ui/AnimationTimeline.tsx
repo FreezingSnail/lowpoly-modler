@@ -106,6 +106,14 @@ function panelStateAttributes(
     'data-animation-selected-key-set-count': controller.selectedKeys.length,
     'data-animation-collapsed-folder-count': controller.collapsedGroupIds.size,
     'data-animation-locked-row-count': controller.lockedRowKeys.size,
+    // M08 session-local rail/path disclosure and deterministic station readback.
+    'data-animation-route-row-count': controller.routeRows.length,
+    'data-animation-collapsed-route-count': controller.collapsedRouteIds.size,
+    'data-animation-selected-route-id': controller.selectedRouteId ?? '',
+    'data-animation-selected-route-station':
+      controller.selectedRouteStationIndex ?? '',
+    'data-animation-selected-route-station-frame':
+      controller.selectedRouteStation?.frame ?? '',
   }
 }
 
@@ -125,7 +133,8 @@ function timelineTransportKeyDown(
     target.closest('input, select, textarea, [contenteditable="true"]') !== null
   const keyTarget =
     target instanceof Element &&
-    target.closest('[data-animation-key-frame]') !== null
+    (target.closest('[data-animation-key-frame]') !== null ||
+      target.closest('[data-animation-route-station]') !== null)
   const handled = controller.handleTransportKeyDown({
     key: event.key,
     shiftKey: event.shiftKey,
