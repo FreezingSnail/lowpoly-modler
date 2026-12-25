@@ -326,6 +326,7 @@ import { encode as encodePng } from 'fast-png'
 import { cameraPoseKeyFromRecord } from './export/shotResolution'
 import {
   AnimationWorkspaceController,
+  effectiveDocumentForAnimationSample,
   type AnimationWorkspaceSnapshot,
   type AutoKeyGesture,
 } from './ui/animationWorkspace'
@@ -665,17 +666,32 @@ import {
 } from './ui/namedCameraPicker'
 import {
   buildCinematicTonePatch,
+  bakeContactAOForPart,
+  buildContactAOPatch,
+  contactAOBakeBadgesForPart,
   buildLocalFogConfigPatch,
   buildLocalFogVolumePatch,
   buildSeededParticleEmitterPatch,
   buildSeededParticlesConfigPatch,
   resolveLightingControlValues,
   type CinematicToneControlPatch,
+  type ContactAOControlPatch,
+  type ContactAOBakeBadges,
   type LocalFogConfigControlPatch,
   type LocalFogVolumeControlPatch,
   type SeededParticleEmitterControlPatch,
   type SeededParticlesConfigControlPatch,
 } from './ui/lightingControls'
+import {
+  ART_PROFILES,
+  detectArtProfile,
+  planArtProfile,
+  type ArtQualityTier,
+} from './viewport/artProfiles'
+import type {
+  ArtProfilePanelPreview,
+  ArtProfilePanelTier,
+} from './ui/LightingPanel'
 import {
   backgroundColorPatch,
   backgroundSelectValue,
@@ -2107,6 +2123,7 @@ function LiveAnimationStage(props: {
   readonly motionReviewOffset: Vec3
   readonly motionReviewCount: number
   readonly selectedNodeId: string | null
+  readonly baseHiddenPartIds: ReadonlySet<string>
   readonly children: (live: {
     readonly active: boolean
     readonly frame: number
@@ -2115,6 +2132,9 @@ function LiveAnimationStage(props: {
     readonly publishSequence: number
     readonly poseOverrides: AnimationWorkspaceSnapshot['poseOverrides']
     readonly renderedDocument: ProjectDocument
+    readonly propertyDocument: ProjectDocument
+    readonly propertyHiddenPartIds: ReadonlySet<string>
+    readonly propertyOverlay: AnimationWorkspaceSnapshot['propertyOverlay']
     readonly motionReview: ReturnType<typeof sampleMotionReview> | null
   }) => ReactNode
 }): ReactNode {
@@ -2147,6 +2167,15 @@ function LiveAnimationStage(props: {
       return null
     }
   }, [props.motionReviewActive, props.activeClip, props.selectedNodeId, props.document, live.frame, props.motionReviewOffset, props.motionReviewCount])
+  const propertySample = useMemo(
+    () =>
+      effectiveDocumentForAnimationSample(
+        renderedDocument,
+        live.propertyOverlay ?? { frame: live.frame, values: [] },
+        props.baseHiddenPartIds,
+      ),
+    [renderedDocument, live.propertyOverlay, props.baseHiddenPartIds],
+  )
   return props.children({
     active: live.active,
     frame: live.frame,
@@ -2155,6 +2184,9 @@ function LiveAnimationStage(props: {
     publishSequence: live.publishSequence,
     poseOverrides: previewOverrides,
     renderedDocument,
+    propertyDocument: propertySample.document,
+    propertyHiddenPartIds: propertySample.hiddenPartIds,
+    propertyOverlay: live.propertyOverlay,
     motionReview,
   })
 }
@@ -5188,6 +5220,121 @@ export default function App() {
             : patchProjectPresentation(current, built)
         })
       }, 'Change appearance')
+    },
+  }
+
+  // R09 contact-AO panel host wiring (3.27): field changes recompute the
+  // whole-record patch from the CURRENT document inside one session.apply
+  // (one undo step), stale-safe against concurrent edits/gestures; null
+  // clears the record back to the legacy shading path.
+  const contactAOHandlers = {
+    onPatchContactAO: (
+      patch: ContactAOControlPatch | null,
+    ): void => {
+      applyAction(() => {
+        session.apply((current) => {
+          if (patch === null) {
+            return patchProjectPresentation(current, { contactAO: null })
+          }
+          const built = buildContactAOPatch(
+            current.presentation?.contactAO ?? null,
+            patch,
+          )
+          return built === null
+            ? current
+            : patchProjectPresentation(current, built)
+        })
+      }, 'Change appearance')
+    },
+  }
+
+  // R09 derived crevice-occlusion bake (3.27): computed from the current
+  // selected part's geometry + authored contact-AO record, validated at
+  // consume time through validateVertexOcclusionBake (version key +
+  // static-only diagnostics). Bakes stay derived runtime data at format
+  // 42 (never persisted), so the action produces status/badges only.
+  const contactAOBake: ContactAOBakeBadges | null =
+    primaryPartId === null
+      ? null
+      : contactAOBakeBadgesForPart(document, primaryPartId)
+  const handleBakeContactAO = (): void => {
+    if (primaryPartId === null) {
+      setStatus('Select a part to bake crevice occlusion')
+      return
+    }
+    const baked = bakeContactAOForPart(document, primaryPartId, presentation?.contactAO)
+    if (baked === null) {
+      setStatus('Select a part to bake crevice occlusion')
+      return
+    }
+    const { validity, bake, badges } = baked
+    if (!validity.valid) {
+      setStatus(`Crevice bake refused · ${validity.diagnostics.join(', ')}`)
+      return
+    }
+    let minFactor = 1
+    for (let i = 0; i < bake.factors.length; i += 1) {
+      minFactor = Math.min(minFactor, bake.factors[i]!)
+    }
+    setStatus(
+      `Crevice occlusion baked · ${bake.vertexCount} vertices · min factor ${minFactor.toFixed(3)} · version ${badges.versionKey} · static-only`,
+    )
+  }
+
+  // R11 art-profile panel host wiring (3.28): the active profile marker
+  // is derived from the committed presentation via detectArtProfile, so
+  // undo/redo/save/load need no extra persisted field. Preview and apply
+  // both recompute against the current document inside one session.apply
+  // (one undo step, stale-safe).
+  const [artProfileTier, setArtProfileTier] = useState<ArtProfilePanelTier>('full')
+  const detectedArtProfileId =
+    detectArtProfile(session.committedDocument.presentation)?.profileId ?? null
+  const [selectedArtProfileId, setSelectedArtProfileId] = useState<string | null>(
+    detectedArtProfileId,
+  )
+  const activeArtProfileId = selectedArtProfileId ?? detectedArtProfileId
+  const artProfilePreviewPlan = planArtProfile(
+    session.committedDocument,
+    activeArtProfileId,
+    { tier: artProfileTier as ArtQualityTier, output: 'interactive' },
+  )
+  const artProfilePreview: ArtProfilePanelPreview = {
+    profileId: artProfilePreviewPlan.profileId,
+    diffFields: artProfilePreviewPlan.diff.map((entry) => entry.field),
+    downgrades: artProfilePreviewPlan.downgrades.map(
+      (entry) => `${entry.diagnostic} (${entry.source}): ${entry.detail}`,
+    ),
+    refusals: [...artProfilePreviewPlan.refusals],
+    diagnostics: [...artProfilePreviewPlan.diagnostics],
+  }
+  const artProfileHandlers = {
+    onSelectArtProfile: (profileId: string | null): void => {
+      setSelectedArtProfileId(profileId)
+    },
+    onSelectArtProfileTier: (tier: ArtProfilePanelTier): void => {
+      setArtProfileTier(tier)
+    },
+    onApplyArtProfile: (): void => {
+      applyAction(() => {
+        const chosen = activeArtProfileId
+        const tier = artProfileTier as ArtQualityTier
+        if (!artProfilePreviewPlan.ok) {
+          setStatus(`Art profile refused · ${artProfilePreviewPlan.refusals.join('; ')}`)
+          return
+        }
+        const applied = session.apply((current) => {
+          const plan = planArtProfile(current, chosen, {
+            tier,
+            output: 'interactive',
+          })
+          return plan.ok && plan.nextDocument !== null ? plan.nextDocument : current
+        }, 'Apply art profile')
+        setStatus(
+          applied
+            ? `Applied art profile ${chosen ?? 'legacy'} · Cmd/Ctrl+Z to undo`
+            : 'Art profile unchanged',
+        )
+      }, 'Apply art profile')
     },
   }
 
@@ -14614,6 +14761,20 @@ export default function App() {
     ...cinematicToneHandlers,
     seededParticles: presentation?.seededParticles ?? null,
     ...seededParticlesHandlers,
+    contactAO: presentation?.contactAO ?? null,
+    ...contactAOHandlers,
+    contactAOBake,
+    onBakeContactAO: handleBakeContactAO,
+    artProfiles: ART_PROFILES.map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+      description: profile.description,
+      requiredTier: profile.requiredTier,
+    })),
+    activeArtProfileId,
+    artProfileTier,
+    artProfilePreview,
+    ...artProfileHandlers,
   }
 
   const cameraManagerProps = {
@@ -15765,13 +15926,14 @@ export default function App() {
               motionReviewOffset={motionReviewOffset}
               motionReviewCount={motionReviewCount}
               selectedNodeId={selectedNodeId}
+              baseHiddenPartIds={effectiveHiddenPartIds}
             >
               {(live) => (
             <>
           <Viewport
             ref={viewportRef}
-            document={propPlacement.ghost ?? (editorMode === 'animate' && animationEditSubmode === 'rig' && !live.playing ? bonePreview : null) ?? live.renderedDocument}
-            hiddenPartIds={effectiveHiddenPartIds}
+            document={propPlacement.ghost ?? (editorMode === 'animate' && animationEditSubmode === 'rig' && !live.playing ? bonePreview : null) ?? live.propertyDocument}
+            hiddenPartIds={live.propertyHiddenPartIds}
             lockedPartIds={lockedPartIds}
             selectedPartId={primaryPartId}
             selectedPartIds={selectedPartIds}
@@ -15913,6 +16075,7 @@ export default function App() {
                     clipId: live.activeClipId,
                     frame: live.frame,
                     publishSequence: live.publishSequence,
+                    propertyOverlay: live.propertyOverlay,
                   }
                 : null
             }

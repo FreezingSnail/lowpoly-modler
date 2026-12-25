@@ -117,6 +117,10 @@ import {
   type ContactAORecord as ViewportContactAORecord,
 } from '../viewport/contactAO'
 import {
+  summarizeArtProfile,
+  type ResolvedArtProfileDiagnostics,
+} from '../viewport/artProfiles'
+import {
   resolveTypedLights,
   type ResolvedTypedLocalLight,
 } from '../viewport/typedLightShading'
@@ -973,6 +977,18 @@ export function collectContactAOSummary(
   return null
 }
 
+/** Bounded R11 resolved art-profile diagnostics (3.28). */
+export type SceneArtProfileSummary = Pick<
+  ResolvedArtProfileDiagnostics,
+  | 'profileId'
+  | 'profileVersion'
+  | 'legacy'
+  | 'activeEffects'
+  | 'fallbacks'
+  | 'warnings'
+  | 'diagnostics'
+>
+
 /** Effective lighting inputs reported with fixed-view appearance summaries. */
 export interface SceneAppearanceLighting {
   background: 'transparent' | [number, number, number]
@@ -991,6 +1007,8 @@ export interface SceneAppearanceLighting {
   seededParticles: SceneSeededParticlesSummary | null
   /** Resolved contact AO when authored (R09, format 42), else null (legacy). */
   contactAO: SceneContactAOSummary | null
+  /** R11 resolved art-profile diagnostics (3.28); legacy reports legacy: true. */
+  artProfile: SceneArtProfileSummary
   directionSpace: 'world' | 'camera'
   ambient: { color: [number, number, number]; intensity: number } | null
   directional: {
@@ -2159,6 +2177,18 @@ export function collectAppearanceLighting(
         : collectContactAOSummary(
             presentation.contactAO as unknown as ViewportContactAORecord,
           ),
+    artProfile: (() => {
+      const summary = summarizeArtProfile(document)
+      return {
+        profileId: summary.profileId,
+        profileVersion: summary.profileVersion,
+        legacy: summary.legacy,
+        activeEffects: [...summary.activeEffects],
+        fallbacks: summary.fallbacks.map((entry) => ({ ...entry })),
+        warnings: [...summary.warnings],
+        diagnostics: [...summary.diagnostics],
+      }
+    })(),
     directionSpace: presentation?.directionSpace === 'camera' ? 'camera' : 'world',
     ambient: presentation?.ambient === undefined
       ? null
@@ -2901,9 +2931,9 @@ function propertyApplicationForRequest(
     (entry.targetKind === 'vfx' &&
       seededEmitterProperties.has(entry.property))
   const seededParticleValues = overlay.values.filter(isSeededParticleValue)
-  // R09 wiring: contact-AO project lanes split out the same way (merge
-  // onto the applied presentation record below); per-material contact
-  // lanes are split out too but reported unsupported (deferred above).
+  // R09 wiring: contact-AO project lanes merge onto the applied
+  // presentation record below; per-material contact lanes count as applied
+  // and feed DocumentScene.sync material overrides via lightSample.
   const contactAOProjectProperties = new Set<string>(
     CONTACT_AO_PROJECT_LANE_PROPERTIES,
   )
@@ -3042,14 +3072,10 @@ function propertyApplicationForRequest(
       }
     }
   }
-  const contactAOMaterialUnsupported: ScenePropertyOverlayReport['unsupported'] =
-    contactAOMaterialValues.map((entry) => ({
-      targetKind: entry.targetKind,
-      targetId: entry.targetId,
-      property: entry.property,
-      overlayDestination: entry.overlayDestination,
-      reason: `contact AO material lane for "${entry.targetId}" is not consumed by captures yet (material override feeding deferred)`,
-    }))
+  // R09 material-lane feeding: sampled material overrides are consumed by
+  // DocumentScene.sync via lightSample.propertyOverlay, so they are applied
+  // (never silently dropped) rather than reported unsupported.
+  const contactAOMaterialAppliedCount = contactAOMaterialValues.length
   const hiddenPartIds = new Set<string>()
   const groupIds = new Set(document.groups.map((g) => g.id))
   for (const nodeId of applied.hiddenNodeIds) {
@@ -3069,13 +3095,13 @@ function propertyApplicationForRequest(
             fogAppliedCount +
             localFogAppliedCount +
             seededParticleAppliedCount +
-            contactAOAppliedCount,
+            contactAOAppliedCount +
+            contactAOMaterialAppliedCount,
           hiddenNodeIds: [...applied.hiddenNodeIds],
           unsupported: [
             ...applied.unsupported.map((u) => ({ ...u })),
             ...localFogUnsupported,
             ...seededParticleUnsupported,
-            ...contactAOMaterialUnsupported,
           ],
           unconsumedLaneCount,
         }

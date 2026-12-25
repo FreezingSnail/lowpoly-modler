@@ -22,6 +22,7 @@ import {
   type LocalFogVolumeRecord,
   type LocalFogVolumesConfig,
   type PointLightRecord,
+  type ProjectDocument,
   type ProjectPresentation,
   type ProjectPresentationPatch,
   type SeededParticleEmitterRecord,
@@ -29,6 +30,16 @@ import {
   type SeededParticlesConfig,
   type Vec3,
 } from '../editor/document'
+import {
+  BAKE_STATIC_ONLY,
+  BAKE_STATIC_ONLY_ANIMATED,
+  bakeVertexOcclusion,
+  validateVertexOcclusionBake,
+  vertexOcclusionVersionKey,
+  type VertexOcclusionBake,
+  type VertexOcclusionGeometry,
+  type VertexOcclusionValidity,
+} from '../viewport/contactAO'
 import {
   DITHER_LIGHT_DIRECTION,
   GRAIN_CELL_PX_MAX,
@@ -1546,6 +1557,97 @@ export function buildContactAOPatch(
     }
   }
   return { contactAO: next }
+}
+
+/** Derived (non-persisted) crevice bake badges for one part (3.27). */
+export interface ContactAOBakeBadges {
+  readonly versionKey: string
+  readonly staticOnly: boolean
+  readonly diagnostics: readonly string[]
+  readonly vertexCount: number
+}
+
+/** Build the library geometry witness for one part's rest mesh. */
+function contactAOBakeGeometry(document: ProjectDocument, partId: string) {
+  const part = document.parts.find((candidate) => candidate.id === partId)
+  if (part === undefined) return null
+  const indexById = new Map<string, number>()
+  const positions: number[] = []
+  for (const vertex of part.mesh.vertices) {
+    indexById.set(vertex.id, positions.length / 3)
+    positions.push(vertex.position.x, vertex.position.y, vertex.position.z)
+  }
+  const indices: number[] = []
+  for (const face of part.mesh.faces) {
+    for (let index = 1; index + 1 < face.vertexIds.length; index += 1) {
+      const a = indexById.get(face.vertexIds[0]!)
+      const b = indexById.get(face.vertexIds[index]!)
+      const c = indexById.get(face.vertexIds[index + 1]!)
+      if (a !== undefined && b !== undefined && c !== undefined) {
+        indices.push(a, b, c)
+      }
+    }
+  }
+  const animated =
+    document.skins?.some((skin) => skin.partId === partId) === true ||
+    document.clips.some((clip) =>
+      clip.tracks.some((track) => track.nodeId === partId && track.keys.length > 1),
+    )
+  return {
+    geometryId: part.id,
+    positions,
+    indices,
+    animated,
+  } satisfies VertexOcclusionGeometry
+}
+
+/**
+ * Compute the version-key / static-only badges for a part's derived
+ * crevice bake. Bakes are derived runtime data at format 42 (never
+ * persisted), so this is pure and creates no undo entry.
+ */
+export function contactAOBakeBadgesForPart(
+  document: ProjectDocument,
+  partId: string,
+): ContactAOBakeBadges | null {
+  const geometry = contactAOBakeGeometry(document, partId)
+  if (geometry === null) return null
+  const versionKey = vertexOcclusionVersionKey(geometry)
+  const diagnostics = geometry.animated
+    ? [BAKE_STATIC_ONLY_ANIMATED, BAKE_STATIC_ONLY]
+    : []
+  return {
+    versionKey,
+    staticOnly: geometry.animated !== true,
+    diagnostics,
+    vertexCount: geometry.positions.length / 3,
+  }
+}
+
+/**
+ * Bake crevice occlusion for one part using the authored record's
+ * radius/crevice/horizon settings, and validate it against the current
+ * geometry version key and static-only rule via the library's consume-time
+ * validator. Returns the derived bake plus badges; never mutates document.
+ */
+export function bakeContactAOForPart(
+  document: ProjectDocument,
+  partId: string,
+  record: ContactAORecord | null | undefined,
+): {
+  bake: VertexOcclusionBake
+  badges: ContactAOBakeBadges
+  validity: VertexOcclusionValidity
+} | null {
+  const geometry = contactAOBakeGeometry(document, partId)
+  if (geometry === null) return null
+  const badges = contactAOBakeBadgesForPart(document, partId)!
+  const bake = bakeVertexOcclusion(geometry, {
+    ...(record?.radiusMeters === undefined ? {} : { radiusMeters: record.radiusMeters }),
+    ...(record?.creviceStrength === undefined ? {} : { creviceStrength: record.creviceStrength }),
+    ...(record?.horizonBias === undefined ? {} : { horizonBias: record.horizonBias }),
+  })
+  return { bake, badges, validity: validateVertexOcclusionBake(bake, geometry) }
 }
 
 /* ------------------------------------------------------------------ */

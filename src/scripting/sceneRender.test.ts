@@ -2543,7 +2543,7 @@ describe('contact AO inspection and lanes (R09 wiring)', () => {
     })
   })
 
-  it('contact lanes merge through the overlay; material lanes report unsupported; base untouched', async () => {
+  it('contact lanes merge through the overlay; material lanes feed overrides; base untouched', async () => {
     stubCanvas()
     const base = contactDocument()
     const clip: AnimationClip = {
@@ -2602,13 +2602,8 @@ describe('contact AO inspection and lanes (R09 wiring)', () => {
         }
       }
     ).propertyOverlay
-    expect(report?.appliedCount).toBe(1)
-    expect(report?.unsupported).toEqual([
-      expect.objectContaining({
-        property: 'contactAOMaterialAmbientWeight',
-        reason: expect.stringContaining('not consumed by captures yet'),
-      }),
-    ])
+    expect(report?.appliedCount).toBe(2)
+    expect(report?.unsupported).toEqual([])
     expect(report?.unconsumedLaneCount).toBe(0)
     expect(document.presentation?.contactAO?.radiusMeters).toBe(0.25)
   })

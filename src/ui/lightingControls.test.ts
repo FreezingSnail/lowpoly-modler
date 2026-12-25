@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  createPart,
   createProject,
   patchProjectPresentation,
   validateProjectDocument,
@@ -8,6 +9,7 @@ import {
   type ProjectPresentationPatch,
 } from '../editor/document'
 import { EditorSession } from '../editor/session'
+import { createBoxMesh } from '../editor/primitives'
 import {
   DITHER_AMBIENT_FLOOR,
   grainShadeFactor,
@@ -53,6 +55,9 @@ import {
   buildLocalFogConfigPatch,
   buildLocalFogVolumePatch,
   buildCinematicTonePatch,
+  bakeContactAOForPart,
+  buildContactAOPatch,
+  contactAOBakeBadgesForPart,
   buildSeededParticleEmitterPatch,
   buildSeededParticlesConfigPatch,
   seededParticleDraftKeyPrefix,
@@ -1471,6 +1476,53 @@ describe('seeded particle controls (R10 authoring, 3.24)', () => {
         'dust-1',
       ),
     ).toEqual({ other: 'y' })
+  })
+})
+
+describe('contact-AO authoring + derived bake badges (R09, 3.27)', () => {
+  it('builds whole-record patches with domain checks and one-undo session apply', () => {
+    expect(buildContactAOPatch(null, { radiusMeters: 0.4, bakeEnabled: true })).toEqual({
+      contactAO: { radiusMeters: 0.4, bakeEnabled: true },
+    })
+    expect(buildContactAOPatch({ radiusMeters: 0.4 }, { directionCount: 8 })).toEqual({
+      contactAO: { radiusMeters: 0.4, directionCount: 8 },
+    })
+    expect(buildContactAOPatch(null, { radiusMeters: 0 })).toBeNull()
+    expect(buildContactAOPatch(null, { directionCount: 3 })).toBeNull()
+    expect(buildContactAOPatch({ enabled: true }, { enabled: false })).toEqual({
+      contactAO: { enabled: false },
+    })
+  })
+
+  it('computes version-key/static-only badges and refuses animated bake', () => {
+    const rigid = createProject({
+      id: 'contact-ao-bake',
+      name: 'Contact AO bake',
+      parts: [createPart({ id: 'box', name: 'Box', mesh: createBoxMesh({ idPrefix: 'box' }) })],
+    })
+    const badges = contactAOBakeBadgesForPart(rigid, 'box')!
+    expect(badges.versionKey).toMatch(/hash:/)
+    expect(badges.staticOnly).toBe(true)
+    expect(badges.vertexCount).toBe(8)
+    const baked = bakeContactAOForPart(rigid, 'box', { radiusMeters: 0.5, creviceStrength: 0.8 })!
+    expect(baked.validity.valid).toBe(true)
+    expect(baked.bake.factors.length).toBe(8)
+    expect(contactAOBakeBadgesForPart(rigid, 'missing')).toBeNull()
+
+    const animated = {
+      ...rigid,
+      clips: [{
+        id: 'clip', name: 'Clip', endFrame: 24, loop: false,
+        tracks: [{ nodeId: 'box', keys: [
+          { frame: 0, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+          { frame: 24, position: { x: 1, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+        ] }],
+      }],
+    }
+    const animatedBadges = contactAOBakeBadgesForPart(animated, 'box')!
+    expect(animatedBadges.staticOnly).toBe(false)
+    expect(animatedBadges.diagnostics).toContain('vertex-occlusion-bake-static-only-animated')
+    expect(bakeContactAOForPart(animated, 'box', {})!.validity.valid).toBe(false)
   })
 })
 

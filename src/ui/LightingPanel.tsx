@@ -117,6 +117,7 @@ import {
   type LocalFogVolumeControlPatch,
   type CinematicToneControlPatch,
   type ContactAOControlPatch,
+  type ContactAOBakeBadges,
   type SeededParticleEmitterControlPatch,
   type SeededParticleEmitterNumberField,
   type SeededParticlesConfigControlPatch,
@@ -146,6 +147,25 @@ import {
   sunDirectionSpaceTogglePatch,
   type SunDirectionSpace,
 } from './sunDirection'
+
+export type ArtProfilePanelTier = 'full' | 'reduced' | 'minimal'
+
+/** Bounded R11 profile option passed to the art-profile section (3.28). */
+export interface ArtProfilePanelOption {
+  readonly id: string
+  readonly name: string
+  readonly description: string
+  readonly requiredTier: ArtProfilePanelTier
+}
+
+/** Bounded diff/downgrade/refusal preview for the selected profile. */
+export interface ArtProfilePanelPreview {
+  readonly profileId: string | null
+  readonly diffFields: readonly string[]
+  readonly downgrades: readonly string[]
+  readonly refusals: readonly string[]
+  readonly diagnostics: readonly string[]
+}
 
 export interface LightingPanelProps {
   values: LightingControlValues
@@ -300,14 +320,23 @@ export interface LightingPanelProps {
    * when `contactAO` is supplied (even null = no record yet);
    * omitting it keeps the legacy panel byte-identical. The section
    * edits the master/screen/contact/bake toggles and the radius +
-   * strength fields; bake badges/action stay deferred (evidence
-   * 3.25). Callback optional: without it the section is read-only.
-   * Hosts recompute the whole-record patch via the
-   * `lightingControls` builders (App threading is the filed
-   * follow-up in evidence 3.25 — App.tsx is outside this bead).
+   * strength fields. `contactAOBake` / `onBakeContactAO` expose the
+   * derived version-key / static-only crevice bake action (3.27);
+   * bakes remain derived runtime data, never persisted at format 42.
    */
   contactAO?: ContactAORecord | null
   onPatchContactAO?: (patch: ContactAOControlPatch | null) => void
+  /** Derived crevice-bake badges (version key + static-only), or null when unavailable. */
+  contactAOBake?: ContactAOBakeBadges | null
+  onBakeContactAO?: () => void
+  /** R11 art-profile section (opt-in, 3.28); omitted keeps legacy panel byte-identical. */
+  artProfiles?: readonly ArtProfilePanelOption[]
+  activeArtProfileId?: string | null
+  artProfileTier?: ArtProfilePanelTier
+  artProfilePreview?: ArtProfilePanelPreview | null
+  onSelectArtProfile?: (profileId: string | null) => void
+  onSelectArtProfileTier?: (tier: ArtProfilePanelTier) => void
+  onApplyArtProfile?: () => void
 }
 
 const LIGHT_RIG_LABELS: Record<LightRigId, string> = {
@@ -432,6 +461,15 @@ export default function LightingPanel({
   onPatchSeededParticlesConfig,
   contactAO,
   onPatchContactAO,
+  contactAOBake,
+  onBakeContactAO,
+  artProfiles,
+  activeArtProfileId = null,
+  artProfileTier = 'full',
+  artProfilePreview = null,
+  onSelectArtProfile,
+  onSelectArtProfileTier,
+  onApplyArtProfile,
 }: LightingPanelProps) {
   // L05 basis: the saved direction vector is interpreted in this
   // basis everywhere below (XYZ fields and SunControl angles edit the
@@ -2345,6 +2383,91 @@ export default function LightingPanel({
               >
                 Baked occlusion
               </button>
+              {contactAOBake != null && (
+                <div className="lighting-panel-contact-ao-bake" data-contact-ao-bake="">
+                  <span data-contact-ao-version-key="">
+                    Version key: {contactAOBake.versionKey}
+                  </span>
+                  <span data-contact-ao-static-only="">
+                    {contactAOBake.staticOnly ? 'Static-only bake' : 'Animated geometry · bake refused'}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Bake crevice occlusion"
+                    data-contact-ao-bake-action=""
+                    disabled={contactAODisabled || onBakeContactAO === undefined || !contactAOBake.staticOnly}
+                    onClick={() => onBakeContactAO?.()}
+                  >
+                    Bake crevice occlusion
+                  </button>
+                </div>
+              )}
+              {artProfiles !== undefined && (
+                <fieldset className="lighting-panel-art-profiles" data-art-profiles="">
+                  <legend>Art profiles</legend>
+                  <select
+                    aria-label="Art profile"
+                    data-art-profile-picker=""
+                    disabled={disabled || onSelectArtProfile === undefined}
+                    value={activeArtProfileId ?? ''}
+                    onChange={(event) =>
+                      onSelectArtProfile?.(
+                        event.target.value === '' ? null : event.target.value,
+                      )
+                    }
+                  >
+                    <option value="">Legacy (no profile)</option>
+                    {artProfiles.map((profile) => (
+                      <option key={profile.id} value={profile.id}>
+                        {profile.name} · {profile.requiredTier}
+                      </option>
+                    ))}
+                  </select>
+                  {(['full', 'reduced', 'minimal'] as const).map((tier) => (
+                    <button
+                      key={tier}
+                      type="button"
+                      aria-pressed={artProfileTier === tier}
+                      aria-label={`Art profile tier ${tier}`}
+                      data-art-profile-tier={tier}
+                      disabled={disabled || onSelectArtProfileTier === undefined}
+                      onClick={() => onSelectArtProfileTier?.(tier)}
+                    >
+                      {tier}
+                    </button>
+                  ))}
+                  {artProfilePreview !== null && (
+                    <div data-art-profile-diff="">
+                      <span data-art-profile-field-count="">
+                        Fields: {artProfilePreview.diffFields.join(', ') || 'none'}
+                      </span>
+                      {artProfilePreview.downgrades.map((line, index) => (
+                        <span key={`d${index}`} data-art-profile-downgrade="">
+                          {line}
+                        </span>
+                      ))}
+                      {artProfilePreview.refusals.map((line, index) => (
+                        <span key={`r${index}`} data-art-profile-refusal="">
+                          {line}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Apply art profile"
+                    data-art-profile-apply=""
+                    disabled={
+                      disabled ||
+                      onApplyArtProfile === undefined ||
+                      (artProfilePreview?.refusals.length ?? 0) > 0
+                    }
+                    onClick={() => onApplyArtProfile?.()}
+                  >
+                    Apply profile
+                  </button>
+                </fieldset>
+              )}
               {contactAONumberFields.map((field) => (
                 <input
                   key={field.slug}
