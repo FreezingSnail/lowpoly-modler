@@ -143,6 +143,9 @@ export const CONTACT_AO_DEPTH_UNAVAILABLE = 'contact-ao-depth-unavailable'
 export const CONTACT_AO_SCREEN_UNSUPPORTED = 'contact-ao-screen-unsupported'
 export const CONTACT_AO_NORMALS_UNAVAILABLE = 'contact-ao-normals-unavailable'
 export const CONTACT_AO_SOURCE_UNAVAILABLE = 'contact-ao-source-unavailable'
+/** 3.26: GPU screen walk active but no CPU depth/normal readback for contact factors. */
+export const CONTACT_AO_CONTACT_READBACK_UNAVAILABLE =
+  'contact-ao-contact-readback-unavailable'
 export const CONTACT_AO_GRID_INVALID = 'contact-ao-grid-invalid'
 export const CONTACT_AO_CENTER_EMPTY = 'contact-ao-center-empty'
 export const CONTACT_AO_CAMERA_INVALID = 'contact-ao-camera-invalid'
@@ -2047,7 +2050,7 @@ export function contactAOParamsUniformB(
   ]
 }
 
-/** Bounded shader cost of the contact/AO uniforms (2 depth/normal samplers excluded from vectors). */
+/** Bounded shader cost of the contact/AO uniforms (samplers reported separately). */
 export function contactAOShaderBudget(): {
   readonly uniformVectors: number
   readonly samplers: number
@@ -2055,13 +2058,344 @@ export function contactAOShaderBudget(): {
   readonly maxSteps: number
 } {
   return {
-    // paramsA + paramsB; scalars active/tier pack into the driver's
-    // scalar pool, reported by the shader-limit checker.
-    uniformVectors: 2,
-    samplers: 2,
+    // paramsA + paramsB + GPU camera A/B + GPU size/texel; scalars pack
+    // into the driver's scalar pool, reported by the shader-limit checker.
+    // 3.26 adds the half-res GPU depth/normal target uniforms.
+    uniformVectors: 6,
+    // CPU field texture + half-res linear-depth target + half-res normal target.
+    samplers: 3,
     maxDirections: CONTACT_AO_DIRECTION_MAX,
     maxSteps: CONTACT_AO_STEPS_MAX,
   }
+}
+
+// ---------------------------------------------------------------------------
+// Half-resolution GPU target contract (3.26) — pure helpers + GLSL mirror
+// ---------------------------------------------------------------------------
+
+/** Color-clear sentinel for an empty linear-depth texel (`.r` in meters). */
+export const CONTACT_AO_EMPTY_DEPTH = -1
+
+/**
+ * Ceiling half/target resolution for a host depth/normal target. Every axis
+ * is ≥ 1; scale clamps to (0, 1]. Default 0.5 (half-res per rendering.md).
+ */
+export function contactAOHalfResolution(
+  width: number,
+  height: number,
+  scale = DEFAULT_CONTACT_AO.resolutionScale,
+): { readonly width: number; readonly height: number } {
+  const s = Number.isFinite(scale) ? Math.min(1, Math.max(0.1, scale)) : DEFAULT_CONTACT_AO.resolutionScale
+  return {
+    width: Math.max(1, Math.ceil(Math.floor(Math.max(1, width)) * s)),
+    height: Math.max(1, Math.ceil(Math.floor(Math.max(1, height)) * s)),
+  }
+}
+
+/** Encode a normalized view-forward normal into the normal target's `n*0.5+0.5`. */
+export function contactAOEncodeNormal(
+  nx: number,
+  ny: number,
+  nz: number,
+): [number, number, number] {
+  return [nx * 0.5 + 0.5, ny * 0.5 + 0.5, nz * 0.5 + 0.5]
+}
+
+/**
+ * Decode an encoded normal target texel (`n*0.5+0.5`) to unit view-forward
+ * normal, mirroring `contactAOScreenAO`: normalize, fall back to
+ * `(0, 0, -1)` on a zero/short vector, and negate backfaces (`z > 0`).
+ * `quantizeByte` models an `UnsignedByteType` render target exactly.
+ */
+export function contactAODecodeNormal(
+  er: number,
+  eg: number,
+  eb: number,
+  quantizeByte = true,
+): Vec3 {
+  const q = (v: number): number =>
+    quantizeByte ? Math.round(Math.min(1, Math.max(0, v)) * 255) / 255 : v
+  let nx = q(er) * 2 - 1
+  let ny = q(eg) * 2 - 1
+  let nz = q(eb) * 2 - 1
+  const len = Math.hypot(nx, ny, nz)
+  if (!Number.isFinite(len) || len <= 1e-12) return [0, 0, -1]
+  nx /= len
+  ny /= len
+  nz /= len
+  return nz > 0 ? [-nx, -ny, -nz] : [nx, ny, nz]
+}
+
+export interface ContactAOGpuBufferCamera {
+  readonly nearMeters: number
+  readonly farMeters: number
+  readonly projection: ContactAOProjectionKind
+  readonly focalPixelsY?: number
+  readonly orthoPixelsPerMeter?: number
+  readonly principalPointX?: number
+  readonly principalPointY?: number
+}
+
+/**
+ * Decode a host half-res GPU depth/normal buffer pair into a top-left
+ * row-major {@link ContactAODepthGrid} for the CPU field path (including
+ * readback / synthetic headless parity).
+ *
+ * `rawDepth01` is raw depth-buffer values in GL bottom-up row-major order,
+ * with `1` (or non-finite) meaning an empty texel; linearization uses the
+ * same perspective/orthographic formula as `contactAOLinearDepth`.
+ * `encodedNormals` carries `n*0.5+0.5` view-forward normals (3 floats per
+ * texel, GL bottom-up); absent normals return `undefined` so the library's
+ * named `'contact-ao-normals-unavailable'` fallback applies.
+ */
+export function contactAOGridFromGpuBuffers(
+  rawDepth01: ArrayLike<number>,
+  encodedNormals: ArrayLike<number> | undefined,
+  width: number,
+  height: number,
+  camera: ContactAOGpuBufferCamera,
+): ContactAODepthGrid {
+  const w = Math.max(0, Math.floor(width))
+  const h = Math.max(0, Math.floor(height))
+  const depth = new Float64Array(w * h)
+  const normalsSource = encodedNormals
+  const normals =
+    normalsSource !== undefined && normalsSource.length >= w * h * 3
+      ? new Float32Array(w * h * 3)
+      : undefined
+  for (let y = 0; y < h; y++) {
+    const srcRow = h - 1 - y
+    for (let x = 0; x < w; x++) {
+      const src = srcRow * w + x
+      const raw = rawDepth01[src] ?? 1
+      depth[y * w + x] =
+        Number.isFinite(raw) && raw < 1
+          ? linearizeDepthMeters(raw, camera.nearMeters, camera.farMeters, camera.projection)
+          : Number.NaN
+      if (normals !== undefined && normalsSource !== undefined) {
+        const [nx, ny, nz] = contactAODecodeNormal(
+          normalsSource[src * 3] ?? 0.5,
+          normalsSource[src * 3 + 1] ?? 0.5,
+          normalsSource[src * 3 + 2] ?? 0,
+        )
+        normals[(y * w + x) * 3] = nx
+        normals[(y * w + x) * 3 + 1] = ny
+        normals[(y * w + x) * 3 + 2] = nz
+      }
+    }
+  }
+  return {
+    width: w,
+    height: h,
+    depthMeters: depth,
+    ...(normals !== undefined ? { normalsViewForward: normals } : {}),
+  }
+}
+
+export interface ContactAOGpuFieldInput extends ContactAOGpuBufferCamera {
+  readonly rawDepth01: ArrayLike<number>
+  /** GL bottom-up `n*0.5+0.5` encoded normals, 3 floats per texel. */
+  readonly encodedNormals?: ArrayLike<number>
+  readonly width: number
+  readonly height: number
+  readonly resolved: ResolvedContactAO
+}
+
+/**
+ * Headless CPU instruction mirror of the GLSL `contactAOScreenAO` walk
+ * (default 8 directions × 4 steps, top-left UV, nearest texel reads,
+ * `floor(p+0.5)` rounding, cliff-break, `sqrt(1-adjusted²)`,
+ * `mix(1, raw, aoStrength)`). Operates on GL bottom-up raw depth01 and
+ * encoded normals so tests can pin CPU↔GLSL field parity on synthetic
+ * buffers without a WebGL context. Returns **GL bottom-up** factors;
+ * flip rows when comparing to top-left CPU `computeContactAOField`.
+ */
+export function contactAOScreenAOMirror(
+  input: ContactAOGpuFieldInput,
+): ContactAOFieldResult {
+  const w = Math.max(0, Math.floor(input.width))
+  const h = Math.max(0, Math.floor(input.height))
+  const factors = new Float32Array(w * h).fill(1)
+  if (w === 0 || h === 0 || input.rawDepth01.length < w * h) {
+    return { width: w, height: h, factors, diagnostics: [CONTACT_AO_GRID_INVALID] }
+  }
+  const grid = contactAOGridFromGpuBuffers(
+    input.rawDepth01,
+    input.encodedNormals,
+    w,
+    h,
+    input,
+  )
+  const camera: ContactAOCameraParams = input
+  const resolved = input.resolved
+  const angles = compassAngles(8)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const centerDepth = depthAt(grid, x, y)
+      if (centerDepth === null) continue
+      const normalDiag = new Set<string>()
+      const centerNormal = normalAt(grid, x, y, normalDiag)
+      const worldPerPixel = contactAOWorldPerPixelAtDepth(centerDepth, camera)
+      if (!Number.isFinite(worldPerPixel) || !(worldPerPixel > 0)) continue
+      const centerPos = contactAOViewPosition(x, y, centerDepth, camera, w, h)
+      if (centerPos === null) continue
+      const radiusPixels = resolved.radiusMeters / worldPerPixel
+      const centerRounded = [Math.floor(x + 0.5), Math.floor(y + 0.5)]
+      let visibilitySum = 0
+      for (const angle of angles) {
+        const dirX = Math.cos(angle)
+        const dirY = Math.sin(angle)
+        let prevDepth = centerDepth
+        let prevPixelX = x
+        let prevPixelY = y
+        let lastSampleX = -1
+        let lastSampleY = -1
+        let horizonSin = -1
+        for (let step = 1; step <= 4; step++) {
+          const distPx = (step / 4) * radiusPixels
+          const sampleX = Math.floor(x + dirX * distPx + 0.5)
+          const sampleY = Math.floor(y + dirY * distPx + 0.5)
+          if (
+            (sampleX === lastSampleX && sampleY === lastSampleY) ||
+            (sampleX === centerRounded[0] && sampleY === centerRounded[1])
+          ) {
+            continue
+          }
+          lastSampleX = sampleX
+          lastSampleY = sampleY
+          const sampleUvX = (sampleX + 0.5) / w
+          const sampleUvY = (sampleY + 0.5) / h
+          if (sampleUvX < 0 || sampleUvX > 1 || sampleUvY < 0 || sampleUvY > 1) break
+          const sampleDepth = depthAt(grid, sampleX, sampleY)
+          if (sampleDepth === null) break
+          const lateralStep =
+            Math.hypot(sampleX - prevPixelX, sampleY - prevPixelY) * worldPerPixel
+          const allowance =
+            resolved.edgeToleranceMeters + resolved.edgeSlopeAllowance * lateralStep
+          if (Math.abs(sampleDepth - prevDepth) > allowance) break
+          const samplePos = contactAOViewPosition(sampleX, sampleY, sampleDepth, camera, w, h)
+          if (samplePos === null) break
+          const sinElev = contactAOHorizonSinMirror(centerPos, samplePos, centerNormal)
+          if (sinElev > horizonSin) horizonSin = sinElev
+          prevDepth = sampleDepth
+          prevPixelX = sampleX
+          prevPixelY = sampleY
+        }
+        const adjusted = Math.min(1, Math.max(0, horizonSin - resolved.horizonBias))
+        visibilitySum += Math.sqrt(Math.max(0, 1 - adjusted * adjusted))
+      }
+      const raw = visibilitySum / 8
+      // Store back in GL bottom-up row order (matching texture2D reads).
+      factors[(h - 1 - y) * w + x] = Math.min(
+        1,
+        Math.max(0, 1 - resolved.aoStrength * (1 - raw)),
+      )
+    }
+  }
+  return {
+    width: w,
+    height: h,
+    factors,
+    diagnostics: [],
+  }
+}
+
+function contactAOHorizonSinMirror(
+  centerPos: readonly [number, number, number],
+  samplePos: readonly [number, number, number],
+  centerNormal: Vec3,
+): number {
+  const vx = samplePos[0] - centerPos[0]
+  const vy = samplePos[1] - centerPos[1]
+  const vz = samplePos[2] - centerPos[2]
+  const len = Math.hypot(vx, vy, vz)
+  if (len <= 1e-12) return -1
+  return (vx * centerNormal[0] + vy * centerNormal[1] + vz * centerNormal[2]) / len
+}
+
+export interface ContactAOCliffRejectingUpsampleInput {
+  /** Half-res strength-applied AO factors, top-left row-major. */
+  readonly factors: ArrayLike<number>
+  /** Half-res linear meters depth, top-left row-major (empty: NaN/negative). */
+  readonly depthMeters: ArrayLike<number>
+  readonly width: number
+  readonly height: number
+  readonly targetWidth: number
+  readonly targetHeight: number
+  readonly camera: ContactAOCameraParams
+  readonly resolved: ResolvedContactAO
+}
+
+/**
+ * Optional full-res upsample of a half-res AO field with depth-cliff
+ * rejection: bilinear weights are applied only to neighbor texels whose
+ * depth stays within `edgeToleranceMeters + edgeSlopeAllowance · lateralStep`
+ * of the nearest center texel; rejected neighbors substitute the center
+ * factor. Plain bilinear upsampling would bleed AO across a silhouette
+ * and void the no-halo rule (evidence 3.9 §3, 3.25). The default host path
+ * uses `NearestFilter` only (also cliff-safe).
+ */
+export function contactAOCliffRejectingUpsample(
+  input: ContactAOCliffRejectingUpsampleInput,
+): Float32Array {
+  const w = Math.max(0, Math.floor(input.width))
+  const h = Math.max(0, Math.floor(input.height))
+  const tw = Math.max(0, Math.floor(input.targetWidth))
+  const th = Math.max(0, Math.floor(input.targetHeight))
+  const out = new Float32Array(tw * th).fill(1)
+  if (w === 0 || h === 0 || tw === 0 || th === 0) return out
+  if (input.factors.length < w * h || input.depthMeters.length < w * h) return out
+  const clamp = (v: number, max: number): number => Math.min(max - 1, Math.max(0, v))
+  for (let fy = 0; fy < th; fy++) {
+    for (let fx = 0; fx < tw; fx++) {
+      const sx = ((fx + 0.5) * w) / tw - 0.5
+      const sy = ((fy + 0.5) * h) / th - 0.5
+      const bx = clamp(Math.round(sx), w)
+      const by = clamp(Math.round(sy), h)
+      const baseIndex = by * w + bx
+      const baseFactor = input.factors[baseIndex] ?? 1
+      const baseDepth = input.depthMeters[baseIndex]
+      if (baseDepth === undefined || !Number.isFinite(baseDepth) || baseDepth < 0) {
+        out[fy * tw + fx] = 1
+        continue
+      }
+      const worldPerPixel = contactAOWorldPerPixelAtDepth(baseDepth, input.camera)
+      if (!Number.isFinite(worldPerPixel) || !(worldPerPixel > 0)) {
+        out[fy * tw + fx] = baseFactor
+        continue
+      }
+      const x0 = clamp(Math.floor(sx), w)
+      const y0 = clamp(Math.floor(sy), h)
+      const x1 = clamp(x0 + 1, w)
+      const y1 = clamp(y0 + 1, h)
+      const wx = Math.min(1, Math.max(0, sx - Math.floor(sx)))
+      const wy = Math.min(1, Math.max(0, sy - Math.floor(sy)))
+      const taps: Array<{ x: number; y: number; weight: number }> = [
+        { x: x0, y: y0, weight: (1 - wx) * (1 - wy) },
+        { x: x1, y: y0, weight: wx * (1 - wy) },
+        { x: x0, y: y1, weight: (1 - wx) * wy },
+        { x: x1, y: y1, weight: wx * wy },
+      ]
+      let sum = 0
+      let weightSum = 0
+      for (const tap of taps) {
+        if (tap.weight <= 0) continue
+        const idx = tap.y * w + tap.x
+        const d = input.depthMeters[idx]
+        const lateralStep = Math.hypot(tap.x - bx, tap.y - by) * worldPerPixel
+        const allowance =
+          input.resolved.edgeToleranceMeters +
+          input.resolved.edgeSlopeAllowance * lateralStep
+        if (d === undefined || !Number.isFinite(d) || d < 0 || Math.abs(d - baseDepth) > allowance) {
+          continue // depth cliff or empty: substitute the nearest center factor
+        }
+        sum += (input.factors[idx] ?? 1) * tap.weight
+        weightSum += tap.weight
+      }
+      out[fy * tw + fx] = weightSum > 0 ? Math.min(1, Math.max(0, sum / weightSum)) : baseFactor
+    }
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -2144,8 +2478,11 @@ float contactAOHorizonSin(vec3 centerPos, vec3 samplePos, vec3 centerNormal) {
 // Screen AO walk (default 8 directions x 4 steps, mirroring the CPU
 // compass walk): depthTex holds linear forward meters in .r (host
 // linearizes before upload; contactAOLinearDepth is the upload-side
-// mirror), normalTex holds view-forward normals encoded *0.5+0.5.
-// Returns the strength-applied factor; empty center returns 1.
+// mirror; -1 = empty), normalTex holds view-forward normals encoded
+// *0.5+0.5. uv is TOP-LEFT normalized (host flips the fragment Y UV);
+// texture2D reads flip back to GL bottom-up rows. Returns the
+// strength-applied factor; empty center returns 1. The headless CPU
+// instruction mirror is contactAOScreenAOMirror in contactAO.ts.
 float contactAOScreenAO(
   sampler2D depthTex,
   sampler2D normalTex,
@@ -2162,11 +2499,12 @@ float contactAOScreenAO(
   float edgeToleranceMeters,
   float edgeSlopeAllowance
 ) {
-  float centerDepth = texture2D(depthTex, uv).r;
+  vec2 texUv = vec2(uv.x, 1.0 - uv.y);
+  float centerDepth = texture2D(depthTex, texUv).r;
   if (!(centerDepth >= 0.0) || centerDepth != centerDepth) {
     return 1.0;
   }
-  vec3 centerNormal = texture2D(normalTex, uv).rgb * 2.0 - 1.0;
+  vec3 centerNormal = texture2D(normalTex, texUv).rgb * 2.0 - 1.0;
   float nLen = length(centerNormal);
   centerNormal = nLen > 1e-12 ? centerNormal / nLen : vec3(0.0, 0.0, -1.0);
   if (centerNormal.z > 0.0) {
@@ -2200,7 +2538,7 @@ float contactAOScreenAO(
       if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) {
         break;
       }
-      float sampleDepth = texture2D(depthTex, sampleUv).r;
+      float sampleDepth = texture2D(depthTex, vec2(sampleUv.x, 1.0 - sampleUv.y)).r;
       if (!(sampleDepth >= 0.0) || sampleDepth != sampleDepth) {
         break;
       }

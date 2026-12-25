@@ -2455,4 +2455,100 @@ describe('contact AO in the resolved rig (R09 wiring)', () => {
     expect(fragment.indexOf('float contactAOAmbientFactor = 1.0;'))
       .toBeLessThan(fragment.indexOf('if (uCinematicActive > 0.5)'))
   })
+
+  it('3.26: half-res GPU target uniforms default inactive and bind/clear cleanly', () => {
+    expect(contactAOShaderBudget()).toEqual({
+      uniformVectors: 6,
+      samplers: 3,
+      maxDirections: 16,
+      maxSteps: 8,
+    })
+    expect(ditheredLightingContactAOUniformVectors()).toBe(6)
+    const lighting = createDitheredLightingState(true)
+    expect(lighting.uContactAOGpuActive.value).toBe(0)
+    expect(lighting.uContactAOGpuSize.value.toArray()).toEqual([0, 0])
+    expect(lighting.uContactAODepthTex.value).not.toBeNull()
+    expect(lighting.uContactAONormalTex.value).not.toBeNull()
+    // Fallback depth texel is the empty sentinel (-1), normal is (0,0,-1).
+    const depthFallback = lighting.uContactAODepthTex.value as THREE.DataTexture
+    expect((depthFallback.image.data as Float32Array)[0]).toBe(-1)
+    const normalFallback = lighting.uContactAONormalTex.value as THREE.DataTexture
+    expect(Array.from(normalFallback.image.data as Uint8Array)).toEqual([128, 128, 0, 255])
+
+    const depth = new THREE.DataTexture(new Float32Array(4), 1, 1)
+    const normal = new THREE.DataTexture(new Uint8Array(4), 1, 1)
+    lighting.setContactAO({})
+    lighting.setContactAOGpuTextures({
+      depthTexture: depth,
+      normalTexture: normal,
+      width: 400,
+      height: 300,
+      principalPointX: 199.5,
+      principalPointY: 149.5,
+      focalPixelsY: 60,
+      orthoPixelsPerMeter: 32,
+      orthographic: true,
+      nearMeters: 0.2,
+      farMeters: 80,
+    })
+    expect(lighting.uContactAOGpuActive.value).toBe(1)
+    expect(lighting.uContactAODepthTex.value).toBe(depth)
+    expect(lighting.uContactAONormalTex.value).toBe(normal)
+    expect(lighting.uContactAOGpuSize.value.toArray()).toEqual([400, 300])
+    expect(lighting.uContactAOGpuTexelSize.value.x).toBeCloseTo(1 / 400, 12)
+    expect(lighting.uContactAOGpuCameraA.value.toArray()).toEqual([199.5, 149.5, 60, 32])
+    expect(lighting.uContactAOGpuCameraB.value.toArray()).toEqual([1, 0.2, 80, 0])
+    // Plan writes and frame state survive; null clears back to fallback.
+    lighting.setContactAO(null)
+    expect(lighting.uContactAOGpuActive.value).toBe(1)
+    lighting.setContactAOGpuTextures(null)
+    expect(lighting.uContactAOGpuActive.value).toBe(0)
+    expect(lighting.uContactAOFieldTex.value).toBeNull()
+    expect(lighting.uContactAODepthTex.value).toBe(depthFallback)
+    expect(lighting.uContactAONormalTex.value).toBe(normalFallback)
+    expect(lighting.uContactAOGpuSize.value.toArray()).toEqual([0, 0])
+    // Missing one texture cannot activate a partial GPU walk.
+    lighting.setContactAOGpuTextures({
+      depthTexture: depth,
+      normalTexture: null,
+      width: 400,
+      height: 300,
+    })
+    expect(lighting.uContactAOGpuActive.value).toBe(0)
+  })
+
+  it('3.26: compiles contactAOScreenAO behind a single-factor gate (no double darkening)', () => {
+    const lighting = createDitheredLightingState(true)
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(0.5, 0.5, 0.5), opacity: 1,
+      transparent: false, texture: null, lighting,
+    })
+    const fragment = material.fragmentShader
+    for (const declaration of [
+      'uniform float uContactAOGpuActive;',
+      'uniform sampler2D uContactAODepthTex;',
+      'uniform sampler2D uContactAONormalTex;',
+      'uniform vec2 uContactAOGpuSize;',
+      'uniform vec2 uContactAOGpuTexelSize;',
+      'uniform vec4 uContactAOGpuCameraA;',
+      'uniform vec4 uContactAOGpuCameraB;',
+      'float contactAOScreenAO(',
+    ]) {
+      expect(fragment).toContain(declaration)
+    }
+    const block = fragment.slice(
+      fragment.indexOf('float contactAOAmbientFactor = 1.0;'),
+      fragment.indexOf('vec3 litVec ='),
+    )
+    expect(block).toContain('if (uContactAOGpuActive > 0.5 && uContactAOViewportSize.x > 0.5)')
+    expect(block).toContain('contactAOScreenFactor = contactAOScreenAO(')
+    expect(block).toContain('} else if (uContactAOFieldSize.x > 0.5 && uContactAOViewportSize.x > 0.5)')
+    expect(block).toContain('contactAOScreenFactor = texture2D(uContactAOFieldTex, contactAOFieldUv).r;')
+    // Exactly one screen factor is composed (minimum with baked alias, never product).
+    expect(block.match(/contactAOScreenFactor =/g)).toHaveLength(3)
+    expect(block.match(/contactAOComposeAmbientFactor\(/g)).toHaveLength(1)
+    expect(block).not.toContain('contactAOScreenFactor *')
+    expect(block).not.toContain('screenApplied * bakedApplied')
+    expect(fragment).toContain('min(screenApplied, bakedApplied)')
+  })
 })

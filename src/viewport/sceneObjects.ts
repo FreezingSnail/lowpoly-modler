@@ -50,14 +50,21 @@ import {
 } from './ditheredLighting'
 import type { CinematicMaterialOverride } from './cinematicTone'
 import {
+  CONTACT_AO_CONTACT_READBACK_UNAVAILABLE,
+  CONTACT_AO_EMPTY_DEPTH,
   CONTACT_AO_PROJECT_LANE_PROPERTIES,
   MERGED_CONTACT_AO_PROPERTY_REGISTRY,
   computeContactAOField,
   computeContactShadowField,
+  contactAOHalfResolution,
+  contactAOGridFromGpuBuffers,
   contactAOViewPosition,
+  contactAOMaterialOverridesFromOverlay,
+  linearizeDepthMeters,
   mergeContactAOOverlay,
   resolveContactAO,
   type ContactAOCameraParams,
+  type ContactAOMaterialOverride,
   type ContactAODepthGrid,
   type ContactAORecord as ViewportContactAORecord,
   type ResolvedContactAOPlan,
@@ -136,7 +143,6 @@ import {
   type SeededParticlePoolResult,
   type SeededParticlesConfig as ViewportSeededParticlesConfig,
 } from './seededParticles'
-import { linearizeDepthMeters } from './contactAO'
 import {
   evaluateOrderedFogRay,
   orderedFogBayerThreshold,
@@ -201,6 +207,11 @@ export interface PartObject {
    * texture-binding change replaces it and forces a rebuild + disposal.
    */
   renderKey: string
+  /**
+   * R09 material-lane contact-AO override signature used to build the
+   * materials; a changed lane overlay forces a material rebuild.
+   */
+  contactAOOverrideKey?: string
   /**
    * Effective texture snapshot captured at build time (F03): each distinct
    * derived texture id mapped to the texture instance its materials bound
@@ -678,6 +689,10 @@ export interface CreatePartObjectOptions {
   lighting?: DitheredLightingState
   /** Shared vertex-snap uniforms; all model materials may point at one state. */
   vertexSnap?: VertexSnapState
+  /** R09 sampled contact-AO material-lane overrides keyed by material id. */
+  contactAOOverrides?: Record<string, ContactAOMaterialOverride>
+  /** Signature of the sampled overrides, cached on the built PartObject. */
+  contactAOOverrideKey?: string
 }
 
 /**
@@ -1702,6 +1717,7 @@ function createMaterial(
   restTransform: RestTransformUniforms,
   normalFor?: (textureId: string) => TextureNormalBinding | null,
   cinematic?: CinematicMaterialOverride,
+  contactAO?: ContactAOMaterialOverride,
 ): THREE.Material {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
@@ -1795,6 +1811,7 @@ function createMaterial(
     // documented shader defaults (emissive bypass on, isolation off,
     // bands/strength inherited from the scene record).
     cinematic,
+    contactAO,
   })
 }
 
@@ -2344,6 +2361,9 @@ export function createPartObject(
       restTransform,
       recordingNormalFor,
       materialCinematicOverride(info, options.document?.materials),
+      info.materialId === null
+        ? undefined
+        : options.contactAOOverrides?.[info.materialId],
     )
     if (info.twoSided) {
       material.side = THREE.DoubleSide
@@ -2427,6 +2447,9 @@ export function createPartObject(
     materials,
     transformKey: worldMatrix.elements.join(','),
     renderKey: partRenderKey(part, options.document?.materials),
+    ...(options.contactAOOverrideKey === undefined
+      ? {}
+      : { contactAOOverrideKey: options.contactAOOverrideKey }),
     textureBindings,
     normalBindings,
     restMatrix: restMatrix.clone(),
@@ -3677,6 +3700,516 @@ export class SeededParticleDepthTarget {
   }
 }
 
+// ---------------------------------------------------------------------------
+// R09 GPU target (3.26): host-owned half-res depth + normal render targets
+// ---------------------------------------------------------------------------
+
+/** Camera unprojection numbers matching the library's view-forward grid. */
+export function contactAOCameraParamsFromThree(
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+): ContactAOCameraParams & { readonly orthographic: boolean } {
+  const kind = camera as THREE.PerspectiveCamera & THREE.OrthographicCamera
+  const orthographic = kind.isOrthographicCamera === true
+  const p = camera.projectionMatrix.elements
+  const p11 = Number.isFinite(p[5]) && p[5] > 0 ? p[5] : 1
+  return {
+    nearMeters: Number.isFinite(kind.near) ? kind.near : 0.1,
+    farMeters: Number.isFinite(kind.far) && kind.far > 0 ? kind.far : 100,
+    projection: orthographic ? 'orthographic' : 'perspective',
+    // Full-resolution focal / ppm; the CPU grid and GPU shader both work in
+    // target texel coordinates, so convert against the target resolution.
+    focalPixelsY: orthographic ? undefined : 0.5 * height * p11,
+    orthoPixelsPerMeter: orthographic ? 0.5 * height * p11 : undefined,
+    principalPointX: (0.5 + 0.5 * (p[8] ?? 0)) * width - 0.5,
+    principalPointY: (0.5 - 0.5 * (p[9] ?? 0)) * height - 0.5,
+    orthographic,
+  }
+}
+
+export interface ContactAODepthNormalTargetOptions {
+  /** Fraction of the render size; default 0.5 (half-res). */
+  readonly resolutionScale?: number
+  readonly near?: number
+  readonly far?: number
+}
+
+/** Bounded diagnostics of the half-res depth/normal target pair (headless-inspectable). */
+export interface ContactAODepthNormalTargetState {
+  readonly created: boolean
+  readonly valid: boolean
+  readonly resolutionScale: number
+  readonly width: number
+  readonly height: number
+  readonly frameKey: string | null
+  readonly renderCount: number
+  readonly invalidationCount: number
+  readonly depthMinFilter: number
+  readonly depthMagFilter: number
+  readonly depthColorType: number | null
+  readonly hasDepthTexture: boolean
+  readonly depthTextureMinFilter: number | null
+  readonly depthTextureMagFilter: number | null
+  readonly depthTextureFormat: number | null
+  readonly depthTextureType: number | null
+  readonly normalMinFilter: number
+  readonly normalMagFilter: number
+  readonly gpuWalkEnabled: boolean
+  readonly syntheticLoaded: boolean
+  readonly cameraParams: ContactAOCameraParams | null
+}
+
+export interface ContactAODepthNormalRenderOptions {
+  readonly frameKey?: string
+  /** Full-resolution render size; scaled for both targets. */
+  readonly width?: number
+  readonly height?: number
+  /** Sibling editor roots to exclude (guides, outline, particles). */
+  readonly excludeRoots?: readonly THREE.Object3D[]
+  /** Bind the compile-able GPU screen walk on completion (default true). */
+  readonly gpuWalk?: boolean
+}
+
+const CONTACT_AO_DEPTH_MATERIAL_GLSL = /* glsl */ `
+uniform float uNear;
+uniform float uFar;
+uniform float uOrthographic;
+void main() {
+  float d = clamp(gl_FragCoord.z, 0.0, 1.0);
+  // Mirrors contactAOLinearDepth in CONTACT_AO_GLSL.
+  float meters = uOrthographic > 0.5
+    ? mix(uNear, uFar, d)
+    : 1.0 / mix(1.0 / uNear, 1.0 / uFar, d);
+  gl_FragColor = vec4(meters, 0.0, 0.0, 1.0);
+}
+`
+
+const CONTACT_AO_NORMAL_MATERIAL_GLSL = /* glsl */ `
+varying vec3 vViewNormal;
+void main() {
+  // three.js view space (+Z toward viewer) -> library view-forward
+  // (+Z away, facing normal z < 0): negate Z, encode n*0.5+0.5.
+  vec3 n = normalize(vViewNormal);
+  vec3 viewForward = vec3(n.x, n.y, -n.z);
+  gl_FragColor = vec4(viewForward * 0.5 + 0.5, 1.0);
+}
+`
+
+/**
+ * Host-owned half-res depth+normal render targets for the compile-able
+ * `CONTACT_AO_GLSL` `contactAOScreenAO` walk (evidence 3.26). Two
+ * `WebGLRenderTarget`s at `ceil(w·scale) × ceil(h·scale)`:
+ * - a `HalfFloatType` linear-depth color target (`.r` = linear forward
+ *   meters, cleared to `CONTACT_AO_EMPTY_DEPTH = -1`) with an attached
+ *   `DepthTexture` (`DepthFormat`, `UnsignedIntType`, `NearestFilter`);
+ * - an `UnsignedByteType` view-forward normal target (encoded
+ *   `n*0.5+0.5`, cleared to the facing normal `(0, 0, -1)`).
+ *
+ * Both use `NearestFilter` min/mag with no mipmaps; upsampling to full
+ * resolution is nearest-texel (cliff-rejecting by construction — never
+ * bilinear across a depth cliff). Explicit per-sampled-frame invalidation
+ * (`captureFrame` / `invalidate`, sync/applyPose, resize, context loss,
+ * dispose) prevents stale visibility after reverse seeks. Headless tests
+ * inject synthetic GPU buffers (`setSyntheticDepthNormal`) to exercise the
+ * identical decode + linearization + GLSL-mirror walk without a WebGL
+ * context; **no GPU pixel parity is claimed** without a host.
+ */
+export class ContactAODepthNormalTarget {
+  readonly resolutionScale: number
+  private readonly nearOverride: number | null
+  private readonly farOverride: number | null
+  private depthTarget: THREE.WebGLRenderTarget | null = null
+  private normalTarget: THREE.WebGLRenderTarget | null = null
+  private readonly depthMaterial: THREE.ShaderMaterial
+  private readonly normalMaterial: THREE.ShaderMaterial
+  private valid = false
+  private frameKey: string | null = null
+  private renderCount = 0
+  private invalidationCount = 0
+  private gpuWalkEnabled = false
+  private syntheticLoaded = false
+  private syntheticRawDepth: Float64Array | null = null
+  private syntheticEncodedNormals: Float32Array | null = null
+  private syntheticCamera: ContactAOCameraParams | null = null
+  private cameraParams: ContactAOCameraParams | null = null
+
+  constructor(options: ContactAODepthNormalTargetOptions = {}) {
+    this.resolutionScale =
+      options.resolutionScale !== undefined &&
+      Number.isFinite(options.resolutionScale) &&
+      options.resolutionScale >= 0.1
+        ? Math.min(1, options.resolutionScale)
+        : 0.5
+    this.nearOverride =
+      options.near !== undefined && Number.isFinite(options.near) && options.near > 0
+        ? options.near
+        : null
+    this.farOverride =
+      options.far !== undefined && Number.isFinite(options.far) && options.far > 0
+        ? options.far
+        : null
+    this.depthMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        uNear: { value: 0.1 },
+        uFar: { value: 100 },
+        uOrthographic: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        void main() {
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: CONTACT_AO_DEPTH_MATERIAL_GLSL,
+      depthTest: true,
+      depthWrite: true,
+    })
+    this.normalMaterial = new THREE.ShaderMaterial({
+      vertexShader: /* glsl */ `
+        varying vec3 vViewNormal;
+        void main() {
+          vViewNormal = normalMatrix * normal;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: CONTACT_AO_NORMAL_MATERIAL_GLSL,
+      depthTest: true,
+      depthWrite: true,
+    })
+  }
+
+  get depthRenderTarget(): THREE.WebGLRenderTarget | null {
+    return this.depthTarget
+  }
+
+  get normalRenderTarget(): THREE.WebGLRenderTarget | null {
+    return this.normalTarget
+  }
+
+  get depthTexture(): THREE.DepthTexture | null {
+    return this.depthTarget?.depthTexture ?? null
+  }
+
+  /** Linear-depth color texture (`.r` in meters, `-1` = empty). */
+  get linearDepthTexture(): THREE.Texture | null {
+    return this.depthTarget?.texture ?? null
+  }
+
+  get normalTexture(): THREE.Texture | null {
+    return this.normalTarget?.texture ?? null
+  }
+
+  /** Create or resize both targets; resizing disposes the old pair and invalidates. */
+  resize(width: number, height: number, scale = this.resolutionScale): boolean {
+    const size = contactAOHalfResolution(width, height, scale)
+    if (
+      this.depthTarget !== null &&
+      this.normalTarget !== null &&
+      this.depthTarget.width === size.width &&
+      this.depthTarget.height === size.height
+    ) {
+      return false
+    }
+    this.depthTarget?.dispose()
+    this.normalTarget?.dispose()
+    const depthTexture = new THREE.DepthTexture(size.width, size.height, THREE.UnsignedIntType)
+    depthTexture.format = THREE.DepthFormat
+    depthTexture.minFilter = THREE.NearestFilter
+    depthTexture.magFilter = THREE.NearestFilter
+    depthTexture.generateMipmaps = false
+    depthTexture.flipY = false
+    depthTexture.name = 'ContactAOHardwareDepth'
+    const depthTarget = new THREE.WebGLRenderTarget(size.width, size.height, {
+      format: THREE.RGBAFormat,
+      type: THREE.HalfFloatType,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      depthTexture,
+      samples: 0,
+    })
+    depthTarget.texture.name = 'ContactAOLinearDepth'
+    depthTarget.texture.generateMipmaps = false
+    const normalTarget = new THREE.WebGLRenderTarget(size.width, size.height, {
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      samples: 0,
+    })
+    normalTarget.texture.name = 'ContactAOViewForwardNormal'
+    normalTarget.texture.generateMipmaps = false
+    this.depthTarget = depthTarget
+    this.normalTarget = normalTarget
+    this.invalidate()
+    return true
+  }
+
+  /** Invalidate this frame's targets (seek, pose change, resize, context loss). */
+  invalidate(): void {
+    this.valid = false
+    this.frameKey = null
+    this.gpuWalkEnabled = false
+    this.cameraParams = null
+    this.invalidationCount++
+  }
+
+  /** Invalidate and pin the sampled-frame identity for the upcoming pass. */
+  captureFrame(frameKey: string): void {
+    this.invalidate()
+    this.frameKey = frameKey
+  }
+
+  /**
+   * Render scene linear depth and view-forward normals into the half-res
+   * target pair, excluding editor helpers, transparent / non-depth-writing
+   * materials and objects flagged `userData.contactAODepthExclude`. Restores
+   * visibility, override material, clear colour and previous render target
+   * in `finally`, including on throw.
+   */
+  render(
+    renderer: {
+      getRenderTarget?: () => THREE.WebGLRenderTarget | null
+      setRenderTarget: (target: THREE.WebGLRenderTarget | null) => void
+      getClearColor?: (target: THREE.Color) => THREE.Color
+      getClearAlpha?: () => number
+      setClearColor?: (color: THREE.ColorRepresentation, alpha?: number) => void
+      clear?: (color?: boolean, depth?: boolean, stencil?: boolean) => void
+      render: (scene: THREE.Scene, camera: THREE.Camera) => void
+      autoClear?: boolean
+    },
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    options: ContactAODepthNormalRenderOptions = {},
+  ): boolean {
+    if (
+      options.width !== undefined &&
+      options.height !== undefined &&
+      Number.isFinite(options.width) &&
+      Number.isFinite(options.height) &&
+      options.width > 0 &&
+      options.height > 0
+    ) {
+      this.resize(options.width, options.height)
+    }
+    if (this.depthTarget === null || this.normalTarget === null) {
+      this.resize(1, 1)
+    }
+    if (options.frameKey !== undefined) this.captureFrame(options.frameKey)
+    else this.invalidate()
+    const depthTarget = this.depthTarget!
+    const normalTarget = this.normalTarget!
+    const params = contactAOCameraParamsFromThree(
+      camera,
+      depthTarget.width,
+      depthTarget.height,
+    )
+    const near = this.nearOverride ?? params.nearMeters
+    const far = this.farOverride ?? params.farMeters
+    this.depthMaterial.uniforms.uNear!.value = near
+    this.depthMaterial.uniforms.uFar!.value = far
+    this.depthMaterial.uniforms.uOrthographic!.value = params.orthographic ? 1 : 0
+
+    const hidden: Array<{ object: THREE.Object3D; visible: boolean }> = []
+    const isExcluded = (object: THREE.Object3D): boolean => {
+      for (const root of options.excludeRoots ?? []) {
+        let node: THREE.Object3D | null = object
+        while (node !== null) {
+          if (node === root) return true
+          node = node.parent
+        }
+      }
+      if (object.userData?.contactAODepthExclude === true) return true
+      const material = (object as THREE.Mesh).material
+      if (material !== undefined && material !== null) {
+        const materials = Array.isArray(material) ? material : [material]
+        if (
+          materials.some(
+            (m) =>
+              m.transparent === true ||
+              m.depthWrite === false ||
+              m.visible === false,
+          )
+        ) {
+          return true
+        }
+      }
+      return false
+    }
+    const previousTarget = renderer.getRenderTarget?.() ?? null
+    const previousOverride = scene.overrideMaterial
+    const previousAutoClear = renderer.autoClear
+    const previousClear = new THREE.Color(0, 0, 0)
+    renderer.getClearColor?.(previousClear)
+    const previousAlpha = renderer.getClearAlpha?.() ?? 1
+    try {
+      scene.traverse((object) => {
+        if (!object.visible) return
+        if (isExcluded(object)) {
+          hidden.push({ object, visible: object.visible })
+          object.visible = false
+        }
+      })
+      renderer.autoClear = false
+      // Default clear: linear depth -1 (empty), normal (0,0,-1) encoded.
+      renderer.setRenderTarget(depthTarget)
+      renderer.setClearColor?.(new THREE.Color(CONTACT_AO_EMPTY_DEPTH, 0, 0), 1)
+      renderer.clear?.(true, true, false)
+      scene.overrideMaterial = this.depthMaterial
+      renderer.render(scene, camera)
+
+      renderer.setRenderTarget(normalTarget)
+      renderer.setClearColor?.(new THREE.Color(0.5, 0.5, 0), 1)
+      renderer.clear?.(true, true, false)
+      scene.overrideMaterial = this.normalMaterial
+      renderer.render(scene, camera)
+
+      this.syntheticLoaded = false
+      this.syntheticRawDepth = null
+      this.syntheticEncodedNormals = null
+      this.syntheticCamera = null
+      this.cameraParams = { ...params, nearMeters: near, farMeters: far }
+      this.valid = true
+      this.gpuWalkEnabled = options.gpuWalk !== false
+      this.renderCount++
+      return true
+    } finally {
+      scene.overrideMaterial = previousOverride
+      for (const entry of hidden) entry.object.visible = entry.visible
+      renderer.setClearColor?.(previousClear, previousAlpha)
+      renderer.autoClear = previousAutoClear
+      renderer.setRenderTarget(previousTarget)
+    }
+  }
+
+  /**
+   * Load a synthetic GPU depth/normal buffer pair (GL bottom-up row-major)
+   * for headless parity tests. `rawDepth01`: `1` = empty; `encodedNormals`:
+   * `n*0.5+0.5` view-forward normals (omitted = facing-normal fallback).
+   * Sets `gpuWalkEnabled` as requested (default false: CPU grid field).
+   */
+  setSyntheticDepthNormal(
+    rawDepth01: ArrayLike<number>,
+    encodedNormals: ArrayLike<number> | undefined,
+    width: number,
+    height: number,
+    camera: ContactAOCameraParams & { readonly orthographic?: boolean },
+    gpuWalk = false,
+  ): void {
+    const w = Math.floor(width)
+    const h = Math.floor(height)
+    if (!(w > 0) || !(h > 0) || rawDepth01.length < w * h) {
+      throw new Error('Synthetic contact-AO depth buffer must cover width × height texels.')
+    }
+    // Synthetic buffers are already at target resolution (scale 1).
+    this.resize(w, h, 1)
+    this.syntheticRawDepth = Float64Array.from({ length: w * h }, (_, i) => rawDepth01[i] ?? 1)
+    this.syntheticEncodedNormals =
+      encodedNormals !== undefined && encodedNormals.length >= w * h * 3
+        ? Float32Array.from({ length: w * h * 3 }, (_, i) => encodedNormals[i] ?? 0)
+        : null
+    this.syntheticCamera = {
+      ...camera,
+      projection: camera.orthographic === true ? 'orthographic' : camera.projection,
+    }
+    this.cameraParams = this.syntheticCamera
+    this.valid = true
+    this.syntheticLoaded = true
+    this.gpuWalkEnabled = gpuWalk
+  }
+
+  /** Top-left row-major CPU grid decoded from a synthetic/readback buffer pair. */
+  gridSample(): ContactAOGridSample | null {
+    if (
+      !this.valid ||
+      this.syntheticRawDepth === null ||
+      this.syntheticCamera === null
+    ) {
+      return null
+    }
+    const width = this.depthTarget?.width ?? 0
+    const height = this.depthTarget?.height ?? 0
+    if (this.syntheticRawDepth.length !== width * height) return null
+    return {
+      grid: contactAOGridFromGpuBuffers(
+        this.syntheticRawDepth,
+        this.syntheticEncodedNormals ?? undefined,
+        width,
+        height,
+        this.syntheticCamera,
+      ),
+      camera: this.syntheticCamera,
+    }
+  }
+
+  /** Bind (or clear) the GPU-walk uniforms on a host lighting state. */
+  bindUniforms(state: DitheredLightingState | null): void {
+    if (state === null) return
+    const active = this.valid && this.gpuWalkEnabled
+    if (!active || this.depthTarget === null || this.normalTarget === null || this.cameraParams === null) {
+      state.setContactAOGpuTextures(null)
+      return
+    }
+    const p = this.cameraParams
+    state.setContactAOGpuTextures({
+      depthTexture: this.linearDepthTexture,
+      normalTexture: this.normalTexture,
+      width: this.depthTarget.width,
+      height: this.depthTarget.height,
+      principalPointX: p.principalPointX,
+      principalPointY: p.principalPointY,
+      focalPixelsY: p.focalPixelsY,
+      orthoPixelsPerMeter: p.orthoPixelsPerMeter,
+      orthographic: p.projection === 'orthographic',
+      nearMeters: p.nearMeters,
+      farMeters: p.farMeters,
+    })
+  }
+
+  state(): ContactAODepthNormalTargetState {
+    const dt = this.depthTexture
+    return {
+      created: this.depthTarget !== null && this.normalTarget !== null,
+      valid: this.valid,
+      resolutionScale: this.resolutionScale,
+      width: this.depthTarget?.width ?? 0,
+      height: this.depthTarget?.height ?? 0,
+      frameKey: this.frameKey,
+      renderCount: this.renderCount,
+      invalidationCount: this.invalidationCount,
+      depthMinFilter: this.depthTarget?.texture.minFilter ?? 0,
+      depthMagFilter: this.depthTarget?.texture.magFilter ?? 0,
+      depthColorType: this.depthTarget?.texture.type ?? null,
+      hasDepthTexture: dt !== null,
+      depthTextureMinFilter: dt?.minFilter ?? null,
+      depthTextureMagFilter: dt?.magFilter ?? null,
+      depthTextureFormat: dt?.format ?? null,
+      depthTextureType: dt?.type ?? null,
+      normalMinFilter: this.normalTarget?.texture.minFilter ?? 0,
+      normalMagFilter: this.normalTarget?.texture.magFilter ?? 0,
+      gpuWalkEnabled: this.gpuWalkEnabled,
+      syntheticLoaded: this.syntheticLoaded,
+      cameraParams: this.cameraParams,
+    }
+  }
+
+  dispose(): void {
+    this.depthTarget?.dispose()
+    this.normalTarget?.dispose()
+    this.depthTarget = null
+    this.normalTarget = null
+    this.depthMaterial.dispose()
+    this.normalMaterial.dispose()
+    this.invalidate()
+    this.syntheticRawDepth = null
+    this.syntheticEncodedNormals = null
+    this.syntheticCamera = null
+  }
+}
+
 function overlayHasContactAOLanes(
   overlay: SampledPropertyOverlay | undefined,
 ): boolean {
@@ -3810,6 +4343,8 @@ export class DocumentScene {
    * the same world records the evaluator produced.
    */
   private lastEvaluatedLightRig: EvaluatedLightRig | null = null
+  /** Sampled property overlay from the last rig resolution (R09 material lanes). */
+  private lastSampledOverlay: SampledPropertyOverlay | undefined
   /**
    * R07 wiring: live R08 spot-shadow plan key last pushed (lamp
    * id/slot/pose/cone/range/near/atlas size). A bound depth texture
@@ -3896,6 +4431,8 @@ export class DocumentScene {
         readonly camera: THREE.Camera | null
       }) => ContactAOGridSample | null)
     | null = null
+  /** 3.26: host-owned half-res GPU depth/normal target pair (opt-in GPU walk). */
+  private contactAODepthTargets: ContactAODepthNormalTarget | null = null
   private contactAOPreviewActive = false
   private contactAOPreviewConfig: ViewportContactAORecord | null = null
   /** Last rig pushed via {@link pushLightingRig} (contact aggregates read its slots). */
@@ -5191,6 +5728,7 @@ export class DocumentScene {
         : ((document.presentation?.contactAO ?? null) as unknown as
             | ViewportContactAORecord
             | null)
+    this.lastSampledOverlay = localFogOverlay ?? sample?.propertyOverlay
     return resolveLightingRig(
       evaluated.globals.presentation ?? document.presentation,
       {
@@ -5434,25 +5972,27 @@ export class DocumentScene {
   }
 
   // ---------------------------------------------------------------------
-  // R09 wiring (3.25): contact shadows / ambient occlusion — CPU
-  // field per sampled frame. GPU decision (pinned): the half-res
-  // GPU depth/normal target (3.23 pattern) is unavailable, so this
-  // bead computes the screen-AO field on the CPU per sampled frame
-  // from a host-supplied depth/normal grid (`setContactAODepthGridProvider`,
-  // the seam a future GPU target binds through) and uploads it as a
-  // NearestFilter factor texture; per-light contact factors are
-  // host-computed aggregates (mean of the per-pixel CPU contact
-  // field over occupied texels, one scalar per slot per frame, with
-  // frame-centre surface→light directions converted from three.js
-  // view space (−Z forward) into library view-forward (+Z away) —
-  // R09 repair B1).
-  // Cost: the AO field is O(w·h·directionCount·stepsPerDirection)
-  // horizon samples plus one contact field per affected light —
-  // at the default half-res (resolutionScale 0.5) grids this is the
-  // documented per-frame price; there is no cross-frame cache, so
-  // reverse seeks recompute from that frame's grid (A/B/A identical
-  // by the library's pure-function contract). No GPU parity claim
-  // is made until the depth/normal target lands (evidence 3.25).
+  // R09 wiring (3.25) + R09 GPU target (3.26): contact shadows /
+  // ambient occlusion. Default remains the CPU field computed per
+  // sampled frame from a host-supplied depth/normal grid
+  // (`setContactAODepthGridProvider`) and uploaded as a NearestFilter
+  // factor texture. 3.26 adds the opt-in host-owned half-res
+  // depth+normal target pair (`ContactAODepthNormalTarget`) feeding
+  // the compile-able CONTACT_AO_GLSL `contactAOScreenAO` walk —
+  // exactly one screen factor reaches the shader (never both, no
+  // double darkening). Per-light contact factors remain host-computed
+  // aggregates from a CPU grid (mean of the per-pixel CPU contact
+  // field over occupied texels, frame-centre surface→light directions
+  // converted from three.js view space (−Z forward) into library
+  // view-forward (+Z away) — R09 repair B1); without a readback grid
+  // those factors stay 1 with the named
+  // `contact-ao-contact-readback-unavailable` diagnostic.
+  // Cost: CPU AO field O(w·h·directionCount·stepsPerDirection) plus
+  // one contact field per affected light per sampled frame; GPU walk
+  // is 8×4 nearest taps per full-res fragment. Explicit per-frame
+  // invalidation means no stale visibility after reverse seeks
+  // (A/B/A identical by purity). No GPU pixel parity claim without
+  // a WebGL host (evidence 3.26).
   // ---------------------------------------------------------------------
 
   /** Last merged contact-AO config consumed by sync/applyPose. */
@@ -5478,8 +6018,8 @@ export class DocumentScene {
   /**
    * Host depth/normal grid provider override (per sampled frame;
    * null restores the named capability fallback — depth unavailable
-   * tier, factor exactly 1). The GPU half-res depth/normal target
-   * (3.23 pattern) binds through this seam when it lands.
+   * tier, factor exactly 1). Takes priority over a bound GPU target's
+   * readback grid.
    */
   setContactAODepthGridProvider(
     provider: ((
@@ -5491,6 +6031,60 @@ export class DocumentScene {
   ): void {
     this.contactAODepthGridProvider = provider
     this.refreshContactAO()
+  }
+
+  /** Bound half-res GPU depth/normal target pair, or null when CPU field is active. */
+  contactAODepthNormalTarget(): ContactAODepthNormalTarget | null {
+    return this.contactAODepthTargets
+  }
+
+  /**
+   * Bind (or detach with `null`) the host-owned half-res depth/normal
+   * target pair. A valid target with `gpuWalkEnabled` drives the
+   * compile-able `contactAOScreenAO` path; invalidation restores the
+   * CPU field / named capability fallback.
+   */
+  attachContactAODepthNormalTarget(
+    target: ContactAODepthNormalTarget | null,
+  ): void {
+    this.contactAODepthTargets = target
+    this.refreshContactAO()
+  }
+
+  /** Explicitly invalidate the bound target (seek, resize, context loss). */
+  invalidateContactAODepthNormal(): void {
+    this.contactAODepthTargets?.invalidate()
+  }
+
+  /**
+   * Live/capture render hook: invalidate the half-res depth/normal
+   * targets for this sampled frame (including reverse seeks), render
+   * linear depth and view-forward normals of document geometry, and
+   * bind the GPU walk uniforms (or clear them when `gpuWalk: false`).
+   * Returns false when no WebGL renderer is available (CPU field /
+   * named capability fallback remains active).
+   */
+  renderContactAODepthNormal(
+    renderer: Parameters<ContactAODepthNormalTarget['render']>[0],
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    frameKey: string,
+    width?: number,
+    height?: number,
+    options: { readonly gpuWalk?: boolean } = {},
+  ): boolean {
+    if (this.contactAODepthTargets === null) {
+      this.contactAODepthTargets = new ContactAODepthNormalTarget()
+    }
+    const target = this.contactAODepthTargets
+    const rendered = target.render(renderer, scene, camera, {
+      frameKey,
+      ...(width !== undefined && height !== undefined ? { width, height } : {}),
+      excludeRoots: [this.guidesRoot, this.outlineRoot, this.particleRoot],
+      gpuWalk: options.gpuWalk,
+    })
+    this.refreshContactAO()
+    return rendered
   }
 
   /** Push the live camera for contact-factor view directions; re-evaluates the field. */
@@ -5563,6 +6157,13 @@ export class DocumentScene {
     const { document, sample } = context
     const config = this.resolveContactAOConfig(document, sample)
     this.lastContactAOConfig = config
+    const gpuTarget = this.contactAODepthTargets
+    const gpuTargetState = gpuTarget?.state()
+    const gpuWalkActive =
+      this.contactAODepthGridProvider === null &&
+      gpuTargetState !== undefined &&
+      gpuTargetState.valid &&
+      gpuTargetState.gpuWalkEnabled
     let gridSample: ContactAOGridSample | null = null
     if (this.contactAODepthGridProvider !== null) {
       try {
@@ -5573,18 +6174,27 @@ export class DocumentScene {
       } catch {
         gridSample = null
       }
+    } else if (gpuTarget !== null) {
+      // Synthetic/readback GPU buffer pair for CPU contact factors and
+      // parity tests; null on a real GPU render without readback.
+      gridSample = gpuTarget.gridSample()
     }
     const { plan, report } = resolveContactAO(config, {
-      depthAvailable: gridSample !== null,
-      normalsAvailable: gridSample?.grid.normalsViewForward !== undefined,
+      depthAvailable: gridSample !== null || gpuWalkActive,
+      normalsAvailable:
+        gridSample?.grid.normalsViewForward !== undefined || gpuWalkActive,
       // No per-vertex bake source is plumbed yet (derived-not-persisted
       // at format 42; attribute plumbing deferred with the GPU target),
       // so the bake source is explicitly unavailable (F3 naming).
       bakeAvailable: false,
     })
     this.lastContactAOPlan = plan
-    this.lastContactAODiagnostics = [...report.diagnostics, ...report.warnings]
+    const diagnostics = [...report.diagnostics, ...report.warnings]
+    this.lastContactAODiagnostics = diagnostics
     this.lighting.setContactAO(plan)
+    // Bind or clear the GPU-walk uniforms; invalidated/absent target
+    // restores `uContactAOGpuActive = 0` (CPU field / named fallback).
+    gpuTarget?.bindUniforms(this.lighting)
     this.lastContactAOField = null
     if (this.contactAOFieldTexture !== null) {
       this.contactAOFieldTexture.dispose()
@@ -5594,14 +6204,22 @@ export class DocumentScene {
     this.lighting.setContactAOContactFactors({})
     if (
       plan === null ||
-      gridSample === null ||
       (plan.tier !== 'contact-ao-full' && plan.tier !== 'contact-ao-half-res')
     ) {
       return
     }
     const resolved = plan.resolved
+    if (gridSample === null) {
+      if (gpuWalkActive && resolved.contactEnabled) {
+        diagnostics.push(CONTACT_AO_CONTACT_READBACK_UNAVAILABLE)
+        this.lastContactAODiagnostics = diagnostics
+      }
+      return
+    }
     const { grid, camera: cameraParams } = gridSample
-    if (resolved.screenEnabled) {
+    // Single-screen-factor rule: when the GPU walk owns screen AO, the
+    // CPU field texture stays unbound so the two never multiply.
+    if (resolved.screenEnabled && !gpuWalkActive) {
       const field = computeContactAOField(grid, resolved, cameraParams)
       this.lastContactAOField = field.factors
       if (field.width > 0 && field.height > 0) {
@@ -6592,6 +7210,20 @@ export class DocumentScene {
       this.previewOverrides.get(textureId) ?? this.textures.get(textureId)
     const normalFor = (textureId: string): TextureNormalBinding | null =>
       this.textures.getNormal(textureId)
+    // R09 material-lane feeding: contact-AO material overrides sampled
+    // from the same overlay as project lanes feed the per-material shader
+    // uniforms (defaults 1/1/1 when absent), so animated captures honor
+    // authoring without mutating the committed material records.
+    const contactAOOverrides = contactAOMaterialOverridesFromOverlay(
+      this.lastSampledOverlay ?? { frame: lightSample?.frame ?? 0, values: [] },
+    )
+    const contactAOOverrideSignatures = new Map<string, string>()
+    for (const [materialId, override] of Object.entries(contactAOOverrides)) {
+      contactAOOverrideSignatures.set(
+        materialId,
+        `${override.enabled === undefined ? '-' : override.enabled ? 1 : 0}:${override.ambientWeight ?? '-'}:${override.contactWeight ?? '-'}:${override.bakeWeight ?? '-'}`,
+      )
+    }
     const nextPartIds = new Set<string>()
     // Parts whose world box must be recomputed after this sync (F09):
     // rebuilt geometry or a changed world matrix. Removals below delete
@@ -6630,9 +7262,23 @@ export class DocumentScene {
       outlineElements?.set(part.id, worldMatrix.elements)
       const existing = this.parts.get(part.id)
 
+      const partMaterialIds = new Set<string>()
+      for (const face of part.mesh.faces) {
+        if (face.materialId !== undefined && face.materialId !== null) {
+          partMaterialIds.add(face.materialId)
+        }
+      }
+      const partContactAOKey =
+        partMaterialIds.size === 0
+          ? undefined
+          : [...partMaterialIds]
+              .sort()
+              .map((id) => `${id}=${contactAOOverrideSignatures.get(id) ?? '-'}`)
+              .join('|')
       if (
         existing !== undefined &&
         existing.renderKey === partRenderKey(part, document.materials) &&
+        existing.contactAOOverrideKey === partContactAOKey &&
         !this.effectiveTextureBindingChanged(
           existing,
           bindingChangedIds,
@@ -6662,6 +7308,10 @@ export class DocumentScene {
         normalFor,
         lighting: this.lighting,
         vertexSnap: this.vertexSnap,
+        contactAOOverrides,
+        ...(partContactAOKey === undefined
+          ? {}
+          : { contactAOOverrideKey: partContactAOKey }),
       })
 
       if (existing !== undefined) {
@@ -6727,7 +7377,8 @@ export class DocumentScene {
     this.refreshSeededParticles()
     // R09 wiring: per-frame contact-AO field refresh for this frame
     // (committed config merged with clip/overlay lanes; CPU field
-    // from this frame's provider grid — no cross-frame cache).
+    // from this frame's provider grid or GPU target — no cross-frame cache).
+    this.invalidateContactAODepthNormal()
     this.contactAOPreviewActive = false
     this.contactAOContext = { document, poseOverrides, sample: lightSample }
     this.refreshContactAO()
@@ -6970,7 +7621,8 @@ export class DocumentScene {
     this.refreshSeededParticles()
     // R09 wiring: per-frame contact-AO field refresh for this frame
     // (committed config merged with clip/overlay lanes; CPU field
-    // from this frame's provider grid — no cross-frame cache).
+    // from this frame's provider grid or GPU target — no cross-frame cache).
+    this.invalidateContactAODepthNormal()
     this.contactAOPreviewActive = false
     this.contactAOContext = { document, poseOverrides, sample: lightSample }
     this.refreshContactAO()
@@ -7017,6 +7669,8 @@ export class DocumentScene {
     this.seededDepthProvider = null
     this.seededDepthTarget?.dispose()
     this.seededDepthTarget = null
+    this.contactAODepthTargets?.dispose()
+    this.contactAODepthTargets = null
     this.seededPreviewActive = false
     this.seededPreviewConfig = null
     // R09 wiring: contact-AO field texture + context owned here.

@@ -40,8 +40,10 @@ import { setNodeLocalTransform, setNodeLocalTransformEdit } from './partTransfor
 import type { AnimationClip } from '../editor/animationTypes'
 import type { TypedLightRecord } from '../editor/typedLights'
 import {
+  ContactAODepthNormalTarget,
   DocumentScene,
   SeededParticleDepthTarget,
+  contactAOCameraParamsFromThree,
   TextureCache,
   coalesceFaceSpans,
   collectOutlineSegments,
@@ -61,7 +63,18 @@ import {
   textureStorageKey,
   type PartObject,
 } from './sceneObjects'
-import { depth01FromMeters } from './contactAO'
+import {
+  CONTACT_AO_CONTACT_READBACK_UNAVAILABLE,
+  CONTACT_AO_DEPTH_UNAVAILABLE,
+  CONTACT_AO_EMPTY_DEPTH,
+  CONTACT_AO_SOURCE_UNAVAILABLE,
+  DEFAULT_CONTACT_AO,
+  computeContactAOField,
+  contactAOScreenAOMirror,
+  contactAOEncodeNormal,
+  depth01FromMeters,
+  resolveContactAO,
+} from './contactAO'
 import {
   SEEDED_PARTICLE_DEPTH_GLSL,
   SEEDED_PARTICLE_GLSL,
@@ -72,6 +85,7 @@ import {
   resolveLightingRig,
   restGrainCellFromLocal,
   restTransformNormalMatrix,
+  type DitheredLightingState,
 } from './ditheredLighting'
 import { isPointOccluded } from './shapeVisibility'
 import { paintSampleFromHit } from './paintInteraction'
@@ -6666,5 +6680,398 @@ describe('R10 half-res opaque depth target (3.23, headless)', () => {
     } finally {
       scene.dispose()
     }
+  })
+})
+
+describe('contact AO half-res GPU depth/normal target (3.26)', () => {
+  const W = 8
+  const H = 6
+  const near = 0.1
+  const far = 100
+  const cameraParams = {
+    nearMeters: near,
+    farMeters: far,
+    projection: 'orthographic' as const,
+    orthoPixelsPerMeter: 32,
+    principalPointX: (W - 1) / 2,
+    principalPointY: (H - 1) / 2,
+  }
+  const resolved = {
+    ...DEFAULT_CONTACT_AO,
+    radiusMeters: 0.08,
+    contactRadiusMeters: 0.08,
+  }
+
+  function contactDocument() {
+    return createProject({
+      parts: [boxPart()],
+      presentation: {
+        contactAO: { radiusMeters: 0.08, contactRadiusMeters: 0.08 },
+      },
+    })
+  }
+
+  function contactCamera(): THREE.PerspectiveCamera {
+    const camera = new THREE.PerspectiveCamera(45, 800 / 600, near, far)
+    camera.position.set(0, 0, 10)
+    camera.lookAt(0, 0, 0)
+    camera.updateMatrixWorld(true)
+    camera.updateProjectionMatrix()
+    return camera
+  }
+
+  function lightingOf(scene: DocumentScene): DitheredLightingState {
+    return (scene as unknown as { lighting: DitheredLightingState }).lighting
+  }
+
+  function gpuContactRenderer() {
+    let current: THREE.WebGLRenderTarget | null = null
+    let clearColor = new THREE.Color(0, 0, 0)
+    let clearAlpha = 1
+    const calls: Array<{
+      target: THREE.WebGLRenderTarget | null
+      clearColor: [number, number, number] | null
+      overrideMaterial: THREE.Material | null
+      visible: string[]
+    }> = []
+    const renderer = {
+      autoClear: true,
+      getRenderTarget: () => current,
+      setRenderTarget: (target: THREE.WebGLRenderTarget | null) => {
+        current = target
+      },
+      getClearColor: (target: THREE.Color) => target.copy(clearColor),
+      getClearAlpha: () => clearAlpha,
+      setClearColor: (color: THREE.ColorRepresentation, alpha = 1) => {
+        clearColor = new THREE.Color(color)
+        clearAlpha = alpha
+      },
+      clear: vi.fn(() => {
+        calls.push({
+          target: current,
+          clearColor: [clearColor.r, clearColor.g, clearColor.b],
+          overrideMaterial: null,
+          visible: [],
+        })
+      }),
+      render: (scene: THREE.Scene, _camera: THREE.Camera) => {
+        const visible: string[] = []
+        scene.traverse((object) => {
+          if (object.visible && object.name.length > 0) visible.push(object.name)
+        })
+        const last = calls[calls.length - 1]
+        if (last !== undefined) {
+          last.overrideMaterial = scene.overrideMaterial
+          last.visible = visible
+        } else {
+          calls.push({
+            target: current,
+            clearColor: null,
+            overrideMaterial: scene.overrideMaterial,
+            visible,
+          })
+        }
+      },
+    }
+    return { renderer, calls, currentTarget: () => current }
+  }
+
+  // Top-left linear meters + view-forward normals -> GL bottom-up GPU buffers.
+  function encodeGpuBuffers(depthTop: Float64Array, normalsTop?: Float32Array) {
+    const raw = new Float64Array(W * H).fill(1)
+    const encoded =
+      normalsTop !== undefined && normalsTop.length >= W * H * 3
+        ? new Float32Array(W * H * 3)
+        : undefined
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const src = y * W + x
+        const dst = (H - 1 - y) * W + x
+        const d = depthTop[src] ?? Number.NaN
+        raw[dst] =
+          Number.isFinite(d) && d >= 0
+            ? depth01FromMeters(d, near, far, 'orthographic')
+            : 1
+        if (encoded !== undefined && normalsTop !== undefined) {
+          const packed = contactAOEncodeNormal(
+            normalsTop[src * 3]!,
+            normalsTop[src * 3 + 1]!,
+            normalsTop[src * 3 + 2]!,
+          )
+          encoded[dst * 3] = packed[0]
+          encoded[dst * 3 + 1] = packed[1]
+          encoded[dst * 3 + 2] = packed[2]
+        }
+      }
+    }
+    return { raw, encoded }
+  }
+
+  function flipBottomUp(factors: Float32Array): Float32Array {
+    const out = new Float32Array(factors.length)
+    for (let y = 0; y < H; y++) {
+      out.set(factors.subarray((H - 1 - y) * W, (H - y) * W), y * W)
+    }
+    return out
+  }
+
+  function flatGrooveBuffers() {
+    const depth = new Float64Array(W * H).fill(2)
+    const normals = new Float32Array(W * H * 3)
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        depth[y * W + x] = 2 - 0.06 * Math.min(Math.abs(y - 2), 3)
+        normals[(y * W + x) * 3 + 2] = -1
+      }
+    }
+    return encodeGpuBuffers(depth, normals)
+  }
+
+  it('creates NearestFilter half-res depth+normal targets and disposes on resize', () => {
+    const target = new ContactAODepthNormalTarget()
+    expect(target.state()).toMatchObject({
+      created: false,
+      valid: false,
+      resolutionScale: 0.5,
+      gpuWalkEnabled: false,
+    })
+    expect(target.resize(800, 600)).toBe(true)
+    expect([target.state().width, target.state().height]).toEqual([400, 300])
+    expect(target.depthRenderTarget!.texture.minFilter).toBe(THREE.NearestFilter)
+    expect(target.depthRenderTarget!.texture.magFilter).toBe(THREE.NearestFilter)
+    expect(target.depthRenderTarget!.texture.type).toBe(THREE.HalfFloatType)
+    expect(target.normalRenderTarget!.texture.minFilter).toBe(THREE.NearestFilter)
+    expect(target.normalRenderTarget!.texture.magFilter).toBe(THREE.NearestFilter)
+    expect(target.depthTexture).not.toBeNull()
+    expect(target.depthTexture!.format).toBe(THREE.DepthFormat)
+    expect(target.depthTexture!.type).toBe(THREE.UnsignedIntType)
+    expect(target.depthTexture!.minFilter).toBe(THREE.NearestFilter)
+    expect(target.depthTexture!.magFilter).toBe(THREE.NearestFilter)
+    expect(target.state()).toMatchObject({
+      created: true,
+      valid: false,
+      depthMinFilter: THREE.NearestFilter,
+      normalMinFilter: THREE.NearestFilter,
+      hasDepthTexture: true,
+    })
+
+    const depthDispose = vi.spyOn(target.depthRenderTarget!, 'dispose')
+    const normalDispose = vi.spyOn(target.normalRenderTarget!, 'dispose')
+    expect(target.resize(800, 600)).toBe(false)
+    expect(depthDispose).not.toHaveBeenCalled()
+    expect(target.resize(400, 300)).toBe(true)
+    expect(depthDispose).toHaveBeenCalledTimes(1)
+    expect(normalDispose).toHaveBeenCalledTimes(1)
+    expect([target.state().width, target.state().height]).toEqual([200, 150])
+    target.dispose()
+    expect(target.state().created).toBe(false)
+    expect(target.state().valid).toBe(false)
+  })
+
+  it('renders linear depth + encoded normals with default clear and excludes helpers', () => {
+    const target = new ContactAODepthNormalTarget()
+    const { renderer, calls, currentTarget } = gpuContactRenderer()
+    const scene = new THREE.Scene()
+    const opaque = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())
+    opaque.name = 'opaque'
+    const transparent = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshBasicMaterial({ transparent: true }),
+    )
+    transparent.name = 'transparent'
+    const noDepth = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshBasicMaterial({ depthWrite: false }),
+    )
+    noDepth.name = 'no-depth'
+    const sky = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial())
+    sky.name = 'sky'
+    sky.userData.contactAODepthExclude = true
+    const guides = new THREE.Group()
+    guides.name = 'guides'
+    const outline = new THREE.Group()
+    outline.name = 'outline'
+    const particles = new THREE.Group()
+    particles.name = 'particles'
+    scene.add(opaque, transparent, noDepth, sky, guides, outline, particles)
+    const camera = contactCamera()
+
+    try {
+      expect(
+        target.render(renderer, scene, camera, {
+          frameKey: 'frame-1',
+          width: 800,
+          height: 600,
+          excludeRoots: [guides, outline, particles],
+        }),
+      ).toBe(true)
+      expect(calls).toHaveLength(2)
+      expect(calls[0]!.target).toBe(target.depthRenderTarget)
+      expect(calls[1]!.target).toBe(target.normalRenderTarget)
+      expect(calls[0]!.clearColor).toEqual([CONTACT_AO_EMPTY_DEPTH, 0, 0])
+      expect(calls[1]!.clearColor![0]).toBeCloseTo(0.5, 6)
+      expect(calls[1]!.clearColor![1]).toBeCloseTo(0.5, 6)
+      expect(calls[1]!.clearColor![2]).toBe(0)
+      expect(calls[0]!.visible).toEqual(['opaque'])
+      expect(calls[1]!.visible).toEqual(['opaque'])
+      expect(calls[0]!.overrideMaterial).not.toBe(calls[1]!.overrideMaterial)
+      expect(currentTarget()).toBeNull()
+      expect(renderer.autoClear).toBe(true)
+      expect(scene.overrideMaterial).toBeNull()
+      expect(transparent.visible).toBe(true)
+      expect(noDepth.visible).toBe(true)
+      expect(sky.visible).toBe(true)
+      expect(target.state()).toMatchObject({
+        valid: true,
+        frameKey: 'frame-1',
+        renderCount: 1,
+        width: 400,
+        height: 300,
+        gpuWalkEnabled: true,
+        syntheticLoaded: false,
+      })
+      // Camera unprojection matches the target resolution (half-res focal).
+      const params = contactAOCameraParamsFromThree(camera, 400, 300)
+      expect(params.projection).toBe('perspective')
+      expect(params.focalPixelsY).toBeCloseTo(target.state().cameraParams!.focalPixelsY!, 6)
+    } finally {
+      target.dispose()
+    }
+  })
+
+  it('matches CPU↔GLSL field parity on synthetic buffers and gates GPU walk without double darkening', () => {
+    const scene = new DocumentScene()
+    const target = new ContactAODepthNormalTarget()
+    try {
+      scene.sync(contactDocument())
+      scene.setContactAOCamera(contactCamera())
+      const { raw, encoded } = flatGrooveBuffers()
+      target.setSyntheticDepthNormal(raw, encoded, W, H, cameraParams)
+      scene.attachContactAODepthNormalTarget(target)
+
+      const gridSample = target.gridSample()!
+      const cpu = computeContactAOField(gridSample.grid, resolved, cameraParams)
+      const gpu = flipBottomUp(
+        contactAOScreenAOMirror({
+          ...cameraParams,
+          rawDepth01: raw,
+          encodedNormals: encoded,
+          width: W,
+          height: H,
+          resolved,
+        }).factors,
+      )
+      expect(Array.from(scene.contactAOFieldFactors()!)).toEqual(Array.from(cpu.factors))
+      expect(cpu.factors[2 * W + 4]!).toBeLessThan(0.95)
+      for (let i = 0; i < cpu.factors.length; i++) {
+        expect(gpu[i]).toBeCloseTo(cpu.factors[i]!, 5)
+      }
+      expect(scene.contactAOPlan()?.tier).toBe('contact-ao-half-res')
+
+      // Default GPU walk state (inactive): CPU field path owns screen AO.
+      const lighting = lightingOf(scene)
+      expect(lighting.uContactAOGpuActive.value).toBe(0)
+      expect(lighting.uContactAOFieldTex.value).not.toBeNull()
+
+      // Enable the compile-able GPU walk: CPU field is cleared (one screen factor).
+      target.setSyntheticDepthNormal(raw, encoded, W, H, cameraParams, true)
+      scene.attachContactAODepthNormalTarget(target)
+      expect(lighting.uContactAOGpuActive.value).toBe(1)
+      expect(lighting.uContactAOFieldTex.value).toBeNull()
+      expect(lighting.uContactAOFieldSize.value.toArray()).toEqual([0, 0])
+      expect(lighting.uContactAODepthTex.value).toBe(target.linearDepthTexture)
+      expect(lighting.uContactAONormalTex.value).toBe(target.normalTexture)
+      expect(lighting.uContactAOGpuSize.value.toArray()).toEqual([W, H])
+      scene.setContactAOViewportSize(800, 600)
+      expect(lighting.uContactAOViewportSize.value.toArray()).toEqual([800, 600])
+      expect(scene.contactAOFieldFactors()).toBeNull()
+      // Z-negation bridge stays intact: flat grid + canonical directional ~ 1
+      // (three-view +Z toward viewer negated to library view-forward).
+      const flatDepth = new Float64Array(W * H).fill(2)
+      const flatNormals = new Float32Array(W * H * 3)
+      for (let i = 0; i < W * H; i++) flatNormals[i * 3 + 2] = -1
+      const flat = encodeGpuBuffers(flatDepth, flatNormals)
+      target.setSyntheticDepthNormal(flat.raw, flat.encoded, W, H, cameraParams, true)
+      scene.attachContactAODepthNormalTarget(target)
+      expect(lighting.uContactAODirectionalContact.value).toBeCloseTo(1, 2)
+
+      // Default clear / all-empty rawDepth01 (1) -> factor exactly 1 on both paths.
+      const empty = new Float64Array(W * H).fill(1)
+      target.setSyntheticDepthNormal(empty, encoded, W, H, cameraParams, true)
+      scene.attachContactAODepthNormalTarget(target)
+      expect(Array.from(target.gridSample()!.grid.depthMeters).every((d) => Number.isNaN(d))).toBe(true)
+      for (const f of Array.from(scene.contactAOFieldFactors() ?? [])) expect(f).toBe(1)
+      for (const f of contactAOScreenAOMirror({
+        ...cameraParams,
+        rawDepth01: empty,
+        encodedNormals: encoded,
+        width: W,
+        height: H,
+        resolved,
+      }).factors) {
+        expect(f).toBe(1)
+      }
+    } finally {
+      target.dispose()
+      scene.dispose()
+    }
+  })
+
+  it('invalidates per sampled frame including reverse seeks and named fallbacks', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = contactDocument()
+      scene.sync(document)
+      scene.setContactAOCamera(contactCamera())
+      const { renderer, calls } = gpuContactRenderer()
+      const hostScene = new THREE.Scene()
+      hostScene.add(scene.root)
+      const lighting = lightingOf(scene)
+
+      expect(
+        scene.renderContactAODepthNormal(renderer, hostScene, contactCamera(), 'f-1', 800, 600),
+      ).toBe(true)
+      const target = scene.contactAODepthNormalTarget()!
+      const s1 = target.state()
+      expect(s1.frameKey).toBe('f-1')
+      expect(s1.renderCount).toBe(1)
+      expect(s1.invalidationCount).toBeGreaterThan(0)
+      expect(lighting.uContactAOGpuActive.value).toBe(1)
+      expect(scene.contactAOPlan()?.tier).toBe('contact-ao-half-res')
+      // Real GPU render without CPU readback: named diagnostic, contact = 1.
+      expect(scene.contactAODiagnostics()).toContain(CONTACT_AO_CONTACT_READBACK_UNAVAILABLE)
+      expect(lighting.uContactAODirectionalContact.value).toBe(1)
+
+      expect(
+        scene.renderContactAODepthNormal(renderer, hostScene, contactCamera(), 'f-0', 800, 600),
+      ).toBe(true)
+      const s2 = target.state()
+      expect(s2.frameKey).toBe('f-0')
+      expect(s2.invalidationCount).toBe(s1.invalidationCount + 1)
+      expect(s2.renderCount).toBe(2)
+
+      expect(
+        scene.renderContactAODepthNormal(renderer, hostScene, contactCamera(), 'f-1', 800, 600),
+      ).toBe(true)
+      const s3 = target.state()
+      expect(s3.frameKey).toBe('f-1')
+      expect(s3.invalidationCount).toBe(s2.invalidationCount + 1)
+      expect(calls).toHaveLength(6)
+
+      // A subsequent sync (seek/pose change) invalidates and restores named fallback.
+      scene.sync(document)
+      expect(target.state().valid).toBe(false)
+      expect(target.state().frameKey).toBeNull()
+      expect(target.state().gpuWalkEnabled).toBe(false)
+      expect(lighting.uContactAOGpuActive.value).toBe(0)
+      expect(lighting.uContactAOActive.value).toBe(0)
+      expect(scene.contactAOPlan()?.tier).toBe('contact-ao-unavailable')
+      expect(scene.contactAODiagnostics()).toContain(CONTACT_AO_DEPTH_UNAVAILABLE)
+      expect(scene.contactAODiagnostics()).toContain(CONTACT_AO_SOURCE_UNAVAILABLE)
+      expect(resolveContactAO(null).plan).toBeNull()
+    } finally {
+      scene.dispose()
+    }
+    expect(scene.contactAODepthNormalTarget()).toBeNull()
   })
 })

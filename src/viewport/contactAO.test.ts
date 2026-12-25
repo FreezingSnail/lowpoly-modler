@@ -6,6 +6,7 @@ import {
   CONTACT_AO_CAMERA_INVALID,
   CONTACT_AO_CENTER_EMPTY,
   CONTACT_AO_DEPTH_UNAVAILABLE,
+  CONTACT_AO_EMPTY_DEPTH,
   CONTACT_AO_GRID_INVALID,
   CONTACT_AO_LIGHT_AZIMUTH_DEGENERATE,
   CONTACT_AO_NORMALS_UNAVAILABLE,
@@ -22,8 +23,15 @@ import {
   computeContactAOField,
   computeContactAOPixel,
   computeContactShadowField,
+  contactAOCliffRejectingUpsample,
+  contactAODecodeNormal,
+  contactAOEncodeNormal,
+  contactAOGridFromGpuBuffers,
+  contactAOHalfResolution,
   contactAOParamsUniformA,
   contactAOParamsUniformB,
+  contactAOScreenAOMirror,
+  contactAOShaderBudget,
   contactAOSummary,
   contactAOMaterialOverridesFromOverlay,
   contactShadowPixel,
@@ -897,5 +905,274 @@ describe('applyContactAOToTypedGlsl (typed-loop insertion)', () => {
     const rejected = applyContactAOToTypedGlsl(broken)
     expect(rejected.applied).toBe(false)
     expect(rejected.glsl).toBe(broken)
+  })
+})
+
+describe('half-res GPU depth/normal target helpers + GLSL mirror parity (3.26)', () => {
+  const w = 8
+  const h = 6
+  const near = 0.1
+  const far = 100
+  const camera: ContactAOCameraParams = {
+    nearMeters: near,
+    farMeters: far,
+    projection: 'perspective',
+    focalPixelsY: 100,
+    principalPointX: (w - 1) / 2,
+    principalPointY: (h - 1) / 2,
+  }
+  const resolved: ResolvedContactAO = {
+    ...DEFAULT_CONTACT_AO,
+    radiusMeters: 0.08,
+    contactRadiusMeters: 0.08,
+  }
+
+  // GL bottom-up raw depth01 + n*0.5+0.5 normal buffers from top-left arrays.
+  const encodeGpuBuffers = (
+    depthTop: Float64Array,
+    normalsTop?: Float32Array,
+  ): { readonly raw: Float64Array; readonly encoded?: Float32Array } => {
+    const raw = new Float64Array(w * h).fill(1)
+    const encoded =
+      normalsTop !== undefined && normalsTop.length >= w * h * 3
+        ? new Float32Array(w * h * 3)
+        : undefined
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const src = y * w + x
+        const dst = (h - 1 - y) * w + x
+        const d = depthTop[src] ?? Number.NaN
+        raw[dst] =
+          Number.isFinite(d) && d >= 0
+            ? depth01FromMeters(d, near, far, 'perspective')
+            : 1
+        if (encoded !== undefined && normalsTop !== undefined) {
+          const packed = contactAOEncodeNormal(
+            normalsTop[src * 3]!,
+            normalsTop[src * 3 + 1]!,
+            normalsTop[src * 3 + 2]!,
+          )
+          encoded[dst * 3] = packed[0]
+          encoded[dst * 3 + 1] = packed[1]
+          encoded[dst * 3 + 2] = packed[2]
+        }
+      }
+    }
+    return { raw, encoded }
+  }
+
+  const flipBottomUp = (factors: Float32Array): Float32Array => {
+    const out = new Float32Array(factors.length)
+    for (let y = 0; y < h; y++) {
+      out.set(factors.subarray((h - 1 - y) * w, (h - y) * w), y * w)
+    }
+    return out
+  }
+
+  it('sizes half-res targets by ceiling scale and encodes/decodes view-forward normals', () => {
+    expect(CONTACT_AO_EMPTY_DEPTH).toBe(-1)
+    expect(contactAOHalfResolution(801, 501)).toEqual({ width: 401, height: 251 })
+    expect(contactAOHalfResolution(800, 600)).toEqual({ width: 400, height: 300 })
+    expect(contactAOHalfResolution(800, 600, 0.05)).toEqual({ width: 80, height: 60 })
+    expect(contactAOHalfResolution(0, 0, 2)).toEqual({ width: 1, height: 1 })
+
+    expect(contactAOEncodeNormal(0, 0, -1)).toEqual([0.5, 0.5, 0])
+    expect(contactAODecodeNormal(0.5, 0.5, 0, false)).toEqual([0, 0, -1])
+    // Byte quantization of an UnsignedByte normal target stays close to facing.
+    const decoded = contactAODecodeNormal(0.5, 0.5, 0)
+    expect(decoded[2]).toBeCloseTo(-1, 4)
+    // Backface normal (z > 0) negates deterministically.
+    const backface = contactAODecodeNormal(0.5, 0.5, 1, false)
+    expect(backface[0]).toBeCloseTo(0, 6)
+    expect(backface[1]).toBeCloseTo(0, 6)
+    expect(backface[2]).toBeCloseTo(-1, 6)
+    // Zero / short vector falls back to camera-facing normal.
+    expect(contactAODecodeNormal(0.5, 0.5, 0.5, false)).toEqual([0, 0, -1])
+  })
+
+  it('matches CPU computeContactAOField on synthetic depth+normal GPU buffers (default 8x4)', () => {
+    const depth = new Float64Array(w * h).fill(2)
+    const normals = new Float32Array(w * h * 3)
+    for (let i = 0; i < w * h; i++) {
+      normals[i * 3 + 2] = -1
+    }
+    // Open plane: every factor is exactly 1 on both paths.
+    const open = encodeGpuBuffers(depth, normals)
+    const openGrid = contactAOGridFromGpuBuffers(open.raw, open.encoded, w, h, camera)
+    const openCpu = computeContactAOField(openGrid, resolved, camera)
+    const openGpu = contactAOScreenAOMirror({
+      ...camera,
+      rawDepth01: open.raw,
+      encodedNormals: open.encoded,
+      width: w,
+      height: h,
+      resolved,
+    })
+    expect([...openCpu.factors]).toEqual(new Array(w * h).fill(1))
+    for (const a of flipBottomUp(openGpu.factors)) expect(a).toBeCloseTo(1, 6)
+
+    // Smooth concave groove (0.06 m per pixel < cliff allowance): crevice darkens.
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        depth[y * w + x] = 2 - 0.06 * Math.min(Math.abs(y - 2), 3)
+      }
+    }
+    const crevice = encodeGpuBuffers(depth, normals)
+    const creviceGrid = contactAOGridFromGpuBuffers(
+      crevice.raw,
+      crevice.encoded,
+      w,
+      h,
+      camera,
+    )
+    const cpu = computeContactAOField(creviceGrid, resolved, camera)
+    const gpu = flipBottomUp(
+      contactAOScreenAOMirror({
+        ...camera,
+        rawDepth01: crevice.raw,
+        encodedNormals: crevice.encoded,
+        width: w,
+        height: h,
+        resolved,
+      }).factors,
+    )
+    expect(cpu.factors[2 * w + 4]!).toBeLessThan(0.95)
+    expect(cpu.factors[2 * w + 4]!).toBeGreaterThan(0)
+    for (let i = 0; i < cpu.factors.length; i++) {
+      expect(gpu[i]).toBeCloseTo(cpu.factors[i]!, 5)
+    }
+  })
+
+  it('preserves the silhouette cliff rule and facing-normal fallback on both paths', () => {
+    const depth = new Float64Array(w * h).fill(2)
+    for (let y = 0; y < h; y++) {
+      for (let x = 4; x < w; x++) depth[y * w + x] = 7
+    }
+    const normals = new Float32Array(w * h * 3)
+    for (let i = 0; i < w * h; i++) normals[i * 3 + 2] = -1
+    const cliff = encodeGpuBuffers(depth, normals)
+    const cpu = computeContactAOField(
+      contactAOGridFromGpuBuffers(cliff.raw, cliff.encoded, w, h, camera),
+      resolved,
+      camera,
+    )
+    const gpu = flipBottomUp(
+      contactAOScreenAOMirror({
+        ...camera,
+        rawDepth01: cliff.raw,
+        encodedNormals: cliff.encoded,
+        width: w,
+        height: h,
+        resolved,
+      }).factors,
+    )
+    // No halo on the shallow side adjacent to the 5 m depth cliff.
+    expect(cpu.factors[2 * w + 3]).toBe(1)
+    expect(gpu[2 * w + 3]).toBeCloseTo(1, 6)
+    for (let i = 0; i < cpu.factors.length; i++) {
+      expect(gpu[i]).toBeCloseTo(cpu.factors[i]!, 5)
+    }
+
+    // Missing normal target -> facing-normal fallback (diagnosed on CPU).
+    const noNormals = encodeGpuBuffers(new Float64Array(w * h).fill(2))
+    const fallbackGrid = contactAOGridFromGpuBuffers(
+      noNormals.raw,
+      noNormals.encoded,
+      w,
+      h,
+      camera,
+    )
+    expect(fallbackGrid.normalsViewForward).toBeUndefined()
+    expect(
+      computeContactAOField(fallbackGrid, resolved, camera).diagnostics,
+    ).toContain(CONTACT_AO_NORMALS_UNAVAILABLE)
+    // Empty raw depth (1) linearizes to NaN -> factor exactly 1.
+    const empty = new Float64Array(w * h).fill(1)
+    for (const f of contactAOScreenAOMirror({
+      ...camera,
+      rawDepth01: empty,
+      width: w,
+      height: h,
+      resolved,
+    }).factors) {
+      expect(f).toBe(1)
+    }
+  })
+
+  it('cliff-rejecting upsample never bleeds AO across a silhouette', () => {
+    const halfW = 4
+    const halfH = 3
+    const targetW = 8
+    const targetH = 6
+    const factors = new Float32Array(halfW * halfH)
+    const depth = new Float64Array(halfW * halfH).fill(2)
+    for (let y = 0; y < halfH; y++) {
+      for (let x = 0; x < halfW; x++) {
+        factors[y * halfW + x] = x < 2 ? 1 : 0.4
+        if (x >= 2) depth[y * halfW + x] = 7
+      }
+    }
+    const up = contactAOCliffRejectingUpsample({
+      factors,
+      depthMeters: depth,
+      width: halfW,
+      height: halfH,
+      targetWidth: targetW,
+      targetHeight: targetH,
+      camera: { ...camera, principalPointX: (targetW - 1) / 2, principalPointY: (targetH - 1) / 2 },
+      resolved,
+    })
+    // Shallow side stays exactly 1 (no dark bleed from the cliff neighbor).
+    for (let y = 0; y < targetH; y++) {
+      for (let x = 0; x < 4; x++) expect(up[y * targetW + x]).toBe(1)
+      for (let x = 4; x < targetW; x++) expect(up[y * targetW + x]).toBeCloseTo(0.4, 5)
+    }
+    // With no depth cliff, bilinear weights do blend across the boundary.
+    const safe = contactAOCliffRejectingUpsample({
+      factors,
+      depthMeters: new Float64Array(halfW * halfH).fill(2),
+      width: halfW,
+      height: halfH,
+      targetWidth: targetW,
+      targetHeight: targetH,
+      camera: { ...camera, principalPointX: (targetW - 1) / 2, principalPointY: (targetH - 1) / 2 },
+      resolved,
+    })
+    expect(safe.some((v) => v > 0.4 && v < 1)).toBe(true)
+  })
+
+  it('pins the compile-able GLSL walk, top-left UV rule and single-application min', () => {
+    expect(contactAOShaderBudget()).toEqual({
+      uniformVectors: 6,
+      samplers: 3,
+      maxDirections: 16,
+      maxSteps: 8,
+    })
+    expect(CONTACT_AO_GLSL).toContain('vec2 texUv = vec2(uv.x, 1.0 - uv.y);')
+    expect(CONTACT_AO_GLSL).toContain('float contactAOScreenAO(')
+    expect(CONTACT_AO_GLSL).toContain('for (int dirIndex = 0; dirIndex < 8; dirIndex++)')
+    expect(CONTACT_AO_GLSL).toContain('for (int step = 1; step <= 4; step++)')
+    expect(CONTACT_AO_GLSL).toContain('floor(centerPixel + dir * distPx + 0.5)')
+    expect(CONTACT_AO_GLSL).toContain('abs(sampleDepth - prevDepth) > allowance')
+    expect(CONTACT_AO_GLSL).toContain('sqrt(max(0.0, 1.0 - adjusted * adjusted))')
+    expect(CONTACT_AO_GLSL).toContain('mix(1.0, raw, clamp(aoStrength, 0.0, 1.0))')
+    expect(CONTACT_AO_GLSL).toContain('min(screenApplied, bakedApplied)')
+    expect(CONTACT_AO_GLSL).not.toContain('screenApplied * bakedApplied')
+    // F1 per-source gating and min-not-product stay intact with GPU screen factors.
+    expect(composeAmbientOcclusionFactor(0.6, 0.6, resolved)).toBeCloseTo(0.6, 6)
+    expect(
+      composeAmbientOcclusionFactor(0.1, 0.6, {
+        ...resolved,
+        screenEnabled: false,
+        bakeEnabled: true,
+      }),
+    ).toBeCloseTo(0.6, 6)
+    expect(
+      composeAmbientOcclusionFactor(0.6, 0.1, {
+        ...resolved,
+        screenEnabled: true,
+        bakeEnabled: false,
+      }),
+    ).toBeCloseTo(0.6, 6)
   })
 })

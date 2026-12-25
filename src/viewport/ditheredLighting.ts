@@ -84,19 +84,22 @@
  * conversion. Absent local fog leaves the final colour expression
  * and alpha verbatim (uniforms/GLSL always compiled in, R06 pattern).
  *
- * Contact shadows / ambient occlusion (R09, opt-in, 3.25 wiring):
+ * Contact shadows / ambient occlusion (R09, opt-in, 3.25 wiring;
+ * 3.26 half-res GPU depth/normal path):
  * when a contact/AO plan is resolved into the rig
  * (`uContactAOActive`; `contactAO.ts`), the composed ambient factor
- * (screen CPU field texture composed with the baked alias by
- * minimum, per-source enable flags) multiplies the ambient term
- * only — in both the legacy `litVec` and the cinematic irradiance —
- * and per-slot contact factors multiply each affected light's
- * diffuse term only (typed loop via the anchored transform, legacy
- * points, one directional scalar). Emissive and specular stay
- * verbatim. The screen walk itself is CPU-per-frame (host field
- * texture, `NearestFilter`); there is no GPU-walk parity claim
- * until the half-res depth/normal target lands (evidence 3.25).
- * Absent plan leaves every term exactly as before.
+ * (screen factor composed with the baked alias by minimum,
+ * per-source enable flags) multiplies the ambient term only — in
+ * both the legacy `litVec` and the cinematic irradiance — and
+ * per-slot contact factors multiply each affected light's diffuse
+ * term only (typed loop via the anchored transform, legacy points,
+ * one directional scalar). Emissive and specular stay verbatim.
+ * `uContactAOGpuActive` selects the compile-able CONTACT_AO_GLSL
+ * `contactAOScreenAO` walk over host-owned half-res depth/normal
+ * targets (nearest texel reads, top-left UV); otherwise the default
+ * CPU field texture (`NearestFilter`) is sampled — exactly one
+ * screen factor feeds the composition, never both (no double
+ * darkening). Absent plan leaves every term exactly as before.
  *
  * Grain pitch (D03): the lattice spacing adapts to the rendered size of one
  * logical pixel so the saved `cellPx` targets that many logical pixels at
@@ -195,6 +198,7 @@ import {
   type SeededParticlesConfig,
 } from './seededParticles'
 import {
+  CONTACT_AO_EMPTY_DEPTH,
   CONTACT_AO_GLSL,
   DEFAULT_CONTACT_AO,
   applyContactAOToTypedGlsl,
@@ -232,11 +236,12 @@ export function ditheredLightingSeededParticleUniformVectors(): number {
 
 /**
  * R09 wiring shader-budget fold-in: the contact/AO uniform cost
- * (2 vectors per `contactAOShaderBudget`, plus the per-slot contact
+ * (`contactAOShaderBudget` — 6 vectors incl. 3.26 half-res target
+ * uniforms, plus the per-slot contact
  * factor arrays declared beside the R08 spot-shadow uniforms) folded
  * into this host. There is still no central host uniform-ceiling
  * validator to fold into (same status as the R06/R07/R10 budgets —
- * see evidence 3.25); this export is the folded-in accounting surface
+ * see evidence 3.25/3.26); this export is the folded-in accounting surface
  * tests pin against `contactAOShaderBudget()`.
  */
 export function ditheredLightingContactAOUniformVectors(): number {
@@ -1422,8 +1427,11 @@ export interface DitheredLightingState {
    * (aoStrength, ambientStrength, edgeTolerance, edgeSlope) — see
    * `contactAOParamsUniformA/B`. The screen factor field is a
    * host-bound half-res `NearestFilter` texture (CPU field per
-   * frame, R09 wiring pin — no GPU walk claim): `uContactAOFieldSize`
-   * is its texel size, `uContactAOViewportSize` the device-pixel
+   * frame by default; 3.26 adds the opt-in half-res GPU depth/normal
+   * walk — `uContactAOGpuActive` 0 = CPU field texture, 1 =
+   * compile-able `contactAOScreenAO`, never both (no double
+   * darkening)): `uContactAOFieldSize` is its texel size,
+   * `uContactAOViewportSize` the device-pixel
    * viewport the shader divides `gl_FragCoord` by. Per-slot contact
    * factors are host-computed aggregates (typed locals, legacy
    * points, one directional scalar); per-material enable/weights are
@@ -1437,6 +1445,17 @@ export interface DitheredLightingState {
   readonly uContactAOFieldTex: { value: THREE.Texture | null }
   readonly uContactAOFieldSize: { value: THREE.Vector2 }
   readonly uContactAOViewportSize: { value: THREE.Vector2 }
+  readonly uContactAOGpuActive: { value: number }
+  readonly uContactAODepthTex: { value: THREE.Texture | null }
+  readonly uContactAONormalTex: { value: THREE.Texture | null }
+  /** Half-res target size (top-left bufferSize for `contactAOScreenAO`). */
+  readonly uContactAOGpuSize: { value: THREE.Vector2 }
+  /** Half-res texel size `(1/width, 1/height)`. */
+  readonly uContactAOGpuTexelSize: { value: THREE.Vector2 }
+  /** `(principalPointX, principalPointY, focalPixelsY, orthoPixelsPerMeter)`. */
+  readonly uContactAOGpuCameraA: { value: THREE.Vector4 }
+  /** `(orthographic, nearMeters, farMeters, 0)`. */
+  readonly uContactAOGpuCameraB: { value: THREE.Vector4 }
   readonly uContactAOBakedFactor: { value: number }
   readonly uContactAOContactFactors: { value: number[] }
   readonly uContactAOPointContactFactors: { value: number[] }
@@ -1529,6 +1548,26 @@ export interface DitheredLightingState {
     height?: number,
   ): void
   /**
+   * 3.26: bind or clear the opt-in half-res GPU depth/normal target pair
+   * for the compile-able `contactAOScreenAO` walk (`NearestFilter` only).
+   * `null` (or either texture missing) sets `uContactAOGpuActive = 0`,
+   * restoring the CPU field path / named fallback. Camera numbers use
+   * the target's top-left pixel convention (same as the CPU grid).
+   */
+  setContactAOGpuTextures(buffers: {
+    readonly depthTexture: THREE.Texture | null
+    readonly normalTexture: THREE.Texture | null
+    readonly width: number
+    readonly height: number
+    readonly principalPointX?: number
+    readonly principalPointY?: number
+    readonly focalPixelsY?: number
+    readonly orthoPixelsPerMeter?: number
+    readonly orthographic?: boolean
+    readonly nearMeters?: number
+    readonly farMeters?: number
+  } | null): void
+  /**
    * R09: device-pixel viewport size the field is sampled against
    * (`gl_FragCoord` divisor); sanitized, 0 = no field sampling.
    */
@@ -1552,6 +1591,35 @@ export interface DitheredLightingState {
   /** Live typed directional ids in slot order (R03). */
   typedDirectionalLightIds(): string[]
 }
+
+/** 1x1 fallback samplers so the opt-in GPU target branch is never incomplete. */
+const CONTACT_AO_FALLBACK_DEPTH_TEXTURE = (() => {
+  const tex = new THREE.DataTexture(
+    new Float32Array([CONTACT_AO_EMPTY_DEPTH, CONTACT_AO_EMPTY_DEPTH, CONTACT_AO_EMPTY_DEPTH, CONTACT_AO_EMPTY_DEPTH]),
+    1,
+    1,
+    THREE.RGBAFormat,
+    THREE.FloatType,
+  )
+  tex.minFilter = THREE.NearestFilter
+  tex.magFilter = THREE.NearestFilter
+  tex.needsUpdate = true
+  return tex
+})()
+
+const CONTACT_AO_FALLBACK_NORMAL_TEXTURE = (() => {
+  // Encoded view-forward facing normal (0, 0, -1) -> (0.5, 0.5, 0).
+  const tex = new THREE.DataTexture(
+    new Uint8Array([128, 128, 0, 255]),
+    1,
+    1,
+    THREE.RGBAFormat,
+  )
+  tex.minFilter = THREE.NearestFilter
+  tex.magFilter = THREE.NearestFilter
+  tex.needsUpdate = true
+  return tex
+})()
 
 export function createDitheredLightingState(
   enabled = true,
@@ -1834,6 +1902,18 @@ export function createDitheredLightingState(
   const uContactAOFieldTex: { value: THREE.Texture | null } = { value: null }
   const uContactAOFieldSize = { value: new THREE.Vector2(0, 0) }
   const uContactAOViewportSize = { value: new THREE.Vector2(0, 0) }
+  // 3.26: half-res GPU depth/normal walk defaults inactive (CPU field path).
+  const uContactAOGpuActive = { value: 0 }
+  const uContactAODepthTex: { value: THREE.Texture | null } = {
+    value: CONTACT_AO_FALLBACK_DEPTH_TEXTURE,
+  }
+  const uContactAONormalTex: { value: THREE.Texture | null } = {
+    value: CONTACT_AO_FALLBACK_NORMAL_TEXTURE,
+  }
+  const uContactAOGpuSize = { value: new THREE.Vector2(0, 0) }
+  const uContactAOGpuTexelSize = { value: new THREE.Vector2(0, 0) }
+  const uContactAOGpuCameraA = { value: new THREE.Vector4(0, 0, 1, 1) }
+  const uContactAOGpuCameraB = { value: new THREE.Vector4(0, 0.1, 100, 0) }
   const uContactAOBakedFactor = { value: 1 }
   const uContactAOContactFactors: number[] = Array.from(
     { length: MAX_LOCAL_LIGHT_SLOTS },
@@ -2009,6 +2089,13 @@ export function createDitheredLightingState(
     uContactAOFieldTex,
     uContactAOFieldSize,
     uContactAOViewportSize,
+    uContactAOGpuActive,
+    uContactAODepthTex,
+    uContactAONormalTex,
+    uContactAOGpuSize,
+    uContactAOGpuTexelSize,
+    uContactAOGpuCameraA,
+    uContactAOGpuCameraB,
     uContactAOBakedFactor,
     uContactAOContactFactors: { value: uContactAOContactFactors },
     uContactAOPointContactFactors: { value: uContactAOPointContactFactors },
@@ -2367,6 +2454,43 @@ export function createDitheredLightingState(
         Number.isFinite(height) && height > 0 ? height : 0,
       )
     },
+    setContactAOGpuTextures(buffers): void {
+      const safe = (v: number, fallback: number): number =>
+        Number.isFinite(v) ? v : fallback
+      const active =
+        buffers !== null &&
+        buffers.depthTexture !== null &&
+        buffers.normalTexture !== null &&
+        Number.isFinite(buffers.width) &&
+        Number.isFinite(buffers.height) &&
+        buffers.width > 0 &&
+        buffers.height > 0
+      uContactAOGpuActive.value = active ? 1 : 0
+      uContactAODepthTex.value =
+        active && buffers !== null
+          ? buffers.depthTexture
+          : CONTACT_AO_FALLBACK_DEPTH_TEXTURE
+      uContactAONormalTex.value =
+        active && buffers !== null
+          ? buffers.normalTexture
+          : CONTACT_AO_FALLBACK_NORMAL_TEXTURE
+      const w = active && buffers !== null ? Math.floor(buffers.width) : 0
+      const h = active && buffers !== null ? Math.floor(buffers.height) : 0
+      uContactAOGpuSize.value.set(w, h)
+      uContactAOGpuTexelSize.value.set(w > 0 ? 1 / w : 0, h > 0 ? 1 / h : 0)
+      uContactAOGpuCameraA.value.set(
+        safe(buffers?.principalPointX ?? (w - 1) / 2, (w - 1) / 2),
+        safe(buffers?.principalPointY ?? (h - 1) / 2, (h - 1) / 2),
+        Math.max(1e-6, safe(buffers?.focalPixelsY ?? 1, 1)),
+        Math.max(1e-6, safe(buffers?.orthoPixelsPerMeter ?? 1, 1)),
+      )
+      uContactAOGpuCameraB.value.set(
+        buffers?.orthographic === true ? 1 : 0,
+        Math.max(1e-6, safe(buffers?.nearMeters ?? 0.1, 0.1)),
+        Math.max(1e-5, safe(buffers?.farMeters ?? 100, 100)),
+        0,
+      )
+    },
     setContactAOContactFactors(factors: {
       readonly typed?: readonly number[]
       readonly points?: readonly number[]
@@ -2639,7 +2763,9 @@ uniform vec4 uSeededParticlesFrame;
 // edgeTolerance,edgeSlopeAllowance) per contactAOParamsUniformA/B;
 // per-source enable flags (F1); the half-res CPU factor field
 // (NearestFilter only — bilinear across depth cliffs forbidden),
-// its texel size and the device-pixel viewport divisor; the scalar
+// its texel size and the device-pixel viewport divisor; the 3.26
+// opt-in half-res GPU depth/normal target pair + camera/size uniforms
+// for the compile-able contactAOScreenAO walk; the scalar
 // baked factor (per-vertex attribute deferred, defaults 1); per-slot
 // contact factors (typed locals, legacy points, directional scalar,
 // 1 = unaffected). Per-material enable/weights default 1/1/1.
@@ -2651,6 +2777,13 @@ uniform float uContactAOBakedEnabled;
 uniform sampler2D uContactAOFieldTex;
 uniform vec2 uContactAOFieldSize;
 uniform vec2 uContactAOViewportSize;
+uniform float uContactAOGpuActive;
+uniform sampler2D uContactAODepthTex;
+uniform sampler2D uContactAONormalTex;
+uniform vec2 uContactAOGpuSize;
+uniform vec2 uContactAOGpuTexelSize;
+uniform vec4 uContactAOGpuCameraA;
+uniform vec4 uContactAOGpuCameraB;
 uniform float uContactAOBakedFactor;
 uniform float uContactAOContactFactors[${MAX_LOCAL_LIGHT_SLOTS}];
 uniform float uContactAOPointContactFactors[${MAX_POINT_LIGHTS}];
@@ -2941,21 +3074,34 @@ void main() {
   vec3 specColor = mix(vec3(1.0), diffuseColor.rgb, 0.85);
   vec3 physicalSpec = specColor * (spec * uMetallic * 1.2);
 
-  // R09 contact/AO (opt-in, linear step 2 before R05 tone): the
-  // composed ambient factor multiplies the AMBIENT term only — the
-  // screen alias samples the host-bound half-res CPU factor field
-  // (NearestFilter texel reads; no field bound or no viewport size
-  // pushed => screen factor exactly 1), the baked alias is the
-  // scalar host factor (per-vertex attribute deferred). Per-source
-  // enable flags gate each alias (F1); both inactive => exactly 1
-  // and this whole block is a no-op multiply. Emissive/specular are
-  // never touched here (litFinalColor below stays verbatim).
+  // R09 contact/AO (opt-in, linear step 2 before R05 tone; 3.26 GPU
+  // walk): the composed ambient factor multiplies the AMBIENT term
+  // only — exactly ONE screen factor feeds composition: either the
+  // compile-able CONTACT_AO_GLSL contactAOScreenAO walk over the
+  // half-res depth/normal targets (nearest texel reads, top-left UV),
+  // or the default host-bound CPU factor field (NearestFilter; no
+  // field bound or no viewport size pushed => screen factor 1).
+  // The baked alias is the scalar host factor (per-vertex attribute
+  // deferred). Per-source enable flags gate each alias (F1); both
+  // inactive => exactly 1 and this whole block is a no-op multiply.
+  // Emissive/specular are never touched (litFinalColor stays verbatim).
   float contactAOAmbientFactor = 1.0;
   if (uContactAOActive > 0.5 && uContactAOMaterialEnabled > 0.5) {
     float contactAOScreenFactor = 1.0;
-    if (uContactAOFieldSize.x > 0.5 && uContactAOViewportSize.x > 0.5) {
-      vec2 contactAOFieldUv = clamp(
-        gl_FragCoord.xy / uContactAOViewportSize, 0.0, 1.0);
+    vec2 contactAOFieldUv = clamp(
+      gl_FragCoord.xy / max(uContactAOViewportSize, vec2(1.0)), 0.0, 1.0);
+    if (uContactAOGpuActive > 0.5 && uContactAOViewportSize.x > 0.5) {
+      // Top-left UV conversion is inside contactAOScreenAO; sampling is
+      // nearest-texel only (no bilinear across depth cliffs).
+      contactAOScreenFactor = contactAOScreenAO(
+        uContactAODepthTex, uContactAONormalTex,
+        vec2(contactAOFieldUv.x, 1.0 - contactAOFieldUv.y),
+        uContactAOGpuTexelSize, uContactAOGpuSize,
+        uContactAOGpuCameraA.xy, uContactAOGpuCameraA.z, uContactAOGpuCameraA.w,
+        uContactAOGpuCameraB.x,
+        uContactAOParamsA.x, uContactAOParamsA.z,
+        uContactAOParamsB.x, uContactAOParamsB.z, uContactAOParamsB.w);
+    } else if (uContactAOFieldSize.x > 0.5 && uContactAOViewportSize.x > 0.5) {
       contactAOScreenFactor = texture2D(uContactAOFieldTex, contactAOFieldUv).r;
     }
     contactAOAmbientFactor = contactAOComposeAmbientFactor(
