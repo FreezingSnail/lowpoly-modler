@@ -558,7 +558,7 @@ describe('Viewport sync effect split (F05)', () => {
 
   it('keeps selection, snap, tool and preview-selection deps off the structural sync', () => {
     const deps = depsSlice(
-      'runtime.documentScene.sync(props.document, effectivePoseOverrides)',
+      'runtime.documentScene.sync(props.document, effectivePoseOverrides, lightSample)',
     )
     for (const required of [
       'props.document',
@@ -596,7 +596,7 @@ describe('Viewport sync effect split (F05)', () => {
 
   it('keeps the pose effect on pose + antialias deps only', () => {
     const deps = depsSlice(
-      'runtime.documentScene.applyPose(props.document, effectivePoseOverrides)',
+      'runtime.documentScene.applyPose(props.document, effectivePoseOverrides, lightSample)',
     )
     expect(deps).toContain('effectivePoseOverrides')
     expect(deps).toContain('antialiasKey')

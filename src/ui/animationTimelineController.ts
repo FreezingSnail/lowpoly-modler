@@ -486,7 +486,10 @@ export class AnimationTimelineController {
     this.lastDocument = props.document
     // M05: adopt the workspace speed when the shell wired one (the
     // workspace is the playback-loop owner; the controller mirrors it).
-    this.playbackSpeed = props.animationWorkspace?.getPlaybackSpeed() ?? 1
+    this.playbackSpeed =
+      typeof props.animationWorkspace?.getPlaybackSpeed === 'function'
+        ? (props.animationWorkspace.getPlaybackSpeed() ?? 1)
+        : 1
   }
 
   get timelineProps(): AnimationTimelineProps {
