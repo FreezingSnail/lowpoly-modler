@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   assertValidProjectDocument,
   cloneCinematicToneRecord,
+  cloneMaterialRecord,
+  cloneMaterialCinematicRecord,
+  materialCinematicEqual,
+  patchMaterialCinematic,
+  patchMaterialRecordCinematic,
   cloneLocalFogVolumesConfig,
   cloneOrderedFogRecord,
   cloneProjectPresentation,
@@ -15,6 +20,7 @@ import {
   patchProjectPresentation,
   validateProjectDocument,
   type CinematicToneRecord,
+  type MaterialCinematicRecord,
   type LocalFogVolumesConfig,
   type OrderedFogRecord,
   type ProjectDocument,
@@ -372,6 +378,119 @@ describe('cinematic tone presentation (R05 wiring, additive)', () => {
         validateProjectDocument(document).map((issue) => issue.path),
         path,
       ).toContain(path)
+    }
+  })
+})
+
+describe('per-material cinematic tone overrides (3.15, additive)', () => {
+  const fullCinematic: MaterialCinematicRecord = {
+    emissiveBypass: false,
+    localLightIsolation: true,
+    bands: 5,
+    strength: 0.4,
+  }
+  const baseMaterial = () => ({
+    id: 'mat-1',
+    name: 'Lamp',
+    color: [255, 180, 90, 255] as const,
+  })
+
+  it('leaves legacy materials without a cinematic field', () => {
+    const document = createProject({ materials: [baseMaterial()] })
+    expect('cinematic' in document.materials![0]!).toBe(false)
+    expect(cloneMaterialRecord(baseMaterial())).toEqual(baseMaterial())
+    expect('cinematic' in cloneMaterialRecord(baseMaterial())).toBe(false)
+    expect(validateProjectDocument(document)).toEqual([])
+  })
+
+  it('clones, patches (omitted/null) and compares equality without aliasing', () => {
+    const authored = { ...fullCinematic }
+    const document = createProject({
+      materials: [{ ...baseMaterial(), cinematic: authored }],
+    })
+    expect(validateProjectDocument(document)).toEqual([])
+    expect(document.materials![0]!.cinematic).toEqual(fullCinematic)
+    expect(document.materials![0]!.cinematic).not.toBe(authored)
+
+    const clone = cloneMaterialRecord(document.materials![0]!)
+    expect(clone.cinematic).toEqual(fullCinematic)
+    expect(clone.cinematic).not.toBe(document.materials![0]!.cinematic)
+    clone.cinematic!.bands = 32
+    expect(document.materials![0]!.cinematic!.bands).toBe(5)
+
+    const recordClone = cloneMaterialCinematicRecord(authored)
+    expect(recordClone).toEqual(fullCinematic)
+    expect(recordClone).not.toBe(authored)
+
+    expect(materialCinematicEqual(fullCinematic, { ...fullCinematic })).toBe(true)
+    expect(materialCinematicEqual(fullCinematic, { ...fullCinematic, bands: 6 })).toBe(false)
+    expect(materialCinematicEqual(undefined, {})).toBe(false)
+    expect(materialCinematicEqual(undefined, undefined)).toBe(true)
+
+    // Whole-record replace and null clear (same reference on equal patches).
+    expect(
+      patchMaterialRecordCinematic(document.materials![0]!, { ...fullCinematic }),
+    ).toBe(document.materials![0]!)
+    const replaced = patchMaterialRecordCinematic(document.materials![0]!, {
+      bands: 9,
+    })
+    expect(replaced.cinematic).toEqual({ bands: 9 })
+    expect(document.materials![0]!.cinematic).toEqual(fullCinematic)
+    const cleared = patchMaterialRecordCinematic(replaced, null)
+    expect('cinematic' in cleared).toBe(false)
+    expect(validateProjectDocument({ ...document, materials: [cleared] })).toEqual([])
+
+    // Field-level patch-null semantics: omitted preserves, null clears.
+    expect(patchMaterialCinematic(fullCinematic, {})).toBe(fullCinematic)
+    expect(patchMaterialCinematic(fullCinematic, { bands: 5 })).toBe(fullCinematic)
+    const patched = patchMaterialCinematic(fullCinematic, {
+      emissiveBypass: null,
+      strength: 0.8,
+    })
+    expect(patched).toEqual({
+      localLightIsolation: true,
+      bands: 5,
+      strength: 0.8,
+    })
+    expect(fullCinematic.emissiveBypass).toBe(false)
+    expect(patchMaterialCinematic(patched, null)).toBeUndefined()
+    expect(patchMaterialCinematic(undefined, { bands: null })).toBeUndefined()
+  })
+
+  it('accepts partial and boundary override records', () => {
+    for (const cinematic of [
+      {},
+      { emissiveBypass: false },
+      { localLightIsolation: true },
+      { bands: 2, strength: 0 },
+      { bands: 32, strength: 1 },
+    ] satisfies MaterialCinematicRecord[]) {
+      const document = createProject({
+        materials: [{ ...baseMaterial(), cinematic }],
+      })
+      expect(validateProjectDocument(document)).toEqual([])
+    }
+  })
+
+  it('rejects out-of-domain override fields with exact paths', () => {
+    const cases: Array<[unknown, string]> = [
+      [{ emissiveBypass: 'yes' }, 'materials[0].cinematic.emissiveBypass'],
+      [{ localLightIsolation: 1 }, 'materials[0].cinematic.localLightIsolation'],
+      [{ bands: 1 }, 'materials[0].cinematic.bands'],
+      [{ bands: 33 }, 'materials[0].cinematic.bands'],
+      [{ bands: 2.5 }, 'materials[0].cinematic.bands'],
+      [{ strength: -0.1 }, 'materials[0].cinematic.strength'],
+      [{ strength: 1.5 }, 'materials[0].cinematic.strength'],
+      [{ strength: Number.NaN }, 'materials[0].cinematic.strength'],
+      [42, 'materials[0].cinematic'],
+    ]
+    for (const [badCinematic, path] of cases) {
+      const document = createProject({ materials: [baseMaterial()] })
+      document.materials![0] = {
+        ...document.materials![0]!,
+        cinematic: badCinematic,
+      } as unknown as NonNullable<ProjectDocument['materials']>[number]
+      expect(validateProjectDocument(document).map((issue) => issue.path)).toContain(path)
     }
   })
 })

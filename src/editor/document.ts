@@ -342,6 +342,141 @@ export interface MaterialRecord {
    * Stored verbatim when supplied, including explicit false.
    */
   doubleSided?: boolean
+  /**
+   * Per-material cinematic tone overrides (R05 wiring, 3.15; library
+   * semantics in `src/viewport/cinematicTone.ts`'s
+   * `CinematicMaterialOverride`). Absent means inherit the scene tone
+   * record's defaults (emissive bypass on, local-light isolation off,
+   * bands/strength inherited); present with fields overrides those exact
+   * slots. Structurally identical to the viewport override interface so
+   * the persisted record passes straight into the material option.
+   * Requires formatVersion 46.
+   */
+  cinematic?: MaterialCinematicRecord
+}
+
+/**
+ * Authored per-material cinematic overrides (3.15). All fields optional;
+ * absent fields inherit the scene cinematic tone record. Domains mirror
+ * `CinematicMaterialOverride` / `resolveCinematicTone` and are enforced
+ * strictly at document/manifest validation (the shader resolver clamps
+ * defensively for sampled lane values).
+ */
+export interface MaterialCinematicRecord {
+  /** True (default): emission bypasses the tone curve and bands. */
+  emissiveBypass?: boolean
+  /** True: this material receives no local light (diffuse and typed-local specular). */
+  localLightIsolation?: boolean
+  /** Band-count override, an integer in [2, 32]. */
+  bands?: number
+  /** Ordered-threshold strength override, finite in [0, 1]. */
+  strength?: number
+}
+
+/** Nullable field patch for {@link MaterialCinematicRecord}. */
+export interface MaterialCinematicPatch {
+  emissiveBypass?: boolean | null
+  localLightIsolation?: boolean | null
+  bands?: number | null
+  strength?: number | null
+}
+
+/** Deep-copy one per-material cinematic override record (canonical order). */
+export function cloneMaterialCinematicRecord(
+  record: MaterialCinematicRecord,
+): MaterialCinematicRecord {
+  return {
+    ...(record.emissiveBypass === undefined ? {} : { emissiveBypass: record.emissiveBypass }),
+    ...(record.localLightIsolation === undefined
+      ? {}
+      : { localLightIsolation: record.localLightIsolation }),
+    ...(record.bands === undefined ? {} : { bands: record.bands }),
+    ...(record.strength === undefined ? {} : { strength: record.strength }),
+  }
+}
+
+/** Exact field equality of two optional per-material cinematic records. */
+export function materialCinematicEqual(
+  a: MaterialCinematicRecord | undefined,
+  b: MaterialCinematicRecord | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b
+  return (
+    a.emissiveBypass === b.emissiveBypass &&
+    a.localLightIsolation === b.localLightIsolation &&
+    a.bands === b.bands &&
+    a.strength === b.strength
+  )
+}
+
+/**
+ * Patch a per-material cinematic record with omitted = preserve and
+ * explicit `null` = clear that field. Passing `null` as the whole patch
+ * clears the record. Returns `undefined` when every field was cleared,
+ * or the identical input reference when nothing changed. Pure.
+ */
+export function patchMaterialCinematic(
+  record: MaterialCinematicRecord | undefined,
+  patch: MaterialCinematicPatch | null,
+): MaterialCinematicRecord | undefined {
+  if (patch === null) return undefined
+  const base = record === undefined ? {} : cloneMaterialCinematicRecord(record)
+  const next: { -readonly [K in keyof MaterialCinematicRecord]: MaterialCinematicRecord[K] } = {
+    ...base,
+  }
+  for (const field of ['emissiveBypass', 'localLightIsolation', 'bands', 'strength'] as const) {
+    const value = patch[field]
+    if (value === undefined) continue
+    if (value === null) delete next[field]
+    else (next as Record<string, unknown>)[field] = value
+  }
+  if (materialCinematicEqual(next, record)) return record
+  return Object.keys(next).length === 0 ? undefined : next
+}
+
+/** Deep-copy one named material record (all fields, canonical order). */
+export function cloneMaterialRecord(record: MaterialRecord): MaterialRecord {
+  return {
+    id: record.id,
+    name: record.name,
+    color: [...record.color] as Rgba,
+    ...(record.unlit === true ? { unlit: true } : {}),
+    ...(record.emissive === undefined
+      ? {}
+      : { emissive: [...record.emissive] as [number, number, number] }),
+    ...(record.mapTint === undefined
+      ? {}
+      : { mapTint: [...record.mapTint] as [number, number, number] }),
+    ...(record.alphaMode === undefined ? {} : { alphaMode: record.alphaMode }),
+    ...(record.alphaCutoff === undefined ? {} : { alphaCutoff: record.alphaCutoff }),
+    ...(record.emissiveStrength === undefined
+      ? {}
+      : { emissiveStrength: record.emissiveStrength }),
+    ...(record.metallic === undefined ? {} : { metallic: record.metallic }),
+    ...(record.roughness === undefined ? {} : { roughness: record.roughness }),
+    ...(record.doubleSided === undefined ? {} : { doubleSided: record.doubleSided }),
+    ...(record.cinematic === undefined
+      ? {}
+      : { cinematic: cloneMaterialCinematicRecord(record.cinematic) }),
+  }
+}
+
+/**
+ * Replace/clear one material's `cinematic` field (omitted = preserve,
+ * `null` = clear). Returns the identical record when equal; pure.
+ */
+export function patchMaterialRecordCinematic(
+  record: MaterialRecord,
+  cinematic: MaterialCinematicRecord | null,
+): MaterialRecord {
+  const next = cinematic === null
+    ? undefined
+    : cloneMaterialCinematicRecord(cinematic)
+  if (materialCinematicEqual(next, record.cinematic)) return record
+  const copy = cloneMaterialRecord(record)
+  if (next === undefined) delete copy.cinematic
+  else copy.cinematic = next
+  return copy
 }
 
 /** Effective emission strength: stored value, else implicit 1 (M05). */
@@ -3029,36 +3164,7 @@ export function createProject(options: CreateProjectOptions = {}): ProjectDocume
     parts: options.parts ? [...options.parts] : [],
     textures: options.textures ? [...options.textures] : [],
     materials: options.materials
-      ? options.materials.map((material) => ({
-          id: material.id,
-          name: material.name,
-          color: [...material.color] as Rgba,
-          ...(material.unlit === true ? { unlit: true } : {}),
-          ...(material.emissive === undefined
-            ? {}
-            : { emissive: [...material.emissive] as [number, number, number] }),
-          ...(material.mapTint === undefined
-            ? {}
-            : { mapTint: [...material.mapTint] as [number, number, number] }),
-          ...(material.alphaMode === undefined
-            ? {}
-            : { alphaMode: material.alphaMode }),
-          ...(material.alphaCutoff === undefined
-            ? {}
-            : { alphaCutoff: material.alphaCutoff }),
-          ...(material.emissiveStrength === undefined
-            ? {}
-            : { emissiveStrength: material.emissiveStrength }),
-          ...(material.metallic === undefined
-            ? {}
-            : { metallic: material.metallic }),
-          ...(material.roughness === undefined
-            ? {}
-            : { roughness: material.roughness }),
-          ...(material.doubleSided === undefined
-            ? {}
-            : { doubleSided: material.doubleSided }),
-        }))
+      ? options.materials.map(cloneMaterialRecord)
       : [],
     textureSize: {
       ...(options.textureSize ?? DEFAULT_TEXTURE_PAGE_SIZE),
@@ -5972,6 +6078,49 @@ export function validateProjectDocument(value: unknown): ValidationIssue[] {
           `${path}.doubleSided`,
           'expected a boolean doubleSided flag',
         )
+      }
+      if (material.cinematic !== undefined) {
+        const cinematicPath = `${path}.cinematic`
+        if (!isRecord(material.cinematic)) {
+          pushIssue(issues, cinematicPath, 'expected a material cinematic object')
+        } else {
+          const cinematic = material.cinematic
+          for (const field of ['emissiveBypass', 'localLightIsolation'] as const) {
+            if (cinematic[field] !== undefined && typeof cinematic[field] !== 'boolean') {
+              pushIssue(
+                issues,
+                `${cinematicPath}.${field}`,
+                `expected a boolean ${field} flag`,
+              )
+            }
+          }
+          if (
+            cinematic.bands !== undefined &&
+            (typeof cinematic.bands !== 'number' ||
+              !Number.isSafeInteger(cinematic.bands) ||
+              cinematic.bands < 2 ||
+              cinematic.bands > 32)
+          ) {
+            pushIssue(
+              issues,
+              `${cinematicPath}.bands`,
+              'expected an integer cinematic band count in [2, 32]',
+            )
+          }
+          if (
+            cinematic.strength !== undefined &&
+            (typeof cinematic.strength !== 'number' ||
+              !Number.isFinite(cinematic.strength) ||
+              cinematic.strength < 0 ||
+              cinematic.strength > 1)
+          ) {
+            pushIssue(
+              issues,
+              `${cinematicPath}.strength`,
+              'expected a finite cinematic strength in [0, 1]',
+            )
+          }
+        }
       }
     })
   }

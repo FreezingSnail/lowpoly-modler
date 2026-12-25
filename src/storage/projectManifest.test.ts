@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   ProjectDocumentValidationError,
   cloneProjectPresentation,
+  patchMaterialRecordCinematic,
   createGroup,
   createPart,
   createProject,
@@ -23,6 +24,7 @@ import {
   validateProjectManifest,
   type ProjectManifest,
 } from './projectManifest'
+import { DocumentScene, createPartObject, partRenderKey } from '../viewport/sceneObjects'
 
 const signPixels = () =>
   Uint8Array.of(
@@ -3539,5 +3541,235 @@ describe('shot metadata on camera cuts (M05 wiring, formatVersion 43)', () => {
     expect(serializeProjectManifest(document).formatVersion).toBe(
       SHOT_METADATA_FORMAT_VERSION,
     )
+  })
+})
+
+describe('per-material cinematic tone overrides (3.15, formatVersion 46)', () => {
+  const cinematic = {
+    emissiveBypass: false,
+    localLightIsolation: true,
+    bands: 6,
+    strength: 0.35,
+  }
+
+  const withMaterial = (): ProjectDocument => {
+    const document = createRoundTripDocument()
+    document.materials = [
+      { id: 'mat-wall', name: 'Wall', color: [180, 170, 150, 255] },
+    ]
+    for (const face of document.parts[0].mesh.faces) {
+      face.materialId = 'mat-wall'
+    }
+    return document
+  }
+
+  it('round-trips a material-cinematic document at v46 with deep isolation', () => {
+    const document = withMaterial()
+    document.materials![0] = patchMaterialRecordCinematic(
+      document.materials![0]!,
+      cinematic,
+    )
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(46)
+    expect(manifest.materials?.[0]?.cinematic).toEqual(cinematic)
+    expect(manifest.materials?.[0]?.cinematic).not.toBe(
+      document.materials![0]!.cinematic,
+    )
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.materials?.[0]?.cinematic).toEqual(cinematic)
+    expect(parsed.materials?.[0]?.cinematic).not.toBe(
+      document.materials![0]!.cinematic,
+    )
+    expect(serializeProjectManifest(parsed)).toEqual(manifest)
+    parsed.materials![0]!.cinematic!.bands = 9
+    expect(document.materials![0]!.cinematic!.bands).toBe(6)
+    expect(manifest.materials![0]!.cinematic!.bands).toBe(6)
+
+    // Clearing the override downgrades to the exact former minimum version.
+    const cleared = patchMaterialRecordCinematic(parsed.materials![0]!, null)
+    expect('cinematic' in cleared).toBe(false)
+    expect(
+      serializeProjectManifest({ ...parsed, materials: [cleared] }).formatVersion,
+    ).toBe(serializeProjectManifest(withMaterial()).formatVersion)
+  })
+
+  it('keeps legacy materials byte-identical and below v46', () => {
+    const legacy = serializeProjectManifest(withMaterial())
+    expect(legacy.formatVersion).toBeLessThan(46)
+    expect(JSON.stringify(legacy)).not.toContain('cinematic')
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(legacy)),
+      () => signPixels(),
+    )
+    expect(parsed.materials?.[0]?.cinematic).toBeUndefined()
+    expect(serializeProjectManifest(parsed)).toEqual(legacy)
+  })
+
+  it('composes with the v45 composition bundle and does not change other gates', () => {
+    const document = withMaterial()
+    document.materials![0] = patchMaterialRecordCinematic(
+      document.materials![0]!,
+      cinematic,
+    )
+    document.presentation = { cinematicTone: { exposure: 2 } }
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(46)
+    expect(manifest.presentation?.cinematicTone).toEqual({ exposure: 2 })
+    expect(manifest.materials?.[0]?.cinematic).toEqual(cinematic)
+
+    const parsed = parseProjectManifest(
+      JSON.parse(JSON.stringify(manifest)),
+      () => signPixels(),
+    )
+    expect(parsed.presentation?.cinematicTone).toEqual({ exposure: 2 })
+    expect(parsed.materials?.[0]?.cinematic).toEqual(cinematic)
+  })
+
+  it('rejects injected material cinematic overrides below v46 with the exact path', () => {
+    const document = withMaterial()
+    document.materials![0] = patchMaterialRecordCinematic(
+      document.materials![0]!,
+      cinematic,
+    )
+    const base = JSON.parse(
+      JSON.stringify(serializeProjectManifest(document)),
+    ) as { formatVersion: number; materials: unknown[] }
+    for (const version of [1, 6, 15, 37, 45]) {
+      const lowered = JSON.parse(JSON.stringify(base)) as typeof base
+      lowered.formatVersion = version
+      const issues = validateProjectManifest(lowered)
+      expect(
+        issues.some(
+          (issue) =>
+            issue.path === 'materials[0].cinematic' &&
+            issue.message.includes('formatVersion 46'),
+        ),
+      ).toBe(true)
+      expect(() =>
+        parseProjectManifest(lowered, () => signPixels()),
+      ).toThrow(ProjectManifestValidationError)
+    }
+  })
+
+  it('validates override fields with exact paths at document and manifest level', () => {
+    const cases: Array<[unknown, string]> = [
+      [{ emissiveBypass: 'yes' }, 'materials[0].cinematic.emissiveBypass'],
+      [{ localLightIsolation: 1 }, 'materials[0].cinematic.localLightIsolation'],
+      [{ bands: 1 }, 'materials[0].cinematic.bands'],
+      [{ bands: 33 }, 'materials[0].cinematic.bands'],
+      [{ bands: 2.5 }, 'materials[0].cinematic.bands'],
+      [{ strength: -0.1 }, 'materials[0].cinematic.strength'],
+      [{ strength: 1.1 }, 'materials[0].cinematic.strength'],
+      [42, 'materials[0].cinematic'],
+    ]
+    for (const [badCinematic, path] of cases) {
+      const document = withMaterial()
+      document.materials![0] = {
+        ...document.materials![0]!,
+        cinematic: badCinematic,
+      } as unknown as NonNullable<ProjectDocument['materials']>[number]
+      expect(validateProjectDocument(document).map((issue) => issue.path)).toContain(path)
+
+      const manifest = serializeProjectManifest(withMaterial()) as unknown as {
+        materials: Array<Record<string, unknown>>
+      }
+      manifest.materials[0]!.cinematic = badCinematic
+      expect(validateProjectManifest(manifest).map((issue) => issue.path)).toContain(path)
+    }
+  })
+
+  it('accepts override boundaries and wires them into shader material options', () => {
+    const document = withMaterial()
+    document.materials![0] = patchMaterialRecordCinematic(
+      document.materials![0]!,
+      { bands: 2, strength: 0 },
+    )
+    expect(validateProjectDocument(document)).toEqual([])
+    const manifest = serializeProjectManifest(document)
+    expect(manifest.formatVersion).toBe(46)
+    expect(parseProjectManifest(JSON.parse(JSON.stringify(manifest)), () => signPixels())
+      .materials?.[0]?.cinematic).toEqual({ bands: 2, strength: 0 })
+
+    // Viewport material option consumption: committed override fields
+    // reach the per-material shader uniforms, and a cinematic-only edit
+    // changes partRenderKey so sync rebuilds the material.
+    const part = document.parts[0]!
+    const built = createPartObject(part, { document })
+    const shader = built.materials.find((m) => 'uniforms' in m) as
+      | { uniforms: Record<string, { value: unknown }> }
+      | undefined
+    expect(shader).toBeDefined()
+    expect(shader!.uniforms.uCinematicMatBands.value).toBe(2)
+    expect(shader!.uniforms.uCinematicMatStrength.value).toBe(0)
+    expect(shader!.uniforms.uCinematicEmissiveBypass.value).toBe(1)
+    expect(shader!.uniforms.uCinematicLocalIsolation.value).toBe(0)
+
+    const full = withMaterial()
+    full.materials![0] = patchMaterialRecordCinematic(
+      full.materials![0]!,
+      cinematic,
+    )
+    expect(partRenderKey(part, full.materials)).not.toBe(
+      partRenderKey(part, withMaterial().materials),
+    )
+    const fullBuilt = createPartObject(part, { document: full })
+    const fullShader = fullBuilt.materials.find((m) => 'uniforms' in m) as
+      | { uniforms: Record<string, { value: unknown }> }
+      | undefined
+    expect(fullShader!.uniforms.uCinematicEmissiveBypass.value).toBe(0)
+    expect(fullShader!.uniforms.uCinematicLocalIsolation.value).toBe(1)
+    expect(fullShader!.uniforms.uCinematicMatBands.value).toBe(6)
+    expect(fullShader!.uniforms.uCinematicMatStrength.value).toBe(0.35)
+  })
+
+  it('keeps parts with non-default overrides out of shared instance batches', () => {
+    const solidPart = (id: string, materialId: string) =>
+      createPart({
+        id,
+        name: id,
+        mesh: {
+          vertices: [
+            { id: `${id}-v0`, position: { x: 0, y: 0, z: 0 } },
+            { id: `${id}-v1`, position: { x: 1, y: 0, z: 0 } },
+            { id: `${id}-v2`, position: { x: 0, y: 1, z: 0 } },
+          ],
+          faces: [
+            {
+              id: `${id}-f0`,
+              vertexIds: [`${id}-v0`, `${id}-v1`, `${id}-v2`],
+              baseColor: [200, 200, 200, 255],
+              textureId: null,
+              slot: null,
+              uvs: null,
+              materialId,
+            },
+          ],
+        },
+      })
+    const base = createProject({
+      parts: [solidPart('p-a', 'm-a'), solidPart('p-b', 'm-b')],
+      materials: [
+        { id: 'm-a', name: 'A', color: [200, 200, 200, 255] },
+        { id: 'm-b', name: 'B', color: [200, 200, 200, 255] },
+      ],
+    })
+    const scene = new DocumentScene()
+    scene.sync(base)
+    expect(scene.instanceBatchViews()).toHaveLength(1)
+    expect(scene.instanceBatchViews()[0]!.instanceCount).toBe(2)
+
+    const overridden: ProjectDocument = {
+      ...base,
+      materials: [
+        patchMaterialRecordCinematic(base.materials![0]!, cinematic),
+        base.materials![1]!,
+      ],
+    }
+    scene.sync(overridden)
+    expect(scene.instanceBatchViews()).toHaveLength(0)
   })
 })

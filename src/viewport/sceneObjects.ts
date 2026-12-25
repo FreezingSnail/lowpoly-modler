@@ -46,6 +46,7 @@ import {
   type ResolvedLightingRig,
   type RestTransformUniforms,
 } from './ditheredLighting'
+import type { CinematicMaterialOverride } from './cinematicTone'
 import {
   CONTACT_AO_PROJECT_LANE_PROPERTIES,
   MERGED_CONTACT_AO_PROPERTY_REGISTRY,
@@ -442,6 +443,34 @@ export function partRenderKey(
   return key
 }
 
+/** Canonical render-key component of one material's cinematic overrides. */
+function cinematicKeyPart(
+  cinematic: CinematicMaterialOverride | undefined,
+): string {
+  if (cinematic === undefined) return '-'
+  return [
+    cinematic.emissiveBypass === undefined ? '-' : cinematic.emissiveBypass ? 1 : 0,
+    cinematic.localLightIsolation === undefined
+      ? '-'
+      : cinematic.localLightIsolation
+        ? 1
+        : 0,
+    cinematic.bands ?? '-',
+    cinematic.strength ?? '-',
+  ].join(':')
+}
+
+/** Resolve one derived material's persisted per-material cinematic override. */
+function materialCinematicOverride(
+  info: DerivedMaterialInfo,
+  materials: readonly MaterialRecord[] | undefined,
+): CinematicMaterialOverride | undefined {
+  if (materials === undefined || materials.length === 0 || info.materialId === null) {
+    return undefined
+  }
+  return materialIndexFor(materials).get(info.materialId)?.cinematic
+}
+
 function computePartRenderKey(
   part: Pick<PartRecord, 'mesh'>,
   materialIndex: ReadonlyMap<string, MaterialRecord>,
@@ -479,7 +508,8 @@ function computePartRenderKey(
         `ph:${resolveMetallic(boundRecord)},${resolveRoughness(boundRecord)},${resolveEmissiveStrength(boundRecord)}` +
         `mt:${face.textureId === null ? '-' : resolveMapTint(materialDocument, face)?.join(',') ?? '-'}` +
         `am:${resolveAlphaMode(materialDocument, face) ?? ''}:${resolveAlphaCutoff(materialDocument, face) ?? ''}` +
-        `m:${face.materialId ?? ''}:${resolveFaceAppearanceColor(materialDocument, face).join(',')}`,
+        `m:${face.materialId ?? ''}:${resolveFaceAppearanceColor(materialDocument, face).join(',')}` +
+        `cn:${cinematicKeyPart(boundRecord?.cinematic)}`,
     )
   }
   return chunks.join(';')
@@ -1664,6 +1694,7 @@ function createMaterial(
   vertexSnap: VertexSnapState,
   restTransform: RestTransformUniforms,
   normalFor?: (textureId: string) => TextureNormalBinding | null,
+  cinematic?: CinematicMaterialOverride,
 ): THREE.Material {
   const texture = info.textureId === null ? null : textureFor(info.textureId)
   const alpha = info.baseColor[3] / 255
@@ -1753,6 +1784,10 @@ function createMaterial(
     lighting,
     vertexSnap,
     restTransform,
+    // 3.15: persisted per-material cinematic overrides; absent keeps the
+    // documented shader defaults (emissive bypass on, isolation off,
+    // bands/strength inherited from the scene record).
+    cinematic,
   })
 }
 
@@ -2051,7 +2086,19 @@ function isEligibleInstanceMaterial(
   if (!(material instanceof THREE.ShaderMaterial)) {
     return false
   }
-  return material.uniforms.uRestMatrix !== undefined
+  if (material.uniforms.uRestMatrix === undefined) {
+    return false
+  }
+  // 3.15: one instance batch shares a single shader material, so parts
+  // carrying non-default per-material cinematic overrides stay ordinary
+  // meshes instead of silently inheriting the first member's overrides.
+  const u = material.uniforms
+  return !(
+    u.uCinematicEmissiveBypass?.value !== 1 ||
+    u.uCinematicLocalIsolation?.value !== 0 ||
+    u.uCinematicMatBands?.value !== 0 ||
+    u.uCinematicMatStrength?.value !== -1
+  )
 }
 
 const INSTANCE_TRANSFORM_TOLERANCE = 1e-4
@@ -2289,6 +2336,7 @@ export function createPartObject(
       vertexSnap,
       restTransform,
       recordingNormalFor,
+      materialCinematicOverride(info, options.document?.materials),
     )
     if (info.twoSided) {
       material.side = THREE.DoubleSide
@@ -4658,10 +4706,10 @@ export class DocumentScene {
     this.lighting.setGrainFrame(frame)
     // R05 wiring: the screen-anchor cell flip uses the same LOGICAL
     // height as the grain frame (CSS/output-cell pixels, never device
-    // pixels). NOTE: shader screen anchoring still divides device
-    // gl_FragCoord by logical cellPx, so cells are DPR-correct only
-    // at DPR 1 until the pixel-ratio uniform lands (3.16). An invalid
-    // frame pushes 0, which the shader reads as the unflipped
+    // pixels), while the shader divides device gl_FragCoord by the
+    // pushed pixel ratio before flooring by logical cellPx — so cells
+    // are DPR-correct and match the R06 fog screen convention. An
+    // invalid frame pushes 0, which the shader reads as the unflipped
     // fallback exactly like a never-pushed height.
     this.lighting.setCinematicScreenHeight(frame.valid ? frame.logicalHeight : 0)
     // R06 wiring: fog screen cells flip by the same LOGICAL height.
@@ -4710,6 +4758,17 @@ export class DocumentScene {
    */
   setCinematicScreenHeight(logicalHeight: number): void {
     this.lighting.setCinematicScreenHeight(logicalHeight)
+  }
+
+  /**
+   * Push the renderer pixel ratio for R05 screen-anchor cells (device
+   * pixels / ratio = logical pixels, matching the R06/R07 pushes).
+   * Host-owned frame state: survives `setRig`, sanitized in the
+   * lighting state. Captures that force ratio 1 need no push (the
+   * state default is 1).
+   */
+  setCinematicPixelRatio(pixelRatio: number): void {
+    this.lighting.setCinematicPixelRatio(pixelRatio)
   }
 
   /**

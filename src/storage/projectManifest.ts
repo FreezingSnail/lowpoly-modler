@@ -17,6 +17,7 @@ import {
   validateProjectDocument,
   validateProjectExtras,
   cloneNamedCameraRecord,
+  cloneMaterialCinematicRecord,
   type NamedCameraRecord,
   type JsonRecord,
   type Face,
@@ -241,13 +242,19 @@ export const PROJECT_FORMAT = 'lowpoly-project'
  * composed animation; documents using none of them keep their former
  * minimum version and emit no v45 bytes. Taking 45 once, jointly,
  * avoids burning a version per feature.
+ * Version 46 adds optional per-material cinematic tone overrides
+ * (`cinematic` inside material records, 3.15: emissive bypass, local-light
+ * isolation, bands and strength); older versions omit and reject the
+ * field explicitly at its exact path instead of silently dropping a
+ * material's tone overrides, and documents without them keep their
+ * former minimum version and emit no v46 bytes.
  */
-export const PROJECT_FORMAT_VERSION = 45
+export const PROJECT_FORMAT_VERSION = 46
 
 /** Oldest archive version this codec can read. */
 export const PROJECT_FORMAT_VERSION_MIN = 1
 
-export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45
+export type ProjectFormatVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46
 
 /** Manifest surface layer; source bytes live in the surfaces/ payload. */
 export interface ManifestNormalMapRecord {
@@ -1186,6 +1193,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 42 ||
     formatVersion === 43 ||
     formatVersion === 44 ||
+    formatVersion === 45 ||
     formatVersion === PROJECT_FORMAT_VERSION
   if (!knownFormatVersion) {
     pushIssue(
@@ -1363,6 +1371,7 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
     formatVersion === 42 ||
     formatVersion === 43 ||
     formatVersion === 44 ||
+    formatVersion === 45 ||
     formatVersion === PROJECT_FORMAT_VERSION
   ) {
     if (!Array.isArray(value.clips)) {
@@ -1834,6 +1843,56 @@ export function validateProjectManifest(value: unknown): ValidationIssue[] {
             `${path}.unlit`,
             `unlit materials require formatVersion 8, received ${formatVersion}`,
           )
+        }
+      }
+      if (material.cinematic !== undefined) {
+        const cinematicPath = `${path}.cinematic`
+        if (knownFormatVersion && formatVersion < 46) {
+          pushIssue(
+            issues,
+            cinematicPath,
+            `material cinematic overrides require formatVersion 46, received ${formatVersion} (older readers reject them rather than silently dropping material tone overrides)`,
+          )
+        }
+        if (!isRecord(material.cinematic)) {
+          pushIssue(issues, cinematicPath, 'expected a material cinematic object')
+        } else {
+          const cinematic = material.cinematic
+          for (const field of ['emissiveBypass', 'localLightIsolation'] as const) {
+            if (cinematic[field] !== undefined && typeof cinematic[field] !== 'boolean') {
+              pushIssue(
+                issues,
+                `${cinematicPath}.${field}`,
+                `expected a boolean ${field} flag`,
+              )
+            }
+          }
+          if (
+            cinematic.bands !== undefined &&
+            (typeof cinematic.bands !== 'number' ||
+              !Number.isSafeInteger(cinematic.bands) ||
+              cinematic.bands < 2 ||
+              cinematic.bands > 32)
+          ) {
+            pushIssue(
+              issues,
+              `${cinematicPath}.bands`,
+              'expected an integer cinematic band count in [2, 32]',
+            )
+          }
+          if (
+            cinematic.strength !== undefined &&
+            (typeof cinematic.strength !== 'number' ||
+              !Number.isFinite(cinematic.strength) ||
+              cinematic.strength < 0 ||
+              cinematic.strength > 1)
+          ) {
+            pushIssue(
+              issues,
+              `${cinematicPath}.strength`,
+              'expected a finite cinematic strength in [0, 1]',
+            )
+          }
         }
       }
     })
@@ -3693,7 +3752,13 @@ export function serializeProjectManifest(
   const hasPathConstraints = (document.pathConstraints?.length ?? 0) > 0
   const hasCameraRigs = (document.cameraRigs?.length ?? 0) > 0
 
-  const formatVersion: ProjectFormatVersion = hasNestedInstances
+  const hasMaterialCinematic = (document.materials ?? []).some(
+    (material) => material.cinematic !== undefined,
+  )
+
+  const formatVersion: ProjectFormatVersion = hasMaterialCinematic
+    ? 46
+    : hasNestedInstances
     || hasBezierRoutes
     || hasPathConstraints
     || hasCameraRigs
@@ -3891,6 +3956,9 @@ export function serializeProjectManifest(
             ...(material.metallic === undefined ? {} : { metallic: material.metallic }),
             ...(material.roughness === undefined ? {} : { roughness: material.roughness }),
             ...(material.doubleSided === undefined ? {} : { doubleSided: material.doubleSided }),
+            ...(formatVersion >= 46 && material.cinematic !== undefined
+              ? { cinematic: cloneMaterialCinematicRecord(material.cinematic) }
+              : {}),
           })),
         }
       : {}),
@@ -4069,6 +4137,9 @@ export function parseProjectManifest(
       ...(material.metallic === undefined ? {} : { metallic: material.metallic }),
       ...(material.roughness === undefined ? {} : { roughness: material.roughness }),
       ...(material.doubleSided === undefined ? {} : { doubleSided: material.doubleSided }),
+      ...(material.cinematic === undefined
+        ? {}
+        : { cinematic: cloneMaterialCinematicRecord(material.cinematic) }),
     })),
     textures,
     textureSize: {
