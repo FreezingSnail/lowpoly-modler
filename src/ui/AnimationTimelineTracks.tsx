@@ -347,6 +347,12 @@ export default function AnimationTimelineTracks({
               title={shotDisabled ? 'Select a shot region first' : 'Move this shot later (all lanes follow)'}
               onClick={() => controller.moveSelectedShot(1)}>Shot later</button>
           </span>
+          <span role="group" aria-label="Animation layer authoring">
+            <button type="button" data-animation-layer-bake=""
+              disabled={controller.animationLayerBakeReason() !== null}
+              title={controller.animationLayerBakeReason() ?? 'Bake composed animation layers into this clip as one undoable edit'}
+              onClick={() => controller.bakeAnimationLayers('replace')}>Bake layers</button>
+          </span>
           <span role="group" aria-label="Range stretch and rate conversion">
             <label className="timeline-field"><span>Stretch shot to (frames)</span>
               <input type="number" step={1} min={1} aria-label="Stretch selected shot duration frames"
@@ -512,6 +518,7 @@ const KeyGrid = memo(function KeyGrid(props: AnimationTimelineTracksProps & {
           const targetKind = row.kind === 'camera' ? 'camera' : 'node'
           const targetId =
             row.kind === 'camera' ? row.cameraId ?? row.nodeId : row.nodeId
+          const rowLayerId = row.layerId
           const rowKey = rowTargetKey(targetKind, targetId)
           const rowSelected =
             row.kind === 'camera'
@@ -529,12 +536,13 @@ const KeyGrid = memo(function KeyGrid(props: AnimationTimelineTracksProps & {
               .join(' ')
             return (
               <div
-                key={`${row.propertyTargetKind ?? ''}:${targetId}:${row.property ?? ''}`}
+                key={`${row.layerId ?? ''}:${row.propertyTargetKind ?? ''}:${targetId}:${row.property ?? ''}`}
                 className="timeline-row"
                 data-animation-row-kind="property"
                 data-animation-row-property={row.property ?? ''}
                 data-animation-row-target-kind={row.propertyTargetKind ?? ''}
                 data-animation-row-target-id={targetId}
+                data-animation-row-layer-id={row.layerId ?? ''}
                 data-animation-row-keyed={row.keyed ? 'true' : 'false'}
                 data-animation-row-depth={row.depth}
               >
@@ -544,8 +552,36 @@ const KeyGrid = memo(function KeyGrid(props: AnimationTimelineTracksProps & {
                   aria-label={`${row.name} property lane`}
                   data-animation-row-label=""
                 >
-                  {row.name}
+                  {row.layerId === undefined ? row.name : `${row.layerId} · ${row.name}`}
                 </span>
+                {rowLayerId !== undefined && (
+                  <>
+                    <button
+                      type="button"
+                      className="timeline-layer-mute"
+                      aria-pressed={controller.animationLayerRowMuted(rowLayerId)}
+                      aria-label={`${controller.animationLayerRowMuted(rowLayerId) ? 'Unmute' : 'Mute'} animation layer ${rowLayerId}`}
+                      title={controller.animationLayerMuteReason(rowLayerId) ?? 'Toggle this animation layer\'s persisted mute flag as one undoable edit'}
+                      data-animation-layer-mute=""
+                      data-animation-layer-id={rowLayerId}
+                      onClick={() => controller.toggleAnimationLayerMuted(rowLayerId)}
+                    >
+                      {controller.animationLayerRowMuted(rowLayerId) ? 'Muted' : 'Mute'}
+                    </button>
+                    <button
+                      type="button"
+                      className="timeline-layer-bake"
+                      disabled={controller.animationLayerBakeReason() !== null}
+                      title={controller.animationLayerBakeReason() ?? 'Bake composed animation layers into this clip as one undoable edit'}
+                      aria-label={`Bake animation layer ${rowLayerId} with composed clip layers`}
+                      data-animation-layer-row-bake=""
+                      data-animation-layer-id={rowLayerId}
+                      onClick={() => controller.bakeAnimationLayers('replace')}
+                    >
+                      Bake
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   className="timeline-row-lock"
@@ -608,7 +644,7 @@ const KeyGrid = memo(function KeyGrid(props: AnimationTimelineTracksProps & {
           }
           return (
             <div
-              key={rowKey}
+              key={`${row.layerId ?? ''}:${rowKey}`}
               className="timeline-row"
               data-animation-row-kind={row.kind}
               data-animation-row-node-id={
@@ -617,6 +653,7 @@ const KeyGrid = memo(function KeyGrid(props: AnimationTimelineTracksProps & {
               data-animation-row-camera-id={
                 row.kind === 'camera' ? targetId : ''
               }
+              data-animation-row-layer-id={row.layerId ?? ''}
               data-animation-row-keyed={row.keyed ? 'true' : 'false'}
               data-animation-row-depth={row.depth}
             >

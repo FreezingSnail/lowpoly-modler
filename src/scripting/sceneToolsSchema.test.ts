@@ -2002,6 +2002,9 @@ describe('MCP scene tool schema', () => {
       'modifyCameraRig',
       'deleteCameraRig',
       'bakeCameraRig',
+      'setAnimationLayerMuted',
+      'bakeAnimationLayers',
+      'setScalarCurveHandle',
     ])
 
     const definitions = schemaDefinitions()

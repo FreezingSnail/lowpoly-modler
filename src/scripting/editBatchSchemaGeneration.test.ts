@@ -630,7 +630,7 @@ describe('generated MCP apply_edits schema', () => {
 
     const apply = compact.tools.find((tool) => tool.name === 'apply_edits')!
     const commands = apply.inputSchema.properties as Record<string, any>
-    expect(commands.commands.items.properties.type.enum).toHaveLength(158)
+    expect(commands.commands.items.properties.type.enum).toHaveLength(161)
     expect(commands.commands.items.properties.type.enum).toContain(
       'create-shape',
     )
@@ -654,7 +654,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(checked.stderr).toContain('npm run mcp:schema:generate')
   })
 
-  it('is the full published apply schema, envelope and all 170 defs', () => {    const schema = generatedSchema()
+  it('is the full published apply schema, envelope and all 173 defs', () => {    const schema = generatedSchema()
     const advertised = publishedApplySchema()
 
     // The published catalog's apply_edits.inputSchema is exactly the
@@ -677,7 +677,7 @@ describe('generated MCP apply_edits schema', () => {
     expect(schemaRefs).toEqual(
       EDIT_COMMAND_DECLARATIONS.map((decl) => `#/$defs/${decl.schemaName}`),
     )
-    // 12 shared defs + 158 command defs, in declaration order after the shared set.
+    // 12 shared defs + 161 command defs, in declaration order after the shared set.
     expect(Object.keys(generatedDefs())).toEqual([
       'stableId',
       'referenceId',
@@ -855,6 +855,9 @@ describe('generated MCP apply_edits schema', () => {
       'modify-camera-rig',
       'delete-camera-rig',
       'bake-camera-rig',
+      'set-animation-layer-muted',
+      'bake-animation-layers',
+      'set-scalar-curve-handle',
     ])
     expect(SLICE_COMMAND_DECLARATIONS).toEqual(EDIT_COMMAND_DECLARATIONS)
     expect(EDIT_COMMAND_DECLARATIONS).toContain(RESIZE_PART_DECLARATION)
@@ -2631,6 +2634,35 @@ describe('generated MCP apply_edits schema', () => {
         },
         { type: 'delete-camera-rig', rigId: 'rig-demo' },
         { type: 'bake-camera-rig', rigId: 'rig-demo', clipId: 'clip-idle' },
+        {
+          type: 'set-animation-layer-muted',
+          clipId: 'clip-idle',
+          layerId: 'layer-demo',
+          muted: true,
+          dryRun: true,
+        },
+        {
+          type: 'bake-animation-layers',
+          clipId: 'clip-idle',
+          newClipId: 'clip-idle-baked',
+          name: 'Idle baked',
+          maxKeys: 16384,
+          mode: 'new-clip',
+          dryRun: true,
+        },
+        {
+          type: 'set-scalar-curve-handle',
+          clipId: 'clip-idle',
+          layerId: 'layer-demo',
+          targetKind: 'material',
+          targetId: 'mat-demo',
+          property: 'emissiveStrength',
+          frame: 0,
+          which: 'out',
+          handleFrame: 8,
+          handleValue: 0.5,
+          dryRun: true,
+        },
       ],
     }
     // The demo assemblage exceeds the 64-command envelope (one entry per
@@ -2641,7 +2673,7 @@ describe('generated MCP apply_edits schema', () => {
       expect(validateEditBatch({ ...batch, commands: chunk })).toEqual([])
     }
 
-    // The generated catalog describes the same batch: the demo covers all 158
+    // The generated catalog describes the same batch: the demo covers all 161
     // command types, every demo field is declared in its def, and every
     // required def field is present (draw-face-shape variants checked below).
     const coveredTypes = new Set(batch.commands.map((command) => command.type))

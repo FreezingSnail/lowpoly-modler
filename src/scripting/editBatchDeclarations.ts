@@ -7061,6 +7061,131 @@ export const BAKE_CAMERA_RIG_DECLARATION: EditCommandDeclaration = {
     'Bakes one persisted rig to editable camera keys through the shared rig planner in one undo step; the rig source record is retained unchanged, and re-editing it plus re-baking is the only way keys change. Existing in-range keys require confirmReplace:true.',
 }
 
+/**
+ * M06 layer authoring field vocabularies (mirrors `bakeClipAnimationLayers`,
+ * `withAnimationLayerMuted` and `setScalarCurveKeyHandle` in
+ * `src/editor/animationLayers.ts` / `animationPose.ts`). Kept dependency-free
+ * here so the schema generator can evaluate this module.
+ */
+export const ANIMATION_LAYER_BAKE_MODE_VALUES = ['replace', 'new-clip'] as const
+export const SCALAR_CURVE_HANDLE_SIDE_VALUES = ['in', 'out'] as const
+/** Default bake key budget; pinned equal to `MAX_BAKED_LAYER_KEYS` in tests. */
+export const MAX_BAKE_ANIMATION_LAYER_KEYS = 16384
+
+/** `set-animation-layer-muted`: persist one clip layer's mute flag (M06). */
+export const SET_ANIMATION_LAYER_MUTED_DECLARATION: EditCommandDeclaration = {
+  type: 'set-animation-layer-muted',
+  schemaName: 'setAnimationLayerMuted',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-animation-layer-muted' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'layerId', required: true, kind: 'referenceId' },
+    { name: 'muted', required: true, kind: 'boolean' },
+    {
+      name: 'dryRun',
+      required: false,
+      kind: 'boolean',
+      description:
+        'True returns bounded affected counts (layers, pose/property tracks and keys) on animationLayerDryRuns without mutating or creating an undo entry; refusal reasons ride the summary instead of failing the batch.',
+    },
+  ],
+  description:
+    'Sets one animation layer\'s persisted muted flag through withAnimationLayerMuted in one undo step. Unknown clipId rejects unknown-clip and unknown layerId rejects unknown-animation-layer by name; an equivalent mute state is a no-op.',
+}
+
+/** `bake-animation-layers`: bake composed base+layer output (M06). */
+export const BAKE_ANIMATION_LAYERS_DECLARATION: EditCommandDeclaration = {
+  type: 'bake-animation-layers',
+  schemaName: 'bakeAnimationLayers',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'bake-animation-layers' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    {
+      name: 'newClipId',
+      required: false,
+      kind: 'stableId',
+      description:
+        'Stable id of the appended baked clip when mode is new-clip (defaults to "<clipId>-baked"); an existing id rejects duplicate-clip.',
+    },
+    {
+      name: 'name',
+      required: false,
+      kind: 'clipName',
+      description:
+        'Display name of the baked clip (defaults to the source name for replace, or "<source name> (baked)" for new-clip).',
+    },
+    {
+      name: 'maxKeys',
+      required: false,
+      kind: 'integer',
+      minimum: 0,
+      maximum: 1000000,
+      description:
+        'Key budget cap on the estimated baked output (defaults to MAX_BAKED_LAYER_KEYS = 16384); exceeding it refuses animation-layer-bake-budget with no partial clip.',
+    },
+    {
+      name: 'mode',
+      required: false,
+      kind: 'enum',
+      values: ANIMATION_LAYER_BAKE_MODE_VALUES,
+      description:
+        'Decision: "replace" (default, unless newClipId is supplied) replaces the source clip in place with the same id and no layers, so one undo restores them; "new-clip" appends a layer-free baked clip and leaves the source untouched.',
+    },
+    {
+      name: 'dryRun',
+      required: false,
+      kind: 'boolean',
+      description:
+        'True returns bounded affected counts and estimated baked key count on animationLayerDryRuns without mutating; key-budget and duplicate-id refusals ride the summary.',
+    },
+  ],
+  description:
+    'Bakes the clip\'s composed base + effective animation layers into a layer-free clip through bakeClipAnimationLayers, returning key count, applied layer ids and fractional-frame residuals on animationLayerBakes. Default mode is replace (same clip id, layers removed, one undo restores them); mode "new-clip" (or supplying newClipId) appends a baked clip instead. Unknown clipId rejects unknown-clip, a clip with no layers rejects unknown-animation-layer, an existing target id rejects duplicate-clip, and an estimated key count above maxKeys rejects animation-layer-bake-budget before any clip is produced.',
+}
+
+/** `set-scalar-curve-handle`: move one cubic Bézier handle (M06). */
+export const SET_SCALAR_CURVE_HANDLE_DECLARATION: EditCommandDeclaration = {
+  type: 'set-scalar-curve-handle',
+  schemaName: 'setScalarCurveHandle',
+  fields: [
+    { name: 'type', required: true, kind: 'const', constValue: 'set-scalar-curve-handle' },
+    { name: 'clipId', required: true, kind: 'referenceId' },
+    { name: 'layerId', required: true, kind: 'referenceId' },
+    { name: 'targetKind', required: true, kind: 'enum', values: PROPERTY_LANE_TARGET_KINDS },
+    { name: 'targetId', required: true, kind: 'referenceId' },
+    { name: 'property', required: true, kind: 'enum', values: PROPERTY_LANE_NAMES },
+    {
+      name: 'frame',
+      required: true,
+      kind: 'integer',
+      minimum: MIN_KEY_FRAME,
+      maximum: MAX_FRAME,
+    },
+    { name: 'which', required: true, kind: 'enum', values: SCALAR_CURVE_HANDLE_SIDE_VALUES },
+    {
+      name: 'handleFrame',
+      required: true,
+      kind: 'number',
+      description: 'Requested handle frame; clamped into the monotone neighbour key interval.',
+    },
+    {
+      name: 'handleValue',
+      required: true,
+      kind: 'number',
+      description: 'Requested handle value; clamped into the lane\'s scalar domain.',
+    },
+    {
+      name: 'dryRun',
+      required: false,
+      kind: 'boolean',
+      description:
+        'True returns bounded affected counts and refusal codes on animationLayerDryRuns without mutating or creating an undo entry.',
+    },
+  ],
+  description:
+    'Moves one incoming or outgoing handle of a key on a layer scalar property lane through setScalarCurveKeyHandle in one undo step: the edited segment becomes cubic (in editions set the previous key\'s easing), handle frames clamp into the monotone neighbour interval and handle values clamp into the property domain. Requires numeric scalar lane with a bounded domain; unknown clipId/layerId/lane/key refuse by name (unknown-clip, unknown-animation-layer, unknown-scalar-curve-lane, unknown-scalar-curve-key), and non-finite handles reject invalid-scalar-curve-handle.',
+}
+
 export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   ADD_PART_DECLARATION,
   TRANSFORM_PART_DECLARATION,
@@ -7220,6 +7345,9 @@ export const EDIT_COMMAND_DECLARATIONS: readonly EditCommandDeclaration[] = [
   MODIFY_CAMERA_RIG_DECLARATION,
   DELETE_CAMERA_RIG_DECLARATION,
   BAKE_CAMERA_RIG_DECLARATION,
+  SET_ANIMATION_LAYER_MUTED_DECLARATION,
+  BAKE_ANIMATION_LAYERS_DECLARATION,
+  SET_SCALAR_CURVE_HANDLE_DECLARATION,
 ]
 
 /**
@@ -7891,6 +8019,18 @@ export const EDIT_BATCH_RUNTIME_ONLY_RULES: readonly {
   {
     command: 'remap-clip-time',
     rule: 'clipId must name an existing clip in the working document (unknown-clip on apply; a dry run reports the same code inside its summary). operation is exactly one per-kind record: stretch-interval {startFrame >= 0, endFrameExclusive > startFrame, durationFrames > 0}, insert-gap {atFrame >= 0, durationFrames > 0}, or convert-fps {targetFps in 24/30/48/60}; missing/extra/non-integer fields reject invalid-time-remap at shape validation. scope is omitted/{kind:"all"} or {kind:"selected", laneIds} with 1-4096 distinct nonblank lane-id strings (invalid-time-remap-scope at shape validation when empty, duplicated, blank or oversized); unknown selected lanes, an empty selected scope reaching the planner and FPS conversion with a partial scope reject invalid-time-remap-scope natively, and compressing around an out-of-scope lane strands as time-remap-out-of-range. lockedLaneIds, when present, holds 1-4096 distinct nonblank lane ids (invalid-time-remap at shape validation); unknown locks reject unknown-locked-lane and a lock the remap would move (including natively locked cameras derived by the document planner) rejects time-remap-locked. Dry runs (dryRun:true) plan against the working document at the command position, mutate nothing and return a bounded summary on the successful result (timeRemapDryRuns: ok, errors/collisions/warnings capped at 64 listed plus omitted counts carrying both mapped DSL codes and planner codes, planner counts, before/after endpoints, untouched lanes and a capped lane list for scope discovery); planner refusals inside a dry run are reported in the summary, not as batch failures. Applies re-plan in-batch against the working document (never a client-supplied plan) and commit applyTimeRemapPlan\'s single clip replacement as one undo step; the batch baseRevision pin already rejects stale revisions before planning, and the planner\'s content-digest/clock guard maps any residual mismatch to stale-plan. Planner codes map to DSL codes keeping the planner code in the message: invalid-operation/invalid-options -> invalid-time-remap, key-collision -> time-remap-key-collision, locked-dependency -> time-remap-locked, displaced-frame-zero-cut -> time-remap-frame-zero-cut, over-budget -> time-remap-over-budget, unregistered-time-owner -> time-remap-unregistered-owner, empty-scope/unknown-lane/fps-conversion-requires-all-lanes -> invalid-time-remap-scope, out-of-range-after-remap -> time-remap-out-of-range, frame-out-of-range and unknown-clip reused, and invalid-clip/invalid-clip-fps/duplicate-lane/negative-time/invalid-frame/duplicate-source-frame/invalid-camera-cuts/range-overflow/invalid-hold-rational/hold-out-of-range/unknown-locked-lane/owner-kind-mismatch/unsorted-lane/stale-plan/remap-apply-failed carried verbatim. Identity remaps are no-ops returning the working document (no history entry).',
+  },
+  {
+    command: 'set-animation-layer-muted',
+    rule: 'clipId and layerId are exact stored nonblank ids and muted is a required boolean (missing-field / invalid-id / invalid-animation-layer-mute at shape validation). On apply, unknown clipId rejects unknown-clip and unknown layerId rejects unknown-animation-layer by name; the layer mute flag is persisted through withAnimationLayerMuted as one undo step, and an equivalent mute state is a no-op. dryRun:true returns bounded affected counts (layers, affectedLayers, poseTracks, propertyTracks, keys) on animationLayerDryRuns without mutating or adding a history entry; refusals ride the summary.',
+  },
+  {
+    command: 'bake-animation-layers',
+    rule: 'clipId is an exact stored id; mode is "replace" (default unless newClipId is supplied) or "new-clip"; newClipId (when supplied) is a stable id, name a nonblank display name, maxKeys a nonnegative integer capped at 1000000 defaulting to MAX_BAKED_LAYER_KEYS (16384), and dryRun a boolean. Replace mode bakes the clip in place with the same id and no layers (one undo restores them); supplying newClipId with replace mode rejects invalid-animation-layer-bake. New-clip mode appends a layer-free baked clip with id newClipId or "<clipId>-baked" and leaves the source untouched; an existing target id rejects duplicate-clip. Unknown clipId rejects unknown-clip; a clip with no layers rejects unknown-animation-layer. Estimated output keys above maxKeys reject animation-layer-bake-budget before any clip is produced. Applied bakes return keyCount, appliedLayerIds and fractional-frame residuals on animationLayerBakes; dryRun:true returns bounded affected counts and budget/duplicate refusals on animationLayerDryRuns without mutating.',
+  },
+  {
+    command: 'set-scalar-curve-handle',
+    rule: 'clipId, layerId, targetId, property and targetKind are exact stored lane references; frame is a nonnegative safe integer inside the clip, which is one of "in"/"out", and handleFrame/handleValue are required finite numbers (shape codes invalid-id / invalid-frame / invalid-scalar-curve-handle). On apply, unknown clipId rejects unknown-clip, unknown layerId rejects unknown-animation-layer, a missing layer scalar lane rejects unknown-scalar-curve-lane, a missing key at frame or a boundary side without a segment rejects unknown-scalar-curve-key, and a non-scalar/unbounded/non-numeric lane rejects invalid-scalar-curve-handle. Handles propagate cubic easing to the segment owner and clamp monotone in time and into the property domain through setScalarCurveKeyHandle as one undo step; an unchanged handle is a no-op. dryRun:true returns bounded affected counts and refusal codes on animationLayerDryRuns without mutating.',
   },
 ]
 

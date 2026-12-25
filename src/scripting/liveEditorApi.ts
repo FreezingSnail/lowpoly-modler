@@ -72,6 +72,9 @@ import type {
   ShotRegionsInspectionResult,
   TimeRemapDryRunSummary,
   TimeRemapSummaryIssue,
+  AnimationLayerDryRunCounts,
+  AnimationLayerDryRunSummary,
+  AnimationLayerBakeReceipt,
   LampInspectionResult,
   PropertyCommandValue,
   FaceSelector,
@@ -702,6 +705,7 @@ import {
   clonePropertyValue,
   overlayPropertyValue,
   propertyDescriptorFor,
+  propertyTrackIdentity,
   propertyValueProblem,
   resolvePropertyTracks,
   samplePropertyTracks,
@@ -775,6 +779,14 @@ import {
   type SharedRigControlExportPath,
 } from '../export/sharedRigExport'
 import {
+  MAX_BAKED_LAYER_KEYS,
+  setScalarCurveKeyHandle,
+  withAnimationLayerMuted,
+  type ScalarCurveKeyInput,
+} from '../editor/animationLayers'
+import { MAX_BAKE_ANIMATION_LAYER_KEYS } from './editBatchDeclarations'
+import {
+  bakeClipAnimationLayers,
   clipPoseOverrides,
   documentClipCameraOptions,
   evaluateLoopClosure,
@@ -1813,6 +1825,10 @@ interface PlannedBatch {
   modifierWork: number
   /** Bounded `remap-clip-time` dry-run summaries, in command order. */
   timeRemapDryRuns: TimeRemapDryRunSummary[]
+  /** Bounded M06 animation-layer dry-run summaries, in command order. */
+  animationLayerDryRuns: AnimationLayerDryRunSummary[]
+  /** Bounded M06 applied-bake receipts, in command order. */
+  animationLayerBakes: AnimationLayerBakeReceipt[]
 }
 
 /** Insertion-ordered ID sets accumulated while planning one batch. */
@@ -1831,6 +1847,10 @@ interface MutableAffected {
   cameraEdits: CameraEditReceipt[]
   /** Bounded dry-run summaries recorded by `remap-clip-time` dry runs. */
   timeRemapDryRuns: TimeRemapDryRunSummary[]
+  /** Bounded dry-run summaries recorded by M06 layer authoring dry runs. */
+  animationLayerDryRuns: AnimationLayerDryRunSummary[]
+  /** Bounded bake receipts recorded by applied `bake-animation-layers`. */
+  animationLayerBakes: AnimationLayerBakeReceipt[]
   vertexIds: Set<string>
   sharedRigChanged: boolean
   paletteSkips?: { mapped: number; materialBound: number; alpha: number; missingSource: number }
@@ -1882,6 +1902,9 @@ const NEW_COMMAND_TYPES = new Set<EditCommand['type']>([
   'delete-property-key',
   'delete-property-track',
   'remap-clip-time',
+  'set-animation-layer-muted',
+  'bake-animation-layers',
+  'set-scalar-curve-handle',
   'create-lamp',
   'patch-lamp',
   'attach-lamp',
@@ -23545,6 +23568,454 @@ function applyRemapClipTime(
   return next!
 }
 
+// ---------------------------------------------------------------------------
+// M06 animation-layer authoring commands (one undo each, bounded dry runs).
+// ---------------------------------------------------------------------------
+
+type M06DryRunType = AnimationLayerDryRunSummary['type']
+
+function emptyAnimationLayerCounts(): AnimationLayerDryRunCounts {
+  return {
+    layers: 0,
+    affectedLayers: 0,
+    poseTracks: 0,
+    propertyTracks: 0,
+    keys: 0,
+  }
+}
+
+function animationLayerDryRunSummary(
+  type: M06DryRunType,
+  clipId: string,
+  layerId: string | undefined,
+  counts: AnimationLayerDryRunCounts,
+  errors: AnimationLayerDryRunSummary['errors'] = [],
+): AnimationLayerDryRunSummary {
+  return {
+    type,
+    clipId,
+    ...(layerId === undefined ? {} : { layerId }),
+    ok: errors.length === 0,
+    counts,
+    errors,
+  }
+}
+
+function effectiveM06Layers(clip: AnimationClip): readonly import('../editor/animationTypes').AnimationLayer[] {
+  return (clip.layers ?? []).filter((layer) => layer.muted !== true)
+}
+
+function layerKeyCount(layer: import('../editor/animationTypes').AnimationLayer): number {
+  return (
+    (layer.tracks ?? []).reduce((sum, track) => sum + track.keys.length, 0) +
+    (layer.propertyTracks ?? []).reduce((sum, track) => sum + track.keys.length, 0)
+  )
+}
+
+function recordM06DryRun(
+  affected: MutableAffected,
+  summary: AnimationLayerDryRunSummary,
+): void {
+  // Bounded to 64 summaries (one per max-size batch command).
+  if (affected.animationLayerDryRuns.length < 64) {
+    affected.animationLayerDryRuns.push(summary)
+  }
+}
+
+/**
+ * `set-animation-layer-muted` (M06): set one layer's persisted mute flag
+ * through the pure `withAnimationLayerMuted` helper as one undo step.
+ * Unknown clip/layer ids refuse by name; `dryRun: true` returns bounded
+ * affected counts without mutating.
+ */
+function applySetAnimationLayerMuted(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-animation-layer-muted' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const dryRun = command.dryRun === true
+  const failure = (
+    code: EditDslIssueCode,
+    field: string,
+    message: string,
+  ): ProjectDocument => {
+    if (dryRun) {
+      recordM06DryRun(
+        affected,
+        animationLayerDryRunSummary(
+          'set-animation-layer-muted',
+          command.clipId,
+          command.layerId,
+          emptyAnimationLayerCounts(),
+          [{ code, field, message }],
+        ),
+      )
+      return working
+    }
+    return fail(issue(code, `${commandPath}.${field}`, index, field, message))
+  }
+  const clip = working.clips.find((candidate) => candidate.id === command.clipId)
+  if (clip === undefined) {
+    return failure('unknown-clip', 'clipId', `Clip "${command.clipId}" does not exist`)
+  }
+  const layers = clip.layers ?? []
+  const layer = layers.find((candidate) => candidate.id === command.layerId)
+  if (layer === undefined) {
+    return failure(
+      'unknown-animation-layer',
+      'layerId',
+      `Clip "${command.clipId}" has no animation layer "${command.layerId}" to mute`,
+    )
+  }
+  if (dryRun) {
+    recordM06DryRun(
+      affected,
+      animationLayerDryRunSummary(
+        'set-animation-layer-muted',
+        command.clipId,
+        command.layerId,
+        {
+          layers: layers.length,
+          affectedLayers: 1,
+          poseTracks: layer.tracks?.length ?? 0,
+          propertyTracks: layer.propertyTracks?.length ?? 0,
+          keys: layerKeyCount(layer),
+        },
+      ),
+    )
+    return working
+  }
+  if ((layer.muted === true) === command.muted) return working
+  const nextClip = withAnimationLayerMuted(clip, command.layerId, command.muted)
+  const next: ProjectDocument = {
+    ...working,
+    clips: working.clips.map((candidate) =>
+      candidate.id === clip.id ? nextClip : candidate,
+    ),
+  }
+  recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
+/**
+ * `bake-animation-layers` (M06): bake the clip's composed base + effective
+ * layers into a layer-free clip through `bakeClipAnimationLayers`, returning
+ * residuals on `animationLayerBakes`. Default `mode` is `'replace'` (same id,
+ * layers removed, one undo restores them) unless `newClipId` selects
+ * `'new-clip'`. Budget refusal happens before any sampling or mutation.
+ */
+function applyBakeAnimationLayers(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'bake-animation-layers' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const dryRun = command.dryRun === true
+  const failure = (
+    code: EditDslIssueCode,
+    field: string,
+    message: string,
+  ): ProjectDocument => {
+    if (dryRun) {
+      recordM06DryRun(
+        affected,
+        animationLayerDryRunSummary(
+          'bake-animation-layers',
+          command.clipId,
+          undefined,
+          emptyAnimationLayerCounts(),
+          [{ code, field, message }],
+        ),
+      )
+      return working
+    }
+    return fail(issue(code, `${commandPath}.${field}`, index, field, message))
+  }
+  const clip = working.clips.find((candidate) => candidate.id === command.clipId)
+  if (clip === undefined) {
+    return failure('unknown-clip', 'clipId', `Clip "${command.clipId}" does not exist`)
+  }
+  const layers = clip.layers ?? []
+  if (layers.length === 0) {
+    return failure(
+      'unknown-animation-layer',
+      'clipId',
+      `Clip "${command.clipId}" has no animation layers to bake`,
+    )
+  }
+  const mode = command.mode ?? (command.newClipId === undefined ? 'replace' : 'new-clip')
+  if (mode === 'replace' && command.newClipId !== undefined && command.newClipId !== clip.id) {
+    return failure(
+      'invalid-animation-layer-bake',
+      'newClipId',
+      `newClipId is only valid with mode "new-clip"; use mode "replace" to bake "${command.clipId}" in place`,
+    )
+  }
+  const targetId =
+    mode === 'replace' ? clip.id : (command.newClipId ?? `${clip.id}-baked`)
+  const targetName =
+    command.name ?? (mode === 'replace' ? clip.name : `${clip.name} (baked)`)
+  if (
+    mode === 'new-clip' &&
+    working.clips.some((candidate) => candidate.id === targetId)
+  ) {
+    return failure(
+      'duplicate-clip',
+      'newClipId',
+      `Clip id "${targetId}" already exists; choose a distinct newClipId`,
+    )
+  }
+  const maxKeys = command.maxKeys ?? MAX_BAKED_LAYER_KEYS
+  if (maxKeys !== MAX_BAKE_ANIMATION_LAYER_KEYS && command.maxKeys === undefined) {
+    return failure(
+      'invalid-animation-layer-bake',
+      'maxKeys',
+      `Default bake key budget drifted from MAX_BAKE_ANIMATION_LAYER_KEYS`,
+    )
+  }
+  const effective = effectiveM06Layers(clip)
+  const nodeIds = new Set<string>()
+  const channelIds = new Set<string>()
+  for (const track of clip.tracks) nodeIds.add(track.nodeId)
+  for (const lane of clip.propertyTracks ?? []) channelIds.add(propertyTrackIdentity(lane))
+  for (const layer of effective) {
+    for (const track of layer.tracks ?? []) nodeIds.add(track.nodeId)
+    for (const lane of layer.propertyTracks ?? []) channelIds.add(propertyTrackIdentity(lane))
+  }
+  const frameCount = clip.endFrame + 1
+  const estimatedKeys = frameCount * (nodeIds.size + channelIds.size)
+  const poseTracks = effective.reduce((sum, layer) => sum + (layer.tracks?.length ?? 0), 0)
+  const propertyTracks = effective.reduce(
+    (sum, layer) => sum + (layer.propertyTracks?.length ?? 0),
+    0,
+  )
+  const counts: AnimationLayerDryRunCounts = {
+    layers: layers.length,
+    affectedLayers: effective.length,
+    poseTracks,
+    propertyTracks,
+    keys: estimatedKeys,
+    estimatedBakedKeys: estimatedKeys,
+  }
+  if (estimatedKeys > maxKeys) {
+    return failure(
+      'animation-layer-bake-budget',
+      'maxKeys',
+      `Refusing to bake clip "${clip.id}": composed output needs ${estimatedKeys} keys (${nodeIds.size} pose lanes + ${channelIds.size} property lanes x ${frameCount} frames), exceeding the key budget of ${maxKeys}; no baked clip was produced`,
+    )
+  }
+  if (dryRun) {
+    recordM06DryRun(
+      affected,
+      animationLayerDryRunSummary('bake-animation-layers', command.clipId, undefined, counts),
+    )
+    return working
+  }
+  let baked: ReturnType<typeof bakeClipAnimationLayers>
+  try {
+    baked = bakeClipAnimationLayers(working, clip, {
+      id: targetId,
+      name: targetName,
+      maxKeys,
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Cannot bake animation layers'
+    if (message.startsWith('Refusing to bake clip')) {
+      return failure('animation-layer-bake-budget', 'maxKeys', message)
+    }
+    return failure('invalid-animation-layer-bake', 'clipId', `invalid-animation-layer-bake: ${message}`)
+  }
+  const next: ProjectDocument =
+    mode === 'replace'
+      ? {
+          ...working,
+          clips: working.clips.map((candidate) =>
+            candidate.id === clip.id ? baked.clip : candidate,
+          ),
+        }
+      : { ...working, clips: [...working.clips, baked.clip] }
+  recordAffected(affected, 'clip', targetId)
+  if (affected.animationLayerBakes.length < 64) {
+    const receipt: AnimationLayerBakeReceipt = {
+      clipId: targetId,
+      sourceClipId: clip.id,
+      mode,
+      keyCount: baked.keyCount,
+      appliedLayerIds: [...baked.appliedLayerIds],
+      residuals: { ...baked.residuals },
+      warnings: baked.warnings.map((warning) => ({ ...warning })),
+    }
+    affected.animationLayerBakes.push(receipt)
+  }
+  return next
+}
+
+/**
+ * `set-scalar-curve-handle` (M06): move one key handle on a layer scalar
+ * property lane through `setScalarCurveKeyHandle`, clamping monotone in time
+ * and into the lane domain and propagating cubic easing to the segment owner.
+ */
+function applySetScalarCurveHandle(
+  working: ProjectDocument,
+  command: Extract<EditCommand, { type: 'set-scalar-curve-handle' }>,
+  index: number,
+  affected: MutableAffected,
+): ProjectDocument {
+  const commandPath = `commands[${index}]`
+  const dryRun = command.dryRun === true
+  const failure = (
+    code: EditDslIssueCode,
+    field: string,
+    message: string,
+  ): ProjectDocument => {
+    if (dryRun) {
+      recordM06DryRun(
+        affected,
+        animationLayerDryRunSummary(
+          'set-scalar-curve-handle',
+          command.clipId,
+          command.layerId,
+          emptyAnimationLayerCounts(),
+          [{ code, field, message }],
+        ),
+      )
+      return working
+    }
+    return fail(issue(code, `${commandPath}.${field}`, index, field, message))
+  }
+  const clip = working.clips.find((candidate) => candidate.id === command.clipId)
+  if (clip === undefined) {
+    return failure('unknown-clip', 'clipId', `Clip "${command.clipId}" does not exist`)
+  }
+  const layers = clip.layers ?? []
+  const layer = layers.find((candidate) => candidate.id === command.layerId)
+  if (layer === undefined) {
+    return failure(
+      'unknown-animation-layer',
+      'layerId',
+      `Clip "${command.clipId}" has no animation layer "${command.layerId}"`,
+    )
+  }
+  const lane = (layer.propertyTracks ?? []).find(
+    (candidate) =>
+      candidate.targetKind === command.targetKind &&
+      candidate.targetId === command.targetId &&
+      candidate.property === command.property,
+  )
+  if (lane === undefined) {
+    return failure(
+      'unknown-scalar-curve-lane',
+      'property',
+      `Animation layer "${command.layerId}" on clip "${command.clipId}" has no ${command.targetKind} property lane for target "${command.targetId}" property "${command.property}"`,
+    )
+  }
+  const descriptor = propertyDescriptorFor(command.targetKind, command.property)
+  if (
+    descriptor === undefined ||
+    descriptor.valueKind !== 'scalar' ||
+    descriptor.min === undefined ||
+    descriptor.max === undefined
+  ) {
+    return failure(
+      'invalid-scalar-curve-handle',
+      'property',
+      `Handle editing requires a bounded numeric scalar lane, not ${command.targetKind} property "${command.property}"`,
+    )
+  }
+  const numericKeys: ScalarCurveKeyInput[] = []
+  for (const key of lane.keys) {
+    if (typeof key.value !== 'number' || !Number.isFinite(key.value)) {
+      return failure(
+        'invalid-scalar-curve-handle',
+        'property',
+        `invalid-scalar-curve-handle: handle editing requires numeric scalar keys on ${command.targetKind} property "${command.property}"`,
+      )
+    }
+    numericKeys.push({
+      frame: key.frame,
+      value: key.value,
+      ...(key.easing === undefined ? {} : { easing: key.easing }),
+      ...(key.inHandle === undefined ? {} : { inHandle: { ...key.inHandle } }),
+      ...(key.outHandle === undefined ? {} : { outHandle: { ...key.outHandle } }),
+    })
+  }
+  let edited: ScalarCurveKeyInput[]
+  try {
+    edited = setScalarCurveKeyHandle(
+      numericKeys,
+      command.frame,
+      command.which,
+      { frame: command.handleFrame, value: command.handleValue },
+      { domain: { min: descriptor.min, max: descriptor.max } },
+    )
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Cannot edit scalar curve handle'
+    const missingKey =
+      message.includes('has no key at frame') ||
+      message.includes('first scalar key') ||
+      message.includes('last scalar key')
+    return failure(
+      missingKey ? 'unknown-scalar-curve-key' : 'invalid-scalar-curve-handle',
+      missingKey ? 'frame' : 'handleFrame',
+      message,
+    )
+  }
+  const updatedByFrame = new Map(edited.map((key) => [key.frame, key]))
+  const nextKeys = lane.keys.map((key) => {
+    const updated = updatedByFrame.get(key.frame)
+    if (updated === undefined) return { ...key }
+    return {
+      frame: updated.frame,
+      value: updated.value,
+      ...(updated.easing === undefined ? {} : { easing: updated.easing }),
+      ...(updated.inHandle === undefined ? {} : { inHandle: { ...updated.inHandle } }),
+      ...(updated.outHandle === undefined ? {} : { outHandle: { ...updated.outHandle } }),
+    }
+  })
+  if (dryRun) {
+    recordM06DryRun(
+      affected,
+      animationLayerDryRunSummary(
+        'set-scalar-curve-handle',
+        command.clipId,
+        command.layerId,
+        {
+          layers: layers.length,
+          affectedLayers: 1,
+          poseTracks: layer.tracks?.length ?? 0,
+          propertyTracks: layer.propertyTracks?.length ?? 0,
+          keys: 1,
+        },
+      ),
+    )
+    return working
+  }
+  if (JSON.stringify(nextKeys) === JSON.stringify(lane.keys)) return working
+  const nextLayer = {
+    ...layer,
+    propertyTracks: (layer.propertyTracks ?? []).map((candidate) =>
+      candidate === lane ? { ...candidate, keys: nextKeys } : candidate,
+    ),
+  }
+  const nextClip: AnimationClip = {
+    ...clip,
+    layers: layers.map((candidate) =>
+      candidate.id === layer.id ? nextLayer : candidate,
+    ),
+  }
+  const next: ProjectDocument = {
+    ...working,
+    clips: working.clips.map((candidate) =>
+      candidate.id === clip.id ? nextClip : candidate,
+    ),
+  }
+  recordAffected(affected, 'clip', clip.id)
+  return next
+}
+
 /** Defined patch fields of a lamp command, as a lampAuthoring patch. */
 function lampPatchFieldsOf(command: {
   preset?: string
@@ -31865,6 +32336,12 @@ function linkedInstanceGuard(
       // Clip-global retiming addresses no single node; lane locks and
       // collisions are the planner's native refusals (see applyRemapClipTime).
       return
+    case 'set-animation-layer-muted':
+    case 'bake-animation-layers':
+    case 'set-scalar-curve-handle':
+      // Clip-layer authoring addresses no single node; existence, lane and
+      // key refusals happen natively in the M06 apply functions.
+      return
     case 'delete-part': {
       const rootId = descendantRoot.get(command.partId)
       if (rootId !== undefined) reject(command.partId, 'partId', rootId)
@@ -33513,6 +33990,12 @@ function applyPlannedCommand(
       return applyDeletePropertyTrack(working, command, index, affected)
     case 'remap-clip-time':
       return applyRemapClipTime(working, command, index, affected)
+    case 'set-animation-layer-muted':
+      return applySetAnimationLayerMuted(working, command, index, affected)
+    case 'bake-animation-layers':
+      return applyBakeAnimationLayers(working, command, index, affected)
+    case 'set-scalar-curve-handle':
+      return applySetScalarCurveHandle(working, command, index, affected)
     case 'create-lamp':
       return applyCreateLamp(working, command, index, affected)
     case 'create-bezier-route':
@@ -33933,6 +34416,8 @@ function newMutableAffected(): MutableAffected {
     cameraIds: new Set<string>(),
     cameraEdits: [],
     timeRemapDryRuns: [],
+    animationLayerDryRuns: [],
+    animationLayerBakes: [],
     vertexIds: new Set<string>(),
     sharedRigChanged: false,
     expansion: { generatedParts: 0, generatedFaces: 0, generatedVertices: 0 },
@@ -33998,6 +34483,8 @@ function finishPlannedBatch(
     expansion: { ...affected.expansion },
     modifierWork: affected.modifierWork,
     timeRemapDryRuns: [...affected.timeRemapDryRuns],
+    animationLayerDryRuns: [...affected.animationLayerDryRuns],
+    animationLayerBakes: [...affected.animationLayerBakes],
   }
 }
 
@@ -35959,6 +36446,12 @@ export function createLiveEditorApi(
       label: transaction.label ?? null,
       ...(planned.timeRemapDryRuns.length > 0
         ? { timeRemapDryRuns: planned.timeRemapDryRuns }
+        : {}),
+      ...(planned.animationLayerDryRuns.length > 0
+        ? { animationLayerDryRuns: planned.animationLayerDryRuns }
+        : {}),
+      ...(planned.animationLayerBakes.length > 0
+        ? { animationLayerBakes: planned.animationLayerBakes }
         : {}),
     }
     if (transaction.includeCompactResult === true && success.ok) {
@@ -39289,6 +39782,12 @@ export function createLiveEditorApi(
         ...(planned.timeRemapDryRuns.length > 0
           ? { timeRemapDryRuns: planned.timeRemapDryRuns }
           : {}),
+        ...(planned.animationLayerDryRuns.length > 0
+          ? { animationLayerDryRuns: planned.animationLayerDryRuns }
+          : {}),
+        ...(planned.animationLayerBakes.length > 0
+          ? { animationLayerBakes: planned.animationLayerBakes }
+          : {}),
       }
       if (batch.includeCompactResult === true && success.ok) {
         success.compact = compactEditResult(
@@ -39624,6 +40123,12 @@ export function createLiveEditorApi(
         label: batch.label ?? null,
         ...(planned.timeRemapDryRuns.length > 0
           ? { timeRemapDryRuns: planned.timeRemapDryRuns }
+          : {}),
+        ...(planned.animationLayerDryRuns.length > 0
+          ? { animationLayerDryRuns: planned.animationLayerDryRuns }
+          : {}),
+        ...(planned.animationLayerBakes.length > 0
+          ? { animationLayerBakes: planned.animationLayerBakes }
           : {}),
       }
       if (batch.includeCompactResult === true && success.ok) {

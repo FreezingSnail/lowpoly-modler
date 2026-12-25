@@ -334,7 +334,10 @@
                     "create-camera-rig",
                     "modify-camera-rig",
                     "delete-camera-rig",
-                    "bake-camera-rig"
+                    "bake-camera-rig",
+                    "set-animation-layer-muted",
+                    "bake-animation-layers",
+                    "set-scalar-curve-handle"
                   ],
                   "description": "Canonical edit command type. Fetch get_modeling_reference topic=index, topic=command or topic=intent for that command's fields, constraints and a minimal valid example."
                 },

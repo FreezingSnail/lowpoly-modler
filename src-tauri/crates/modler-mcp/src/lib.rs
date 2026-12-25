@@ -1332,6 +1332,9 @@ fn reference_category(name: &str) -> &'static str {
         | "delete-camera-key"
         | "bind-camera"
         | "detach-camera"
+        | "set-animation-layer-muted"
+        | "bake-animation-layers"
+        | "set-scalar-curve-handle"
         | "close-loop"
         | "repeat-node-tracks"
         | "animate-rotation"
@@ -11537,7 +11540,10 @@ mod tests {
                 "create-camera-rig",
                 "modify-camera-rig",
                 "delete-camera-rig",
-                "bake-camera-rig"
+                "bake-camera-rig",
+                "set-animation-layer-muted",
+                "bake-animation-layers",
+                "set-scalar-curve-handle"
             ])
         );
         let generated_schema = &generated["inputSchema"];
@@ -11553,13 +11559,13 @@ mod tests {
 
         // The published catalog's apply_edits.inputSchema is the generated
         // schema verbatim (spliced in by the generator), covering the batch
-        // envelope and all 158 commands (170 $defs entries).
+        // envelope and all 161 commands (173 $defs entries).
         assert_eq!(
             *generated_schema, *advertised,
             "published apply_edits.inputSchema must be the generated schema"
         );
         let generated_defs = generated_schema["$defs"].as_object().unwrap();
-        assert_eq!(generated_defs.len(), 170);
+        assert_eq!(generated_defs.len(), 173);
 
         // Bounded relief commands (7t3.8): generation scope, height
         // shapes, strength/enabled/remove on one page; no PNG fields.
@@ -11671,6 +11677,28 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("invalid-lens"));
+
+        // M06 layer authoring commands: typed fields and default bake mode.
+        assert_eq!(
+            generated_defs["setAnimationLayerMuted"]["properties"]["type"]["const"],
+            "set-animation-layer-muted"
+        );
+        assert_eq!(
+            generated_defs["setAnimationLayerMuted"]["properties"]["muted"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            generated_defs["bakeAnimationLayers"]["properties"]["mode"]["enum"],
+            json!(["replace", "new-clip"])
+        );
+        assert_eq!(
+            generated_defs["bakeAnimationLayers"]["properties"]["maxKeys"]["maximum"],
+            json!(1000000)
+        );
+        assert_eq!(
+            generated_defs["setScalarCurveHandle"]["properties"]["which"]["enum"],
+            json!(["in", "out"])
+        );
 
         let animate_rotation = &generated_defs["animateRotation"];
         assert_eq!(
@@ -14869,7 +14897,7 @@ mod tests {
             .iter()
             .map(|command| command.as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(expected.len(), 158);
+        assert_eq!(expected.len(), 161);
         assert!(expected.iter().any(|name| name == "animate-rotation"));
 
         // Detached transport: no app is running, so this only passes when the
@@ -18471,7 +18499,7 @@ mod tests {
         let compact_caps = diagnose::extract_capabilities(apply_schema);
         assert_eq!(compact_caps.command_types, full_caps.command_types);
         assert_eq!(compact_caps.command_count, full_caps.command_count);
-        assert_eq!(full_caps.command_count, 158);
+        assert_eq!(full_caps.command_count, 161);
     }
 
     #[test]

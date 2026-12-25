@@ -214,6 +214,10 @@ import {
   type Vec3,
 } from '../editor/document'
 import { ANIMATION_FPS, type ClipFps } from '../editor/animationTypes'
+import type {
+  BakeResidualReport,
+  ScalarCurveWarning,
+} from '../editor/animationLayers'
 import type { ViewportStatsInspectionResult } from '../viewport/viewportFrameReceipt'
 import {
   validateBezierPathRecord,
@@ -461,6 +465,11 @@ import {
   TIME_REMAP_FPS_VALUES,
   TIME_REMAP_SCOPE_KIND_VALUES,
   MAX_TIME_REMAP_LANE_IDS,
+  SET_ANIMATION_LAYER_MUTED_DECLARATION,
+  BAKE_ANIMATION_LAYERS_DECLARATION,
+  SET_SCALAR_CURVE_HANDLE_DECLARATION,
+  ANIMATION_LAYER_BAKE_MODE_VALUES,
+  SCALAR_CURVE_HANDLE_SIDE_VALUES,
   CREATE_LAMP_DECLARATION,
   PATCH_LAMP_DECLARATION,
   ATTACH_LAMP_DECLARATION,
@@ -2087,6 +2096,59 @@ export interface RemapClipTimeCommand {
   /** Planner locks: lane ids that must not move (locked cameras lock natively too). */
   lockedLaneIds?: string[]
   /** True plans only (bounded summary, no mutation, no undo entry). */
+  dryRun?: boolean
+}
+
+/**
+ * M06 authoring: persist one animation layer's muted flag as one undo step.
+ * Unknown clip/layer ids refuse by name; `dryRun: true` returns bounded
+ * affected counts without mutating.
+ */
+export interface SetAnimationLayerMutedCommand {
+  type: 'set-animation-layer-muted'
+  clipId: string
+  layerId: string
+  muted: boolean
+  dryRun?: boolean
+}
+
+/** Bake mode: replace the source clip in place, or append a new baked clip. */
+export type AnimationLayerBakeMode = (typeof ANIMATION_LAYER_BAKE_MODE_VALUES)[number]
+
+/**
+ * M06 authoring: bake a clip's composed base + effective layers into a
+ * layer-free clip. Default `mode` is `'replace'` unless `newClipId` is given
+ * (which selects `'new-clip'`). Residuals against the composed evaluation
+ * ride `animationLayerBakes` on the successful batch result.
+ */
+export interface BakeAnimationLayersCommand {
+  type: 'bake-animation-layers'
+  clipId: string
+  newClipId?: string
+  name?: string
+  maxKeys?: number
+  mode?: AnimationLayerBakeMode
+  dryRun?: boolean
+}
+
+/** Handle side of one scalar curve key. */
+export type ScalarCurveHandleSide = (typeof SCALAR_CURVE_HANDLE_SIDE_VALUES)[number]
+
+/**
+ * M06 authoring: move one cubic handle on a layer scalar property lane,
+ * clamped monotone in time and into the lane's value domain.
+ */
+export interface SetScalarCurveHandleCommand {
+  type: 'set-scalar-curve-handle'
+  clipId: string
+  layerId: string
+  targetKind: (typeof PROPERTY_LANE_TARGET_KINDS)[number]
+  targetId: string
+  property: (typeof PROPERTY_LANE_NAMES)[number]
+  frame: number
+  which: ScalarCurveHandleSide
+  handleFrame: number
+  handleValue: number
   dryRun?: boolean
 }
 
@@ -5434,6 +5496,9 @@ export type EditCommand =
   | DeletePropertyKeyCommand
   | DeletePropertyTrackCommand
   | RemapClipTimeCommand
+  | SetAnimationLayerMutedCommand
+  | BakeAnimationLayersCommand
+  | SetScalarCurveHandleCommand
   | CreateLampCommand
   | PatchLampCommand
   | AttachLampCommand
@@ -5737,6 +5802,14 @@ export interface EditBatchSuccess {
    * revision, no undo entry) and still carries its summaries here.
    */
   timeRemapDryRuns?: TimeRemapDryRunSummary[]
+  /**
+   * Bounded M06 dry-run summaries, one per `set-animation-layer-muted`,
+   * `bake-animation-layers` or `set-scalar-curve-handle` command with
+   * `dryRun: true`, in command order. A dry-run-only batch commits nothing.
+   */
+  animationLayerDryRuns?: AnimationLayerDryRunSummary[]
+  /** Bounded M06 bake receipts, one per applied `bake-animation-layers` command. */
+  animationLayerBakes?: AnimationLayerBakeReceipt[]
 }
 
 /** Why a batch was not applied. */
@@ -8420,6 +8493,52 @@ export interface ShotRegionsInspectionResult {
   nextCursor: SceneInspectionCursor | null
 }
 
+/** Bounded affected-key/track counts for one M06 animation-layer dry run. */
+export interface AnimationLayerDryRunCounts {
+  readonly layers: number
+  readonly affectedLayers: number
+  readonly poseTracks: number
+  readonly propertyTracks: number
+  readonly keys: number
+  /** Estimated composed key count when dry-running a bake. */
+  readonly estimatedBakedKeys?: number
+}
+
+/** One bounded issue row of an M06 animation-layer dry-run summary. */
+export interface AnimationLayerDryRunIssue {
+  readonly code: EditDslIssueCode
+  readonly message: string
+  readonly field?: string
+}
+
+/**
+ * Bounded pinned dry-run summary of one M06 animation-layer command.
+ * Refusals (unknown clip/layer/lane/key, bake budget, duplicate clip id) are
+ * reported here instead of failing the batch; never carries clip payloads.
+ */
+export interface AnimationLayerDryRunSummary {
+  readonly type:
+    | 'set-animation-layer-muted'
+    | 'bake-animation-layers'
+    | 'set-scalar-curve-handle'
+  readonly clipId: string
+  readonly layerId?: string
+  readonly ok: boolean
+  readonly counts: AnimationLayerDryRunCounts
+  readonly errors: AnimationLayerDryRunIssue[]
+}
+
+/** Applied-bake receipt carrying the composed-vs-baked residual report. */
+export interface AnimationLayerBakeReceipt {
+  readonly clipId: string
+  readonly sourceClipId: string
+  readonly mode: AnimationLayerBakeMode
+  readonly keyCount: number
+  readonly appliedLayerIds: readonly string[]
+  readonly residuals: BakeResidualReport
+  readonly warnings: readonly ScalarCurveWarning[]
+}
+
 /** Max errors/collisions/warnings listed in one time-remap dry-run summary. */
 export const MAX_TIME_REMAP_SUMMARY_ISSUES = 64
 /** Max lane rows listed in one time-remap dry-run summary. */
@@ -10633,6 +10752,13 @@ export type EditDslIssueCode =
   | 'invalid-property-keys'
   | 'invalid-property-easing'
   | 'invalid-property-opacity-mode'
+  | 'invalid-animation-layer-mute'
+  | 'invalid-animation-layer-bake'
+  | 'invalid-scalar-curve-handle'
+  | 'unknown-animation-layer'
+  | 'unknown-scalar-curve-lane'
+  | 'unknown-scalar-curve-key'
+  | 'animation-layer-bake-budget'
   | 'invalid-time-remap'
   | 'invalid-time-remap-scope'
   | 'time-remap-key-collision'
@@ -11350,6 +11476,12 @@ const DELETE_PROPERTY_TRACK_FIELDS =
 const REMAP_CLIP_TIME_FIELDS = REMAP_CLIP_TIME_DECLARATION.fields.map(
   (field) => field.name,
 )
+const SET_ANIMATION_LAYER_MUTED_FIELDS =
+  SET_ANIMATION_LAYER_MUTED_DECLARATION.fields.map((field) => field.name)
+const BAKE_ANIMATION_LAYERS_FIELDS =
+  BAKE_ANIMATION_LAYERS_DECLARATION.fields.map((field) => field.name)
+const SET_SCALAR_CURVE_HANDLE_FIELDS =
+  SET_SCALAR_CURVE_HANDLE_DECLARATION.fields.map((field) => field.name)
 const CREATE_LAMP_FIELDS = CREATE_LAMP_DECLARATION.fields.map(
   (field) => field.name,
 )
@@ -17607,6 +17739,187 @@ function validateLampPoseFields(
         commandIndex,
         'preserveWorld',
         'preserveWorld must be a boolean',
+      ),
+    )
+  }
+}
+
+/** Shape validation for `set-animation-layer-muted` (M06 authoring). */
+function validateSetAnimationLayerMuted(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_ANIMATION_LAYER_MUTED_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'layerId', issues)
+  if (!('muted' in command) || typeof command.muted !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-animation-layer-mute',
+        `${path}.muted`,
+        commandIndex,
+        'muted',
+        'muted must be a boolean',
+      ),
+    )
+  }
+  if ('dryRun' in command && typeof command.dryRun !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-animation-layer-mute',
+        `${path}.dryRun`,
+        commandIndex,
+        'dryRun',
+        'dryRun must be a boolean',
+      ),
+    )
+  }
+}
+
+/** Shape validation for `bake-animation-layers` (M06 authoring). */
+function validateBakeAnimationLayers(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, BAKE_ANIMATION_LAYERS_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  if ('newClipId' in command) {
+    validateStableId(command.newClipId, `${path}.newClipId`, commandIndex, 'newClipId', issues)
+  }
+  if ('name' in command) {
+    validateName(command.name, `${path}.name`, commandIndex, issues)
+  }
+  if ('maxKeys' in command) {
+    const maxKeys = command.maxKeys
+    if (
+      typeof maxKeys !== 'number' ||
+      !Number.isSafeInteger(maxKeys) ||
+      maxKeys < 0 ||
+      maxKeys > 1000000
+    ) {
+      issues.push(
+        issue(
+          'invalid-animation-layer-bake',
+          `${path}.maxKeys`,
+          commandIndex,
+          'maxKeys',
+          'maxKeys must be a safe integer in 0..1000000',
+        ),
+      )
+    }
+  }
+  if (
+    'mode' in command &&
+    (typeof command.mode !== 'string' ||
+      !(ANIMATION_LAYER_BAKE_MODE_VALUES as readonly string[]).includes(command.mode))
+  ) {
+    issues.push(
+      issue(
+        'invalid-animation-layer-bake',
+        `${path}.mode`,
+        commandIndex,
+        'mode',
+        `mode must be one of ${ANIMATION_LAYER_BAKE_MODE_VALUES.join(', ')}`,
+      ),
+    )
+  }
+  if ('dryRun' in command && typeof command.dryRun !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-animation-layer-bake',
+        `${path}.dryRun`,
+        commandIndex,
+        'dryRun',
+        'dryRun must be a boolean',
+      ),
+    )
+  }
+}
+
+/** Shape validation for `set-scalar-curve-handle` (M06 authoring). */
+function validateSetScalarCurveHandle(
+  command: Record<string, unknown>,
+  path: string,
+  commandIndex: number,
+  issues: EditDslIssue[],
+): void {
+  validateKnownFields(command, SET_SCALAR_CURVE_HANDLE_FIELDS, path, commandIndex, issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'clipId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'layerId', issues)
+  validateRequiredReferenceId(command, path, commandIndex, 'targetId', issues)
+  if (
+    typeof command.targetKind !== 'string' ||
+    !(PROPERTY_LANE_TARGET_KINDS as readonly string[]).includes(command.targetKind)
+  ) {
+    issues.push(
+      issue(
+        'invalid-scalar-curve-handle',
+        `${path}.targetKind`,
+        commandIndex,
+        'targetKind',
+        `targetKind must be one of ${PROPERTY_LANE_TARGET_KINDS.join(', ')}`,
+      ),
+    )
+  }
+  if (
+    typeof command.property !== 'string' ||
+    !(PROPERTY_LANE_NAMES as readonly string[]).includes(command.property)
+  ) {
+    issues.push(
+      issue(
+        'invalid-scalar-curve-handle',
+        `${path}.property`,
+        commandIndex,
+        'property',
+        `property must be one of ${PROPERTY_LANE_NAMES.join(', ')}`,
+      ),
+    )
+  }
+  if (!('frame' in command)) {
+    issues.push(issue('missing-field', `${path}.frame`, commandIndex, 'frame', 'missing frame'))
+  } else {
+    validateFrameValue(command.frame, `${path}.frame`, commandIndex, 'frame', false, issues)
+  }
+  if (
+    typeof command.which !== 'string' ||
+    !(SCALAR_CURVE_HANDLE_SIDE_VALUES as readonly string[]).includes(command.which)
+  ) {
+    issues.push(
+      issue(
+        'invalid-scalar-curve-handle',
+        `${path}.which`,
+        commandIndex,
+        'which',
+        `which must be one of ${SCALAR_CURVE_HANDLE_SIDE_VALUES.join(', ')}`,
+      ),
+    )
+  }
+  for (const field of ['handleFrame', 'handleValue'] as const) {
+    const value = command[field]
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      issues.push(
+        issue(
+          'invalid-scalar-curve-handle',
+          `${path}.${field}`,
+          commandIndex,
+          field,
+          `${field} must be a finite number`,
+        ),
+      )
+    }
+  }
+  if ('dryRun' in command && typeof command.dryRun !== 'boolean') {
+    issues.push(
+      issue(
+        'invalid-scalar-curve-handle',
+        `${path}.dryRun`,
+        commandIndex,
+        'dryRun',
+        'dryRun must be a boolean',
       ),
     )
   }
@@ -28627,6 +28940,15 @@ function validateCommand(
       return
     case 'remap-clip-time':
       validateRemapClipTime(value, path, index, issues)
+      return
+    case 'set-animation-layer-muted':
+      validateSetAnimationLayerMuted(value, path, index, issues)
+      return
+    case 'bake-animation-layers':
+      validateBakeAnimationLayers(value, path, index, issues)
+      return
+    case 'set-scalar-curve-handle':
+      validateSetScalarCurveHandle(value, path, index, issues)
       return
     case 'create-lamp':
       validateCreateLamp(value, path, index, issues)

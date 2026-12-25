@@ -8,6 +8,8 @@
  * never drops in-progress drafts or selection.
  */
 
+import { withAnimationLayerMuted } from '../editor/animationLayers'
+import { bakeClipAnimationLayers } from '../editor/animationPose'
 import {
   SUPPORTED_CLIP_FPS,
   type AnimationClip,
@@ -1070,6 +1072,175 @@ export class AnimationTimelineController {
       }
     }
     this.routeStatus = 'Route bake is unavailable until a host edit seam is wired'
+    this.notify()
+    return false
+  }
+
+  // ------------------------------------------------- M06 layer authoring gestures
+
+  /**
+   * M06 pose-layer row decision: `buildTimelineRows` emits property-layer
+   * rows carrying `TimelineRow.layerId` only. Pose-layer rows are deliberately
+   * NOT emitted because a layer pose track shares the base node's `nodeId`
+   * and key identity; duplicating it would collide with base pose row
+   * selection, drag and lock semantics until a dedicated `(layerId, nodeId)`
+   * key-routing path is introduced. Layer mute and bake gestures therefore
+   * attach to property-layer rows (identified by `row.layerId`) and a
+   * clip-level bake control, so pose-only layers remain bakeable.
+   */
+  animationLayerRowMuted(layerId: string): boolean {
+    return this.props.activeClip?.layers?.find((layer) => layer.id === layerId)?.muted === true
+  }
+
+  /** Block reason for one layer's mute toggle, or null when it can run. */
+  animationLayerMuteReason(layerId: string): string | null {
+    const clip = this.props.activeClip
+    if (clip === null) return 'Select a clip before muting a layer'
+    if (!(clip.layers ?? []).some((layer) => layer.id === layerId)) {
+      return `Clip "${clip.id}" has no animation layer "${layerId}"`
+    }
+    return null
+  }
+
+  /** Block reason for the clip's bake-layers control, or null when it can run. */
+  animationLayerBakeReason(): string | null {
+    const clip = this.props.activeClip
+    if (clip === null) return 'Select a clip before baking animation layers'
+    if ((clip.layers ?? []).length === 0) return 'This clip has no animation layers to bake'
+    return null
+  }
+
+  /**
+   * Dispatch one whole-clip layer mute edit as a single undo step. The
+   * catalog seam (`set-animation-layer-muted`) is preferred; when unwired,
+   * the `applyClipEdit` bridge applies `withAnimationLayerMuted` to the
+   * working document with the same one-undo semantics.
+   */
+  toggleAnimationLayerMuted(layerId: string): boolean {
+    const reason = this.animationLayerMuteReason(layerId)
+    const clip = this.props.activeClip
+    if (reason !== null || clip === null) {
+      this.timelineEditStatus = reason ?? 'Cannot mute this animation layer'
+      this.notify()
+      return false
+    }
+    const muted = !this.animationLayerRowMuted(layerId)
+    const label = `${muted ? 'Mute' : 'Unmute'} animation layer ${layerId}`
+    const host = this.props as AnimationTimelineProps & Partial<RouteCatalogEditHostProps>
+    if (typeof host.onRouteCatalogEdit === 'function') {
+      try {
+        host.onRouteCatalogEdit(
+          [{ type: 'set-animation-layer-muted', clipId: clip.id, layerId, muted }],
+          label,
+        )
+        this.timelineEditStatus = `${label} · Cmd/Ctrl+Z to undo.`
+        this.notify()
+        return true
+      } catch (error) {
+        this.timelineEditStatus =
+          error instanceof Error ? error.message : 'Could not update animation layer mute'
+        this.notify()
+        return false
+      }
+    }
+    if (typeof this.props.applyClipEdit === 'function') {
+      try {
+        this.props.applyClipEdit((document) => {
+          const working = document.clips.find((candidate) => candidate.id === clip.id)
+          if (working === undefined) return document
+          const nextClip = withAnimationLayerMuted(working, layerId, muted)
+          return {
+            ...document,
+            clips: document.clips.map((candidate) =>
+              candidate.id === working.id ? nextClip : candidate,
+            ),
+          }
+        })
+        this.timelineEditStatus = `${label} · Cmd/Ctrl+Z to undo.`
+        this.notify()
+        return true
+      } catch (error) {
+        this.timelineEditStatus =
+          error instanceof Error ? error.message : 'Could not update animation layer mute'
+        this.notify()
+        return false
+      }
+    }
+    this.timelineEditStatus = 'Layer mute is unavailable until a host edit seam is wired'
+    this.notify()
+    return false
+  }
+
+  /**
+   * Bake the active clip's composed base + effective layers into a layer-free
+   * clip as one undo step. Default `mode` is `'replace'` (same clip id, layers
+   * removed, one undo restores them); `'new-clip'` appends a baked clip.
+   * Prefers the catalog command (`bake-animation-layers`, carrying residuals),
+   * falling back to `bakeClipAnimationLayers` over `applyClipEdit`.
+   */
+  bakeAnimationLayers(mode: 'replace' | 'new-clip' = 'replace'): boolean {
+    const reason = this.animationLayerBakeReason()
+    const clip = this.props.activeClip
+    if (reason !== null || clip === null) {
+      this.timelineEditStatus = reason ?? 'Cannot bake these animation layers'
+      this.notify()
+      return false
+    }
+    const label = `Bake animation layers (${mode === 'replace' ? 'replace' : 'new clip'})`
+    const host = this.props as AnimationTimelineProps & Partial<RouteCatalogEditHostProps>
+    if (typeof host.onRouteCatalogEdit === 'function') {
+      try {
+        host.onRouteCatalogEdit(
+          [
+            {
+              type: 'bake-animation-layers',
+              clipId: clip.id,
+              ...(mode === 'new-clip'
+                ? { mode: 'new-clip', newClipId: `${clip.id}-baked` }
+                : { mode: 'replace' }),
+            },
+          ],
+          label,
+        )
+        this.timelineEditStatus = `${label} · Cmd/Ctrl+Z to undo.`
+        this.notify()
+        return true
+      } catch (error) {
+        this.timelineEditStatus =
+          error instanceof Error ? error.message : 'Could not bake animation layers'
+        this.notify()
+        return false
+      }
+    }
+    if (typeof this.props.applyClipEdit === 'function') {
+      try {
+        this.props.applyClipEdit((document) => {
+          const working = document.clips.find((candidate) => candidate.id === clip.id)
+          if (working === undefined || (working.layers ?? []).length === 0) return document
+          const baked = bakeClipAnimationLayers(document, working, {
+            id: mode === 'replace' ? working.id : `${working.id}-baked`,
+            name: mode === 'replace' ? working.name : `${working.name} (baked)`,
+          })
+          return mode === 'replace'
+            ? {
+                ...document,
+                clips: document.clips.map((candidate) =>
+                  candidate.id === working.id ? baked.clip : candidate,
+                ),
+              }
+            : { ...document, clips: [...document.clips, baked.clip] }
+        })
+        this.timelineEditStatus = `${label} · Cmd/Ctrl+Z to undo.`
+        this.notify()
+        return true
+      } catch (error) {
+        this.timelineEditStatus =
+          error instanceof Error ? error.message : 'Could not bake animation layers'
+        this.notify()
+        return false
+      }
+    }
+    this.timelineEditStatus = 'Layer bake is unavailable until a host edit seam is wired'
     this.notify()
     return false
   }

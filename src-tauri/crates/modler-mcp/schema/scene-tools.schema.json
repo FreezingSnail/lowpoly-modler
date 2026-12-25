@@ -3303,6 +3303,15 @@
                 },
                 {
                   "$ref": "#/$defs/bakeCameraRig"
+                },
+                {
+                  "$ref": "#/$defs/setAnimationLayerMuted"
+                },
+                {
+                  "$ref": "#/$defs/bakeAnimationLayers"
+                },
+                {
+                  "$ref": "#/$defs/setScalarCurveHandle"
                 }
               ]
             },
@@ -3799,6 +3808,15 @@
                       },
                       {
                         "$ref": "#/$defs/bakeCameraRig"
+                      },
+                      {
+                        "$ref": "#/$defs/setAnimationLayerMuted"
+                      },
+                      {
+                        "$ref": "#/$defs/bakeAnimationLayers"
+                      },
+                      {
+                        "$ref": "#/$defs/setScalarCurveHandle"
                       }
                     ]
                   },
@@ -14771,6 +14789,157 @@
               }
             },
             "description": "Bakes one persisted rig to editable camera keys through the shared rig planner in one undo step; the rig source record is retained unchanged, and re-editing it plus re-baking is the only way keys change. Existing in-range keys require confirmReplace:true."
+          },
+          "setAnimationLayerMuted": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "clipId",
+              "layerId",
+              "muted"
+            ],
+            "properties": {
+              "type": {
+                "const": "set-animation-layer-muted"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "layerId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "muted": {
+                "type": "boolean"
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "True returns bounded affected counts (layers, pose/property tracks and keys) on animationLayerDryRuns without mutating or creating an undo entry; refusal reasons ride the summary instead of failing the batch."
+              }
+            },
+            "description": "Sets one animation layer's persisted muted flag through withAnimationLayerMuted in one undo step. Unknown clipId rejects unknown-clip and unknown layerId rejects unknown-animation-layer by name; an equivalent mute state is a no-op."
+          },
+          "bakeAnimationLayers": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "clipId"
+            ],
+            "properties": {
+              "type": {
+                "const": "bake-animation-layers"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "newClipId": {
+                "$ref": "#/$defs/stableId",
+                "description": "Stable id of the appended baked clip when mode is new-clip (defaults to \"<clipId>-baked\"); an existing id rejects duplicate-clip."
+              },
+              "name": {
+                "$ref": "#/$defs/clipName",
+                "description": "Display name of the baked clip (defaults to the source name for replace, or \"<source name> (baked)\" for new-clip)."
+              },
+              "maxKeys": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000,
+                "description": "Key budget cap on the estimated baked output (defaults to MAX_BAKED_LAYER_KEYS = 16384); exceeding it refuses animation-layer-bake-budget with no partial clip."
+              },
+              "mode": {
+                "enum": [
+                  "replace",
+                  "new-clip"
+                ],
+                "description": "Decision: \"replace\" (default, unless newClipId is supplied) replaces the source clip in place with the same id and no layers, so one undo restores them; \"new-clip\" appends a layer-free baked clip and leaves the source untouched."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "True returns bounded affected counts and estimated baked key count on animationLayerDryRuns without mutating; key-budget and duplicate-id refusals ride the summary."
+              }
+            },
+            "description": "Bakes the clip's composed base + effective animation layers into a layer-free clip through bakeClipAnimationLayers, returning key count, applied layer ids and fractional-frame residuals on animationLayerBakes. Default mode is replace (same clip id, layers removed, one undo restores them); mode \"new-clip\" (or supplying newClipId) appends a baked clip instead. Unknown clipId rejects unknown-clip, a clip with no layers rejects unknown-animation-layer, an existing target id rejects duplicate-clip, and an estimated key count above maxKeys rejects animation-layer-bake-budget before any clip is produced."
+          },
+          "setScalarCurveHandle": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "clipId",
+              "layerId",
+              "targetKind",
+              "targetId",
+              "property",
+              "frame",
+              "which",
+              "handleFrame",
+              "handleValue"
+            ],
+            "properties": {
+              "type": {
+                "const": "set-scalar-curve-handle"
+              },
+              "clipId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "layerId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "targetKind": {
+                "enum": [
+                  "node",
+                  "material",
+                  "light"
+                ]
+              },
+              "targetId": {
+                "$ref": "#/$defs/referenceId"
+              },
+              "property": {
+                "enum": [
+                  "visible",
+                  "emissiveStrength",
+                  "emissive",
+                  "opacity",
+                  "tint",
+                  "enabled",
+                  "color",
+                  "intensity",
+                  "range",
+                  "innerAngleDegrees",
+                  "outerAngleDegrees",
+                  "shadowEnabled",
+                  "shadowWeight",
+                  "width",
+                  "height"
+                ]
+              },
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "which": {
+                "enum": [
+                  "in",
+                  "out"
+                ]
+              },
+              "handleFrame": {
+                "type": "number",
+                "description": "Requested handle frame; clamped into the monotone neighbour key interval."
+              },
+              "handleValue": {
+                "type": "number",
+                "description": "Requested handle value; clamped into the lane's scalar domain."
+              },
+              "dryRun": {
+                "type": "boolean",
+                "description": "True returns bounded affected counts and refusal codes on animationLayerDryRuns without mutating or creating an undo entry."
+              }
+            },
+            "description": "Moves one incoming or outgoing handle of a key on a layer scalar property lane through setScalarCurveKeyHandle in one undo step: the edited segment becomes cubic (in editions set the previous key's easing), handle frames clamp into the monotone neighbour interval and handle values clamp into the property domain. Requires numeric scalar lane with a bounded domain; unknown clipId/layerId/lane/key refuse by name (unknown-clip, unknown-animation-layer, unknown-scalar-curve-lane, unknown-scalar-curve-key), and non-finite handles reject invalid-scalar-curve-handle."
           }
         }
       }
