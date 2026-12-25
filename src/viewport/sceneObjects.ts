@@ -119,12 +119,16 @@ import {
 } from './localFogVolumes'
 import {
   MAX_LIVE_SEEDED_PARTICLES,
+  SEEDED_PARTICLE_DEPTH_RESOLUTION_SCALE,
   SEEDED_PARTICLE_EMITTER_LANE_PROPERTIES,
   SEEDED_PARTICLE_PROJECT_LANE_PROPERTIES,
   evaluateSeededParticlePool,
   mergeSeededParticleOverlay,
   resolveSeededParticlePlan,
+  seededParticleHalfResolution,
   seededParticleMinFootprintDepth,
+  SEEDED_PARTICLE_DEPTH_GLSL,
+  SEEDED_PARTICLE_GLSL,
   type ResolvedSeededParticleEmitter,
   type ResolvedSeededParticlePlan,
   type SeededEmitterPose,
@@ -132,6 +136,7 @@ import {
   type SeededParticlePoolResult,
   type SeededParticlesConfig as ViewportSeededParticlesConfig,
 } from './seededParticles'
+import { linearizeDepthMeters } from './contactAO'
 import {
   evaluateOrderedFogRay,
   orderedFogBayerThreshold,
@@ -3070,15 +3075,32 @@ export function seededParticlePoseFromWorldMatrix(
   }
 }
 
+/** 1×1 empty-depth (raw 1.0) fallback texture so the depth sampler is always complete. */
+const SEEDED_PARTICLE_EMPTY_DEPTH_TEXTURE = new THREE.DataTexture(
+  new Uint8Array([255, 255, 255, 255]),
+  1,
+  1,
+  THREE.RGBAFormat,
+  THREE.UnsignedByteType,
+)
+SEEDED_PARTICLE_EMPTY_DEPTH_TEXTURE.magFilter = THREE.NearestFilter
+SEEDED_PARTICLE_EMPTY_DEPTH_TEXTURE.minFilter = THREE.NearestFilter
+SEEDED_PARTICLE_EMPTY_DEPTH_TEXTURE.generateMipmaps = false
+SEEDED_PARTICLE_EMPTY_DEPTH_TEXTURE.needsUpdate = true
+
 /**
- * Separate seeded-particle instanced material (R10 wiring): billboard
- * quads expanded from per-instance evaluated attributes, rendered in
- * the transparent pass after opaque surfaces and before glow/display
- * conversion (three.js orders transparent after opaque; `renderOrder`
- * on the mesh pins it ahead of any transparent post consumers).
+ * Separate seeded-particle instanced material (R10 wiring + 3.23 depth
+ * target seam): billboard quads expanded from per-instance evaluated
+ * attributes, rendered in the transparent pass after opaque surfaces
+ * and before glow/display conversion (three.js orders transparent after
+ * opaque; `renderOrder` on the mesh pins it ahead of any transparent
+ * post consumers).
  * CPU `alphaOrdered` is consumed verbatim — single ownership, no
  * fragment ordered re-quantization. Premultiplied-over blending pairs
  * with the pre-attenuated instance colours the refresh writes.
+ * Half-res opaque depth target uniforms default to disabled (empty
+ * texture, `uSeededDepthParams.w = 0`) so the legacy output is
+ * byte-identical until a host binds {@link SeededParticleDepthTarget}.
  */
 export function createSeededParticleMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
@@ -3092,37 +3114,567 @@ export function createSeededParticleMaterial(): THREE.ShaderMaterial {
     uniforms: {
       uCameraRight: { value: new THREE.Vector3(1, 0, 0) },
       uCameraUp: { value: new THREE.Vector3(0, 1, 0) },
+      uSeededDepthTexture: { value: SEEDED_PARTICLE_EMPTY_DEPTH_TEXTURE },
+      // (near, far, orthographic, shader-side-depth-enabled)
+      uSeededDepthParams: { value: new THREE.Vector4(0.1, 100, 0, 0) },
+      // (1/projection[0][0], 1/projection[1][1]) for perspective ray cosine
+      uSeededDepthRayScale: { value: new THREE.Vector2(1, 1) },
+      uSeededDepthResolution: { value: new THREE.Vector2(1, 1) },
     },
     vertexShader: /* glsl */ `
       attribute vec3 instancePosition;
       attribute vec3 instanceColor;
       attribute vec2 instanceSizeAlpha;
+      attribute vec2 instanceDepthParams;
       uniform vec3 uCameraRight;
       uniform vec3 uCameraUp;
       varying vec2 vUv;
       varying vec3 vColor;
       varying float vAlpha;
+      varying vec2 vDepthParams;
+      varying float vViewDistance;
+      varying vec2 vDepthUv;
+      varying vec2 vFootprintRightUv;
+      varying vec2 vFootprintUpUv;
       void main() {
         vUv = uv;
         vColor = instanceColor;
         vAlpha = instanceSizeAlpha.y;
+        vDepthParams = instanceDepthParams;
+        vec3 viewCenter = (modelViewMatrix * vec4(instancePosition, 1.0)).xyz;
+        vViewDistance = length(viewCenter);
         vec3 world = instancePosition
           + (uCameraRight * position.x + uCameraUp * position.y) * instanceSizeAlpha.x;
+        vec4 clipCenter = projectionMatrix * modelViewMatrix * vec4(instancePosition, 1.0);
+        vec2 uvCenter = (clipCenter.xy / clipCenter.w) * 0.5 + 0.5;
+        vDepthUv = uvCenter;
+        float footprint = instanceSizeAlpha.x * 0.35;
+        vec3 offsetRight = instancePosition + uCameraRight * footprint;
+        vec3 offsetUp = instancePosition + uCameraUp * footprint;
+        vec4 clipRight = projectionMatrix * modelViewMatrix * vec4(offsetRight, 1.0);
+        vec4 clipUp = projectionMatrix * modelViewMatrix * vec4(offsetUp, 1.0);
+        vFootprintRightUv = (clipRight.xy / clipRight.w) * 0.5 + 0.5 - uvCenter;
+        vFootprintUpUv = (clipUp.xy / clipUp.w) * 0.5 + 0.5 - uvCenter;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(world, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform sampler2D uSeededDepthTexture;
+      uniform vec4 uSeededDepthParams;
+      uniform vec2 uSeededDepthRayScale;
+      uniform vec2 uSeededDepthResolution;
       varying vec2 vUv;
       varying vec3 vColor;
       varying float vAlpha;
+      varying vec2 vDepthParams;
+      varying float vViewDistance;
+      varying vec2 vDepthUv;
+      varying vec2 vFootprintRightUv;
+      varying vec2 vFootprintUpUv;
+      ${SEEDED_PARTICLE_GLSL}
+      ${SEEDED_PARTICLE_DEPTH_GLSL}
+      float seededParticleTapDistance(vec2 uv, float cosTheta) {
+        vec2 texel = (floor(uv * uSeededDepthResolution) + 0.5) / uSeededDepthResolution;
+        float raw = texture2D(uSeededDepthTexture, clamp(texel, 0.0, 1.0)).r;
+        float viewMeters = seededParticleLinearizeViewDepth(
+          raw, uSeededDepthParams.x, uSeededDepthParams.y, uSeededDepthParams.z
+        );
+        return viewMeters < 0.0 ? -1.0 : viewMeters / cosTheta;
+      }
+      float seededParticleTargetDistance(vec2 uv, float cosTheta) {
+        // Centre + 4 footprint tiles at ±35% sprite size; minimum positive
+        // depth (-all empty -> sentinel -1), matching the CPU provider.
+        float best = -1.0;
+        for (int i = 0; i < 5; i++) {
+          vec2 tap = uv;
+          if (i == 1) tap += vFootprintRightUv;
+          else if (i == 2) tap -= vFootprintRightUv;
+          else if (i == 3) tap += vFootprintUpUv;
+          else if (i == 4) tap -= vFootprintUpUv;
+          float d = seededParticleTapDistance(tap, cosTheta);
+          if (d > 0.0 && (best < 0.0 || d < best)) best = d;
+        }
+        return best;
+      }
       void main() {
         float d = length((vUv - 0.5) * 2.0);
         float falloff = smoothstep(1.0, 0.25, d);
         float a = clamp(vAlpha, 0.0, 1.0) * falloff;
+        if (uSeededDepthParams.w > 0.5) {
+          vec2 ndc = vDepthUv * 2.0 - 1.0;
+          vec2 slope = ndc * uSeededDepthRayScale;
+          float cosTheta = uSeededDepthParams.z > 0.5
+            ? 1.0
+            : inversesqrt(1.0 + dot(slope, slope));
+          float sceneDepth = seededParticleTargetDistance(vDepthUv, cosTheta);
+          float gpuFade = seededParticleSoftFade(sceneDepth, vViewDistance, vDepthParams.y);
+          // Conservative fold-in: never brightens past the CPU evaluator's
+          // depthFade and never double-fades when both paths agree.
+          float factor = min(1.0, gpuFade / max(vDepthParams.x, 1e-6));
+          a *= factor;
+        }
         gl_FragColor = vec4(vColor * a, a);
       }
     `,
   })
+}
+
+// ---------------------------------------------------------------------------
+// R10 GPU depth target (3.23): host-owned half-resolution opaque depth
+// ---------------------------------------------------------------------------
+
+export interface SeededParticleDepthTargetOptions {
+  /** Fraction of the render size; default {@link SEEDED_PARTICLE_DEPTH_RESOLUTION_SCALE} (0.5). */
+  readonly resolutionScale?: number
+  /** Optional camera near/far override for linearization (otherwise read from the camera). */
+  readonly near?: number
+  readonly far?: number
+}
+
+/** Bounded diagnostics of one half-res opaque depth target (headless-inspectable). */
+export interface SeededParticleDepthTargetState {
+  readonly created: boolean
+  readonly valid: boolean
+  readonly resolutionScale: number
+  readonly width: number
+  readonly height: number
+  readonly frameKey: string | null
+  readonly renderCount: number
+  readonly invalidationCount: number
+  readonly minFilter: number
+  readonly hasDepthTexture: boolean
+  readonly depthTextureMinFilter: number | null
+  readonly depthTextureMagFilter: number | null
+  readonly depthTextureFormat: number | null
+  readonly depthTextureType: number | null
+  readonly shaderDepthEnabled: boolean
+  readonly syntheticDepthLoaded: boolean
+}
+
+export interface SeededParticleOpaqueDepthRenderOptions {
+  /** Explicit frame identity (capture sampled frame / seek key). */
+  readonly frameKey?: string
+  /** Full-resolution render size; halved for the target (omit to keep current size). */
+  readonly width?: number
+  readonly height?: number
+  /** Sibling transparent root to exclude (DocumentScene.particleRoot). */
+  readonly excludeRoot?: THREE.Object3D
+  /** Attach the target's DepthTexture uniforms to this particle material. */
+  readonly particleMaterial?: THREE.ShaderMaterial | null
+}
+
+/**
+ * Host-owned half-resolution opaque depth render target for R10 seeded
+ * particle soft intersections. The `WebGLRenderTarget` owns a
+ * `DepthTexture` (`DepthFormat`, `UnsignedIntType`, `NearestFilter`);
+ * `renderOpaqueDepth` renders only opaque scene geometry into it once per
+ * sampled frame, and `sampleCentreMinFootprint` converts raw depth01 into
+ * **Euclidean camera distance in meters** using the same centre + four
+ * footprint taps (±35% sprite size along camera right/up) and
+ * `seededParticleMinFootprintDepth` reduction as the CPU raycast fallback.
+ *
+ * Invalidation is explicit and per sampled frame (`captureFrame`,
+ * `invalidate`, resize, context loss): a stale target is never sampled.
+ * Headless verification uses `setSyntheticDepth` (raw depth01, GL
+ * bottom-up row-major) to exercise the same linearization/reduction path
+ * without a WebGL context; no GPU pixel parity is claimed here. See
+ * evidence 3.23 for the exact host parity requirements.
+ */
+export class SeededParticleDepthTarget {
+  readonly resolutionScale: number
+  private readonly nearOverride: number | null
+  private readonly farOverride: number | null
+  private target: THREE.WebGLRenderTarget | null = null
+  private valid = false
+  private frameKey: string | null = null
+  private renderCount = 0
+  private invalidationCount = 0
+  private shaderDepthEnabled = false
+  private syntheticDepth: Float64Array | null = null
+  private syntheticWidth = 0
+  private syntheticHeight = 0
+  private syntheticNear = 0.1
+  private syntheticFar = 100
+  private syntheticProjection: 'perspective' | 'orthographic' = 'perspective'
+
+  constructor(options: SeededParticleDepthTargetOptions = {}) {
+    this.resolutionScale =
+      options.resolutionScale !== undefined &&
+      Number.isFinite(options.resolutionScale) &&
+      options.resolutionScale > 0
+        ? Math.min(1, options.resolutionScale)
+        : SEEDED_PARTICLE_DEPTH_RESOLUTION_SCALE
+    this.nearOverride =
+      options.near !== undefined && Number.isFinite(options.near) && options.near > 0
+        ? options.near
+        : null
+    this.farOverride =
+      options.far !== undefined && Number.isFinite(options.far) && options.far > 0
+        ? options.far
+        : null
+  }
+
+  get renderTarget(): THREE.WebGLRenderTarget | null {
+    return this.target
+  }
+
+  get depthTexture(): THREE.DepthTexture | null {
+    return this.target?.depthTexture ?? null
+  }
+
+  /** Create or resize the half-res target; resizing disposes the old one and invalidates. */
+  resize(width: number, height: number): boolean {
+    const size = seededParticleHalfResolution(width, height, this.resolutionScale)
+    if (
+      this.target !== null &&
+      this.target.width === size.width &&
+      this.target.height === size.height
+    ) {
+      return false
+    }
+    this.target?.dispose()
+    const depthTexture = new THREE.DepthTexture(
+      size.width,
+      size.height,
+      THREE.UnsignedIntType,
+    )
+    depthTexture.format = THREE.DepthFormat
+    depthTexture.minFilter = THREE.NearestFilter
+    depthTexture.magFilter = THREE.NearestFilter
+    depthTexture.generateMipmaps = false
+    depthTexture.name = 'SeededParticleOpaqueDepth'
+    const target = new THREE.WebGLRenderTarget(size.width, size.height, {
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      depthTexture,
+      samples: 0,
+    })
+    target.texture.name = 'SeededParticleOpaqueDepthColor'
+    this.target = target
+    this.invalidate()
+    return true
+  }
+
+  /** Invalidate the current frame's depth (seek, pose change, resize, context loss). */
+  invalidate(): void {
+    this.valid = false
+    this.frameKey = null
+    this.invalidationCount++
+  }
+
+  /** Invalidate and pin the frame identity for the upcoming opaque depth pass. */
+  captureFrame(frameKey: string): void {
+    this.invalidate()
+    this.frameKey = frameKey
+  }
+
+  /** Enable/disable the conservative shader-side depth-texture path. */
+  setShaderDepthEnabled(enabled: boolean): void {
+    this.shaderDepthEnabled = enabled
+  }
+
+  /**
+   * Load a synthetic raw depth01 grid (GL bottom-up row-major, 1 = empty)
+   * for headless parity tests. Validates the same linearization and
+   * centre/min-footprint sampling path as a rendered DepthTexture.
+   */
+  setSyntheticDepth(
+    raw01: ArrayLike<number>,
+    width: number,
+    height: number,
+    camera: { readonly near: number; readonly far: number; readonly projection: 'perspective' | 'orthographic' },
+  ): void {
+    const w = Math.floor(width)
+    const h = Math.floor(height)
+    if (!(w > 0) || !(h > 0) || raw01.length < w * h) {
+      throw new Error('Synthetic depth buffer must cover width × height texels.')
+    }
+    this.resize(w, h)
+    this.syntheticDepth = Float64Array.from({ length: w * h }, (_, i) => raw01[i] ?? 1)
+    this.syntheticWidth = w
+    this.syntheticHeight = h
+    this.syntheticNear = camera.near
+    this.syntheticFar = camera.far
+    this.syntheticProjection = camera.projection
+    this.valid = true
+  }
+
+  /**
+   * Render the opaque scene once into the half-res target, excluding the
+   * particle root and any transparent/non-depth-writing material or object
+   * flagged `userData.seededParticleDepthExclude`. Restores visibility and
+   * the previous render target even on throw.
+   */
+  renderOpaqueDepth(
+    renderer: {
+      getRenderTarget?: () => THREE.WebGLRenderTarget | null
+      setRenderTarget: (target: THREE.WebGLRenderTarget | null) => void
+      clear?: (color?: boolean, depth?: boolean, stencil?: boolean) => void
+      render: (scene: THREE.Scene, camera: THREE.Camera) => void
+      getContext?: () => unknown
+    },
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    options: SeededParticleOpaqueDepthRenderOptions = {},
+  ): boolean {
+    if (
+      options.width !== undefined &&
+      options.height !== undefined &&
+      Number.isFinite(options.width) &&
+      Number.isFinite(options.height) &&
+      options.width > 0 &&
+      options.height > 0
+    ) {
+      this.resize(options.width, options.height)
+    }
+    if (this.target === null) {
+      this.resize(1, 1)
+    }
+    if (options.frameKey !== undefined) this.captureFrame(options.frameKey)
+    else this.invalidate()
+    const target = this.target!
+    const hidden: Array<{ object: THREE.Object3D; visible: boolean }> = []
+    const isExcluded = (object: THREE.Object3D): boolean => {
+      if (options.excludeRoot !== undefined) {
+        let node: THREE.Object3D | null = object
+        while (node !== null) {
+          if (node === options.excludeRoot) return true
+          node = node.parent
+        }
+      }
+      if (object.userData?.seededParticleDepthExclude === true) return true
+      const material = (object as THREE.Mesh).material
+      if (material !== undefined && material !== null) {
+        const materials = Array.isArray(material) ? material : [material]
+        if (
+          materials.some(
+            (m) =>
+              m.transparent === true ||
+              m.depthWrite === false ||
+              m.visible === false,
+          )
+        ) {
+          return true
+        }
+      }
+      return false
+    }
+    const previousTarget = renderer.getRenderTarget?.() ?? null
+    try {
+      scene.traverse((object) => {
+        if (!object.visible) return
+        if (isExcluded(object)) {
+          hidden.push({ object, visible: object.visible })
+          object.visible = false
+        }
+      })
+      renderer.setRenderTarget(target)
+      renderer.clear?.(true, true, false)
+      renderer.render(scene, camera)
+      this.syntheticDepth = null
+      this.valid = true
+      this.renderCount++
+      this.bindUniforms(options.particleMaterial ?? null, camera)
+      return true
+    } finally {
+      for (const entry of hidden) entry.object.visible = entry.visible
+      renderer.setRenderTarget(previousTarget)
+    }
+  }
+
+  /** Bind depth texture + linearization uniforms to the particle material. */
+  bindUniforms(material: THREE.ShaderMaterial | null, camera: THREE.Camera | null): void {
+    if (material === null || material.uniforms.uSeededDepthTexture === undefined) return
+    material.uniforms.uSeededDepthTexture!.value = this.depthTexture ?? SEEDED_PARTICLE_EMPTY_DEPTH_TEXTURE
+    const near = this.nearOverride ?? (camera as THREE.PerspectiveCamera | null)?.near ?? 0.1
+    const far = this.farOverride ?? (camera as THREE.PerspectiveCamera | null)?.far ?? 100
+    const ortho = (camera as THREE.OrthographicCamera | null)?.isOrthographicCamera === true ? 1 : 0
+    const params = material.uniforms.uSeededDepthParams!.value as THREE.Vector4
+    const valid = this.valid && this.target !== null
+    params.set(
+      near,
+      far,
+      ortho,
+      valid && this.shaderDepthEnabled ? 1 : 0,
+    )
+    const projection = (camera as THREE.PerspectiveCamera | null)?.projectionMatrix?.elements
+    const rayScale = material.uniforms.uSeededDepthRayScale!.value as THREE.Vector2
+    const p00 = projection?.[0] ?? 1
+    const p11 = projection?.[5] ?? 1
+    rayScale.set(p00 > 0 ? 1 / p00 : 1, p11 > 0 ? 1 / p11 : 1)
+    const resolution = material.uniforms.uSeededDepthResolution!.value as THREE.Vector2
+    resolution.set(this.target?.width ?? 1, this.target?.height ?? 1)
+  }
+
+  /**
+   * Sample raw depth01 at one world point → Euclidean camera distance in
+   * meters (null when empty, offscreen, or invalid target). Forward view
+   * depth uses the same linearization as R09 (`linearizeDepthMeters`);
+   * dividing by `dot(normalize(point − camera), cameraForward)` converts
+   * view-Z to the Euclidean metric required by `seededParticleSoftFade`.
+   */
+  sampleWorldPointDepth(
+    worldPosition: readonly [number, number, number],
+    camera: THREE.Camera | null,
+    cameraPosition: { readonly x: number; readonly y: number; readonly z: number },
+  ): number | null {
+    if (!this.valid || camera === null) return null
+    let width: number
+    let height: number
+    let rawAt: (x: number, y: number) => number
+    let near: number
+    let far: number
+    let projection: 'perspective' | 'orthographic'
+    if (this.syntheticDepth !== null) {
+      width = this.syntheticWidth
+      height = this.syntheticHeight
+      const buffer = this.syntheticDepth
+      rawAt = (x, y) => buffer[y * width + x] ?? 1
+      near = this.syntheticNear
+      far = this.syntheticFar
+      projection = this.syntheticProjection
+    } else if (this.target !== null) {
+      width = this.target.width
+      height = this.target.height
+      const buffer = this.lastGpuDepthReadback
+      if (buffer === null || buffer.length < width * height) return null
+      rawAt = (x, y) => buffer[y * width + x] ?? 1
+      const c = camera as THREE.PerspectiveCamera
+      near = this.nearOverride ?? c.near ?? 0.1
+      far = this.farOverride ?? c.far ?? 100
+      projection = (camera as THREE.OrthographicCamera).isOrthographicCamera === true
+        ? 'orthographic'
+        : 'perspective'
+    } else {
+      return null
+    }
+    camera.updateMatrixWorld(true)
+    const ndc = new THREE.Vector3(
+      worldPosition[0],
+      worldPosition[1],
+      worldPosition[2],
+    ).project(camera)
+    if (!Number.isFinite(ndc.x) || !Number.isFinite(ndc.y) || !Number.isFinite(ndc.z)) return null
+    if (ndc.z < -1 || ndc.z > 1) return null
+    const tx = Math.floor((ndc.x * 0.5 + 0.5) * width)
+    const ty = Math.floor((ndc.y * 0.5 + 0.5) * height)
+    if (tx < 0 || tx >= width || ty < 0 || ty >= height) return null
+    const raw = rawAt(tx, ty)
+    if (!Number.isFinite(raw) || raw >= 1) return null
+    const forwardDepth = linearizeDepthMeters(raw, near, far, projection)
+    if (!Number.isFinite(forwardDepth) || forwardDepth < 0) return null
+    const elements = camera.matrixWorld.elements
+    const forward = new THREE.Vector3(-elements[8]!, -elements[9]!, -elements[10]!).normalize()
+    const ray = new THREE.Vector3(
+      worldPosition[0] - cameraPosition.x,
+      worldPosition[1] - cameraPosition.y,
+      worldPosition[2] - cameraPosition.z,
+    )
+    const rayLength = ray.length()
+    if (!(rayLength > 1e-9)) return null
+    const cosTheta = ray.dot(forward) / rayLength
+    if (!(cosTheta > 1e-4)) return null
+    return forwardDepth / cosTheta
+  }
+
+  /** Raw depth01 GPU readback cache (bottom-up row-major; null until read back). */
+  private lastGpuDepthReadback: Float64Array | null = null
+
+  /** Load a raw depth01 GPU readback into the target (host readback hook). */
+  setGpuDepthReadback(
+    raw01: ArrayLike<number>,
+    width: number,
+    height: number,
+  ): void {
+    const w = Math.floor(width)
+    const h = Math.floor(height)
+    if (!(w > 0) || !(h > 0) || raw01.length < w * h) {
+      throw new Error('Depth readback must cover width × height texels.')
+    }
+    this.resize(w, h)
+    this.lastGpuDepthReadback = Float64Array.from({ length: w * h }, (_, i) => raw01[i] ?? 1)
+    this.syntheticDepth = null
+    this.valid = true
+  }
+
+  /**
+   * Centre + four footprint taps (±35% sprite size along camera right/up),
+   * reduced by the library's `seededParticleMinFootprintDepth`. Returns
+   * Euclidean camera distance (meters) or null for empty depth.
+   */
+  sampleCentreMinFootprint(
+    particle: SeededParticleBaseInfo,
+    camera: THREE.Camera | null,
+    cameraPosition: { readonly x: number; readonly y: number; readonly z: number },
+  ): number | null {
+    if (!this.valid || camera === null) return null
+    const centre: readonly [number, number, number] = particle.worldPosition
+    const depths: Array<number | null> = [
+      this.sampleWorldPointDepth(centre, camera, cameraPosition),
+    ]
+    if (particle.sizeMeters > 0) {
+      const elements = camera.matrixWorld.elements
+      const right: readonly [number, number, number] = [
+        elements[0]!,
+        elements[1]!,
+        elements[2]!,
+      ]
+      const up: readonly [number, number, number] = [
+        elements[4]!,
+        elements[5]!,
+        elements[6]!,
+      ]
+      const offset = particle.sizeMeters * 0.35
+      for (const axis of [right, up]) {
+        for (const sign of [1, -1] as const) {
+          const point: readonly [number, number, number] = [
+            centre[0] + axis[0] * sign * offset,
+            centre[1] + axis[1] * sign * offset,
+            centre[2] + axis[2] * sign * offset,
+          ]
+          depths.push(this.sampleWorldPointDepth(point, camera, cameraPosition))
+        }
+      }
+    }
+    return seededParticleMinFootprintDepth(depths)
+  }
+
+  /** Bounded state snapshot for headless tests / diagnostics. */
+  state(): SeededParticleDepthTargetState {
+    const dt = this.depthTexture
+    return {
+      created: this.target !== null,
+      valid: this.valid,
+      resolutionScale: this.resolutionScale,
+      width: this.target?.width ?? 0,
+      height: this.target?.height ?? 0,
+      frameKey: this.frameKey,
+      renderCount: this.renderCount,
+      invalidationCount: this.invalidationCount,
+      minFilter: this.target?.texture.minFilter ?? 0,
+      hasDepthTexture: dt !== null,
+      depthTextureMinFilter: dt?.minFilter ?? null,
+      depthTextureMagFilter: dt?.magFilter ?? null,
+      depthTextureFormat: dt?.format ?? null,
+      depthTextureType: dt?.type ?? null,
+      shaderDepthEnabled: this.shaderDepthEnabled,
+      syntheticDepthLoaded: this.syntheticDepth !== null,
+    }
+  }
+
+  dispose(): void {
+    this.target?.dispose()
+    this.target = null
+    this.invalidate()
+    this.syntheticDepth = null
+    this.lastGpuDepthReadback = null
+    this.syntheticWidth = 0
+    this.syntheticHeight = 0
+  }
 }
 
 function overlayHasContactAOLanes(
@@ -3279,6 +3831,7 @@ export class DocumentScene {
     readonly positions: THREE.InstancedBufferAttribute
     readonly colors: THREE.InstancedBufferAttribute
     readonly sizeAlpha: THREE.InstancedBufferAttribute
+    readonly depthParams: THREE.InstancedBufferAttribute
   } | null = null
   /**
    * Last frame context particles were resolved against (document +
@@ -3307,6 +3860,12 @@ export class DocumentScene {
   private seededDepthProvider:
     | ((particle: SeededParticleBaseInfo, cameraPosition: { x: number; y: number; z: number }) => number | null)
     | null = null
+  /**
+   * R10 GPU depth target (3.23): host-owned half-res opaque depth target
+   * bound here when the host renders one. Null = CPU centre/min-footprint
+   * raycast provider is the explicit fallback.
+   */
+  private seededDepthTarget: SeededParticleDepthTarget | null = null
   private seededPreviewActive = false
   private seededPreviewConfig: ViewportSeededParticlesConfig | null = null
   /**
@@ -5213,12 +5772,14 @@ export class DocumentScene {
       ? Math.min(1e6, Math.max(-1e6, timeSeconds))
       : 0
     this.lighting.setSeededParticlesTime(this.seededParticleTimeSeconds)
+    this.invalidateSeededParticleDepth()
     this.refreshSeededParticles()
   }
 
   /** Push the live camera for depth/near fades and billboarding. */
   setSeededParticlesCamera(camera: THREE.Camera): void {
     this.seededParticleCamera = camera
+    this.invalidateSeededParticleDepth()
     this.refreshSeededParticles()
   }
 
@@ -5227,6 +5788,7 @@ export class DocumentScene {
     this.seededScreenHeight =
       Number.isFinite(logicalHeight) && logicalHeight >= 1 ? logicalHeight : 0
     this.lighting.setSeededParticlesScreenHeight(this.seededScreenHeight)
+    this.invalidateSeededParticleDepth()
     this.refreshSeededParticles()
   }
 
@@ -5237,13 +5799,15 @@ export class DocumentScene {
         ? Math.min(16, Math.max(0.05, pixelRatio))
         : 1
     this.lighting.setSeededParticlesPixelRatio(this.seededPixelRatio)
+    this.invalidateSeededParticleDepth()
     this.refreshSeededParticles()
   }
 
   /**
    * Host depth provider override (GPU half-resolution opaque depth
    * target sampled at the particle centre / min over footprint). Null
-   * restores the CPU reference raycast provider. Depth metric is
+   * restores the bound {@link SeededParticleDepthTarget} if present and
+   * valid, else the CPU reference raycast provider. Depth metric is
    * Euclidean camera distance (meters) on both paths — never view-Z.
    */
   setSeededParticleDepthProvider(
@@ -5254,6 +5818,63 @@ export class DocumentScene {
   ): void {
     this.seededDepthProvider = provider
     this.refreshSeededParticles()
+  }
+
+  /** Bound half-res opaque depth target, or null when the CPU fallback is active. */
+  seededParticleDepthTarget(): SeededParticleDepthTarget | null {
+    return this.seededDepthTarget
+  }
+
+  /**
+   * Bind (or detach with `null`) the host-owned half-res opaque depth
+   * target. Binding attaches its DepthTexture uniforms to the particle
+   * material; a stale/invalid target is never sampled (the CPU
+   * centre/min-footprint raycast provider evaluates that frame instead).
+   */
+  attachSeededParticleDepthTarget(target: SeededParticleDepthTarget | null): void {
+    this.seededDepthTarget = target
+    if (this.seededParticleMaterial !== null) {
+      target?.bindUniforms(this.seededParticleMaterial, this.seededParticleCamera)
+    }
+    this.refreshSeededParticles()
+  }
+
+  /** Explicitly invalidate the bound depth target (seek, resize, context loss). */
+  invalidateSeededParticleDepth(): void {
+    this.seededDepthTarget?.invalidate()
+    if (this.seededParticleMaterial !== null) {
+      this.seededDepthTarget?.bindUniforms(this.seededParticleMaterial, this.seededParticleCamera)
+    }
+  }
+
+  /**
+   * Capture/live render hook: invalidate the half-res opaque depth target
+   * for this sampled frame (including reverse seeks), render only opaque
+   * scene geometry into it, bind its DepthTexture uniforms and re-evaluate
+   * the particle pool against the fresh depth. Returns false when no WebGL
+   * renderer is available (CPU fallback remains active).
+   */
+  renderSeededParticleDepth(
+    renderer: Parameters<SeededParticleDepthTarget['renderOpaqueDepth']>[0],
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    frameKey: string,
+    width?: number,
+    height?: number,
+  ): boolean {
+    if (this.seededDepthTarget === null) {
+      this.attachSeededParticleDepthTarget(new SeededParticleDepthTarget())
+    }
+    const target = this.seededDepthTarget!
+    const rendered = target.renderOpaqueDepth(renderer, scene, camera, {
+      frameKey,
+      ...(width !== undefined && height !== undefined ? { width, height } : {}),
+      excludeRoot: this.particleRoot,
+      particleMaterial: this.seededParticleMaterial,
+    })
+    target.bindUniforms(this.seededParticleMaterial, camera)
+    this.refreshSeededParticles()
+    return rendered
   }
 
   /**
@@ -5352,16 +5973,23 @@ export class DocumentScene {
       new Float32Array(MAX_LIVE_SEEDED_PARTICLES * 2),
       2,
     )
+    const depthParams = new THREE.InstancedBufferAttribute(
+      new Float32Array(MAX_LIVE_SEEDED_PARTICLES * 2),
+      2,
+    )
     positions.setUsage(THREE.DynamicDrawUsage)
     colors.setUsage(THREE.DynamicDrawUsage)
     sizeAlpha.setUsage(THREE.DynamicDrawUsage)
+    depthParams.setUsage(THREE.DynamicDrawUsage)
     geometry.setAttribute('instancePosition', positions)
     geometry.setAttribute('instanceColor', colors)
     geometry.setAttribute('instanceSizeAlpha', sizeAlpha)
+    geometry.setAttribute('instanceDepthParams', depthParams)
     geometry.instanceCount = 0
     this.seededParticleGeometry = geometry
-    this.seededAttributes = { positions, colors, sizeAlpha }
+    this.seededAttributes = { positions, colors, sizeAlpha, depthParams }
     this.seededParticleMaterial = createSeededParticleMaterial()
+    this.seededDepthTarget?.bindUniforms(this.seededParticleMaterial, this.seededParticleCamera)
     const mesh = new THREE.Mesh(geometry, this.seededParticleMaterial)
     mesh.name = 'SeededParticlesMesh'
     mesh.frustumCulled = false
@@ -5484,12 +6112,20 @@ export class DocumentScene {
           return null
         }
       }
-      // CPU reference (headless-acceptable): centre ray + 4 footprint
-      // tiles at ±35% of sprite size along camera right/up, reduced by
-      // min-footprint. The GPU half-res depth-target wiring is the
-      // documented deferred surface (evidence 3.22): no safe render-
-      // target hook exists in this host's render loop today, and a
-      // per-corner fragment sample would reintroduce halo bands.
+      // R10 GPU depth target (3.23): a bound, valid half-res opaque depth
+      // target is authoritative for this sampled frame; a stale target
+      // was invalidated at the frame boundary and is never sampled.
+      if (this.seededDepthTarget !== null && this.seededDepthTarget.state().valid) {
+        return this.seededDepthTarget.sampleCentreMinFootprint(
+          particle,
+          this.seededParticleCamera,
+          cameraPosition,
+        )
+      }
+      // CPU reference (headless-acceptable explicit fallback when no WebGL
+      // target exists): centre ray + 4 footprint tiles at ±35% of sprite
+      // size along camera right/up, reduced by min-footprint. A per-corner
+      // fragment sample would reintroduce halo bands.
       const centre = new THREE.Vector3(
         particle.worldPosition[0],
         particle.worldPosition[1],
@@ -5576,6 +6212,10 @@ export class DocumentScene {
     const positionArray = attributes.positions.array as Float32Array
     const colorArray = attributes.colors.array as Float32Array
     const sizeAlphaArray = attributes.sizeAlpha.array as Float32Array
+    const depthParamsArray = attributes.depthParams.array as Float32Array
+    const softDistanceByEmitter = new Map(
+      plan.emitters.map((e) => [e.id, e.softDistance]),
+    )
     for (let index = 0; index < pool.particles.length; index += 1) {
       const particle = pool.particles[index]!
       // Fog-alpha semantics: R06 transmittance attenuates the
@@ -5607,10 +6247,15 @@ export class DocumentScene {
       sizeAlphaArray[index * 2] = particle.sizeMeters
       // Single ownership: CPU alphaOrdered consumed verbatim.
       sizeAlphaArray[index * 2 + 1] = particle.alphaOrdered
+      // (CPU depthFade, emitter softDistance) for the optional shader-side
+      // half-res depth-target uniform path (3.23; conservative min fold-in).
+      depthParamsArray[index * 2] = particle.depthFade
+      depthParamsArray[index * 2 + 1] = softDistanceByEmitter.get(particle.emitterId) ?? 0
     }
     attributes.positions.needsUpdate = true
     attributes.colors.needsUpdate = true
     attributes.sizeAlpha.needsUpdate = true
+    attributes.depthParams.needsUpdate = true
     this.seededParticleGeometry!.instanceCount = pool.liveCount
     this.seededParticleMesh!.visible = pool.liveCount > 0
     if (cameraRight !== null && cameraUp !== null && this.seededParticleMaterial !== null) {
@@ -6078,6 +6723,7 @@ export class DocumentScene {
     // sampling inside). Clears any preview override.
     this.seededPreviewActive = false
     this.seededParticleContext = { document, poseOverrides, sample: lightSample }
+    this.invalidateSeededParticleDepth()
     this.refreshSeededParticles()
     // R09 wiring: per-frame contact-AO field refresh for this frame
     // (committed config merged with clip/overlay lanes; CPU field
@@ -6320,6 +6966,7 @@ export class DocumentScene {
     // sampling inside). Clears any preview override.
     this.seededPreviewActive = false
     this.seededParticleContext = { document, poseOverrides, sample: lightSample }
+    this.invalidateSeededParticleDepth()
     this.refreshSeededParticles()
     // R09 wiring: per-frame contact-AO field refresh for this frame
     // (committed config merged with clip/overlay lanes; CPU field
@@ -6368,6 +7015,8 @@ export class DocumentScene {
     this.lastSeededParticlePool = null
     this.seededParticleCamera = null
     this.seededDepthProvider = null
+    this.seededDepthTarget?.dispose()
+    this.seededDepthTarget = null
     this.seededPreviewActive = false
     this.seededPreviewConfig = null
     // R09 wiring: contact-AO field texture + context owned here.

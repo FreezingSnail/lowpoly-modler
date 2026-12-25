@@ -174,6 +174,37 @@ export const SEEDED_PARTICLE_ORDERED_STRENGTH_DEFAULT = 0.9
 /** GLSL empty-depth sentinel: sceneDepth < 0 (exactly this) means no opaque surface. */
 export const SEEDED_PARTICLE_EMPTY_DEPTH = -1
 
+/**
+ * R10 GPU depth-target seam (lowpoly-modler-5pss.3.23): host-owned opaque
+ * depth targets are half-resolution (`0.5` of the render size, clamped to
+ * ≥1 texel per axis). The library stays renderer-independent; the host
+ * owns the `WebGLRenderTarget` / `DepthTexture`, renders the opaque pass
+ * into it once per sampled frame (invalidating on every seek, including
+ * reverse seeks, and on resize / context loss), and feeds the sampled
+ * centre/min-footprint Euclidean camera distance into
+ * `sceneDepthAtCentre`. Without a valid target the CPU centre/footprint
+ * raycast provider remains the explicit fallback. See evidence 3.23 for
+ * the host parity requirements (linearization, transparent exclusion,
+ * `NearestFilter`, resize/dispose).
+ */
+export const SEEDED_PARTICLE_DEPTH_RESOLUTION_SCALE = 0.5
+
+/** Half-resolution target dimensions (integer, ≥1 on both axes). */
+export function seededParticleHalfResolution(
+  width: number,
+  height: number,
+  resolutionScale = SEEDED_PARTICLE_DEPTH_RESOLUTION_SCALE,
+): { readonly width: number; readonly height: number } {
+  const scale =
+    Number.isFinite(resolutionScale) && resolutionScale > 0
+      ? Math.min(1, resolutionScale)
+      : SEEDED_PARTICLE_DEPTH_RESOLUTION_SCALE
+  return {
+    width: Math.max(1, Math.floor(width * scale)),
+    height: Math.max(1, Math.floor(height * scale)),
+  }
+}
+
 export const SEEDED_PARTICLE_BUDGET_EXCEEDED = 'seeded-particle-budget-exceeded'
 /** Diagnostic: an emitter's live allowance truncated its birth window. */
 export const SEEDED_PARTICLE_EMITTER_TRUNCATED = 'seeded-particle-emitter-truncated'
@@ -1942,6 +1973,33 @@ vec4 seededParticleCompositeOver(vec4 scenePremultiplied, vec3 particleColor, fl
   return vec4(premult, a + scenePremultiplied.a * (1.0 - a));
 }
 // ${SEEDED_PARTICLE_SHADER_MARKER} (R10)
+`
+
+/**
+ * R10 GPU depth-target GLSL parity helpers (3.23): raw depth01 → linear
+ * forward meters, matching `linearizeDepthMeters` in `contactAO.ts`
+ * (perspective `1/z` affine in depth01; orthographic affine in depth).
+ * Empty depth (raw ≥ 1 or non-finite) yields the
+ * {@link SEEDED_PARTICLE_EMPTY_DEPTH} sentinel `-1` so
+ * `seededParticleSoftFade` fades nothing. NearestFilter texel reads are a
+ * host requirement; bilinear interpolation across depth cliffs would
+ * reintroduce halo bands at silhouette edges.
+ */
+export const SEEDED_PARTICLE_DEPTH_GLSL = /* glsl */ `
+float seededParticleLinearizeViewDepth(float rawDepth01, float nearMeters, float farMeters, float orthographic) {
+  if (!(nearMeters > 0.0) || !(farMeters > nearMeters)) {
+    return -1.0;
+  }
+  float d = clamp(rawDepth01, 0.0, 1.0);
+  if (rawDepth01 >= 1.0 || !(rawDepth01 >= 0.0)) {
+    return -1.0;
+  }
+  if (orthographic > 0.5) {
+    return nearMeters + d * (farMeters - nearMeters);
+  }
+  float invZ = (1.0 - d) / nearMeters + d / farMeters;
+  return invZ > 0.0 ? 1.0 / invZ : -1.0;
+}
 `
 
 /**

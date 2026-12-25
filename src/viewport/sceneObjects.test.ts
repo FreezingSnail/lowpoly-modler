@@ -41,10 +41,12 @@ import type { AnimationClip } from '../editor/animationTypes'
 import type { TypedLightRecord } from '../editor/typedLights'
 import {
   DocumentScene,
+  SeededParticleDepthTarget,
   TextureCache,
   coalesceFaceSpans,
   collectOutlineSegments,
   createPartObject,
+  createSeededParticleMaterial,
   createSocketGuides,
   instanceGeometryBytesEqual,
   instanceGeometrySignature,
@@ -59,6 +61,12 @@ import {
   textureStorageKey,
   type PartObject,
 } from './sceneObjects'
+import { depth01FromMeters } from './contactAO'
+import {
+  SEEDED_PARTICLE_DEPTH_GLSL,
+  SEEDED_PARTICLE_GLSL,
+  seededParticleHalfResolution,
+} from './seededParticles'
 import {
   bayer4x4Threshold,
   resolveLightingRig,
@@ -6329,6 +6337,332 @@ describe('contact AO in DocumentScene (R09 wiring, CPU field)', () => {
       expect(scene.contactAOConfig()?.radiusMeters).toBe(0.9)
       scene.sync(document)
       expect(scene.contactAOConfig()?.radiusMeters).toBe(0.25)
+    } finally {
+      scene.dispose()
+    }
+  })
+})
+
+describe('R10 half-res opaque depth target (3.23, headless)', () => {
+  const pointEmitter = {
+    id: 'dust-depth',
+    shape: 'point' as const,
+    spawnRate: 5,
+    lifetimeSeconds: 2,
+    lifetimeJitter: 0,
+    velocity: { x: 0, y: 0, z: 0 },
+    velocityJitter: 0,
+    drag: 0,
+    acceleration: { x: 0, y: 0, z: 0 },
+    wobbleAmplitude: 0,
+    startSize: 0.05,
+    endSize: 0.05,
+    sizeJitter: 0,
+    peakAlpha: 1,
+    alphaFadeIn: 0,
+    alphaFadeOut: 0,
+    softDistance: 0.5,
+    seed: 3,
+  }
+
+  function depthDocument(): ProjectDocument {
+    return createProject({
+      parts: [boxPart()],
+      presentation: { seededParticles: { emitters: [pointEmitter] } },
+    })
+  }
+
+  function depthCamera(): THREE.PerspectiveCamera {
+    const camera = new THREE.PerspectiveCamera(45, 800 / 600, 0.1, 100)
+    camera.position.set(0, 0, 10)
+    camera.lookAt(0, 0, 0)
+    camera.updateMatrixWorld(true)
+    camera.updateProjectionMatrix()
+    return camera
+  }
+
+  function depthRenderer() {
+    let current: THREE.WebGLRenderTarget | null = null
+    const calls: Array<{
+      target: THREE.WebGLRenderTarget | null
+      visible: string[]
+    }> = []
+    const renderer = {
+      getRenderTarget: () => current,
+      setRenderTarget: (target: THREE.WebGLRenderTarget | null) => {
+        current = target
+      },
+      clear: vi.fn(),
+      render: (scene: THREE.Scene, _camera: THREE.Camera) => {
+        const visible: string[] = []
+        scene.traverse((object) => {
+          if (object.visible && object.name.length > 0) visible.push(object.name)
+        })
+        calls.push({ target: current, visible })
+      },
+    }
+    return { renderer, calls, currentTarget: () => current }
+  }
+
+  it('creates a half-res NearestFilter DepthTexture target and disposes on resize', () => {
+    const target = new SeededParticleDepthTarget()
+    const initial = target.state()
+    expect(initial.created).toBe(false)
+    expect(initial.valid).toBe(false)
+    expect(initial.resolutionScale).toBe(0.5)
+    expect(seededParticleHalfResolution(801, 501)).toEqual({ width: 400, height: 250 })
+
+    target.resize(800, 600)
+    const first = target.renderTarget!
+    expect([first.width, first.height]).toEqual([400, 300])
+    expect(first.texture.minFilter).toBe(THREE.NearestFilter)
+    expect(first.texture.magFilter).toBe(THREE.NearestFilter)
+    expect(target.depthTexture).not.toBeNull()
+    expect(target.depthTexture!.minFilter).toBe(THREE.NearestFilter)
+    expect(target.depthTexture!.magFilter).toBe(THREE.NearestFilter)
+    expect(target.depthTexture!.format).toBe(THREE.DepthFormat)
+    expect(target.depthTexture!.type).toBe(THREE.UnsignedIntType)
+    expect(target.state()).toMatchObject({
+      created: true,
+      valid: false,
+      minFilter: THREE.NearestFilter,
+      hasDepthTexture: true,
+    })
+
+    const disposeSpy = vi.spyOn(first, 'dispose')
+    expect(target.resize(800, 600)).toBe(false)
+    expect(disposeSpy).not.toHaveBeenCalled()
+    expect(target.resize(400, 300)).toBe(true)
+    expect(disposeSpy).toHaveBeenCalledTimes(1)
+    expect([target.renderTarget!.width, target.renderTarget!.height]).toEqual([200, 150])
+
+    const beforeInvalidations = target.state().invalidationCount
+    target.captureFrame('frame-3')
+    expect(target.state().frameKey).toBe('frame-3')
+    expect(target.state().invalidationCount).toBe(beforeInvalidations + 1)
+    target.dispose()
+    expect(target.state().created).toBe(false)
+    expect(target.state().valid).toBe(false)
+  })
+
+  it('renders opaque depth only, excluding particles, transparents and sky passes', () => {
+    const target = new SeededParticleDepthTarget()
+    const { renderer, calls, currentTarget } = depthRenderer()
+    const scene = new THREE.Scene()
+    const opaque = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshBasicMaterial(),
+    )
+    opaque.name = 'opaque'
+    const transparent = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshBasicMaterial({ transparent: true }),
+    )
+    transparent.name = 'transparent'
+    const noDepthWrite = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshBasicMaterial({ depthWrite: false }),
+    )
+    noDepthWrite.name = 'no-depth-write'
+    const sky = new THREE.Mesh(
+      new THREE.PlaneGeometry(),
+      new THREE.MeshBasicMaterial(),
+    )
+    sky.name = 'sky'
+    sky.userData.seededParticleDepthExclude = true
+    const particleRoot = new THREE.Group()
+    particleRoot.name = 'particles'
+    const quad = new THREE.Mesh(
+      new THREE.PlaneGeometry(),
+      new THREE.MeshBasicMaterial(),
+    )
+    quad.name = 'quad'
+    particleRoot.add(quad)
+    scene.add(opaque, transparent, noDepthWrite, sky, particleRoot)
+    const material = createSeededParticleMaterial()
+
+    const rendered = target.renderOpaqueDepth(renderer, scene, depthCamera(), {
+      frameKey: 'frame-1',
+      width: 800,
+      height: 600,
+      excludeRoot: particleRoot,
+      particleMaterial: material,
+    })
+    expect(rendered).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.visible).toEqual(['opaque'])
+    expect(calls[0]!.target).toBe(target.renderTarget)
+    expect(currentTarget()).toBeNull()
+    expect(renderer.clear).toHaveBeenCalledWith(true, true, false)
+    expect(target.state()).toMatchObject({
+      valid: true,
+      frameKey: 'frame-1',
+      renderCount: 1,
+      width: 400,
+      height: 300,
+    })
+    expect(material.uniforms.uSeededDepthTexture!.value).toBe(target.depthTexture)
+    expect(
+      (material.uniforms.uSeededDepthParams!.value as THREE.Vector4).w,
+    ).toBe(0)
+    // Visibility restored after the pass.
+    expect(transparent.visible).toBe(true)
+    expect(noDepthWrite.visible).toBe(true)
+    expect(sky.visible).toBe(true)
+    expect(quad.visible).toBe(true)
+    target.dispose()
+  })
+
+  it('matches the CPU centre/min-footprint raycast provider on synthetic depth', () => {
+    const scene = new DocumentScene()
+    const target = new SeededParticleDepthTarget()
+    try {
+      const document = depthDocument()
+      const camera = depthCamera()
+      scene.setSeededParticlesCamera(camera)
+      scene.setSeededParticlesTime(0.5)
+      scene.sync(document)
+      const cpuPool = scene.seededParticlePool()!
+      expect(cpuPool.liveCount).toBeGreaterThan(0)
+
+      // Measure the flat document front face distance from the CPU raycast
+      // along the first particle centre ray, then encode its view-Z into a
+      // synthetic half-res raw depth01 buffer (constant across the plane).
+      scene.root.updateMatrixWorld(true)
+      const firstParticle = cpuPool.particles[0]!
+      const centre = new THREE.Vector3(...firstParticle.worldPosition)
+      const rayDir = centre.clone().sub(camera.position).normalize()
+      const hit = new THREE.Raycaster(camera.position, rayDir).intersectObjects(
+        scene.root.children,
+        true,
+      )[0]!
+      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion).normalize()
+      const viewZ = hit.point.clone().sub(camera.position).dot(forward)
+      expect(viewZ).toBeGreaterThan(0)
+      const raw = depth01FromMeters(viewZ, camera.near, camera.far, 'perspective')
+      const width = 400
+      const height = 300
+      target.setSyntheticDepth(new Float64Array(width * height).fill(raw), width, height, {
+        near: camera.near,
+        far: camera.far,
+        projection: 'perspective',
+      })
+      expect(target.state().valid).toBe(true)
+      expect(target.state().syntheticDepthLoaded).toBe(true)
+
+      const cameraPosition = { x: camera.position.x, y: camera.position.y, z: camera.position.z }
+      const sampled = target.sampleCentreMinFootprint(firstParticle, camera, cameraPosition)!
+      expect(sampled).toBeCloseTo(hit.distance, 6)
+
+      scene.attachSeededParticleDepthTarget(target)
+      const gpuPool = scene.seededParticlePool()!
+      expect(gpuPool.particles).toHaveLength(cpuPool.particles.length)
+      for (let i = 0; i < gpuPool.particles.length; i++) {
+        expect(gpuPool.particles[i]!.depthFade).toBeCloseTo(cpuPool.particles[i]!.depthFade, 6)
+        expect(gpuPool.particles[i]!.alphaContinuous).toBeCloseTo(
+          cpuPool.particles[i]!.alphaContinuous,
+          6,
+        )
+      }
+      // Detach restores the CPU fallback bit-for-bit; invalidating a bound
+      // target also prevents any stale depth from being sampled.
+      scene.attachSeededParticleDepthTarget(null)
+      expect(scene.seededParticlePool()).toEqual(cpuPool)
+      scene.attachSeededParticleDepthTarget(target)
+      target.invalidate()
+      scene.setSeededParticlesTime(0.5)
+      expect(scene.seededParticlePool()).toEqual(cpuPool)
+    } finally {
+      target.dispose()
+      scene.dispose()
+    }
+  })
+
+  it('min-footprint reduces a single near rib into a uniform particle fade', () => {
+    const scene = new DocumentScene()
+    const target = new SeededParticleDepthTarget()
+    try {
+      const camera = depthCamera()
+      scene.setSeededParticlesCamera(camera)
+      scene.setSeededParticlesTime(0.5)
+      scene.sync(depthDocument())
+      const particle = scene.seededParticlePool()!.particles[0]!
+      const width = 400
+      const height = 300
+      const empty = new Float64Array(width * height).fill(1)
+      const centre = new THREE.Vector3(...particle.worldPosition).project(camera)
+      const tx = Math.floor((centre.x * 0.5 + 0.5) * width)
+      const ty = Math.floor((centre.y * 0.5 + 0.5) * height)
+      // One nearby opaque texel (empty everywhere else).
+      empty[ty * width + tx] = depth01FromMeters(1, camera.near, camera.far, 'perspective')
+      target.setSyntheticDepth(empty, width, height, {
+        near: camera.near,
+        far: camera.far,
+        projection: 'perspective',
+      })
+      scene.attachSeededParticleDepthTarget(target)
+      for (const p of scene.seededParticlePool()!.particles) {
+        expect(p.depthFade).toBe(0)
+        expect(p.alphaContinuous).toBe(0)
+      }
+    } finally {
+      target.dispose()
+      scene.dispose()
+    }
+  })
+
+  it('invalidates per sampled frame including reverse seeks and binds shader uniforms', () => {
+    const scene = new DocumentScene()
+    try {
+      const document = depthDocument()
+      const camera = depthCamera()
+      scene.setSeededParticlesCamera(camera)
+      scene.sync(document)
+      const { renderer, calls } = depthRenderer()
+      const hostScene = new THREE.Scene()
+      hostScene.add(scene.root)
+
+      expect(scene.renderSeededParticleDepth(renderer, hostScene, camera, 'f-1', 800, 600)).toBe(true)
+      const state1 = scene.seededParticleDepthTarget()!.state()
+      expect(state1.frameKey).toBe('f-1')
+      expect(state1.invalidationCount).toBeGreaterThan(0)
+      expect(state1.renderCount).toBe(1)
+
+      expect(scene.renderSeededParticleDepth(renderer, hostScene, camera, 'f-0', 800, 600)).toBe(true)
+      const state2 = scene.seededParticleDepthTarget()!.state()
+      expect(state2.frameKey).toBe('f-0')
+      expect(state2.invalidationCount).toBe(state1.invalidationCount + 1)
+      expect(state2.renderCount).toBe(2)
+
+      expect(scene.renderSeededParticleDepth(renderer, hostScene, camera, 'f-1', 800, 600)).toBe(true)
+      const state3 = scene.seededParticleDepthTarget()!.state()
+      expect(state3.frameKey).toBe('f-1')
+      expect(state3.invalidationCount).toBe(state2.invalidationCount + 1)
+      expect(calls).toHaveLength(3)
+      // A subsequent seek invalidates the target via the DocumentScene setter.
+      scene.setSeededParticlesTime(0.25)
+      expect(scene.seededParticleDepthTarget()!.state().valid).toBe(false)
+      expect(scene.seededParticleDepthTarget()!.state().frameKey).toBeNull()
+
+      const material = (scene.particleRoot.children[0] as THREE.Mesh).material as THREE.ShaderMaterial
+      expect(material.uniforms.uSeededDepthTexture).toBeDefined()
+      expect(material.uniforms.uSeededDepthParams).toBeDefined()
+      expect(material.uniforms.uSeededDepthRayScale).toBeDefined()
+      expect(material.uniforms.uSeededDepthResolution).toBeDefined()
+      expect(
+        (scene.particleRoot.children[0] as THREE.Mesh).geometry.getAttribute('instanceDepthParams'),
+      ).toBeDefined()
+      expect(material.fragmentShader).toContain('seededParticleLinearizeViewDepth')
+      expect(material.fragmentShader).toContain('seededParticleSoftFade')
+      expect(SEEDED_PARTICLE_GLSL).toContain('seededParticleSoftFade')
+      expect(SEEDED_PARTICLE_DEPTH_GLSL).toContain('seededParticleLinearizeViewDepth')
+
+      const target = scene.seededParticleDepthTarget()!
+      target.setShaderDepthEnabled(true)
+      expect(scene.renderSeededParticleDepth(renderer, hostScene, camera, 'f-2', 800, 600)).toBe(true)
+      expect((material.uniforms.uSeededDepthParams!.value as THREE.Vector4).w).toBe(1)
+      scene.invalidateSeededParticleDepth()
+      expect((material.uniforms.uSeededDepthParams!.value as THREE.Vector4).w).toBe(0)
     } finally {
       scene.dispose()
     }
