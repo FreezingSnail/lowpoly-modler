@@ -1922,6 +1922,170 @@ describe('cinematic tone rig and shader (R05)', () => {
   })
 })
 
+describe('DPR-correct cinematic screen-anchor cells (3.16)', () => {
+  const toneRecord = {
+    cellPx: 3,
+    anchor: 'screen' as const,
+    exposure: 2,
+  }
+  const toneProject = () =>
+    createProject({
+      parts: [createPart({
+        id: 'part-tone',
+        name: 'Tone box',
+        mesh: createBoxMesh({ idPrefix: 'part-tone' }),
+      })],
+      presentation: { cinematicTone: toneRecord, orderedFog: { cellPx: 3 } },
+    })
+  const capturedUniforms = (scene: DocumentScene): Record<string, { value: unknown }> => {
+    const partObject = scene.getPartObject('part-tone')!
+    return (partObject.materials[0] as THREE.ShaderMaterial).uniforms as Record<
+      string,
+      { value: unknown }
+    >
+  }
+  // Mirrors the exact GLSL expressions asserted below (logical pixels,
+  // top-left origin via logical-height Y-flip, clamped cellPx).
+  const logicalScreenCell = (
+    deviceX: number,
+    deviceY: number,
+    pixelRatio: number,
+    cellPx: number,
+    logicalHeight: number,
+  ): [number, number] => {
+    const ratio = Math.min(16, Math.max(0.05, pixelRatio))
+    const logicalX = deviceX / ratio
+    const logicalY = deviceY / ratio
+    const flippedY = logicalHeight > 0.5 ? logicalHeight - logicalY : logicalY
+    const cell = Math.min(16, Math.max(1, cellPx))
+    return [Math.floor(logicalX / cell), Math.floor(flippedY / cell)]
+  }
+
+  it('pixel ratio defaults to 1, sanitizes, survives rig writes, and is shared by materials', () => {
+    const lighting = createDitheredLightingState(true)
+    expect(lighting.uCinematicPixelRatio.value).toBe(1)
+    lighting.setCinematicPixelRatio(2)
+    lighting.setCinematicScreenHeight(720)
+    expect(lighting.uCinematicPixelRatio.value).toBe(2)
+    // Host frame state survives rig/tone writes (same contract as R06 fog).
+    lighting.setRig(resolveLightingRig(undefined, { cinematicTone: toneRecord }))
+    expect(lighting.uCinematicPixelRatio.value).toBe(2)
+    expect(lighting.uCinematicScreenHeight.value).toBe(720)
+    lighting.setCinematicTone(null)
+    expect(lighting.uCinematicActive.value).toBe(0)
+    expect(lighting.uCinematicPixelRatio.value).toBe(2)
+    lighting.setCinematicPixelRatio(0)
+    expect(lighting.uCinematicPixelRatio.value).toBe(1)
+    lighting.setCinematicPixelRatio(Number.NaN)
+    expect(lighting.uCinematicPixelRatio.value).toBe(1)
+    lighting.setCinematicPixelRatio(0.01)
+    expect(lighting.uCinematicPixelRatio.value).toBe(0.05)
+    lighting.setCinematicPixelRatio(99)
+    expect(lighting.uCinematicPixelRatio.value).toBe(16)
+    lighting.setCinematicPixelRatio(1.5)
+    expect(lighting.uCinematicPixelRatio.value).toBe(1.5)
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(1, 1, 1), opacity: 1,
+      transparent: false, texture: null, lighting,
+    })
+    expect(material.uniforms.uCinematicPixelRatio.value).toBe(lighting.uCinematicPixelRatio.value)
+    expect(material.fragmentShader).toContain('uniform float uCinematicPixelRatio;')
+  })
+
+  it('shader divides device gl_FragCoord by pixel ratio before logical flip and cell floor', () => {
+    const material = createDitheredLightingMaterial({
+      name: 'm', color: new THREE.Color(1, 1, 1), opacity: 1,
+      transparent: false, texture: null,
+      lighting: createDitheredLightingState(true),
+    })
+    const fragment = material.fragmentShader
+    expect(fragment).toContain('uniform float uCinematicPixelRatio;')
+    expect(fragment).toContain('float cinePixelRatio = clamp(uCinematicPixelRatio, 0.05, 16.0);')
+    expect(fragment).toContain('vec2 cineLogical = gl_FragCoord.xy / cinePixelRatio;')
+    expect(fragment).toContain('? (uCinematicScreenHeight - cineLogical.y)')
+    expect(fragment).toContain(': cineLogical.y;')
+    expect(fragment).toContain(
+      'vec2 cineCell = floor(vec2(cineLogical.x, cinePixelY) / clamp(uCinematicCellPx, 1.0, 16.0));',
+    )
+    const activeAt = fragment.indexOf('if (uCinematicActive > 0.5)')
+    const anchorAt = fragment.indexOf('if (uCinematicAnchor > 0.5)')
+    const restAt = fragment.indexOf('} else {', anchorAt)
+    expect(anchorAt).toBeGreaterThan(activeAt)
+    expect(fragment.indexOf('vec2 cineLogical =')).toBeGreaterThan(anchorAt)
+    expect(fragment.indexOf('vec2 cineLogical =')).toBeLessThan(restAt)
+    // Same logical-cell convention as R06 ordered fog (which adds its (1,2) phase).
+    expect(fragment).toContain('float fogPixelRatio = clamp(uOrderedFogPixelRatio, 0.05, 16.0);')
+    expect(fragment).toContain('vec2 fogLogical = gl_FragCoord.xy / fogPixelRatio;')
+    expect(fragment).toContain('? (uOrderedFogScreenHeight - fogLogical.y)')
+  })
+
+  it('headless capture: active ratios 1 and 2 yield the same logical cell and threshold', () => {
+    const scene = new DocumentScene({ ditheredLighting: true })
+    scene.sync(toneProject())
+    const uniforms = capturedUniforms(scene)
+    expect(uniforms.uCinematicActive.value).toBe(1)
+    expect(uniforms.uCinematicAnchor.value).toBe(1)
+    expect(uniforms.uCinematicCellPx.value).toBe(3)
+    expect(uniforms.uCinematicPixelRatio.value).toBe(1)
+
+    // One fixed logical point (17.5, 31.25) in a 720px-tall viewport,
+    // sampled at DPR 1 and 2 (device coords = logical * ratio).
+    const logicalHeight = 720
+    const logicalX = 17.5
+    const logicalY = 31.25
+    const cellForRatio = (ratio: number) => {
+      scene.setCinematicScreenHeight(logicalHeight)
+      scene.setCinematicPixelRatio(ratio)
+      expect(uniforms.uCinematicPixelRatio.value).toBe(ratio)
+      expect(uniforms.uCinematicScreenHeight.value).toBe(logicalHeight)
+      return logicalScreenCell(
+        logicalX * (uniforms.uCinematicPixelRatio.value as number),
+        logicalY * (uniforms.uCinematicPixelRatio.value as number),
+        uniforms.uCinematicPixelRatio.value as number,
+        uniforms.uCinematicCellPx.value as number,
+        uniforms.uCinematicScreenHeight.value as number,
+      )
+    }
+    const at1 = cellForRatio(1)
+    const at2 = cellForRatio(2)
+    expect(at2).toEqual(at1)
+    expect(bayer4x4Threshold(...at2)).toBe(bayer4x4Threshold(...at1))
+    // Fog floors the same logical cell grid, adding only its documented
+    // constant (1,2) Bayer decorrelation phase in the shader.
+    expect((uniforms.uOrderedFogParamsB.value as THREE.Vector4).z).toBe(3)
+    scene.setOrderedFogScreenHeight(logicalHeight)
+    scene.setOrderedFogPixelRatio(2)
+    const fogBaseCell2 = logicalScreenCell(
+      logicalX * 2, logicalY * 2, 2,
+      (uniforms.uOrderedFogParamsB.value as THREE.Vector4).z,
+      uniforms.uOrderedFogScreenHeight.value as number,
+    )
+    expect(fogBaseCell2).toEqual(at2)
+    expect(uniforms.uOrderedFogPixelRatio.value).toBe(2)
+    scene.dispose()
+  })
+
+  it('legacy inactive path stays unchanged when a pixel ratio is pushed', () => {
+    const scene = new DocumentScene({ ditheredLighting: true })
+    scene.sync(createProject({
+      parts: [createPart({
+        id: 'part-tone',
+        name: 'Tone box',
+        mesh: createBoxMesh({ idPrefix: 'part-tone' }),
+      })],
+    }))
+    const uniforms = capturedUniforms(scene)
+    expect(uniforms.uCinematicActive.value).toBe(0)
+    expect(uniforms.uCinematicPixelRatio.value).toBe(1)
+    scene.setCinematicScreenHeight(720)
+    scene.setCinematicPixelRatio(2)
+    expect(uniforms.uCinematicActive.value).toBe(0)
+    expect(uniforms.uCinematicPixelRatio.value).toBe(2)
+    expect(uniforms.uCinematicScreenHeight.value).toBe(720)
+    scene.dispose()
+  })
+})
+
 describe('spotlight shadows in the resolved rig (R08)', () => {
   const DEG_TEST = Math.PI / 180
   const shadowSpot = {

@@ -3836,11 +3836,13 @@ const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
       documentScene.setLightingFrame(cameraRig.camera, host.clientHeight)
       // R05 wiring: screen-anchor cells flip by the LOGICAL (CSS)
       // height, the same height the grain frame uses, never device
-      // pixels. Shader cell sizing is still DPR-1-only until the
-      // pixel-ratio uniform lands (3.16). `setLightingFrame` pushes
-      // it too; this call keeps the push explicit even on a cached
-      // (unchanged) frame.
+      // pixels, and divide device gl_FragCoord by the renderer pixel
+      // ratio so `cellPx` targets logical pixels at DPR 1 and 2
+      // (same convention as the R06 fog screen anchor).
+      // `setLightingFrame` pushes the height too; these calls keep
+      // the pushes explicit even on a cached (unchanged) frame.
       documentScene.setCinematicScreenHeight(host.clientHeight)
+      documentScene.setCinematicPixelRatio(renderer.getPixelRatio())
       // R06 wiring: fog screen cells use the same logical height plus
       // the renderer pixel ratio (device px / ratio = logical px, so
       // DPR 1/2 agree at the same logical size). Timeline time is the

@@ -42,8 +42,11 @@
  * linear space and applies black point / shadow floor / exposure /
  * shoulder plus ordered band quantization once on the total (see
  * `cinematicTone.ts` for the curve, the independent-vs-legacy
- * local-coupling decision, and per-material overrides). Absent record
- * (the default) leaves every legacy/grain computation and the final
+ * local-coupling decision, and per-material overrides). The screen
+ * anchor divides device `gl_FragCoord` by the pushed pixel ratio and
+ * flips logical Y by the pushed logical height, so `cellPx` targets
+ * logical pixels at any DPR (same convention as R06 ordered fog).
+ * Absent record (the default) leaves every legacy/grain computation and the final
  * legacy colour expression verbatim in the inactive output (the
  * cinematic uniforms/branch are always compiled into the program).
  *
@@ -1323,8 +1326,11 @@ export interface DitheredLightingState {
    * Logical viewport height for the screen anchor's top-left flip;
    * 0 = unflipped fallback until a caller pushes a height (the
    * grain-frame wiring point, see `setCinematicScreenHeight`).
+   * Pixel ratio converts device `gl_FragCoord` to logical pixels so
+   * `cellPx` is DPR-invariant, matching the ordered-fog screen anchor.
    */
   readonly uCinematicScreenHeight: { value: number }
+  readonly uCinematicPixelRatio: { value: number }
   /**
    * R08 shared spot-shadow uniforms. Inactive (0) by default and
    * whenever no plan is resolved or no depth texture is bound — the
@@ -1348,8 +1354,8 @@ export interface DitheredLightingState {
    * Anchor/policy codes: anchor 0 = screen / 1 = world; alpha policy
    * 0 = preserve / 1 = coverage; background policy 0 = clear / 1 = sky.
    * Screen height and pixel ratio are host frame state (logical
-   * units, DPR-correct from the start — the R05 screen-anchor DPR
-   * caveat does not apply here); time is explicit timeline seconds.
+   * units, DPR-correct with the same logical-cell convention as the
+   * R05 cinematic screen anchor); time is explicit timeline seconds.
    */
   readonly uOrderedFogActive: { value: number }
   readonly uOrderedFogTint: { value: THREE.Color }
@@ -1445,6 +1451,8 @@ export interface DitheredLightingState {
   setCinematicTone(record: CinematicToneRecord | ResolvedCinematicTone | null): void
   /** R05: logical screen height for top-left screen cells; sanitized. */
   setCinematicScreenHeight(logicalHeight: number): void
+  /** R05: device/logical pixel ratio for screen cells; sanitized, default 1. */
+  setCinematicPixelRatio(pixelRatio: number): void
   /** R08: set/clear the shadow plan (rig-less host/preview path; scalar writes only). */
   setSpotShadowPlan(plan: ResolvedSpotShadowPlan | null): void
   /**
@@ -1634,6 +1642,7 @@ export function createDitheredLightingState(
   const uCinematicAnchor = { value: 0 }
   const uCinematicLocalCoupling = { value: 0 }
   const uCinematicScreenHeight = { value: 0 }
+  const uCinematicPixelRatio = { value: 1 }
   const writeCinematicUniforms = (tone: ResolvedCinematicTone | null): void => {
     const resolved = tone ?? DEFAULT_CINEMATIC_TONE
     uCinematicActive.value = tone === null ? 0 : 1
@@ -1955,6 +1964,7 @@ export function createDitheredLightingState(
     uCinematicAnchor,
     uCinematicLocalCoupling,
     uCinematicScreenHeight,
+    uCinematicPixelRatio,
     uSpotShadowMap,
     uSpotShadowActive,
     uSpotShadowSlot,
@@ -2176,6 +2186,12 @@ export function createDitheredLightingState(
     setCinematicScreenHeight(logicalHeight: number): void {
       this.uCinematicScreenHeight.value =
         Number.isFinite(logicalHeight) && logicalHeight >= 1 ? logicalHeight : 0
+    },
+    setCinematicPixelRatio(pixelRatio: number): void {
+      this.uCinematicPixelRatio.value =
+        Number.isFinite(pixelRatio) && pixelRatio > 0
+          ? Math.min(16, Math.max(0.05, pixelRatio))
+          : 1
     },
     setSpotShadowPlan(plan: ResolvedSpotShadowPlan | null): void {
       writeSpotShadowUniforms(plan)
@@ -2564,6 +2580,7 @@ uniform float uCinematicRestCellSize;
 uniform float uCinematicAnchor;
 uniform float uCinematicLocalCoupling;
 uniform float uCinematicScreenHeight;
+uniform float uCinematicPixelRatio;
 uniform float uCinematicEmissiveBypass;
 uniform float uCinematicLocalIsolation;
 uniform float uCinematicMatBands;
@@ -3027,10 +3044,15 @@ ${TYPED_LIGHT_MAIN_WITH_CONTACT_GLSL}
     }
     float cineThreshold;
     if (uCinematicAnchor > 0.5) {
+      // Logical-pixel screen cells (device gl_FragCoord divided by the
+      // pushed pixel ratio, Y-flipped by the pushed logical height),
+      // matching the R06 ordered-fog screen-cell convention.
+      float cinePixelRatio = clamp(uCinematicPixelRatio, 0.05, 16.0);
+      vec2 cineLogical = gl_FragCoord.xy / cinePixelRatio;
       float cinePixelY = uCinematicScreenHeight > 0.5
-        ? (uCinematicScreenHeight - gl_FragCoord.y)
-        : gl_FragCoord.y;
-      vec2 cineCell = floor(vec2(gl_FragCoord.x, cinePixelY) / clamp(uCinematicCellPx, 1.0, 16.0));
+        ? (uCinematicScreenHeight - cineLogical.y)
+        : cineLogical.y;
+      vec2 cineCell = floor(vec2(cineLogical.x, cinePixelY) / clamp(uCinematicCellPx, 1.0, 16.0));
       cineThreshold = cinematicBayer4(cineCell);
     } else {
       vec3 cineRestNormal = vRestGeometricNormal;
@@ -3441,6 +3463,7 @@ export function createDitheredLightingMaterial(
     uCinematicAnchor: options.lighting.uCinematicAnchor,
     uCinematicLocalCoupling: options.lighting.uCinematicLocalCoupling,
     uCinematicScreenHeight: options.lighting.uCinematicScreenHeight,
+    uCinematicPixelRatio: options.lighting.uCinematicPixelRatio,
     uCinematicEmissiveBypass: {
       value: options.cinematic?.emissiveBypass === false ? 0 : 1,
     },
