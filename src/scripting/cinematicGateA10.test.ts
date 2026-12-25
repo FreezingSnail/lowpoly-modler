@@ -645,17 +645,13 @@ function buildQualifiedRun(): QualificationRun {
     requests: 1, expandedCommands: 0, elapsedMs: 0, revision: preDetailRevision,
   })
 
-  // Phase 5: timing polish (A4 +4 s insert + M11 F1 camera-rig compensation).
+  // Phase 5: timing polish (A4 +4 s insert; 1.20 v45 time owners retime
+  // cameraRigs/constraints/routes within the same transaction — no manual
+  // modify-camera-rig compensation).
   record(applyRecipe(ctx, ledger, snapshots, 'timing-polish', '4 s awakening delay', 'retime-sequence', 'sequence-director', {
     durationDeltaSeconds: 4, rippleScope: 'selected', operationKind: 'insert-gap',
     atFrame: 360, protectedLanes: ['marker:cue-nav-check'],
   }, { range: { startFrame: 0, endFrame: 816 } }))
-  const rig = session.document.cameraRigs!.find((candidate) => candidate.id === RIG_ID)!
-  const compensation: readonly EditCommand[] = [
-    { type: 'modify-camera-rig', rigId: RIG_ID, rig: { ...rig, startFrame: 696, endFrame: 840 } },
-  ]
-  applyLowLevel(ctx, ledger, snapshots, 'timing-polish', 'M11 F1 camera-rig range compensation', 'cinematographer', compensation)
-  acceptedCommands.push([...compensation])
 
   // Phase 6: independent review (A6, A7 text manifest, A8 data-only, A9 handoff).
   const qrev = session.revision
@@ -794,9 +790,9 @@ describe('A10 reproducible discovery sequence (synthetic I0 fixture)', () => {
     expect([...phases]).toEqual([
       'animated-blockout', 'lighting-test', 'camera-visible-detailing', 'timing-polish', 'independent-review',
     ])
-    expect(run.ledger.entries.filter((e) => e.expandedCommands > 0)).toHaveLength(8)
-    expect(run.session.revision).toBe(8)
-    expect(run.session.undoDepth).toBe(8)
+    expect(run.ledger.entries.filter((e) => e.expandedCommands > 0)).toHaveLength(7)
+    expect(run.session.revision).toBe(7)
+    expect(run.session.undoDepth).toBe(7)
     expect(run.ledger.renderCalls).toBe(0)
     expect(run.ledger.filesCreated).toBe(0)
     expect(run.coverage.a7Dispatch.renderCallsIssued).toBe(0)
@@ -814,15 +810,15 @@ describe('A10 reproducible discovery sequence (synthetic I0 fixture)', () => {
       expect(applied.ok).toBe(true)
       states.push(JSON.stringify(replaySession.committedDocument))
     }
-    expect(replaySession.undoDepth).toBe(8)
-    expect(states[8]).toBe(JSON.stringify(run.document))
-    for (let step = 0; step < 8; step += 1) {
+    expect(replaySession.undoDepth).toBe(7)
+    expect(states[7]).toBe(JSON.stringify(run.document))
+    for (let step = 0; step < 7; step += 1) {
       expect(replaySession.undo()).toBe(true)
-      expect(JSON.stringify(replaySession.committedDocument)).toBe(states[7 - step])
+      expect(JSON.stringify(replaySession.committedDocument)).toBe(states[6 - step])
     }
     expect(replaySession.canUndo).toBe(false)
     expect(replaySession.undo()).toBe(false)
-    for (let step = 0; step < 8; step += 1) {
+    for (let step = 0; step < 7; step += 1) {
       expect(replaySession.redo()).toBe(true)
       expect(JSON.stringify(replaySession.committedDocument)).toBe(states[step + 1])
     }
@@ -1014,7 +1010,7 @@ describe('A10 negative controls', () => {
     expect(() => assertCinematicRoleAuthorization({ role: 'unknown' })).toThrow()
     expect(JSON.stringify(run.session.committedDocument)).toBe(before)
     expect(run.session.revision).toBe(revision)
-    expect(run.session.undoDepth).toBe(8)
+    expect(run.session.undoDepth).toBe(7)
     expect(run.ledger.renderCalls).toBe(0)
   })
 
