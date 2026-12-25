@@ -80,7 +80,8 @@ describe('rig hierarchy integration in App Animate workspace (vxdf.8)', () => {
       expect(appSource).toContain(prop)
     }
     expect(appSource).toContain('effectiveHiddenPartIds')
-    expect(appSource).toContain('hiddenPartIds={effectiveHiddenPartIds}')
+    expect(appSource).toContain('baseHiddenPartIds={effectiveHiddenPartIds}')
+    expect(appSource).toContain('hiddenPartIds={live.propertyHiddenPartIds}')
   })
 
   it('enforces rig branch locks on drag and key paths with .18 policy', () => {

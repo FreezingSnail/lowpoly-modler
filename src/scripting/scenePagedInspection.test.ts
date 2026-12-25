@@ -1224,7 +1224,7 @@ describe('screen-layout (V01)', () => {
       }],
       parts: [
         box('part-box', { x: 0, y: 0, z: 0 }),
-        box('part-near', { x: 0, y: 0, z: 2.25 }),
+        box('part-near', { x: 0, y: 0, z: 9.95 }),
         box('part-behind', { x: 0, y: 0, z: 20 }),
         box('part-rotor', { x: 0, y: 0, z: -5 }, { x: 2, y: 1, z: 1 }),
       ],
