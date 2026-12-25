@@ -3336,6 +3336,75 @@ describe('edit DSL set-presentation seededParticles (R10 authoring, 3.24)', () =
   })
 })
 
+describe('edit DSL set-presentation contactAO (R09 authoring, 3.27)', () => {
+  // Permanent pin for the declaration + nested exact-path validator.
+  const valid = {
+    enabled: true,
+    screenEnabled: true,
+    contactEnabled: true,
+    bakeEnabled: false,
+    radiusMeters: 0.4,
+    contactRadiusMeters: 0.2,
+    aoStrength: 0.8,
+    ambientStrength: 0.9,
+    creviceStrength: 0.7,
+    contactStrength: 0.6,
+    horizonBias: 0.05,
+    contactSoftness: 0.5,
+    edgeToleranceMeters: 0.02,
+    edgeSlopeAllowance: 4,
+    directionCount: 8,
+    stepsPerDirection: 4,
+    resolutionScale: 0.5,
+  }
+  const batch = (contactAO: unknown) => ({
+    dslVersion: 1 as const,
+    baseRevision: 0,
+    commands: [{ type: 'set-presentation' as const, contactAO }],
+  })
+
+  it('accepts the full record and explicit null clear', () => {
+    expect(validateEditBatch(batch(valid))).toEqual([])
+    expect(validateEditBatch(batch(null))).toEqual([])
+    expect(validateEditBatch(batch({}))).toEqual([])
+  })
+
+  it('reports exact paths for every domain violation and unknown key', () => {
+    const cases: Array<readonly [string, unknown]> = [
+      ['commands[0].contactAO', 7],
+      ['commands[0].contactAO.bogusField', { bogusField: 1 }],
+      ['commands[0].contactAO.enabled', { enabled: 'yes' }],
+      ['commands[0].contactAO.screenEnabled', { screenEnabled: 1 }],
+      ['commands[0].contactAO.contactEnabled', { contactEnabled: 1 }],
+      ['commands[0].contactAO.bakeEnabled', { bakeEnabled: 1 }],
+      ['commands[0].contactAO.radiusMeters', { radiusMeters: 0 }],
+      ['commands[0].contactAO.radiusMeters', { radiusMeters: 6 }],
+      ['commands[0].contactAO.contactRadiusMeters', { contactRadiusMeters: 3 }],
+      ['commands[0].contactAO.contactSoftness', { contactSoftness: 0 }],
+      ['commands[0].contactAO.aoStrength', { aoStrength: -0.1 }],
+      ['commands[0].contactAO.ambientStrength', { ambientStrength: 2 }],
+      ['commands[0].contactAO.creviceStrength', { creviceStrength: 'high' }],
+      ['commands[0].contactAO.contactStrength', { contactStrength: -1 }],
+      ['commands[0].contactAO.horizonBias', { horizonBias: 1 }],
+      ['commands[0].contactAO.edgeToleranceMeters', { edgeToleranceMeters: 3 }],
+      ['commands[0].contactAO.edgeSlopeAllowance', { edgeSlopeAllowance: 21 }],
+      ['commands[0].contactAO.directionCount', { directionCount: 3 }],
+      ['commands[0].contactAO.stepsPerDirection', { stepsPerDirection: 9 }],
+      ['commands[0].contactAO.resolutionScale', { resolutionScale: 0.05 }],
+    ]
+    for (const [path, contactAO] of cases) {
+      const issues = validateEditBatch(batch(contactAO))
+      expect(
+        issues.some((issue) => issue.path === path),
+        `${path}: ${JSON.stringify(issues.map((i) => i.path))}`,
+      ).toBe(true)
+      expect(issues.every((issue) => issue.code === 'invalid-presentation')).toBe(true)
+    }
+    const unknown = validateEditBatch(batch({ bogusField: 1 }))
+    expect(unknown.map((issue) => issue.path)).toContain('commands[0].contactAO.bogusField')
+  })
+})
+
 describe('save-camera command shape', () => {
   it('accepts replace/remove shapes and leaves camera-track reference checks to planning', () => {
     const base = {
