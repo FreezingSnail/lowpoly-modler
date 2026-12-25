@@ -12,14 +12,16 @@
  *   guarded, undoable edit with an explicit overwrite guard;
  * - planted intervals are then reviewed in world space.
  *
- * Timing stays on the shared 24 fps source base (`ANIMATION_FPS`): durations
- * and marker/contact times are seconds derived from source frames, so
- * sampling them at 24/30/60/120 Hz presentation rates never changes the
- * duration, the contact times, or the interval count in seconds.
+ * `SOURCE_FPS` (24, `ANIMATION_FPS`) is the legacy default when no clip rate
+ * is supplied; with clip context, durations and marker/contact times derive
+ * from the clip's authored rate via `clipClock` (`resolveClipFps`,
+ * `frameToSeconds`), so sampling at 24/30/60/120 Hz presentation rates never
+ * changes the authored duration, contact times, or interval count in seconds.
  */
 import * as THREE from 'three'
 import type { ProjectDocument, Quaternion, Vec3 } from './document'
-import { ANIMATION_FPS, type AnimationClip } from './animationTypes'
+import { ANIMATION_FPS, type AnimationClip, type ClipFps } from './animationTypes'
+import { frameToSeconds, resolveClipFps } from './clipClock'
 import { solveTwoBoneTarget, type TwoBoneStatus } from './twoBoneSolver'
 import { previewPointConstraint, type PointConstraintResult } from './pointConstraint'
 import { planPoseTransition, compareClipEndpoints, type PoseTransitionEasing, type ClipEndpointComparison } from './poseTransition'
@@ -29,6 +31,7 @@ import { evaluateLoopClosure, clipPoseOverrides, restPoseForNode, type LoopClosu
 import { createNodeWorldMatrix, createParentWorldMatrix } from '../scene/sceneMath'
 import type { DocumentEdit } from './session'
 
+/** Legacy default rate for callers without clip context (all old archives). */
 export const SOURCE_FPS = ANIMATION_FPS
 export const PRESENTATION_HZ = [24, 30, 60, 120] as const
 /** Analytic planted-contact tolerance (1 mm at meter scale). */
@@ -38,15 +41,15 @@ const v3 = (v: Vec3) => new THREE.Vector3(v.x, v.y, v.z)
 const out = (v: THREE.Vector3): Vec3 => ({ x: v.x, y: v.y, z: v.z })
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
 
-/** Source frame -> seconds on the 24 fps base. Frame 12 is exactly 0.5 s. */
-export function secondsAtFrame(frame: number): number {
+/** Source frame -> seconds at `fps` (legacy 24 by default). Frame 12 @24 = 0.5 s, @60 = 0.2 s. */
+export function secondsAtFrame(frame: number, fps: ClipFps = ANIMATION_FPS): number {
   if (!Number.isFinite(frame)) throw new Error('frame must be finite')
-  return frame / ANIMATION_FPS
+  return frameToSeconds(frame, fps)
 }
-/** Seconds -> source frame (fractional frames sample the same timeline). */
-export function frameAtSecond(seconds: number): number {
+/** Seconds -> source frame at `fps` (fractional frames sample the same timeline). */
+export function frameAtSecond(seconds: number, fps: ClipFps = ANIMATION_FPS): number {
   if (!Number.isFinite(seconds)) throw new Error('seconds must be finite')
-  return seconds * ANIMATION_FPS
+  return seconds * fps
 }
 
 export interface PresentationSampling {
@@ -67,19 +70,20 @@ export interface PresentationSampling {
  * interval count is `durationSeconds * hz`, so a 0-96 frame interval stays
  * 4.000 s with 240 intervals at 60 Hz, and loop closure adds no double hold.
  */
-export function presentationSampleTimes(startFrame: number, endFrame: number, hz: number): PresentationSampling {
+export function presentationSampleTimes(startFrame: number, endFrame: number, hz: number, fps: ClipFps = ANIMATION_FPS): PresentationSampling {
   if (!Number.isSafeInteger(startFrame) || !Number.isSafeInteger(endFrame) || startFrame < 0 || endFrame <= startFrame) {
     throw new Error('presentation interval must be integer frames with end greater than start')
   }
   if (!Number.isFinite(hz) || hz <= 0) throw new Error('presentation hz must be positive')
-  const durationSeconds = (endFrame - startFrame) / ANIMATION_FPS
+  const durationSeconds = frameToSeconds(endFrame - startFrame, fps)
   const intervalCount = Math.round(durationSeconds * hz)
   if (intervalCount < 1) throw new Error('presentation interval is shorter than one sample')
-  const startSecond = secondsAtFrame(startFrame)
+  const startSecond = secondsAtFrame(startFrame, fps)
+  const endSecond = secondsAtFrame(endFrame, fps)
   const timesSeconds = Array.from({ length: intervalCount + 1 }, (_, i) => startSecond + (i / intervalCount) * durationSeconds)
   // Pin the terminal sample exactly so sampling rate can never drift the end.
-  timesSeconds[timesSeconds.length - 1] = secondsAtFrame(endFrame)
-  return { hz, startFrame, endFrame, startSecond, endSecond: secondsAtFrame(endFrame), durationSeconds, intervalCount, timesSeconds }
+  timesSeconds[timesSeconds.length - 1] = endSecond
+  return { hz, startFrame, endFrame, startSecond, endSecond, durationSeconds, intervalCount, timesSeconds }
 }
 
 function findNode(document: ProjectDocument, nodeId: string) {
@@ -180,6 +184,7 @@ function makePreview(document: ProjectDocument, clipId: string, keys: readonly S
  */
 export function planTwoBoneBake(document: ProjectDocument, spec: TwoBoneBakeSpec): PoseMotionPlan {
   const clip = clipOf(document, spec.clipId)
+  const fps = resolveClipFps(clip)
   if (!Number.isSafeInteger(spec.startFrame) || !Number.isSafeInteger(spec.endFrame) ||
       spec.startFrame < 0 || spec.endFrame <= spec.startFrame || spec.endFrame > clip.endFrame) {
     throw new Error('two-bone bake range must be integer frames inside the clip with end greater than start')
@@ -228,7 +233,7 @@ export function planTwoBoneBake(document: ProjectDocument, spec: TwoBoneBakeSpec
       rootRotation: root.rotation, jointRotation: joint.rotation,
     })
     diagnostics.push({
-      frame, second: secondsAtFrame(frame), status: result.status,
+      frame, second: secondsAtFrame(frame, fps), status: result.status,
       reachable: result.status === 'reachable', target, pole,
       achieved: result.achieved, error: result.error,
     })
@@ -258,7 +263,7 @@ export function planTwoBoneBake(document: ProjectDocument, spec: TwoBoneBakeSpec
     diagnostics,
     motionArcs: [{ nodeId: spec.tipId, points: tipPoints, arcLength }],
     loopClosure: evaluateLoopClosure(document, clip),
-    markerTimesSeconds: (clip.markers ?? []).map((m) => ({ id: m.id, name: m.name, frame: m.frame, second: secondsAtFrame(m.frame) })),
+    markerTimesSeconds: (clip.markers ?? []).map((m) => ({ id: m.id, name: m.name, frame: m.frame, second: secondsAtFrame(m.frame, fps) })),
   }
 }
 
@@ -281,6 +286,7 @@ export interface PlantedPointBakeSpec {
  */
 export function planPlantedPointBake(document: ProjectDocument, spec: PlantedPointBakeSpec): PoseMotionPlan & { pointConstraint: PointConstraintResult } {
   const clip = clipOf(document, spec.clipId)
+  const fps = resolveClipFps(clip)
   const node = findNode(document, spec.nodeId)
   if (!node) throw new Error(`unknown node "${spec.nodeId}"`)
   if (node.parentGroupId !== null) {
@@ -313,13 +319,13 @@ export function planPlantedPointBake(document: ProjectDocument, spec: PlantedPoi
     replacedKeyCount: replacedCount(document, spec.clipId, keys),
     overwriteAllowed: false,
     diagnostics: Array.from({ length: spec.endFrame - spec.startFrame + 1 }, (_, i) => ({
-      frame: spec.startFrame + i, second: secondsAtFrame(spec.startFrame + i), status: 'reachable' as TwoBoneStatus,
+      frame: spec.startFrame + i, second: secondsAtFrame(spec.startFrame + i, fps), status: 'reachable' as TwoBoneStatus,
       reachable: true, target: { ...spec.worldPoint }, pole: { ...spec.worldPoint },
       achieved: { ...solved.achievedPoint }, error: solved.pointError,
     })),
     motionArcs: [{ nodeId: spec.nodeId, points: keys.map(() => ({ ...solved.achievedPoint })), arcLength: 0 }],
     loopClosure: evaluateLoopClosure(document, clip),
-    markerTimesSeconds: (clip.markers ?? []).map((m) => ({ id: m.id, name: m.name, frame: m.frame, second: secondsAtFrame(m.frame) })),
+    markerTimesSeconds: (clip.markers ?? []).map((m) => ({ id: m.id, name: m.name, frame: m.frame, second: secondsAtFrame(m.frame, fps) })),
     pointConstraint: solved,
   }
 }
@@ -357,7 +363,7 @@ export function planTransitionBake(document: ProjectDocument, spec: TransitionBa
     replacedKeyCount: replaced, overwriteAllowed: spec.overwrite === true,
     diagnostics: [], motionArcs: [],
     loopClosure: evaluateLoopClosure(document, clipOf(document, spec.clipId)),
-    markerTimesSeconds: (clipOf(document, spec.clipId).markers ?? []).map((m) => ({ id: m.id, name: m.name, frame: m.frame, second: secondsAtFrame(m.frame) })),
+    markerTimesSeconds: (clipOf(document, spec.clipId).markers ?? []).map((m) => ({ id: m.id, name: m.name, frame: m.frame, second: secondsAtFrame(m.frame, resolveClipFps(clipOf(document, spec.clipId))) })),
     document: next, easing,
   }
 }
@@ -434,13 +440,14 @@ export function reviewPlantedContacts(
   tolerance = PLANTED_DRIFT_TOLERANCE,
 ): PlantedContactReview[] {
   const clip = clipOf(document, clipId)
+  const fps = resolveClipFps(clip)
   return contacts.map((contact) => {
     const node = findNode(document, contact.nodeId)
     if (!node) throw new Error(`unknown contact node "${contact.nodeId}"`)
     const localPoint = contact.localPoint ?? { ...node.pivot }
-    const sampling = presentationSampleTimes(contact.startFrame, contact.endFrame, hz)
+    const sampling = presentationSampleTimes(contact.startFrame, contact.endFrame, hz, fps)
     const samples = sampling.timesSeconds.map((second) => {
-      const frame = frameAtSecond(second)
+      const frame = frameAtSecond(second, fps)
       const world = worldPointAt(document, contact.nodeId, localPoint, clipPoseOverrides(document, clip, frame))
       return { second, frame, world, drift: 0 }
     })
@@ -450,7 +457,7 @@ export function reviewPlantedContacts(
     return {
       nodeId: contact.nodeId, localPoint,
       startFrame: contact.startFrame, endFrame: contact.endFrame,
-      startSecond: secondsAtFrame(contact.startFrame), endSecond: secondsAtFrame(contact.endFrame),
+      startSecond: secondsAtFrame(contact.startFrame, fps), endSecond: secondsAtFrame(contact.endFrame, fps),
       referenceWorld, maxDrift, withinTolerance: maxDrift <= tolerance, tolerance, samples,
     }
   })
@@ -469,10 +476,11 @@ export function reviewPoseMotion(
   } = {},
 ): PoseMotionReview {
   const clip = clipOf(document, clipId)
+  const fps = resolveClipFps(clip)
   const hz = options.hz ?? 60
   const intervalsByHz: Record<number, number> = {}
   for (const rate of PRESENTATION_HZ) {
-    intervalsByHz[rate] = Math.round((clip.endFrame / ANIMATION_FPS) * rate)
+    intervalsByHz[rate] = Math.round(frameToSeconds(clip.endFrame, fps) * rate)
   }
   const endpoints = compareClipEndpoints(document, clipId, clipId, {
     contactNodeIds: options.contactNodeIds,
@@ -487,15 +495,15 @@ export function reviewPoseMotion(
   }))
   return {
     clipId,
-    durationSeconds: secondsAtFrame(clip.endFrame),
+    durationSeconds: secondsAtFrame(clip.endFrame, fps),
     endFrame: clip.endFrame,
     loop: clip.loop,
     intervalsByHz,
-    markerTimesSeconds: (clip.markers ?? []).map((m) => ({ id: m.id, name: m.name, frame: m.frame, second: secondsAtFrame(m.frame) })),
+    markerTimesSeconds: (clip.markers ?? []).map((m) => ({ id: m.id, name: m.name, frame: m.frame, second: secondsAtFrame(m.frame, fps) })),
     loopClosure: evaluateLoopClosure(document, clip),
     endpoints,
     rootDisplacement: classifyRootDisplacement(endpoints),
-    loopIntervalCount: intervalsByHz[ANIMATION_FPS] ?? clip.endFrame,
+    loopIntervalCount: intervalsByHz[fps] ?? clip.endFrame,
     planted,
     motionArcs,
   }

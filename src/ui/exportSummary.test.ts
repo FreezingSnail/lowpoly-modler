@@ -72,6 +72,19 @@ function fieldIds(input: ExportSummaryInput): string[] {
   return resolveExportSummary(input).fields.map((field) => field.id)
 }
 
+describe('1.12 GIF export summary authored fps', () => {
+  it('reports cadence and duration from the active clip authored rate', () => {
+    const document = documentWith({ clips: [clip({ fps: 60, endFrame: 60 })] })
+    const summary = resolveExportSummary({
+      document, format: 'gif', activeClipId: 'clip-walk',
+      viewportAvailable: true, returnDestinationLabel: 'Animate',
+    })
+    expect(summary.disabledReason).toBeNull()
+    expect(summary.fields.find((f) => f.id === 'cadence')?.value).toBe('60 fps · 60 frames')
+    expect(summary.fields.find((f) => f.id === 'duration')?.value).toBe('1.00s')
+  })
+})
+
 describe('resolveExportSummary (X12)', () => {
   it('GIF shows camera, clip, range, cadence, duration and resolution — matching planGifExport', () => {
     const document = documentWith({

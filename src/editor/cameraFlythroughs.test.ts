@@ -48,6 +48,7 @@ import {
 function cameraDocument(options: {
   locked?: boolean
   withSub?: boolean
+  fps?: 24 | 30 | 48 | 60
 } = {}): ProjectDocument {
   const sub = createGroup({
     id: 'group-sub',
@@ -91,6 +92,7 @@ function cameraDocument(options: {
         id: 'clip-camera',
         name: 'Camera clip',
         endFrame: 192,
+        ...(options.fps === undefined ? {} : { fps: options.fps }),
         loop: false,
         tracks: [],
       },
@@ -1142,5 +1144,21 @@ describe('camera bezier flythrough planner (M08 adapter)', () => {
     expect(() =>
       planCameraBezierFlythrough(locked, 'clip-camera', 'camera-hero', bezierFlythroughRequest()),
     ).toThrow(/locked/i)
+  })
+})
+
+describe('1.12 authored-fps duration in flythrough and follow planners', () => {
+  it('derives durationSeconds from the clip authored rate', () => {
+    const points = [
+      { x: 0, y: 0, z: 0 },
+      { x: 2, y: 0, z: 0 },
+      { x: 4, y: 2, z: 0 },
+    ]
+    expect(planCameraSplineFlythrough(cameraDocument(), 'clip-camera', 'camera-hero', flythroughRequest(points)).durationSeconds).toBe(2)
+    expect(planCameraSplineFlythrough(cameraDocument({ fps: 60 }), 'clip-camera', 'camera-hero', flythroughRequest(points)).durationSeconds).toBeCloseTo(0.8, 12)
+
+    const followBase = cameraDocument({ withSub: true, fps: 30 })
+    expect(planCameraFollowPreset(followBase, 'clip-camera', 'camera-hero', followRequest).durationSeconds).toBeCloseTo(1.6, 12)
+    expect(planCameraFollowPreset(cameraDocument({ withSub: true }), 'clip-camera', 'camera-hero', followRequest).durationSeconds).toBe(2)
   })
 })

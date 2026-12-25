@@ -47,6 +47,7 @@
 import * as THREE from 'three'
 import type { PartRecord, ProjectDocument, Vec3 } from './document'
 import { clipPoseOverrides } from './animationPose'
+import { frameToSeconds, resolveClipFps } from './clipClock'
 import { worldJointMatrix } from './skeletalRig'
 import { isSkeletalSharedRig } from './sharedRig'
 import {
@@ -971,7 +972,7 @@ export function createSkinPreviewPlan(
       .map((id) => buffers.sourcePositions.get(id))
       .filter((p): p is Vec3 => p !== undefined)
     return {
-      frame, seconds: frame === null ? null : frame / 24,
+      frame, seconds: frame === null ? null : frameToSeconds(frame, resolveClipFps(clip ?? {})),
       label: frame === null ? 'rest' : frame === 0 ? 'rest (clip frame 0)' : `clip frame ${frame}`,
       bounds: axisAlignedBounds(allWorld),
       samples,

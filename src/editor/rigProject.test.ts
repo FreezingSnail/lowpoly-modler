@@ -429,6 +429,41 @@ describe('rig project property lanes + fps (M03 carry-or-refuse)', () => {
     expect(validateProjectDocument(created)).toEqual([])
   })
 
+  it('preserves 30/48/60 fps across remap, library copies and archive/manifest round-trips; refuses invalid named fps', async () => {
+    for (const fps of [30, 48, 60] as const) {
+      const source = carSource()
+      source.clips[0].fps = fps
+      source.clips[0].endFrame = fps * 2
+      const created = createProjectFromRig(source, { projectId: `car-${fps}`, clipIds: ['drive'] })
+      expect(created.clips[0].fps).toBe(fps)
+      expect(created.clips[0].endFrame).toBe(fps * 2)
+      expect(validateProjectDocument(created)).toEqual([])
+
+      const bytes = await encodeProjectArchive(created)
+      expect((await decodeProjectArchive(bytes)).clips[0].fps).toBe(fps)
+      const manifest = serializeProjectManifest(created)
+      expect(validateProjectManifest(manifest)).toEqual([])
+      expect(parseProjectManifest(manifest, () => new Uint8Array(0)).clips[0].fps).toBe(fps)
+    }
+
+    // Library clip copy keeps its authored rate (via cloneLibraryClip) too.
+    const withLibrary = carSource()
+    withLibrary.clips[0].fps = 48
+    withLibrary.sharedRig = {
+      ...withLibrary.sharedRig!,
+      libraryClips: [{ ...withLibrary.clips[0], id: 'lib-drive', name: 'Lib Drive' }],
+    }
+    const fromLibrary = createProjectFromRig(withLibrary, { projectId: 'car-lib', libraryClipIds: ['lib-drive'] })
+    expect(fromLibrary.clips).toHaveLength(0)
+    expect(fromLibrary.sharedRig?.libraryClips?.[0].fps).toBe(48)
+
+    // An unsupported named rate is refused, never silently reverted to 24.
+    const invalid = carSource()
+    invalid.clips[0].fps = 25 as never
+    expect(previewRigProject(invalid, { projectId: 'bad', clipIds: ['drive'] }).clips[0]).toMatchObject({ included: false })
+    expect(() => createProjectFromRig(invalid, { projectId: 'bad', clipIds: ['drive'] })).toThrow(/clip fps must be one of/)
+  })
+
   it('refuses material lanes instead of silently dropping them, and preview explains exclusion', () => {
     const source = carSource()
     source.materials = [{ id: 'mat-lamp', name: 'Lamp', color: [255, 200, 100, 255] }]

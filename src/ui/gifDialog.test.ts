@@ -220,6 +220,29 @@ describe('gif dialog model', () => {
     expect(gifPlanSummary(oncePlan)).toContain('13 frames')
   })
 
+  it('1.12 reflects authored fps in duration and cadence text', () => {
+    const document = documentWith([{ ...loopingClip(), fps: 60, endFrame: 60 }])
+    const plan = planGifExport(document, 'clip-walk')
+    expect(plan.authoredFps).toBe(60)
+    expect(plan.fps).toBe(60)
+    expect(gifDurationText(plan)).toBe('1.00 s (60 frames at 60 fps)')
+    expect(gifPlanSummary(plan)).toContain('1.00 s (60 frames at 60 fps)')
+    expect(gifEffectiveCadenceText(1, 1, 60)).toBe('60 fps effective (60 fps sampled at 1×)')
+    expect(gifEffectiveCadenceText(2, 2, 30)).toBe('30 fps effective (15 fps sampled at 2×)')
+    const stepped = planGifExport(document, 'clip-walk', { frameStep: 2 })
+    expect(gifDurationText(stepped)).toBe('1.00 s (30 frames at 60 fps)')
+    const reuse = gifDialogReuseFromShotPlan({
+      clipId: 'clip-walk', width: 512, height: 512,
+      background: { kind: 'transparent' }, repeat: true,
+      frameStep: 1, fps: 60, effectiveFps: 60,
+      startFrame: 0, endFrame: 60, speed: 1, direction: 'forward',
+      paletteBudget: 'high', paletteColors: 256, dither: false,
+      alphaPolicy: 'binary', frameCount: 60, durationSeconds: 1,
+      totalDelayCs: 100, filename: 'walk.gif', authoredFps: 60,
+    })
+    expect(reuse.durationText).toBe('1.00 s (60 frames at 60 fps)')
+  })
+
   it('keys settings by clip, size, background, repeat and frame step', () => {
     expect(
       gifSettingsKey({

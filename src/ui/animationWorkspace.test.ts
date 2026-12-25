@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { AnimationClip } from '../editor/animationTypes'
 import {
@@ -867,5 +869,62 @@ describe('AnimationWorkspaceController layered clips (M06 repair)', () => {
     expect(workspace.getSnapshot().poseOverrides.get('part-arm')!.position.x).toBe(3)
     // Document untouched by preview sampling.
     expect(document.clips[0].tracks).toHaveLength(1)
+  })
+})
+
+// 1.12: App's RAF loop passes full absolute elapsed seconds to advance()
+// (no 0.25 s clamp). Verify the policy on a hidden-tab gap and that App.tsx
+// no longer contains the clamp.
+describe('1.12 RAF absolute elapsed policy (hidden-tab resume, no cumulative drift)', () => {
+  function tickLoop(
+    workspace: AnimationWorkspaceController,
+    timestamps: readonly number[],
+  ): void {
+    let last = timestamps[0]!
+    for (const now of timestamps.slice(1)) {
+      const elapsed = Math.max((now - last) / 1000, 0)
+      last = now
+      workspace.advance(elapsed)
+    }
+  }
+
+  it('resumes at the same absolute frame as an uninterrupted 60 Hz clock', () => {
+    // 60 fps authored clip, 24-frame half-open loop (0.4 s per loop).
+    const document = documentWithClip(clip(true, 60))
+    const totalSeconds = 6.5
+    const step = 1 / 60
+    const continuous = controllerFor(document)
+    continuous.play()
+    const continuousTimestamps = Array.from(
+      { length: Math.round(totalSeconds * 60) + 1 },
+      (_, i) => i * step * 1000,
+    )
+    tickLoop(continuous, continuousTimestamps)
+
+    // Same wall-clock span, split by a 5 s hidden-tab suspension:
+    // 0..0.5 s at 60 Hz, one RAF at 5.5 s, then 5.5..6.5 s at 60 Hz.
+    const resumed = controllerFor(document)
+    resumed.play()
+    const resumedTimestamps: number[] = []
+    for (let i = 0; i <= 30; i += 1) resumedTimestamps.push(i * step * 1000)
+    resumedTimestamps.push(5500)
+    for (let i = 1; i <= 60; i += 1) resumedTimestamps.push(5500 + i * step * 1000)
+    expect(resumedTimestamps[resumedTimestamps.length - 1]).toBeCloseTo(6500, 9)
+    tickLoop(resumed, resumedTimestamps)
+
+    // Absolute continuous position: 6.5 s * 60 fps = 390 frames; 390 % 24 = 6.
+    expect(continuous.getSnapshot().frame).toBeCloseTo(6, 9)
+    expect(resumed.getSnapshot().frame).toBeCloseTo(continuous.getSnapshot().frame, 9)
+    expect(resumed.getSnapshot().playing).toBe(true)
+    // The suspension is accounted for as skipped presentations, not lost time.
+    expect(resumed.getSnapshot().presentedCount).toBe(91)
+    expect(resumed.getSnapshot().droppedPresentationCount).toBe(299)
+    expect(resumed.getTimingMetadata()?.droppedPresentationCount).toBe(299)
+  })
+
+  it('App.tsx RAF loop has no elapsed clamp', () => {
+    const appSrc = readFileSync(join(process.cwd(), 'src/App.tsx'), 'utf8')
+    expect(appSrc).not.toMatch(/Math\.min\(\(now - last\)\s*\/\s*1000,\s*0\.25\)/)
+    expect(appSrc).toMatch(/animationWorkspace\.advance\(elapsed\)/)
   })
 })

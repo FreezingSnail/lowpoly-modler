@@ -19,6 +19,7 @@ import {
   type ProjectDocument,
 } from './document'
 import type { AnimationClip } from './animationTypes'
+import { resolveClipFps, validateClipFps } from './clipClock'
 import {
   cloneLibraryClip,
   cloneSharedRigSlot,
@@ -365,6 +366,9 @@ export function previewRigProject(source: ProjectDocument, options: CreateRigPro
   // (it carries no materials), so preview excludes the clip with a reason
   // and creation refuses instead of silently dropping the lane.
   const propertyLaneProblem = (clip: AnimationClip): string | null => {
+    // 1.12: an authored rate must be carried or refused, never reverted to 24.
+    const fpsProblem = validateClipFps(clip.fps)
+    if (fpsProblem !== null) return fpsProblem
     for (const lane of clip.propertyTracks ?? []) {
       if (lane.targetKind !== 'node') {
         return `${lane.targetKind} property lane "${lane.property}" on target "${lane.targetId}" cannot be carried into a rig project (no materials/lights are copied)`
@@ -531,6 +535,9 @@ export function createProjectFromRig(
     if (clip.cameraTracks !== undefined || clip.cameraCuts !== undefined || clip.textureKeys !== undefined) {
       fail(`clip "${clip.id}" uses camera/texture lanes that are not copied into a rig project`)
     }
+    // 1.12: preserve the authored fps (legacy omission stays omitted);
+    // refuse an unsupported named rate instead of reverting to 24.
+    resolveClipFps(clip)
     const freshId = idFor('clip', clip.id)
     if (!freshId || [...remappedBySourceId.values()].some((c) => c.id === freshId)) fail(`duplicate or empty fresh clip id "${freshId}"`)
     const tracks = clip.tracks.map((t) => {

@@ -155,6 +155,44 @@ describe('A1 unified pose motion authoring', () => {
     expect(review.markerTimesSeconds).toEqual([{ id: 'plant', name: 'Plant', frame: 12, second: 0.5 }])
   })
 
+  it('1.12 uses the clip authored fps for durations, diagnostics and contact times', () => {
+    // Legacy default when no fps is passed.
+    expect(secondsAtFrame(12)).toBe(0.5)
+    expect(frameAtSecond(0.5)).toBe(12)
+    // Authored 60 fps: frame 12 is 0.2 s; 96 frames are 1.6 s.
+    expect(secondsAtFrame(12, 60)).toBeCloseTo(0.2, 12)
+    expect(frameAtSecond(0.2, 60)).toBeCloseTo(12, 12)
+    const sampling = presentationSampleTimes(0, 96, 60, 60)
+    expect(sampling.durationSeconds).toBeCloseTo(1.6, 12)
+    expect(sampling.intervalCount).toBe(96)
+    expect(sampling.timesSeconds[sampling.timesSeconds.length - 1]).toBeCloseTo(1.6, 12)
+
+    for (const fps of [30, 48, 60] as const) {
+      const document = legDocument()
+      document.clips[0] = { ...document.clips[0]!, fps, endFrame: fps * 4 }
+      const diagnostics = planTwoBoneBake(document, {
+        clipId: 'step', rootId: 'hip', jointId: 'knee', tipId: 'foot',
+        startFrame: 0, endFrame: 24, target: plantedTarget, pole: poleAt,
+      }).diagnostics
+      expect(diagnostics[0]?.second).toBe(0)
+      expect(diagnostics[12]?.second).toBeCloseTo(12 / fps, 12)
+      expect(diagnostics[24]?.second).toBeCloseTo(24 / fps, 12)
+
+      const review = reviewPoseMotion(document, 'step', { contactNodeIds: ['foot'] })
+      expect(review.durationSeconds).toBeCloseTo(4, 12)
+      expect(review.intervalsByHz).toEqual({ 24: 96, 30: 120, 60: 240, 120: 480 })
+      expect(review.loopIntervalCount).toBe(4 * fps)
+      expect(review.markerTimesSeconds).toEqual([
+        { id: 'plant', name: 'Plant', frame: 12, second: 12 / fps },
+      ])
+      const planted = reviewPlantedContacts(document, 'step', [
+        { nodeId: 'foot', startFrame: 0, endFrame: 24, worldPoint: plantedTarget },
+      ], 60)
+      expect(planted[0]?.startSecond).toBe(0)
+      expect(planted[0]?.endSecond).toBeCloseTo(24 / fps, 12)
+    }
+  })
+
   it('loop closure, whole turns (q/-q), and root displacement classified separately', () => {
     const document = legDocument()
     // Whole turn on rig: end rotation is -identity (360°), same orientation.

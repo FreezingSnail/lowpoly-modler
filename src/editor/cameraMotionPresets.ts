@@ -25,6 +25,7 @@ import type {
 } from './document'
 import { normalizeQuaternion } from './animationPose'
 import { replaceCameraKeysInRange } from './animationEdits'
+import { frameToSeconds, resolveClipFps } from './clipClock'
 import type { DocumentEdit } from './session'
 
 /** Default perspective FOV used by saved cameras without an explicit lens. */
@@ -953,7 +954,7 @@ export function planCameraMotionPreset(
     easing,
     loop,
     durationFrames: rangeFrames,
-    durationSeconds: rangeFrames / 24,
+    durationSeconds: frameToSeconds(rangeFrames, resolveClipFps(clip)),
     keys,
     keyFrames: keys.map((key) => key.frame),
     closure: {

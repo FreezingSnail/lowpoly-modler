@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { ProjectDocument } from '../editor/document'
 import { ANIMATION_FPS } from '../editor/animationTypes'
+import { tryResolveClipFps } from '../editor/clipClock'
 import {
   mixedFamilyConfigFromDocument, planMixedFamilyDelivery, type MixedFamilyConfig,
 } from '../export/familyDelivery'
@@ -23,14 +24,26 @@ export default function FamilyDeliveryPanel({ document, onClose, onStatus }: Fam
   const [consolidate, setConsolidate] = useState(false)
   const [includeLod, setIncludeLod] = useState(false)
 
+  // 1.12: the mixed-family CLI config carries one document-wide fps; use the
+  // authored rate of the first clip (legacy 24 when omitted) instead of a
+  // constant 24, and disclose mixed-rate documents honestly.
+  const authoredFps = useMemo(() => {
+    if (!document) return ANIMATION_FPS
+    return tryResolveClipFps(document.clips[0] ?? {}) ?? ANIMATION_FPS
+  }, [document])
+  const mixedClipRates = useMemo(() => {
+    if (!document) return false
+    return document.clips.some((clip) => (tryResolveClipFps(clip) ?? ANIMATION_FPS) !== authoredFps)
+  }, [document, authoredFps])
+
   const config = useMemo<MixedFamilyConfig | null>(() => {
     if (!document) return null
     const skeletal = document.sharedRig?.profile === 'skin-v1'
     return mixedFamilyConfigFromDocument({
       familyId, profile: skeletal ? 'skeletal' : 'rigid', clips: document.clips,
-      fps: ANIMATION_FPS, consolidateRigid: consolidate, includeLod,
+      fps: authoredFps, consolidateRigid: consolidate, includeLod,
     })
-  }, [document, familyId, consolidate, includeLod])
+  }, [document, familyId, authoredFps, consolidate, includeLod])
 
   const plan = useMemo(() => (config ? planMixedFamilyDelivery(config, new Set(['base'])) : null), [config])
 
@@ -73,6 +86,11 @@ export default function FamilyDeliveryPanel({ document, onClose, onStatus }: Fam
             {plan.sources.map((s) => <li key={s.destination}>{s.destination} (source)</li>)}
             {plan.excluded.map((e) => <li key={e.id}>excluded: {e.id} — {e.reason}</li>)}
           </ul>
+          {mixedClipRates && (
+            <p role="note">
+              Mixed clip rates: the mixed-family config uses one fps ({authoredFps}); per-clip rates are not represented.
+            </p>
+          )}
           {plan.issues.map((i) => <p key={`${i.code}-${i.message}`} role="alert">{i.message}</p>)}
           {plan.ok && <p>Plan valid. Engine/importer verification runs in the CLI Godot fixture; this panel never claims verified.</p>}
           <p>

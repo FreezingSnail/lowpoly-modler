@@ -570,6 +570,23 @@ describe('continuous scrub + palette caching (S2 drift 2/3)', () => {
     expect(skinFrameCacheKey(bind.bind, doc, 5, 24, { clipId: 'bend', projectGeneration: 1 })).toBe(base)
   })
 
+  it('1.12 reports frame seconds from the clip authored rate (legacy 24 when omitted)', () => {
+    const doc = armDocument()
+    const rows = makeRigidWeightRows(doc.parts[0], 'elbow')
+    const legacy = createSkinPreviewPlan(doc, 'part-arm', rows, { clipId: 'bend', frames: [0, 12, 24] })
+    expect(legacy.frames.map((f) => f.seconds)).toEqual([0, 0.5, 1])
+
+    const at60 = armDocument()
+    at60.clips[0] = { ...at60.clips[0]!, fps: 60, endFrame: 120 }
+    const plan60 = createSkinPreviewPlan(at60, 'part-arm', makeRigidWeightRows(at60.parts[0], 'elbow'), { clipId: 'bend', frames: [0, 12, 24] })
+    expect(plan60.frames.map((f) => f.seconds)).toEqual([0, 0.2, 0.4])
+
+    const at30 = armDocument()
+    at30.clips[0] = { ...at30.clips[0]!, fps: 30, endFrame: 60 }
+    const plan30 = createSkinPreviewPlan(at30, 'part-arm', makeRigidWeightRows(at30.parts[0], 'elbow'), { clipId: 'bend', frames: [0, 12, 24] })
+    expect(plan30.frames.map((f) => f.seconds)).toEqual([0, 0.4, 0.8])
+  })
+
   it('cancel after continuous scrub leaves document + archive untouched', () => {
     const doc = armDocument()
     const archiveBefore = encodeProjectArchive(doc)

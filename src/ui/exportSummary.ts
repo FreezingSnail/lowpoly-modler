@@ -30,6 +30,8 @@
  */
 
 import type { ProjectDocument } from '../editor/document'
+import { ANIMATION_FPS } from '../editor/animationTypes'
+import { tryResolveClipFps } from '../editor/clipClock'
 import {
   DEFAULT_GIF_ALPHA_POLICY,
   DEFAULT_GIF_DIRECTION,
@@ -218,7 +220,7 @@ export function resolveExportSummary(
         background: { kind: 'transparent' },
         repeat: clip?.loop ?? false,
         frameStep,
-        fps: gifFpsForFrameStep(frameStep),
+        fps: gifFpsForFrameStep(frameStep, tryResolveClipFps(clip ?? {}) ?? ANIMATION_FPS),
         startFrame: input.gif?.startFrame ?? 0,
         endFrame: input.gif?.endFrame ?? clip?.endFrame ?? 0,
         speed: input.gif?.speed ?? DEFAULT_GIF_SPEED,

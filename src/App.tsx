@@ -3538,7 +3538,14 @@ export default function App() {
     let handle = 0
     let last = performance.now()
     const tick = (now: number): void => {
-      const elapsed = Math.min((now - last) / 1000, 0.25)
+      // 1.12 RAF policy: pass full absolute wall-clock elapsed seconds to
+      // `animationWorkspace.advance`. No clamp — a clamp silently discards
+      // playback time on hidden-tab resumption and accumulates cadence drift.
+      // The shared clock (`advancePlaybackFrame`) wraps looping clips into
+      // `[0, endFrame)` and holds the terminal frame for play-once clips, so
+      // a suspension-sized interval lands at the absolute position while
+      // `PreviewCadenceTracker` reports the skipped presentations separately.
+      const elapsed = Math.max((now - last) / 1000, 0)
       last = now
       playbackRecorder.markAdvance(now)
       animationWorkspace.advance(elapsed)
@@ -14738,6 +14745,16 @@ export default function App() {
       session.apply(edit)
       setStatus('Updated clip')
     }, 'Update clip'),
+    onRouteCatalogEdit: (commands, label) => applyAction(() => {
+      const result = liveApi.execute({
+        dslVersion: 1,
+        baseRevision: session.revision,
+        label,
+        commands: [...commands],
+      })
+      if (!result.ok) throw new Error(result.issues[0]?.message ?? 'Route bake refused')
+      setStatus(label)
+    }, label),
     geometryReview: activeClip && <GeometryReview
       key={JSON.stringify([projectLifecycle.generation, session.revision, activeClip.id])}
       clip={activeClip} parts={document.parts} selected={selectedPartIds}

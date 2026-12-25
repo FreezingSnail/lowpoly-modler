@@ -17,10 +17,11 @@
  * reported without crashing the dialog.
  */
 
-import type { AnimationClip } from '../editor/animationTypes'
+import { ANIMATION_FPS, type AnimationClip, type ClipFps } from '../editor/animationTypes'
+import { tryResolveClipFps } from '../editor/clipClock'
 import type { NamedCameraRecord, ProjectDocument } from '../editor/document'
 import {
-  GIF_FPS_PRESETS,
+  GIF_FRAME_STEPS,
   GIF_PALETTE_BUDGETS,
   gifFpsForFrameStep,
   gifPaletteColorCount,
@@ -317,10 +318,13 @@ export function normalizeGifPortablePresetSettings(
   if (typeof input.frameStep !== 'number') {
     throw new Error('GIF preset frame step must be a number.')
   }
+  // 1.12: portable presets store a source-rate-independent frame step,
+  // so validation uses the supported frame-step set rather than the
+  // legacy 24-derived fps list (identical membership for legacy callers).
   const cadence = normalizeGifCadence({ frameStep: input.frameStep })
-  if (!(GIF_FPS_PRESETS as readonly number[]).includes(cadence.fps)) {
+  if (!(GIF_FRAME_STEPS as readonly number[]).includes(cadence.frameStep)) {
     throw new Error(
-      `GIF preset frame step must map to a supported FPS preset (${GIF_FPS_PRESETS.join(', ')}); received ${input.frameStep}.`,
+      `GIF preset frame step must map to a supported FPS preset step (${GIF_FRAME_STEPS.join(', ')}); received ${input.frameStep}.`,
     )
   }
 
@@ -393,7 +397,7 @@ export interface GifPresetSettingsFromFormInput {
   readonly speed: number
   readonly direction: GifDirection
   readonly repeat: boolean
-  readonly clip: Pick<AnimationClip, 'name' | 'endFrame'>
+  readonly clip: Pick<AnimationClip, 'name' | 'endFrame'> & { readonly fps?: AnimationClip['fps'] }
   readonly startFrame: number
   readonly endFrame: number
   readonly paletteBudget: GifPaletteBudget
@@ -463,6 +467,7 @@ export function createGifPortablePresetSettings(
   const cadence = normalizeGifCadence({
     frameStep: input.frameStep,
     ...(input.fps === undefined ? {} : { fps: input.fps }),
+    sourceRate: tryResolveClipFps(input.clip) ?? ANIMATION_FPS,
   })
   return normalizeGifPortablePresetSettings({
     width: input.width,
@@ -483,6 +488,7 @@ export function createGifPortablePresetSettings(
 /** Compact human-readable summary of one portable preset's settings. */
 export function describeGifExportPreset(
   preset: GifExportPreset | GifPortablePresetSettings,
+  sourceRate: ClipFps = ANIMATION_FPS,
 ): string {
   const settings = 'settings' in preset ? preset.settings : preset
   const background =
@@ -501,7 +507,7 @@ export function describeGifExportPreset(
         : 'project camera'
   return [
     `${settings.width} × ${settings.height} px`,
-    `${gifFpsForFrameStep(settings.frameStep)} fps (step ${settings.frameStep})`,
+    `${gifFpsForFrameStep(settings.frameStep, sourceRate)} fps (step ${settings.frameStep})`,
     formatGifSpeed(settings.speed),
     gifDirectionLabel(settings.direction),
     settings.repeat ? 'loops' : 'plays once',
@@ -1024,6 +1030,9 @@ export function planGifExportPresetApply(
   const startFrame = settings.range.kind === 'clip' ? 0 : settings.range.startFrame
   const endFrame =
     settings.range.kind === 'clip' ? clip.endFrame : settings.range.endFrame
+  // 1.12: a portable preset stores a frame step, not an absolute fps; derive
+  // the fps offered to the planner from the target clip's authored rate.
+  const authoredFps = tryResolveClipFps(clip) ?? ANIMATION_FPS
 
   let plan: GifExportPlan
   try {
@@ -1036,7 +1045,7 @@ export function planGifExportPresetApply(
         background: settings.background,
         alphaPolicy: settings.alphaPolicy,
         frameStep: settings.frameStep,
-        fps: gifFpsForFrameStep(settings.frameStep),
+        fps: gifFpsForFrameStep(settings.frameStep, authoredFps),
         speed: settings.speed,
         direction: settings.direction,
         repeat: settings.repeat,

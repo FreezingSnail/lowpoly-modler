@@ -30,13 +30,12 @@ import {
   DEFAULT_GIF_SPEED,
   GIF_ALPHA_POLICIES,
   GIF_EXPORT_PRESETS,
-  GIF_FPS_PRESETS,
   GIF_PALETTE_BUDGETS,
   GIF_SPEED_PRESETS,
   MAX_GIF_DIMENSION,
   MIN_GIF_DIMENSION,
-  gifFrameStepForFps,
   gifFpsForFrameStep,
+  gifFpsPresetsForSourceRate,
   planGifExport,
   type GifAlphaPolicy,
   type GifBackground,
@@ -75,6 +74,8 @@ import {
   type WebmVideoCapability,
   type WebmVideoRuntime,
 } from '../export/webmVideoEncoder'
+import { ANIMATION_FPS, type ClipFps } from '../editor/animationTypes'
+import { tryResolveClipFps } from '../editor/clipClock'
 import type { ShotCameraPose } from '../export/shotResolution'
 import { planShotSeamReport, type ShotSeamReport } from '../export/shotSeam'
 import { GifClearance } from './GifClearance'
@@ -659,6 +660,15 @@ export default function GifExportDialog({
       null,
     [clipId, snapshot.document.clips],
   )
+  // 1.12: dialog labels and cadence offers follow the authored clip rate.
+  // An invalid stored rate falls back to 24 only for display; planGifExport
+  // still rejects it explicitly with a wrapped error.
+  const authoredFps: ClipFps =
+    tryResolveClipFps(selectedClip ?? {}) ?? ANIMATION_FPS
+  const fpsPresets = useMemo(
+    () => gifFpsPresetsForSourceRate(authoredFps),
+    [authoredFps],
+  )
   const sourceOptions = useMemo(
     () =>
       gifSourceOptions({
@@ -681,7 +691,7 @@ export default function GifExportDialog({
   const height = parseDimensionInput(heightText)
   const startFrame = parseDimensionInput(startFrameText)
   const endFrame = parseDimensionInput(endFrameText)
-  const fps = gifFpsForFrameStep(frameStep)
+  const fps = gifFpsForFrameStep(frameStep, authoredFps)
   const presetSelection = gifPresetSelectionValue({ width, height })
   const sizeSelection = customMode ? 'custom' : presetSelection
   const viewportAspect = viewport?.aspect
@@ -937,7 +947,7 @@ export default function GifExportDialog({
     running: running || queueRunning,
     saving,
   })
-  const effectiveCadenceText = gifEffectiveCadenceText(frameStep, speed)
+  const effectiveCadenceText = gifEffectiveCadenceText(frameStep, speed, authoredFps)
   const selectedPreset =
     presetLibrary.presets.find(
       (preset) => preset.name === selectedPresetName,
@@ -1852,12 +1862,12 @@ export default function GifExportDialog({
             </h2>
             <p className="turntable-dialog-subtitle">
               {format === 'webm'
-                ? 'Active clip at 24 fps · VP8/VP9 video, single non-looping pass, opaque background'
+                ? `Active clip at ${authoredFps} fps · VP8/VP9 video, single non-looping pass, opaque background`
                 : format === 'apng'
-                  ? 'Active clip at 24 fps · lossless RGBA alpha or solid background'
+                  ? `Active clip at ${authoredFps} fps · lossless RGBA alpha or solid background`
                   : format === 'webp'
-                    ? 'Active clip at 24 fps · full-color WebP alpha or solid background'
-                    : 'Active clip at 24 fps · transparent edges or solid background'}
+                    ? `Active clip at ${authoredFps} fps · full-color WebP alpha or solid background`
+                    : `Active clip at ${authoredFps} fps · transparent edges or solid background`}
             </p>
           </div>
           <button
@@ -2177,7 +2187,7 @@ export default function GifExportDialog({
                 </select>
                 {selectedPreset !== null && (
                   <small data-gif-preset-details="">
-                    {describeGifExportPreset(selectedPreset)}
+                    {describeGifExportPreset(selectedPreset, authoredFps)}
                   </small>
                 )}
               </label>
@@ -2585,8 +2595,8 @@ export default function GifExportDialog({
                   setFrameStep(Number(event.target.value))
                 }}
               >
-                {GIF_FPS_PRESETS.map((fpsPreset) => {
-                  const candidate = gifFrameStepForFps(fpsPreset)
+                {fpsPresets.map((fpsPreset) => {
+                  const candidate = authoredFps / fpsPreset
                   return (
                     <option key={candidate} value={candidate}>
                       {candidate === 1

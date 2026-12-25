@@ -83,6 +83,30 @@ describe('FamilyDeliveryPanel', () => {
     unmount()
   })
 
+  it('1.12 publishes the authored clip fps (and discloses mixed-rate documents)', async () => {
+    const created: Blob[] = []
+    vi.stubGlobal('URL', { ...URL, createObjectURL: (b: Blob) => { created.push(b); return 'blob:fps' }, revokeObjectURL: () => {} })
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const sixty = createProject({ id: 'p-60', name: 'Sixty', parts: [], clips: [{ id: 'c60', name: 'Fast', endFrame: 120, loop: false, fps: 60, tracks: [] } as any] })
+    const { host, unmount } = render(createElement(FamilyDeliveryPanel, { document: sixty, onClose: () => {} }))
+    const btn = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Download CLI config'))!
+    act(() => btn.click())
+    expect(created.length).toBe(1)
+    const payload = JSON.parse(await created[0]!.text())
+    expect(payload.clips[0]).toMatchObject({ clipId: 'c60', fps: 60, durationSeconds: 2, seconds: 2 })
+    expect(host.textContent).not.toContain('Mixed clip rates')
+    click.mockRestore(); vi.unstubAllGlobals()
+    unmount()
+
+    const mixed = createProject({ id: 'p-mix', name: 'Mixed', parts: [], clips: [
+      { id: 'c30', name: 'Slow', endFrame: 60, loop: false, fps: 30, tracks: [] } as any,
+      { id: 'c60', name: 'Fast', endFrame: 120, loop: false, fps: 60, tracks: [] } as any,
+    ] })
+    const mixedRender = render(createElement(FamilyDeliveryPanel, { document: mixed, onClose: () => {} }))
+    expect(mixedRender.host.textContent).toContain('Mixed clip rates')
+    mixedRender.unmount()
+  })
+
   it('null document shows honest empty state, no plan', () => {
     const { host, unmount } = render(createElement(FamilyDeliveryPanel, { document: null, onClose: () => {} }))
     expect(host.textContent).toContain('No open document')

@@ -25,7 +25,7 @@ import {
 } from './animationEdits'
 import { EditorSession } from './session'
 
-function cameraDocument(options: { locked?: boolean } = {}): ProjectDocument {
+function cameraDocument(options: { locked?: boolean; fps?: 24 | 30 | 48 | 60 } = {}): ProjectDocument {
   return createProject({
     cameras: [
       {
@@ -52,6 +52,7 @@ function cameraDocument(options: { locked?: boolean } = {}): ProjectDocument {
         id: 'clip-camera',
         name: 'Camera clip',
         endFrame: 192,
+        ...(options.fps === undefined ? {} : { fps: options.fps }),
         loop: true,
         tracks: [],
       },
@@ -730,6 +731,21 @@ describe('camera motion preset generators (FL8.12)', () => {
       [{ ...base, frame: 12 }, { ...base, frame: 20 }],
     )
     expect(unchanged).toBe(replaced)
+  })
+})
+
+describe('1.12 authored-fps duration in camera motion presets', () => {
+  it('reports durationSeconds from the clip authored rate, not a constant 24', () => {
+    const request: CameraMotionPresetRequest = {
+      kind: 'dolly',
+      startFrame: 0,
+      endFrame: 48,
+      amplitude: 2,
+      easing: 'eased',
+    }
+    expect(planCameraMotionPreset(cameraDocument(), 'clip-camera', 'camera-hero', request).durationSeconds).toBe(2)
+    expect(planCameraMotionPreset(cameraDocument({ fps: 60 }), 'clip-camera', 'camera-hero', request).durationSeconds).toBeCloseTo(0.8, 12)
+    expect(planCameraMotionPreset(cameraDocument({ fps: 30 }), 'clip-camera', 'camera-hero', request).durationSeconds).toBeCloseTo(1.6, 12)
   })
 })
 

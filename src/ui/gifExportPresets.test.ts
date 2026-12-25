@@ -794,4 +794,32 @@ describe('gif export preset application across projects', () => {
     expect(result.plan.sampleFrames).toEqual(direct.sampleFrames)
     expect(result.plan.durationSeconds).toBe(direct.durationSeconds)
   })
+
+  it('1.12 portable presets carry a frame step and resolve fps from the target clip authored rate', () => {
+    const fast = projectWith({ name: 'fast', clips: [{ ...clip('clip-fast', 60), fps: 60 }] })
+    const preset: GifExportPreset = {
+      name: 'Every frame',
+      settings: { ...PORTRAIT_SETTINGS, frameStep: 1, speed: 1, direction: 'forward', range: { kind: 'clip' } },
+    }
+    expect(describeGifExportPreset(preset, 60)).toContain('60 fps (step 1)')
+    const applied = planGifExportPresetApply({
+      preset, document: fast, clipId: 'clip-fast',
+      hiddenPartIds: new Set(), viewport: VIEWPORT_POSE, currentSourceValue: 'viewport',
+    })
+    expect(applied.ok).toBe(true)
+    if (!applied.ok) return
+    expect(applied.plan.authoredFps).toBe(60)
+    expect(applied.plan.fps).toBe(60)
+    expect(applied.plan.frameCount).toBe(60)
+    expect(applied.plan.durationSeconds).toBe(1)
+    const captured = createGifPortablePresetSettings({
+      width: PRESET_WIDTH, height: PRESET_HEIGHT,
+      background: { kind: 'transparent' }, alphaPolicy: 'binary',
+      frameStep: 1, fps: 60, speed: 1, direction: 'forward', repeat: true,
+      clip: fast.clips[0]!, startFrame: 0, endFrame: 60,
+      paletteBudget: 'low', dither: false, sourceValue: 'viewport',
+    })
+    expect(captured.frameStep).toBe(1)
+    expect(captured.range).toEqual({ kind: 'clip' })
+  })
 })

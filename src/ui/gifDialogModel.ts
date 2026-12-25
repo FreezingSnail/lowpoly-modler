@@ -8,7 +8,7 @@
  */
 
 import type { NamedCameraRecord } from '../editor/document'
-import type { AnimationClip } from '../editor/animationTypes'
+import { ANIMATION_FPS, type AnimationClip, type ClipFps } from '../editor/animationTypes'
 import {
   DEFAULT_GIF_EXPORT_SIZE,
   GIF_EXPORT_PRESETS,
@@ -691,9 +691,10 @@ export function formatGifSpeed(speed: number): string {
 export function gifEffectiveCadenceText(
   frameStep: number,
   speed: number,
+  sourceRate: ClipFps = ANIMATION_FPS,
 ): string {
-  const effective = gifEffectiveFps(frameStep, speed)
-  const sampling = gifFpsForFrameStep(frameStep)
+  const effective = gifEffectiveFps(frameStep, speed, sourceRate)
+  const sampling = gifFpsForFrameStep(frameStep, sourceRate)
   return `${formatGifNumber(effective)} fps effective (${formatGifNumber(sampling)} fps sampled at ${formatGifSpeed(speed)})`
 }
 
@@ -789,7 +790,9 @@ export function gifDurationText(plan: GifExportPlan): string {
     plan.speed !== 1
       ? `, ${formatGifNumber(plan.effectiveFps)} fps effective`
       : ''
-  return `${plan.durationSeconds.toFixed(2)} s (${frameLabel} at 24 fps${cadence})`
+  // The "at N fps" figure names the authored clip rate (legacy 24),
+  // matching the effective output cadence reported separately.
+  return `${plan.durationSeconds.toFixed(2)} s (${frameLabel} at ${plan.authoredFps} fps${cadence})`
 }
 
 function ordinalSuffix(value: number): string {
@@ -837,6 +840,8 @@ export interface GifDialogShotPlanSettings {
   readonly durationSeconds: number
   readonly totalDelayCs: number
   readonly filename: string
+  /** Authored clip rate for duration labels; omitted means legacy 24. */
+  readonly authoredFps?: ClipFps
 }
 
 /** Form-ready reused settings plus equivalent composition/duration text. */
@@ -905,8 +910,9 @@ export function gifDialogReuseFromShotPlan(
     settings.speed !== 1
       ? `, ${formatGifNumber(settings.effectiveFps)} fps effective`
       : ''
+  const authoredFps = settings.authoredFps ?? ANIMATION_FPS
   const durationText =
-    `${settings.durationSeconds.toFixed(2)} s (${frameLabel} at 24 fps${cadence})`
+    `${settings.durationSeconds.toFixed(2)} s (${frameLabel} at ${authoredFps} fps${cadence})`
   const background: GifBackground = settings.background.kind === 'transparent'
     ? { kind: 'transparent' }
     : {

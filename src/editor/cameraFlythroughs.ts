@@ -58,7 +58,7 @@ import {
   type BezierPathRecord,
   type BezierPointTransform,
 } from './bezierRoutes'
-import { resolveClipFps } from './clipClock'
+import { frameToSeconds, resolveClipFps } from './clipClock'
 
 /** Bounded key count for one follow or flythrough bake. */
 export const MAX_CAMERA_FLYTHROUGH_KEYS = MAX_CAMERA_PRESET_KEYS
@@ -980,7 +980,7 @@ export function planCameraSplineFlythrough(
     focusDistance,
     easing: sampling.easing,
     durationFrames: sampling.rangeFrames,
-    durationSeconds: sampling.rangeFrames / 24,
+    durationSeconds: frameToSeconds(sampling.rangeFrames, resolveClipFps(clip)),
     arcLength: spline.totalLength,
     keys,
     keyFrames: keys.map((key) => key.frame),
@@ -1298,7 +1298,7 @@ export function planCameraFollowPreset(
     rollDegrees,
     easing: sampling.easing,
     durationFrames: sampling.rangeFrames,
-    durationSeconds: sampling.rangeFrames / 24,
+    durationSeconds: frameToSeconds(sampling.rangeFrames, resolveClipFps(clip)),
     target: { ...startResolved.target },
     distance: startResolved.focus,
     keys,
